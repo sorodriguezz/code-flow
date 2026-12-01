@@ -39,6 +39,86 @@ pub fn plan_refusal(line: &str) -> Option<String> {
     None
 }
 
+/// Whether `line` only looks — lists, reads, searches, `git status` — so a plan turn of an agent with
+/// no sandbox of its own may run it. Stricter than [`plan_refusal`], which leans on the sandbox to
+/// stop a write: here nothing stops one, so a redirection to a file, a substitution, or any program
+/// outside a short list of readers is a no.
+///
+/// What models really write when they look is let through: errors thrown away (`2>/dev/null`,
+/// `2>&1`), and a loop over files (`for f in src/*.js; do echo "$f"; cat "$f"; done` — refused, it
+/// ended a lead's planning turn on opencode + MiniMax, 2026-12-01).
+pub fn only_looks(line: &str) -> bool {
+    let mut line = line.to_string();
+    for harmless in ["&>/dev/null", "2>/dev/null", "1>/dev/null", ">/dev/null", "2>&1"] {
+        line = line.replace(harmless, " ");
+    }
+    // `<(…)` is let through: what runs inside it is split out below and judged like any other
+    // command (`diff - <(git show a:f)`, a reviewer's on opencode + GLM). `$(…)` and backticks are
+    // not — inside double quotes they run without ever being split out.
+    if plan_refusal(&line).is_some() || writes_or_substitutes(&line) {
+        return false;
+    }
+    const READERS: &[&str] = &[
+        "ls", "pwd", "echo", "printf", "cat", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", "tree", "stat", "file", "du", "df", "which",
+        "date", "whoami", "sort", "uniq", "cut", "basename", "dirname", "realpath", "readlink", "true", "test", "[", "git", "tr", "nl", "diff", "find",
+        "cd", "jq", "read",
+    ];
+    let commands = commands(&line);
+    !commands.is_empty()
+        && commands.iter().all(|words| {
+            // The shell's own words around a command: `do cat x`, `then ls`, `! test -f x`.
+            let mut words = words.as_slice();
+            while words.first().is_some_and(|word| matches!(word.as_str(), "do" | "then" | "else" | "elif" | "if" | "while" | "until" | "!" | "{")) {
+                words = &words[1..];
+            }
+            let Some(first) = words.first() else { return true };
+            // `for f in a b c` names files; `done`, `fi` close what was opened.
+            if matches!(first.as_str(), "for" | "done" | "fi" | "}" | "esac") {
+                return true;
+            }
+            let program = base(first);
+            READERS.contains(&program)
+                && !(program == "find" && has(words, &["-exec", "-execdir", "-ok", "-delete", "-fprint", "-fprintf", "-fls"]))
+                && !(program == "git" && has(words, &["--output", "--ext-diff", "--textconv"]))
+        })
+}
+
+/// Whether a shell line redirects to a file or runs a command inside another — read as the shell
+/// reads it: a `>` in quotes is text (`grep "<<<<<<<\|>>>>>>>"`, a lead looking for conflict
+/// markers), and so is `$(…)` in single quotes; in double quotes it runs.
+fn writes_or_substitutes(line: &str) -> bool {
+    let mut quote: Option<char> = None;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match quote {
+            Some('\'') => {
+                if c == '\'' {
+                    quote = None;
+                }
+            }
+            Some(q) => match c {
+                '\\' => {
+                    chars.next();
+                }
+                '`' => return true,
+                '$' if chars.peek() == Some(&'(') => return true,
+                _ if c == q => quote = None,
+                _ => {}
+            },
+            None => match c {
+                '\\' => {
+                    chars.next();
+                }
+                '\'' | '"' => quote = Some(c),
+                '>' | '`' => return true,
+                '$' if chars.peek() == Some(&'(') => return true,
+                _ => {}
+            },
+        }
+    }
+    false
+}
+
 /// The simple commands of a shell line, as words (quotes removed). Rough on purpose: the sandbox is
 /// what stops a write; this only has to recognise the commands that change things elsewhere.
 fn commands(line: &str) -> Vec<Vec<String>> {
@@ -132,7 +212,7 @@ fn changes(words: &[String]) -> Option<String> {
             const READS: &[&str] = &[
                 "status", "log", "diff", "show", "blame", "ls-files", "ls-tree", "ls-remote", "rev-parse", "rev-list", "describe",
                 "grep", "shortlog", "reflog", "cat-file", "for-each-ref", "name-rev", "merge-base", "whatchanged", "help", "version",
-                "check-ignore", "count-objects", "var",
+                "check-ignore", "check-attr", "count-objects", "var",
             ];
             // `-C <dir>` and `-c k=v` come before the verb.
             let mut rest = words.iter().skip(1).map(String::as_str);

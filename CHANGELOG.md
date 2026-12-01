@@ -16,6 +16,24 @@ Cómo usarlo:
   y el workflow deja un aviso.
 -->
 
+## 2.9.19
+
+### 🚀 Mejorado
+
+- **OpenCode: «solo lectura» ahora es una garantía, no un pedido.** El líder de un equipo, un revisor, una investigación o el modo plan del chat corren en OpenCode con un agente propio de CodeFlow que no tiene herramientas para escribir. Antes, con la configuración que OpenCode trae de fábrica, un turno de solo lectura podía crear o borrar archivos sin que nadie se lo impidiera.
+- **Un comando rechazado ya no tumba el turno en OpenCode.** Si en un turno de solo lectura el modelo intenta algo que cambia el proyecto (`rm`, `git commit`, redirigir a un archivo…), recibe «permiso denegado» y sigue trabajando con lo que sí puede hacer, en vez de que el turno entero termine en error y gaste un intento del agente.
+- **Límites del plan OpenCode Go con OpenCode 2.x.** El panel de límites y los anillos de la barra lateral vuelven a mostrar la ventana de 5 horas, la semanal y la mensual de OpenCode Go. Con OpenCode 2 aparecía «Este plan no publica límites» aunque la cuenta tuviera Go, porque esa versión guarda la sesión en otro lugar; ahora CodeFlow le pregunta los límites al propio OpenCode. También vale para el tope de sesión por corrida de los equipos.
+- **El chat llega a Azure DevOps aunque los repositorios del espacio de trabajo no estén ahí.** Con una organización conectada en Ajustes, el chat puede consultar sus repositorios, ramas, archivos, pull requests y Boards desde cualquier espacio de trabajo; antes solo veía esa herramienta si algún repositorio del espacio era de Azure DevOps, y respondía que no tenía acceso. Si no se nombra la organización, usa la conectada.
+- **Wikis de Azure DevOps en el chat.** El chat puede listar las wikis de un proyecto y leer una página con sus subpáginas.
+- **El chat puede crear y cambiar cosas en Azure DevOps.** Crear un work item (con su padre, responsable, criterios y etiquetas), cambiarle el estado, el responsable o la descripción, comentarlo; escribir una página de wiki; abrir un pull request (como borrador, salvo que se pida otra cosa) o comentarlo. Con permisos «Restringido», CodeFlow muestra qué va a crear o cambiar y espera tu aprobación, una vez por tipo de cambio si eliges «siempre»; con «Completo» lo hace directamente. En modo plan y en turnos de solo lectura no está disponible. Una página de wiki que ya existe no se reemplaza si el modelo no lo pide expresamente.
+- **El registro de un turno de OpenCode muestra qué leyó y qué ejecutó.** Cada paso aparece con su archivo o su comando, en vez de «read» o «shell» repetido.
+
+### 🐛 Corregido
+
+- **OpenCode (Zen y Go) ya no se detiene como «en un bucle» al leer varios archivos o ejecutar varios comandos.** Los agentes y el chat del repositorio con OpenCode cortaban el turno con «repetía la misma llamada (Read read)» aunque cada lectura fuera de un archivo distinto; lo mismo pasaba con seis comandos seguidos, aunque fueran diferentes.
+- **En una fase de plan o de revisión, OpenCode puede mirar el proyecto.** Comandos que solo consultan (`ls`, `git status`, `git branch`, `git log`, `git diff`, `cat`, `grep`…) ya no se rechazan, tampoco encadenados, en un bucle sobre archivos o descartando errores con `2>/dev/null`; cualquier cosa que escriba o cambie algo sigue bloqueada en un turno de solo lectura.
+- **El trabajo de un agente que hizo su propio commit ya no se pierde.** Si un miembro del equipo commiteaba sus cambios por su cuenta, CodeFlow lo contaba como «terminó sin cambiar ningún archivo», no lo integraba y la corrida terminaba atascada. Ahora ese commit es su entrega: se revisa y se integra como cualquier otra.
+
 ## 2.9.18
 
 ### 🚀 Mejorado

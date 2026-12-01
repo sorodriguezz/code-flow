@@ -25,6 +25,8 @@
 pub mod governor;
 pub mod host;
 #[cfg(test)]
+mod live;
+#[cfg(test)]
 mod scripted;
 
 pub use host::{AppHost, Host, Turn};

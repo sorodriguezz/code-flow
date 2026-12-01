@@ -1038,6 +1038,30 @@ async fn done_takes_more_than_the_member_saying_so() {
     assert!(item.intelligence.evidence.iter().any(|e| e.source == "agent" && e.result == "reported"));
 }
 
+/// A member that commits by itself — it is told not to, and some models do it anyway — has still
+/// done its work: the branch holds it, so it is the item's commit and it lands.
+#[tokio::test]
+async fn work_a_member_committed_by_itself_is_still_its_work() {
+    let (_serial, _dir, db, ws, project, [_, dev, _]) = fixture();
+    let policy = Policy { approve_merge: false, single_pass: false, dod: "block".into(), ..Default::default() };
+    let tm = solo_team(&db, &ws, &dev, policy);
+    let state = start_run(&db, ws, tm.id, "una cosa".into(), None, vec![RepoPick { project_id: project, target_branch: "main".into() }], None, None).await.unwrap();
+    let run_id = state.run.id.clone();
+    let repo = state.repos[0].local_path.clone();
+    let d = claim(&db, &run_id).await.unwrap();
+    let tree = d[0].cwd.clone();
+    std::fs::write(Path::new(&tree).join("nuevo.txt"), "x\n").unwrap();
+    sh(&tree, &["add", "-A"]);
+    sh(&tree, &["commit", "-q", "-m", "lo hice yo"]);
+    let state = settle_core(&db, &d[0].item.id, "ok", "Listo, y lo dejé en un commit.", "").await.unwrap();
+    let item = item_of(&state, "uno");
+    assert_eq!(item.status, "done", "{}", item.feedback);
+    assert!(!item.commit_sha.is_empty() && item.intelligence.no_change.is_empty(), "its own commit is the delivery");
+    assert!(item.merged, "and it is integrated like any other");
+    assert_eq!(state.run.status, "done", "{:?}", state.run.gate_note);
+    assert!(Path::new(&repo).join("nuevo.txt").exists(), "the file reached main");
+}
+
 #[tokio::test]
 async fn work_that_changed_nothing_has_to_say_why() {
     let (_serial, _dir, db, ws, project, [_, dev, _]) = fixture();

@@ -21,7 +21,9 @@
 //!   opencode's own `auth.json`. Three dollar-denominated windows (5-hour rolling, weekly,
 //!   monthly), each already reported as a percentage consumed. Only the *Go* subscription has
 //!   these: opencode Zen is pay-as-you-go credits and publishes nothing, which is correct — a
-//!   prepaid balance has no window to be a fraction of.
+//!   prepaid balance has no window to be a fraction of. **opencode 2.x keeps no `auth.json`** (the
+//!   account is a browser sign-in held in its own database), so there the CLI is asked instead:
+//!   `opencode api experimental.usage.limits`, its server's own report of the same three windows.
 //!
 //! Everything else is **absent on purpose**, and absence here is a claim this module is willing to
 //! make.
@@ -525,10 +527,10 @@ async fn read_now(engine: &QuotaEngine) -> ProviderQuota {
         ("gemini", _) => gemini::quota(&engine.binary).await,
         ("grok", _) => grok::quota(&engine.binary, engine.account.as_ref()).await,
         ("opencode", true) => match account_dir("XDG_DATA_HOME") {
-            Some(dir) => opencode::quota_at(dir.join("opencode").join("auth.json")).await,
+            Some(dir) => opencode::quota_at(dir.join("opencode").join("auth.json"), &engine.binary, engine.account.as_ref()).await,
             None => failed("opencode", reason::SIGNED_OUT),
         },
-        ("opencode", false) => opencode::quota().await,
+        ("opencode", false) => opencode::quota(&engine.binary).await,
         (other, _) => failed(other, "unsupported"),
     };
 
@@ -675,6 +677,18 @@ mod live {
     //!
     //! It asserts almost nothing on purpose. A signed-out machine is a legitimate outcome and would
     //! make a strict assertion fail for the wrong reason; what this is for is *reading* the output.
+
+    /// opencode alone — the one read that goes through its CLI's own server and no keychain.
+    #[tokio::test]
+    #[ignore = "asks the installed opencode for its plan"]
+    async fn what_opencode_itself_says() {
+        let binary = crate::ai::find_on_path(crate::ai::engine_for("opencode").default_binary()).expect("opencode is not installed");
+        let quota = super::fetch(super::QuotaEngine { provider: "opencode".into(), account: None, binary }, super::Trigger::Refresh).await;
+        println!("opencode (read {}) error {:?}", quota.fetched_at, quota.error);
+        for limit in &quota.limits {
+            println!("  {:<9} {:>6.1}% used  resets {}", limit.kind, limit.used_percent, limit.resets_at);
+        }
+    }
 
     #[tokio::test]
     #[ignore = "hits the providers' live endpoints"]
@@ -1633,20 +1647,21 @@ mod opencode {
         all.get(GO_CREDENTIAL)?.key.clone().filter(|k| !k.is_empty())
     }
 
-    pub async fn quota() -> ProviderQuota {
+    pub async fn quota(binary: &std::path::Path) -> ProviderQuota {
         match auth_path() {
-            Some(path) => quota_at(path).await,
-            None => silent(),
+            Some(path) => quota_at(path, binary, None).await,
+            None => from_cli(binary, None).await,
         }
     }
 
     /// The same read, from one account's own `auth.json` — see `crate::ai_accounts`.
-    pub async fn quota_at(auth_path: std::path::PathBuf) -> ProviderQuota {
+    pub async fn quota_at(auth_path: std::path::PathBuf, binary: &std::path::Path, account: Option<&crate::ai_accounts::AccountEnv>) -> ProviderQuota {
         let Some(key) = go_key(&auth_path) else {
-            // opencode is installed and possibly signed in to Zen or to a model provider of its
-            // own, none of which have a window. Not an error — just nothing to draw, so the panel
-            // leaves opencode out entirely.
-            return silent();
+            // No Go key on file. On 1.x that is an install signed in to Zen or to a model provider
+            // of its own, none of which has a window. On 2.x it is every install: the credentials
+            // moved into opencode's own database, signed in with the browser — and the CLI answers
+            // for the plan itself.
+            return from_cli(binary, account).await;
         };
 
         let response = match client().get(USAGE_URL).bearer_auth(&key).send().await {
@@ -1681,6 +1696,90 @@ mod opencode {
             fetched_at: now_rfc3339(),
             account_id: None,
         }
+    }
+
+    /// How long opencode's own answer may take: a quarter of a second from its background
+    /// service, under a second from a private server.
+    const CLI_DEADLINE: Duration = Duration::from_secs(20);
+
+    /// opencode 2.x, asked itself: `opencode api experimental.usage.limits` (2.4.3, measured
+    /// 2026-12-01). It keeps no `auth.json` any more — the account is an OAuth sign-in held in its
+    /// database — and its server reports «the OpenCode Go allowance and Console budgets of the
+    /// workspace the location is signed in to, or null when it isn't signed in».
+    ///
+    /// The system account asks the background service, which is already up when opencode is in
+    /// use. An added account has its own data folder and the service does not: it gets a private
+    /// server (`--standalone`) started in the account's environment. A CLI that has no such
+    /// command (1.x) or cannot answer has nothing to draw, as before.
+    async fn from_cli(binary: &std::path::Path, account: Option<&crate::ai_accounts::AccountEnv>) -> ProviderQuota {
+        let ask = |standalone: bool| {
+            let mut command = crate::ai::aux_command(&binary.to_string_lossy());
+            command.arg("api");
+            if standalone {
+                command.arg("--standalone");
+            }
+            command.arg("experimental.usage.limits");
+            command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
+            if let Some(account) = account {
+                account.apply(&mut command);
+            }
+            if let Some(home) = dirs::home_dir() {
+                command.current_dir(home);
+            }
+            async move {
+                let output = tokio::time::timeout(CLI_DEADLINE, command.output()).await.ok()?.ok()?;
+                output.status.success().then(|| String::from_utf8_lossy(&output.stdout).to_string())
+            }
+        };
+        let answer = match account {
+            Some(_) => ask(true).await,
+            None => match ask(false).await {
+                Some(answer) => Some(answer),
+                None => ask(true).await,
+            },
+        };
+        match answer.as_deref().and_then(parse_cli) {
+            Some(limits) => ProviderQuota {
+                provider: "opencode".to_string(),
+                limits: tighten(limits),
+                plan: String::new(),
+                error: String::new(),
+                fetched_at: now_rfc3339(),
+                account_id: None,
+            },
+            None => silent(),
+        }
+    }
+
+    /// `{"data": {"go": {"rolling" | "weekly" | "monthly": {"percent", "limited", "resetsAt"}}}}`,
+    /// the instants in milliseconds since the epoch. `None` when it is not that answer at all;
+    /// no rows when the workspace has no Go plan (`data` is null signed out, `go` absent on Zen).
+    pub(super) fn parse_cli(answer: &str) -> Option<Vec<QuotaLimit>> {
+        let value: serde_json::Value = serde_json::from_str(answer.trim()).ok()?;
+        let data = value.get("data")?;
+        let Some(go) = data.get("go").filter(|go| go.is_object()) else { return Some(Vec::new()) };
+        let limits = [("session", "rolling"), ("weekly", "weekly"), ("monthly", "monthly")]
+            .into_iter()
+            .filter_map(|(kind, name)| {
+                let meter = go.get(name)?;
+                let percent = meter.get("percent")?.as_f64()?;
+                let limited = meter.get("limited").and_then(serde_json::Value::as_bool).unwrap_or(false);
+                let resets_at = meter
+                    .get("resetsAt")
+                    .and_then(serde_json::Value::as_f64)
+                    .and_then(|ms| chrono::DateTime::from_timestamp_millis(ms as i64))
+                    .map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+                    .unwrap_or_default();
+                Some(QuotaLimit {
+                    kind: kind.to_string(),
+                    scope: String::new(),
+                    // A window opencode itself calls limited is spent, whatever it rounded to.
+                    used_percent: if limited { 100.0 } else { percent.clamp(0.0, 100.0) },
+                    resets_at,
+                })
+            })
+            .collect();
+        Some(limits)
     }
 
     /// A provider with nothing to say and nothing wrong. Distinct from [`failed`]: an empty `error`
@@ -1744,6 +1843,21 @@ mod opencode {
             assert_eq!(limits[2].kind, "monthly");
             assert_eq!(limits[2].used_percent, 100.0);
             assert_eq!(limits[2].resets_at, "2026-09-01T00:00:00.000Z");
+        }
+
+        /// What `opencode api experimental.usage.limits` printed on 2.4.3 with a Go plan.
+        #[test]
+        fn the_cli_s_own_answer_is_three_windows_with_their_resets() {
+            let real = r#"{"location":{"directory":"/Users/x"},"data":{"workspace":{"id":"wrk_1","name":"Default","usageURL":"https://opencode.ai/console/wrk_1/activity/overview"},"go":{"rolling":{"percent":59,"limited":false,"resetsAt":1796138575000},"weekly":{"percent":23,"limited":false,"resetsAt":1796601600000},"monthly":{"percent":11,"limited":true,"resetsAt":1798669401000}},"budgets":[]}}"#;
+            let limits = tighten(parse_cli(real).unwrap());
+            let seen: Vec<(&str, f64)> = limits.iter().map(|l| (l.kind.as_str(), l.used_percent)).collect();
+            assert_eq!(seen, vec![("session", 59.0), ("weekly", 23.0), ("monthly", 100.0)], "a window opencode calls limited is spent");
+            assert!(limits[0].resets_at.starts_with("20") && limits[0].resets_at.ends_with('Z'), "{}", limits[0].resets_at);
+            // Signed out, or a workspace with no Go plan: nothing to draw, and nothing wrong.
+            assert_eq!(parse_cli(r#"{"location":{"directory":"/x"},"data":null}"#).map(|l| l.len()), Some(0));
+            assert_eq!(parse_cli(r#"{"data":{"workspace":{"id":"w","usageURL":"u"},"budgets":[]}}"#).map(|l| l.len()), Some(0));
+            // A 1.x CLI answers with its help text.
+            assert!(parse_cli("opencode api: unknown command").is_none());
         }
 
         /// A 200 that carries no `usage` object is no windows, not three at zero.

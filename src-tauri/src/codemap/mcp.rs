@@ -1298,11 +1298,12 @@ fn app_read_tools() -> Vec<Value> {
         }),
         json!({
             "name": "azure_devops",
-            "description": "Read-only Azure DevOps with the user's connection in CodeFlow (defaults: this repository's organization and project): repositories, branches, a folder or file of any repository, commits, pull requests, and Boards work items — search, one in full with its comments, or a WIQL query.",
+            "description": "Read-only Azure DevOps with the user's connection in CodeFlow — any repository, wiki or board of an organization they connected, not only this workspace's (defaults: this repository's organization and project, else the connected organization): repositories, branches, a folder or file of any repository, commits, pull requests, wikis and their pages, and Boards work items — search, one in full with its comments, or a WIQL query. Start with orgs / projects / repos when you do not know where something is. To create or change something there, azure_devops_write (a turn that may act).",
             "inputSchema": {"type": "object", "properties": {
-                "action": {"type": "string", "enum": ["projects", "repos", "branches", "tree", "file", "commits", "prs", "pr", "work_items", "work_item", "wiql"], "description": "work_items: search by text or id (empty: assigned to me and open)"},
+                "action": {"type": "string", "enum": ["orgs", "projects", "repos", "branches", "tree", "file", "commits", "prs", "pr", "wikis", "wiki_page", "work_items", "work_item", "wiql"], "description": "orgs: the organizations connected; work_items: search by text or id (empty: assigned to me and open); wiki_page: one page with its sub-pages (path, default /)"},
                 "org": {"type": "string"},
                 "project": {"type": "string"},
+                "wiki": {"type": "string", "description": "wiki_page: the wiki's name or id (default: the project's own wiki)"},
                 "repo": {"type": "string", "description": "branches/tree/file/commits/prs: name (default: this repository)"},
                 "branch": {"type": "string", "description": "tree/file/commits: default the repository's default branch"},
                 "path": {"type": "string", "description": "tree/file: path in the repository"},
@@ -1578,8 +1579,13 @@ fn unused_app_tools(root: &str, workspace_run: bool) -> Vec<&'static str> {
         } else {
             project.as_ref().is_none_or(|p| p.ado_org.is_some())
         };
+        // …or an organization the user connected, whatever these repositories are hosted on: its
+        // repositories, wikis and boards are still theirs to ask about. Hidden, a chat in a
+        // workspace of GitHub repositories answered «I have no access to Azure DevOps» with the
+        // token saved (2026-12-01).
+        let ado = ado || crate::commands::ado_cmd::ado_connected_orgs_in(conn).is_ok_and(|orgs| !orgs.is_empty());
         if !ado {
-            unused.push("azure_devops");
+            unused.extend(["azure_devops", "azure_devops_write"]);
         }
         if !workspace_run && project.as_ref().is_some_and(|p| crate::commands::ado_cmd::linked_repo(p).is_err()) {
             unused.push("pipelines");
@@ -1601,7 +1607,7 @@ fn db_saved_here(root: &str) -> bool {
 }
 
 const WORKSPACE_APP_READ_TOOLS: &[&str] = &["service_logs", "service_wait", "terminal_output", "api_requests", "api_request_curl", "azure_devops", "local_llm"];
-const WORKSPACE_APP_ACTION_TOOLS: &[&str] = &["service_restart", "notify", "write_note", "http_request"];
+const WORKSPACE_APP_ACTION_TOOLS: &[&str] = &["service_restart", "notify", "write_note", "http_request", "azure_devops_write"];
 
 fn workspace_app_tools(acts: bool) -> Vec<Value> {
     let is_workspace_read_tool = |tool: &Value| tool["name"].as_str().is_some_and(|name| WORKSPACE_APP_READ_TOOLS.contains(&name));
@@ -1631,6 +1637,37 @@ fn app_action_tools() -> Vec<Value> {
             "description": "Restarts a service CodeFlow runs (its dependents first, as the Services dock does). Follow it with service_wait.",
             "inputSchema": {"type": "object", "properties": {"service": {"type": "string", "description": "The service's name"}}, "required": ["service"]},
         }), false, false),
+        acts(json!({
+            "name": "azure_devops_write",
+            "description": "Creates or changes something in Azure DevOps with the user's connection in CodeFlow: a work item (create, update, comment), a wiki page, a pull request (open, comment). The user approves each change before it is made unless the turn has full permissions — so make one well-formed call rather than several partial ones, and read first with azure_devops (the work item, the page, the branches) when the change depends on what is there.",
+            "inputSchema": {"type": "object", "properties": {
+                "action": {"type": "string", "enum": ["work_item_create", "work_item_update", "work_item_comment", "wiki_page_write", "pr_create", "pr_comment"]},
+                "org": {"type": "string", "description": "Default: this repository's organization, else the connected one"},
+                "project": {"type": "string"},
+                "id": {"type": "integer", "description": "work_item_update / work_item_comment: the work item; pr_comment: the pull request"},
+                "type": {"type": "string", "description": "work_item_create: the work item type as the project names it — Task, Bug, User Story, Product Backlog Item… (default Task)"},
+                "title": {"type": "string", "description": "work_item_create / work_item_update / pr_create"},
+                "description": {"type": "string", "description": "work_item_create / work_item_update: plain text; pr_create: Markdown"},
+                "criteria": {"type": "array", "items": {"type": "string"}, "description": "work_item_create: acceptance criteria, one per element"},
+                "parent": {"type": "integer", "description": "work_item_create: the work item it hangs from"},
+                "state": {"type": "string", "description": "work_item_update: a state of that work item type (Active, Resolved, Closed, Done…)"},
+                "assigned_to": {"type": "string", "description": "work_item_create / work_item_update: a person's e-mail or display name; empty unassigns"},
+                "tags": {"type": "string", "description": "work_item_create / work_item_update: separated by ;"},
+                "area": {"type": "string", "description": "work_item_create: area path"},
+                "iteration": {"type": "string", "description": "work_item_create: iteration path"},
+                "priority": {"type": "integer", "description": "work_item_create: 1–4"},
+                "text": {"type": "string", "description": "work_item_comment / pr_comment: the comment"},
+                "wiki": {"type": "string", "description": "wiki_page_write: the wiki's name or id (default: the project's own wiki)"},
+                "path": {"type": "string", "description": "wiki_page_write: the page, starting with / — missing parent pages are created"},
+                "content": {"type": "string", "description": "wiki_page_write: the page's Markdown, whole"},
+                "mode": {"type": "string", "enum": ["create", "overwrite"], "description": "wiki_page_write: create (default) fails when the page exists; overwrite replaces it"},
+                "repo": {"type": "string", "description": "pr_create: the repository's name (default: this repository)"},
+                "source": {"type": "string", "description": "pr_create: the branch with the changes — it must already be pushed"},
+                "target": {"type": "string", "description": "pr_create: the branch it goes into"},
+                "draft": {"type": "boolean", "description": "pr_create: default true"},
+                "work_items": {"type": "array", "items": {"type": "integer"}, "description": "pr_create: work items to link"}
+            }, "required": ["action"]},
+        }), false, true),
         acts(json!({
             "name": "open_in_editor",
             "description": "Opens a file of this repository in CodeFlow's editor, at a line, in front of the user — to show them what you are talking about.",
@@ -1728,7 +1765,7 @@ async fn app_tool(access: &Access, name: &str, args: &Value) -> Option<Result<St
             crate::app_gateway::call(app, &scope, args).await
         });
     }
-    if matches!(name, "pipelines" | "api_requests" | "api_request_curl" | "azure_devops" | "write_note") {
+    if matches!(name, "pipelines" | "api_requests" | "api_request_curl" | "azure_devops" | "azure_devops_write" | "write_note") {
         return Some(other_apps(access, name, args).await);
     }
     // The interface: the `cf ui` verb, in-process.
@@ -2231,7 +2268,7 @@ mod tests {
         for query in ["find_symbol", "search_knowledge", "service_logs", "service_wait", "terminal_output", "local_llm"] {
             assert!(names.contains(&query.to_string()), "{query} missing from {names:?}");
         }
-        for action in ["service_restart", "open_in_editor", "notify", "propose_memory", "flag_memory", "add_task", "db_write", "http_request", "run_with_secret"] {
+        for action in ["service_restart", "open_in_editor", "notify", "propose_memory", "flag_memory", "add_task", "db_write", "http_request", "run_with_secret", "azure_devops_write"] {
             assert!(!names.contains(&action.to_string()), "{action} offered to a read-only run");
         }
         let (actor, _a) = with_access("/tmp/repo", true);
@@ -2407,6 +2444,23 @@ mod tests {
         let (status, _) = post(&headers, json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list"})).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "the token went with the run");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Changing something in Azure DevOps is a tool of a turn that may act — the workspace chat's
+    /// and a repository's alike — and of no read-only one, which keeps the one that reads.
+    #[test]
+    fn azure_devops_writes_are_offered_only_to_a_turn_that_may_act() {
+        let names = |tools: Vec<Value>| -> Vec<String> { tools.iter().filter_map(|t| t["name"].as_str().map(str::to_string)).collect() };
+        let acting = names(workspace_app_tools(true));
+        assert!(acting.iter().any(|n| n == "azure_devops_write") && acting.iter().any(|n| n == "azure_devops"), "{acting:?}");
+        let reading = names(workspace_app_tools(false));
+        assert!(!reading.iter().any(|n| n == "azure_devops_write") && reading.iter().any(|n| n == "azure_devops"), "{reading:?}");
+        assert!(names(app_action_tools()).iter().any(|n| n == "azure_devops_write"));
+        assert!(!names(app_read_tools()).iter().any(|n| n == "azure_devops_write"));
+        // Every action the schema offers is one `ado_agent::write` takes, and the other way round.
+        let tool = app_action_tools().into_iter().find(|t| t["name"] == "azure_devops_write").unwrap();
+        let offered: Vec<&str> = tool["inputSchema"]["properties"]["action"]["enum"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert_eq!(offered, crate::ado_agent::WRITE_ACTIONS);
     }
 
     #[test]
@@ -3025,7 +3079,35 @@ async fn other_apps(access: &Access, name: &str, args: &Value) -> Result<String,
                     .into_iter()
                     .find(|p| p.ado_org.is_some())
             });
-            crate::ado_agent::read(linked.as_ref(), args).await
+            let connected = crate::ai_usage::with_conn(|conn| crate::commands::ado_cmd::ado_connected_orgs_in(conn).unwrap_or_default()).unwrap_or_default();
+            crate::ado_agent::read(linked.as_ref(), &connected, args).await
+        }
+        "azure_devops_write" => {
+            if !access.acts {
+                return Err("azure_devops_write is not available to a read-only run: say what you would create or change".into());
+            }
+            let linked = place.project.clone().filter(|p| p.ado_org.is_some()).or_else(|| {
+                let workspace = place.workspace_id.clone()?;
+                crate::ai_usage::with_conn(|conn| crate::db::queries::list_projects(conn, &workspace).ok())
+                    .flatten()?
+                    .into_iter()
+                    .find(|p| p.ado_org.is_some())
+            });
+            let connected = crate::ai_usage::with_conn(|conn| crate::commands::ado_cmd::ado_connected_orgs_in(conn).unwrap_or_default()).unwrap_or_default();
+            let (label, detail) = crate::ado_agent::describe(linked.as_ref(), &connected, args)?;
+            // «Restringido»: what leaves this computer for a board, a wiki or a repository other
+            // people read is shown to the user first. «Completo» asks nothing (`Access::full`).
+            if !access.full {
+                if let Err(said) = crate::agentcli::approve_tool_use(app, &access.root, &access.session, &label, &detail).await {
+                    let said = said.trim();
+                    return Err(if said.is_empty() || said == "no" || said == "no answer" {
+                        "The user did not approve this change in Azure DevOps. Do not retry it; say what you wanted to do.".to_string()
+                    } else {
+                        format!("The user did not approve this change in Azure DevOps. They said: {said}")
+                    });
+                }
+            }
+            crate::ado_agent::write(linked.as_ref(), &connected, args).await
         }
         "write_note" => {
             if !access.acts {

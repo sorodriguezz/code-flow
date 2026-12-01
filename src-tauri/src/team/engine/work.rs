@@ -132,10 +132,13 @@ pub(crate) async fn on_ok(db: &Db, run: &Run, mut item: Item, text: &str) -> Res
             };
             // A fix commits on the same branch as the work it fixes; what is reviewed and merged is
             // the branch, so the original's sha follows.
-            // Work done on another machine (a shared run's seat) arrives already committed: the
-            // worktree's head moved past where the item started, and that is its commit.
+            // Work that arrives already committed: the worktree's head moved past where the item
+            // started, and that is its commit. Work done on another machine (a shared run's seat)
+            // always comes so — and so does a member's that committed by itself, told not to or not
+            // (opencode + MiniMax, 2026-12-01: its work counted as «changed nothing», was never
+            // integrated, and the run stopped as stuck).
             let sha = match sha {
-                None if item.run_in == crate::collab::team::RUN_IN_REMOTE => {
+                None if !item.intelligence.base_sha.is_empty() => {
                     let path = item.worktree_path.clone();
                     let head = blocking(move || gitops::head_sha(&path)).await?.ok();
                     head.filter(|h| !h.is_empty() && *h != item.intelligence.base_sha)

@@ -92,6 +92,29 @@ impl AiEngine for OpenCodeEngine {
         Some(vec!["acp".into()])
     }
 
+    /// Measured on 2.4.3 (2026-12-01): with the config opencode ships, `opencode acp` asks its
+    /// client for **nothing** — a «read-only» turn created files with `write` and with the shell,
+    /// unasked. And where the user's config does ask, a refusal ends the whole turn
+    /// (`stopReason: cancelled`), while a `deny` rule answers the model «Permission denied» and the
+    /// turn goes on. So a read-only turn runs as [`READ_ONLY_AGENT`], a primary agent the session
+    /// is switched to: what writes is denied by rule, and the shell lines that only look are asked
+    /// of the app, which lets them through (`chat_exec::only_looks`).
+    fn acp_session(&self, inv: &AiInvocation<'_>) -> crate::ai::AcpSession {
+        let own_modes = vec![READ_ONLY_AGENT.to_string(), TEXT_AGENT.to_string()];
+        if !inv.read_only || inv.text_only {
+            return crate::ai::AcpSession { own_modes, ..Default::default() };
+        }
+        match acp_read_only_config(inv) {
+            Some(config) => crate::ai::AcpSession {
+                env: vec![("OPENCODE_CONFIG_CONTENT".into(), config)],
+                mode: Some(READ_ONLY_AGENT.into()),
+                own_modes,
+                note: Some(READ_ONLY_NOTE.into()),
+            },
+            None => crate::ai::AcpSession { own_modes, ..Default::default() },
+        }
+    }
+
     fn id(&self) -> &'static str {
         "opencode"
     }
@@ -358,26 +381,113 @@ fn run_config(inv: &AiInvocation) -> Option<String> {
             "permission": { "*": "deny" },
         });
     } else if inv.read_only {
-        config["agent"][READ_ONLY_AGENT] = serde_json::json!({
-            "mode": "primary",
-            "description": "CodeFlow: reads and searches, changes nothing",
-            "permission": {
-                "*": "deny",
-                "read": { "*": "allow", "*.env": "deny", "*.env.*": "deny", "*.env.example": "allow" },
-                "glob": "allow",
-                "grep": "allow",
-                "list": "allow",
-                "codesearch": "allow",
-                "webfetch": "allow",
-                "websearch": "allow",
-                "skill": "allow",
-                "todowrite": "allow",
-                "todoread": "allow",
-            },
-        });
-        // The repository map's tools, by opencode's `<server>_<tool>` names.
-        config["agent"][READ_ONLY_AGENT]["permission"][format!("{}_*", crate::codemap::mcp::SERVER_NAME)] = "allow".into();
+        config["agent"][READ_ONLY_AGENT] = read_only_agent(false);
     }
+    Some(config.to_string())
+}
+
+/// [`READ_ONLY_AGENT`]: reads, searches and fetches, and nothing else. `shell`: the run can ask its
+/// client (ACP), so the shell lines that only look are asked rather than denied.
+fn read_only_agent(shell: bool) -> serde_json::Value {
+    let mut agent = serde_json::json!({
+        "mode": "primary",
+        "description": "CodeFlow: reads and searches, changes nothing",
+        "permission": {
+            "*": "deny",
+            "read": { "*": "allow", "*.env": "deny", "*.env.*": "deny", "*.env.example": "allow" },
+            "glob": "allow",
+            "grep": "allow",
+            "list": "allow",
+            "codesearch": "allow",
+            "webfetch": "allow",
+            "websearch": "allow",
+            "skill": "allow",
+            "todowrite": "allow",
+            "todoread": "allow",
+        },
+    });
+    // The repository map's tools, by opencode's `<server>_<tool>` names.
+    agent["permission"][format!("{}_*", crate::codemap::mcp::SERVER_NAME)] = "allow".into();
+    if shell {
+        // opencode checks every command of a line against these, the last rule that matches
+        // winning: one command outside the list denies the line, and so does a redirection.
+        let mut rules = serde_json::Map::new();
+        rules.insert("*".into(), "deny".into());
+        for program in LOOKING_PROGRAMS {
+            rules.insert(program.to_string(), "ask".into());
+            rules.insert(format!("{program} *"), "ask".into());
+        }
+        for line in LOOKING_GIT {
+            rules.insert(format!("git {line}"), "ask".into());
+            // `git branch` lists; `git branch -D x` does not.
+            if !matches!(*line, "branch" | "remote" | "tag") {
+                rules.insert(format!("git {line} *"), "ask".into());
+            }
+        }
+        for writes in ["*>*", "*--output*", "*-exec*", "*-delete*", "*-ok *", "*-fprint*", "*-fls*", "*`*", "*$(*"] {
+            rules.insert(writes.into(), "deny".into());
+        }
+        // …but errors thrown away are not a write, and models end half their looks with one.
+        for program in LOOKING_PROGRAMS.iter().map(|program| program.to_string()).chain(LOOKING_GIT.iter().map(|line| format!("git {line}"))) {
+            for harmless in ["2>/dev/null", "2>&1"] {
+                rules.insert(format!("{program} *{harmless}*"), "ask".into());
+                rules.insert(format!("{program} {harmless}*"), "ask".into());
+            }
+        }
+        agent["permission"]["bash"] = rules.into();
+    }
+    agent
+}
+
+/// What a read-only turn is told about its shell. Without it a reviewer spent six commands finding
+/// out that no spelling of `npm test` runs (opencode + MiniMax, 2026-12-01) — and the chat's plan
+/// mode promises a sandbox for tests that opencode does not have.
+const READ_ONLY_NOTE: &str = "Límites de este turno (solo lectura): no puedes escribir ni borrar archivos. En la terminal solo corren comandos     que consultan — ls, cat, head, tail, wc, grep, rg, find, tree, diff, jq, y git status / log / diff / show / blame / branch — solos o encadenados,     sin redirigir a archivos. Aquí no hay sandbox: no puedes ejecutar pruebas, scripts ni programas (npm, node, python…); cualquier otro comando     responde «Permission denied». No lo reintentes con otra forma: trabaja leyendo el código, y si algo solo se puede saber ejecutándolo, dilo en tu respuesta.";
+
+/// Programs that only look, for a read-only turn's shell. The app has the last word on each line
+/// (`chat_exec::only_looks`); this is what keeps the rest from being asked at all, since a refusal
+/// ends the turn and a denial does not.
+const LOOKING_PROGRAMS: &[&str] = &[
+    "ls", "pwd", "echo", "printf", "cat", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", "tree", "stat", "file", "du", "df", "which", "date",
+    "whoami", "sort", "uniq", "cut", "basename", "dirname", "realpath", "readlink", "true", "tr", "nl", "diff", "find", "cd", "jq", "test",
+];
+const LOOKING_GIT: &[&str] = &[
+    "status", "log", "diff", "show", "blame", "ls-files", "ls-tree", "rev-parse", "rev-list", "describe", "grep", "shortlog", "cat-file",
+    "merge-base", "branch", "branch --show-current", "branch -a", "branch -r", "branch -v", "branch -vv", "branch --list", "remote", "remote -v",
+    "remote show", "remote get-url", "tag", "tag -l", "tag --list", "stash list", "config --get", "config --get-regexp", "config --list", "config -l",
+    "check-attr", "check-ignore", "for-each-ref", "name-rev", "count-objects",
+];
+
+/// The `OPENCODE_CONFIG_CONTENT` of a server for read-only turns over ACP — see
+/// [`AiEngine::acp_session`]. The app's servers reach an ACP session by `session/new`, so none is
+/// named here; the user's own are switched off, as on a `run`. `None` when the user's own value is
+/// not an object: the turn then goes as it always did.
+fn acp_read_only_config(inv: &AiInvocation) -> Option<String> {
+    let mut config = match std::env::var("OPENCODE_CONFIG_CONTENT") {
+        Ok(text) if !text.trim().is_empty() => match serde_json::from_str::<serde_json::Value>(&text) {
+            Ok(value) if value.is_object() => value,
+            _ => return None,
+        },
+        _ => serde_json::json!({}),
+    };
+    if !config["mcp"].is_object() {
+        config["mcp"] = serde_json::json!({});
+    }
+    for name in users_mcp_servers(inv.cwd) {
+        config["mcp"][name.as_str()] = serde_json::json!({ "enabled": false });
+    }
+    if !config["agent"].is_object() {
+        config["agent"] = serde_json::json!({});
+    }
+    let mut agent = read_only_agent(true);
+    // The app's other servers for a read-only turn (`codemap::mcp::loadable`): asked of the app,
+    // which answers for each as it does for every engine (`acp::decide`).
+    for server in crate::codemap::mcp::loadable(&inv.app_mcp, true) {
+        if server.name != crate::codemap::mcp::SERVER_NAME {
+            agent["permission"][format!("{}_*", server.name)] = "ask".into();
+        }
+    }
+    config["agent"][READ_ONLY_AGENT] = agent;
     Some(config.to_string())
 }
 
@@ -419,13 +529,8 @@ fn cli_major(binary: &str) -> u32 {
             return *major;
         }
     }
-    let mut ask = std::process::Command::new(binary);
+    let mut ask = crate::proc::std_command(binary);
     ask.arg("--version").stdin(std::process::Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        ask.creation_flags(0x0800_0000);
-    }
     let major = ask.output().ok().map(|out| major_of(&String::from_utf8_lossy(&out.stdout))).unwrap_or(1);
     LAST_MAJOR.store(major, std::sync::atomic::Ordering::Relaxed);
     *known = Some((binary.to_string(), major, std::time::Instant::now()));
@@ -844,6 +949,49 @@ mod tests {
         assert_eq!(new.as_std().get_current_dir(), Some(std::path::Path::new(&*folder)));
         assert!(args(&new).iter().any(|a| a == "--auto"));
         assert!(args(&new).windows(2).any(|pair| pair == ["--model", "opencode-go/glm-5.3"]), "{:?}", args(&new));
+    }
+
+    /// Over ACP a read-only turn is the app's agent, handed to the server in its environment: what
+    /// writes is denied by rule, what only looks is asked of the app (opencode 2.4.3 asks nothing by
+    /// itself, and a refusal ends the turn — 2026-12-01).
+    #[test]
+    fn a_read_only_turn_over_acp_is_an_agent_of_the_app_that_cannot_write() {
+        let engine = OpenCodeEngine;
+        let mut inv = AiInvocation::new("p", "");
+        inv.read_only = true;
+        let needs = engine.acp_session(&inv);
+        assert_eq!(needs.mode.as_deref(), Some(READ_ONLY_AGENT));
+        let config: serde_json::Value = serde_json::from_str(&needs.env.iter().find(|(name, _)| name == "OPENCODE_CONFIG_CONTENT").unwrap().1).unwrap();
+        let permission = &config["agent"][READ_ONLY_AGENT]["permission"];
+        assert_eq!(permission["*"], "deny");
+        assert_eq!(permission["read"]["*"], "allow");
+        let shell = permission["bash"].as_object().unwrap();
+        assert_eq!(shell.keys().next().map(String::as_str), Some("*"), "the catch-all first: the last rule that matches wins");
+        assert_eq!(shell["*"], "deny");
+        for looks in ["ls", "ls *", "git status", "git status *", "git branch", "git branch --show-current", "echo *"] {
+            assert_eq!(shell[looks], "ask", "{looks}");
+        }
+        assert!(shell.get("git branch *").is_none() && shell.get("rm *").is_none() && shell.get("git commit").is_none());
+        let keys: Vec<&String> = shell.keys().collect();
+        let at = |rule: &str| keys.iter().position(|k| *k == rule).unwrap();
+        assert!(at("*>*") > at("echo *") && shell["*>*"] == "deny", "a redirection is denied after its program is asked");
+
+        // What opencode is told to ask, the app lets through: a refusal would end the turn.
+        for program in LOOKING_PROGRAMS {
+            assert!(crate::chat_exec::only_looks(&format!("{program} x")), "{program}");
+            assert!(crate::chat_exec::only_looks(&format!("{program} x 2>/dev/null")), "{program}");
+        }
+        for line in LOOKING_GIT {
+            assert!(crate::chat_exec::only_looks(&format!("git {line}")), "git {line}");
+            assert!(shell.contains_key(&format!("git {line}")));
+        }
+
+        // A turn that acts asks for no mode, and leaves the app's own if the session was left in one.
+        let mut acts = AiInvocation::new("p", "");
+        acts.auto_approve_edits = true;
+        let needs = engine.acp_session(&acts);
+        assert!(needs.env.is_empty() && needs.mode.is_none());
+        assert!(needs.own_modes.iter().any(|mode| mode == READ_ONLY_AGENT));
     }
 
     /// A request refused as pay-as-you-go names the model that was asked for and what Go covers;

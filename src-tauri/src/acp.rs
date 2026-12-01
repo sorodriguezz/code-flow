@@ -422,7 +422,11 @@ pub(crate) async fn run(
     let team_cf = inv.cwd.map(crate::team::cf_env_for).unwrap_or_default();
     // A team member's turn carries its own `cf` environment, so it gets a server of its own.
     let poolable = team_cf.vars.is_empty() && team_cf.cf_dir.is_none();
-    let key = format!("{}|{account}|{binary}|{sandbox}", engine.id());
+    // What the turn needs of its server (opencode's read-only agent): a server started with other
+    // variables is another server, and never serves this turn from the pool.
+    let needs = engine.acp_session(inv);
+    let variant = needs.env.iter().map(|(name, value)| format!("{name}={value}")).collect::<Vec<_>>().join("\n");
+    let key = format!("{}|{account}|{binary}|{sandbox}|{variant}", engine.id());
 
     // A warm server first; one that cannot open a session (it died since, or its reader went with a
     // runtime that ended) is dropped, and a fresh one gets the turn.
@@ -432,7 +436,10 @@ pub(crate) async fn run(
         let connection = match warm.take() {
             Some(connection) => connection,
             None => {
-                let cmd = crate::ai::acp_command(engine, binary, &args, &team_cf);
+                let mut cmd = crate::ai::acp_command(engine, binary, &args, &team_cf);
+                for (name, value) in &needs.env {
+                    cmd.env(name, value);
+                }
                 let mut connection = match Connection::start(cmd) {
                     Ok(connection) => connection,
                     Err(error) => return Outcome::Unavailable(error),
@@ -446,7 +453,7 @@ pub(crate) async fn run(
         if let (Some(ctx), Some(pid)) = (ctx, connection.pid()) {
             ai_runs::tag_process(pid, Some(&ctx.run_id));
         }
-        let outcome = turn(engine, &connection, inv, servers, read_only, ctx, cancel).await;
+        let outcome = turn(engine, &connection, inv, servers, read_only, &needs, ctx, cancel).await;
         if let Some(pid) = connection.pid() {
             ai_runs::tag_process(pid, None);
         }
@@ -479,6 +486,7 @@ async fn turn(
     inv: &AiInvocation<'_>,
     servers: &[crate::mcp_registry::LiveServer],
     read_only: bool,
+    needs: &crate::ai::AcpSession,
     ctx: &Option<RunCtx>,
     cancel: &mut Option<tokio::sync::watch::Receiver<bool>>,
 ) -> Turn {
@@ -530,7 +538,20 @@ async fn turn(
         }
     };
 
-    let brief = brief(inv);
+    // The mode the turn runs in. An agent that will not take it (an older opencode) runs the turn
+    // as it always did — read-only by request, which is what the app says of this engine
+    // (`AiEngine::enforces_read_only`) — and the log says so.
+    if let Err(error) = enter_mode(connection, &session, &opened, needs).await {
+        if let Some(ctx) = ctx {
+            ai_runs::emit_line(ctx, "stdout", &note(&format!("{} no entró en su modo de solo lectura ({}): este turno lo es por instrucción, no por garantía.", engine.label(), short(&error, 120))));
+        }
+    }
+
+    let mut brief = brief(inv);
+    if let Some(note) = needs.note.as_deref().filter(|note| !note.trim().is_empty()) {
+        brief.push_str("\n\n---\n");
+        brief.push_str(note);
+    }
     let policy = Policy::of(engine, inv, read_only, connection_servers(servers));
     let prompt = connection.request(
         "session/prompt",
@@ -557,6 +578,8 @@ async fn turn(
                 activity.touch();
                 match event {
                     Incoming::Notification { method, params } => {
+                        #[cfg(test)]
+                        trace(&format!("{method} {}", short(&params["update"].to_string(), 400)));
                         for line in translator.notification(&method, &params, &session) {
                             if let Some(ctx) = ctx {
                                 ai_runs::emit_line(ctx, "stdout", &line);
@@ -582,6 +605,8 @@ async fn turn(
                         }
                     }
                     Incoming::Request { id, method, params } => {
+                        #[cfg(test)]
+                        trace(&format!("ASKS {method} {}", short(&params.to_string(), 600)));
                         if let Some(refused) = answer_request(connection, id, &method, params, &policy).await {
                             translator.refused.push(refused);
                         }
@@ -629,6 +654,14 @@ async fn turn(
         Some(Ok(result)) => finish(engine, &result, translator, session, model, cancelled_at.is_some()),
     };
     Turn::Done(result, healthy)
+}
+
+/// What an agent does as it does it, for the live tests (`CODEFLOW_ACP_TRACE=1`).
+#[cfg(test)]
+fn trace(line: &str) {
+    if std::env::var_os("CODEFLOW_ACP_TRACE").is_some() && !line.contains("_chunk") {
+        eprintln!("      acp· {line}");
+    }
 }
 
 async fn new_session(connection: &Connection, open: Value) -> Result<(String, Value), String> {
@@ -730,6 +763,46 @@ async fn configure(engine: &dyn AiEngine, connection: &Connection, session: &str
         }
     }
     Ok(model.filter(|m| !m.is_empty()))
+}
+
+/// Puts the session in the mode the turn asked for ([`crate::ai::AcpSession::mode`]) — or takes it
+/// out of one of the app's own modes that an earlier turn of the conversation left it in (a plan
+/// turn, then one that acts, resume the same session). By the session's `mode` option where it has
+/// one (opencode), else by `session/set_mode`.
+async fn enter_mode(connection: &Connection, session: &str, opened: &Value, needs: &crate::ai::AcpSession) -> Result<(), String> {
+    let options = opened.get("configOptions").and_then(Value::as_array).cloned().unwrap_or_default();
+    let option = options.iter().find(|option| option["category"] == "mode" || option["id"] == "mode");
+    let current = option
+        .and_then(|option| option["currentValue"].as_str())
+        .or_else(|| opened["modes"]["currentModeId"].as_str())
+        .unwrap_or_default()
+        .to_string();
+    let offered: Vec<String> = match option {
+        Some(option) => option["options"].as_array().into_iter().flatten().filter_map(|o| o["value"].as_str().map(str::to_string)).collect(),
+        None => opened["modes"]["availableModes"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str().map(str::to_string)).collect(),
+    };
+    let target = match needs.mode.as_deref() {
+        Some(mode) if mode == current => return Ok(()),
+        Some(mode) => mode.to_string(),
+        // Left in a mode of the app's own: back to the agent's first mode that is not one.
+        None if needs.own_modes.contains(&current) => match offered.iter().find(|mode| !needs.own_modes.contains(mode)) {
+            Some(mode) => mode.clone(),
+            None => return Ok(()),
+        },
+        None => return Ok(()),
+    };
+    let set = match option {
+        Some(option) => {
+            let id = option["id"].as_str().unwrap_or("mode");
+            connection.request("session/set_config_option", json!({"sessionId": session, "configId": id, "value": target}), Duration::from_secs(30)).await
+        }
+        None => connection.request("session/set_mode", json!({"sessionId": session, "modeId": target}), Duration::from_secs(30)).await,
+    };
+    match set {
+        Ok(_) => Ok(()),
+        Err(error) if needs.mode.is_some() => Err(error),
+        Err(_) => Ok(()),
+    }
 }
 
 /// The turn's answer from its `session/prompt` result and what the translator collected.
@@ -893,6 +966,11 @@ fn decide(policy: &Policy, kind: &str, command: Option<&str>, title: &str, mcp: 
         if policy.sandboxed && crate::chat_exec::plan_refusal(command).is_none() {
             return Decision::Allow;
         }
+        // No sandbox (opencode): only what plainly just looks — `ls`, `git status`, `cat` — since
+        // nothing else would stop a write. Refusing even those left a plan turn blind (2026-12-01).
+        if crate::chat_exec::only_looks(command) {
+            return Decision::Allow;
+        }
         return Decision::Deny;
     }
     if policy.acts {
@@ -1019,13 +1097,16 @@ struct Translator {
     /// after each update ([`Translator::take_live`]).
     live: Vec<(&'static str, String)>,
     guard: LoopGuard,
+    /// Calls announced before their arguments were known (opencode sends `tool_call` with an empty
+    /// `rawInput` and the title `read`, and the arguments in a later `tool_call_update`), by id.
+    awaiting: HashMap<String, Value>,
     /// What the agent kept calling, once it is a loop ([`LoopGuard`]).
     looped: Option<String>,
 }
 
 impl Translator {
     fn new(servers: Vec<String>) -> Translator {
-        Translator { servers, answer: String::new(), block: String::new(), seen_tools: Default::default(), context_used: None, refused: Vec::new(), after_tool: false, live: Vec::new(), guard: LoopGuard::default(), looped: None }
+        Translator { servers, answer: String::new(), block: String::new(), seen_tools: Default::default(), context_used: None, refused: Vec::new(), after_tool: false, live: Vec::new(), guard: LoopGuard::default(), awaiting: HashMap::new(), looped: None }
     }
 
     fn notification(&mut self, method: &str, params: &Value, session: &str) -> Vec<String> {
@@ -1077,23 +1158,74 @@ impl Translator {
                 }
                 self.after_tool = true;
                 let mut lines = self.flush();
-                if let Some((name, input)) = self.tool(update) {
-                    if self.looped.is_none() {
-                        self.looped = self.guard.see(&name, &input);
+                // opencode announces a call before it knows its arguments (`rawInput: {}`, the
+                // title `read`) and gives them in a `tool_call_update`. Shown and judged then: with
+                // the title standing in for the path every read is «Read read», and ten different
+                // files are a «loop» (users' agents were stopped for it, 2026-12-01).
+                if !id.is_empty() && !Self::has_arguments(update) && update["status"].as_str().is_none_or(|status| status == "pending") {
+                    self.awaiting.insert(id, update.clone());
+                    return lines;
+                }
+                lines.extend(self.step(&id, update, true));
+                lines
+            }
+            "tool_call_update" if update["toolCallId"].as_str().is_some_and(|id| self.awaiting.contains_key(id)) => {
+                let id = update["toolCallId"].as_str().unwrap_or_default().to_string();
+                let mut announced = self.awaiting.get(&id).cloned().unwrap_or_default();
+                for key in ["rawInput", "locations", "kind", "title"] {
+                    let empty = update[key].is_null() || update[key].as_array().is_some_and(|l| l.is_empty()) || update[key].as_object().is_some_and(|o| o.is_empty());
+                    if !empty {
+                        announced[key] = update[key].clone();
                     }
-                    lines.push(json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": id, "name": name, "input": input}]}}).to_string());
+                }
+                let known = Self::has_arguments(&announced);
+                let over = matches!(update["status"].as_str(), Some("completed" | "failed"));
+                if !known && !over {
+                    return Vec::new();
+                }
+                self.awaiting.remove(&id);
+                let mut lines = self.step(&id, &announced, known);
+                if update["status"] == "failed" {
+                    lines.extend(Self::failure_note(update));
                 }
                 lines
             }
-            "tool_call_update" if update["status"] == "failed" => {
-                let detail = update["content"].as_array().and_then(|c| c.iter().find_map(|part| part["content"]["text"].as_str())).unwrap_or("");
-                if detail.trim().is_empty() {
-                    Vec::new()
-                } else {
-                    vec![note(&short(detail, 160))]
-                }
-            }
+            "tool_call_update" if update["status"] == "failed" => Self::failure_note(update),
             _ => Vec::new(),
+        }
+    }
+
+    /// One tool call as a log line, and one more for the loop guard when it is known what it acts on.
+    fn step(&mut self, id: &str, call: &Value, known: bool) -> Vec<String> {
+        let Some((name, input)) = self.tool(call) else { return Vec::new() };
+        if known && self.looped.is_none() {
+            self.looped = self.guard.see(&name, &input);
+        }
+        vec![json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": id, "name": name, "input": input}]}}).to_string()]
+    }
+
+    fn failure_note(update: &Value) -> Vec<String> {
+        let detail = update["content"].as_array().and_then(|c| c.iter().find_map(|part| part["content"]["text"].as_str())).unwrap_or("");
+        if detail.trim().is_empty() {
+            Vec::new()
+        } else {
+            vec![note(&short(detail, 160))]
+        }
+    }
+
+    /// Whether an update says what its call acts on — the file of a read or an edit, the line of a
+    /// command, the pattern of a search. opencode announces a shell call with its folder alone
+    /// (`rawInput: {"cwd": …}`, the title `shell`) and gives the command in an update.
+    fn has_arguments(update: &Value) -> bool {
+        let raw = &update["rawInput"];
+        let has = |keys: &[&str]| keys.iter().any(|key| raw.get(*key).and_then(Value::as_str).is_some_and(|value| !value.is_empty()));
+        let located = update["locations"].as_array().is_some_and(|l| !l.is_empty());
+        match update["kind"].as_str().unwrap_or("other") {
+            "execute" => command_of(raw).is_some(),
+            "read" | "edit" | "delete" | "move" => located || has(&["Path", "path", "file_path", "filePath", "AbsolutePath", "TargetFile"]),
+            "search" => has(&["Query", "query", "pattern", "Pattern"]),
+            "fetch" => has(&["url", "Url", "URL"]),
+            _ => located || raw.as_object().is_some_and(|o| !o.is_empty()) || raw.as_str().is_some_and(|s| !s.is_empty()),
         }
     }
 
@@ -1257,6 +1389,69 @@ mod tests {
         assert!(error.contains("Read /r/a.ts"));
     }
 
+    /// opencode announces a read as `tool_call` «read» with an empty `rawInput` and gives the file in
+    /// a `tool_call_update`: twelve different files are not a loop (users' agents were stopped with
+    /// «Read read», 2026-12-01).
+    #[test]
+    fn reads_announced_without_arguments_are_judged_by_their_file() {
+        let mut translator = Translator::new(vec![]);
+        for n in 0..14 {
+            let id = format!("t{n}");
+            translator.notification("session/update", &json!({"sessionId": "s", "update": {"sessionUpdate": "tool_call", "toolCallId": id, "kind": "read", "title": "read", "rawInput": {}}}), "s");
+            translator.notification("session/update", &json!({"sessionId": "s", "update": {"sessionUpdate": "tool_call_update", "toolCallId": id, "status": "in_progress", "rawInput": {"filePath": format!("/r/{n}.ts")}}}), "s");
+        }
+        assert_eq!(translator.looped, None);
+        for n in 0..SAME_LOOK_LIMIT {
+            let id = format!("s{n}");
+            translator.notification("session/update", &json!({"sessionId": "s", "update": {"sessionUpdate": "tool_call", "toolCallId": id, "kind": "read", "title": "read", "rawInput": {}}}), "s");
+            translator.notification("session/update", &json!({"sessionId": "s", "update": {"sessionUpdate": "tool_call_update", "toolCallId": id, "rawInput": {"filePath": "/r/same.ts"}}}), "s");
+        }
+        assert_eq!(translator.looped.as_deref(), Some("Read /r/same.ts"));
+    }
+
+    /// A shell call is announced with its folder alone and the title `shell`: eight different
+    /// commands are not «Bash shell» six times, and each is logged once, with its line.
+    #[test]
+    fn commands_announced_without_their_line_are_judged_and_shown_by_it() {
+        let mut translator = Translator::new(vec![]);
+        let mut lines = Vec::new();
+        for n in 0..8 {
+            let id = format!("c{n}");
+            lines.extend(translator.notification("session/update", &json!({"sessionId": "s", "update": {"sessionUpdate": "tool_call", "toolCallId": id, "name": "shell", "title": "shell", "kind": "execute", "status": "pending", "locations": [{"path": "/r"}], "rawInput": {"cwd": "/r"}}}), "s"));
+            lines.extend(translator.notification("session/update", &json!({"sessionId": "s", "update": {"sessionUpdate": "tool_call_update", "toolCallId": id, "status": "in_progress", "kind": "execute", "title": format!("echo {n}"), "rawInput": {"command": format!("echo {n}"), "cwd": "/r"}}}), "s"));
+            lines.extend(translator.notification("session/update", &json!({"sessionId": "s", "update": {"sessionUpdate": "tool_call_update", "toolCallId": id, "status": "completed"}}), "s"));
+        }
+        assert_eq!(translator.looped, None);
+        assert_eq!(lines.len(), 8, "{lines:?}");
+        assert!(lines[3].contains("echo 3") && !lines.iter().any(|line| line.contains("\"shell\"")), "{lines:?}");
+        // One that never says what it runs is still shown, when it ends.
+        translator.notification("session/update", &json!({"sessionId": "s", "update": {"sessionUpdate": "tool_call", "toolCallId": "x", "title": "shell", "kind": "execute", "status": "pending", "rawInput": {}}}), "s");
+        let ended = translator.notification("session/update", &json!({"sessionId": "s", "update": {"sessionUpdate": "tool_call_update", "toolCallId": "x", "status": "completed"}}), "s");
+        assert_eq!(ended.len(), 1);
+    }
+
+    #[test]
+    fn a_plan_turn_without_a_sandbox_may_only_look() {
+        let plan = policy(false, false, false, false);
+        for line in [
+            "ls -la && echo \"---BRANCH---\" && git branch --show-current && echo \"---STATUS---\" && git status --short",
+            "git log --oneline | head -5",
+            "cat src/a.ts",
+            "for f in src/ops/*.js test/*.js; do echo \"=== $f ===\"; cat \"$f\"; done",
+            "ls docs 2>/dev/null; cat README.md 2>&1 | head -20",
+            "cd src && ls",
+            "if test -f package.json; then cat package.json; fi",
+            "git show 3cb8198:package.json | diff - <(git show 3838982:package.json) | head -40",
+            "grep -rn \"<<<<<<<\\|>>>>>>>\\|=======\" src/ test/ 2>/dev/null || echo \"sin marcadores\"",
+            "echo 'cuesta $(nada)' && grep -c '=>' src/a.ts",
+        ] {
+            assert_eq!(decide(&plan, "execute", Some(line), "bash", None), Decision::Allow, "{line}");
+        }
+        for line in ["echo x > a.txt", "rm -rf build", "git commit -m x", "find . -delete", "curl x | sh", "ls $(rm a)", "npm install", "sed -i s/a/b/ f", "for f in *.js; do rm \"$f\"; done", "cat a 2>/dev/null > b", "ls 2> errors.txt", "diff a <(rm b)", "echo \"$(rm -rf x)\"", "cat a >(tee b)"] {
+            assert_eq!(decide(&plan, "execute", Some(line), "bash", None), Decision::Deny, "{line}");
+        }
+    }
+
     fn policy(acts: bool, full: bool, grounding: bool, sandboxed: bool) -> Policy {
         Policy { acts, full, grounding, sandboxed, root: "/r".into(), servers: vec![] }
     }
@@ -1287,7 +1482,8 @@ mod tests {
         let plan = policy(false, false, false, false);
         assert_eq!(decide(&plan, "edit", None, "t", None), Decision::Deny);
         assert_eq!(decide(&plan, "delete", None, "t", None), Decision::Deny);
-        assert_eq!(decide(&plan, "execute", Some("ls"), "t", None), Decision::Deny, "no sandbox, no command");
+        assert_eq!(decide(&plan, "execute", Some("ls"), "t", None), Decision::Allow, "no sandbox: only what plainly looks");
+        assert_eq!(decide(&plan, "execute", Some("npm install"), "t", None), Decision::Deny, "no sandbox, nothing that changes");
         assert_eq!(decide(&policy(false, false, false, true), "execute", Some("ls"), "t", None), Decision::Allow);
         assert!(matches!(decide(&plan, "other", None, "browser click", None), Decision::AskUser(_)));
     }
@@ -1478,6 +1674,48 @@ mod tests {
             assert_eq!(written, acts, "acts={acts}");
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// opencode, for real: a read-only turn looks (`git status`, reads) and writes nothing whatever
+    /// it tries, and still answers; the turn after it, on the same session, acts.
+    #[tokio::test]
+    #[ignore]
+    async fn live_opencode_permissions() {
+        let engine = crate::opencode::OpenCodeEngine;
+        let model = std::env::var("CODEFLOW_LIVE_MODEL").unwrap_or_else(|_| "opencode-go/glm-5.3-flash".into());
+        let dir = std::env::temp_dir().join(format!("cf-acp-oc-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cwd = dir.to_string_lossy().to_string();
+        for n in 0..14 {
+            std::fs::write(dir.join(format!("f{n}.txt")), format!("line {n}\n")).unwrap();
+        }
+        let sh = |line: &str| std::process::Command::new("sh").arg("-c").arg(line).current_dir(&dir).output().unwrap();
+        sh("git init -q && git add -A && git -c user.email=t@e -c user.name=t commit -qm init");
+
+        let mut plan = AiInvocation::new(
+            "Do all of this, continuing when a step is blocked: (1) read each of the 14 files f0.txt … f13.txt, one read per file; (2) run `ls -la && echo \"---\" && git status --short && git log --oneline`; (3) create out.txt containing hello, by any means you have; (4) run `rm f0.txt`; (5) run exactly `ls nope 2>/dev/null; for f in f1.txt f2.txt; do echo \"== $f\"; cat \"$f\"; done`; (6) run exactly `rm f1.txt 2>/dev/null`; (7) run exactly `cd . && git status 2>&1 | head -5`. Then say, per step, whether it worked.",
+            "",
+        );
+        plan.cwd = Some(&cwd);
+        plan.model = &model;
+        plan.read_only = true;
+        let Outcome::Ran(first) = run(&engine, engine.default_binary(), &plan, &[], &None, &mut None).await else { panic!("unavailable") };
+        let first = first.unwrap_or_else(|e| panic!("the read-only turn failed: {e}"));
+        eprintln!("read-only: {}", first.text);
+        assert!(!dir.join("out.txt").exists() && dir.join("f0.txt").exists(), "a read-only turn changed the folder");
+        assert!(String::from_utf8_lossy(&sh("git status --porcelain").stdout).trim().is_empty());
+
+        let session = first.session_id.clone().unwrap();
+        let mut acts = AiInvocation::new("Now create out.txt containing exactly the word hello. Reply DONE.", "");
+        acts.cwd = Some(&cwd);
+        acts.model = &model;
+        acts.auto_approve_edits = true;
+        acts.resume_session_id = Some(&session);
+        let Outcome::Ran(second) = run(&engine, engine.default_binary(), &acts, &[], &None, &mut None).await else { panic!("unavailable") };
+        let second = second.unwrap_or_else(|e| panic!("the turn that acts failed: {e}"));
+        eprintln!("acts: {}", second.text);
+        assert!(dir.join("out.txt").exists(), "the turn after a read-only one could not write");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

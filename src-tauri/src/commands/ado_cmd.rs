@@ -178,21 +178,23 @@ pub(crate) fn bitbucket_connected_workspaces(db: &State<'_, Db>) -> Result<Vec<S
 }
 
 pub(crate) fn ado_connected_orgs(db: &State<'_, Db>) -> Result<Vec<String>, String> {
-    let (raw, legacy) = {
-        let conn = db.0.lock().map_err(|e| e.to_string())?;
-        (
-            queries::get_setting(&conn, "ado_connections").map_err(|e| e.to_string())?,
-            queries::get_setting(&conn, "ado_default_org").map_err(|e| e.to_string())?,
-        )
-    };
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    ado_connected_orgs_in(&conn)
+}
+
+/// [`ado_connected_orgs`] for whoever already holds the connection — a chat's tools, which run
+/// outside a command.
+pub(crate) fn ado_connected_orgs_in(conn: &rusqlite::Connection) -> Result<Vec<String>, String> {
+    let raw = queries::get_setting(conn, "ado_connections").map_err(|e| e.to_string())?;
+    let legacy = queries::get_setting(conn, "ado_default_org").map_err(|e| e.to_string())?;
     if let Some(raw) = raw {
         if let Ok(conns) = serde_json::from_str::<Vec<AdoConnectionOrg>>(&raw) {
-            return Ok(conns.into_iter().map(|c| c.org).collect());
+            return Ok(conns.into_iter().map(|c| c.org).filter(|org| !org.trim().is_empty()).collect());
         }
     }
     // Back-compat with the pre-multi-org setting, mirroring `loadAdoConnections` on the frontend:
     // before `ado_connections` existed a single org lived in `ado_default_org`.
-    Ok(legacy.into_iter().collect())
+    Ok(legacy.into_iter().filter(|org| !org.trim().is_empty()).collect())
 }
 
 /// The GitHub hosts we're allowed to auto-detect: `github.com` always, plus every Enterprise

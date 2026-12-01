@@ -1514,6 +1514,21 @@ impl<'a> AiInvocation<'a> {
 /// over the whole trait.
 pub type ModelListing = std::pin::Pin<Box<dyn std::future::Future<Output = Vec<String>> + Send>>;
 
+/// See [`AiEngine::acp_session`].
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct AcpSession {
+    /// Variables the server is started with. A server started with others is another server.
+    pub env: Vec<(String, String)>,
+    /// The session mode this turn runs in, when it is not the agent's own default.
+    pub mode: Option<String>,
+    /// Modes of the app's own that an earlier turn of the conversation may have left the session
+    /// in: a turn that asks for none moves out of them.
+    pub own_modes: Vec<String>,
+    /// What the model is told about the limits of this turn, after its brief — so it does not spend
+    /// the turn finding them out one refused command at a time.
+    pub note: Option<String>,
+}
+
 /// A headless AI CLI. Implementors describe how to launch their binary and how to read its
 /// output; everything else (spawning, piping stdin, quota handling) is shared in [`run`].
 pub trait AiEngine: Send + Sync {
@@ -1633,6 +1648,13 @@ pub trait AiEngine: Send + Sync {
     /// default, is a CLI driven one process per turn.
     fn acp_args(&self, _sandbox: bool) -> Option<Vec<String>> {
         None
+    }
+
+    /// What this turn needs of its ACP server beyond the arguments: variables for the process and
+    /// the session mode the turn runs in. opencode asks its client nothing unless its config says
+    /// so, so a read-only turn there is an agent of the app's own, handed in the environment.
+    fn acp_session(&self, _inv: &AiInvocation<'_>) -> AcpSession {
+        AcpSession::default()
     }
 
     /// Whether this engine can run an agentic tool loop (read/edit/write files, MCP).
@@ -2224,6 +2246,9 @@ impl AiEngine for AccountEngine {
 
     fn acp_args(&self, sandbox: bool) -> Option<Vec<String>> {
         self.inner.acp_args(sandbox)
+    }
+    fn acp_session(&self, inv: &AiInvocation<'_>) -> AcpSession {
+        self.inner.acp_session(inv)
     }
     fn usage_probe_args(&self, session_id: &str) -> Option<Vec<String>> {
         self.with(|e| e.usage_probe_args(session_id))
