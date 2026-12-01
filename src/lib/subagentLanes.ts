@@ -172,7 +172,10 @@ export function laneMarksOf(reader: LaneReader, raw: string): LaneMark[] {
       const status = event.subtype === "task_updated" && isRecord(event.patch) ? event.patch.status : event.status;
       if (typeof status !== "string" || !DONE.has(status)) return [];
       const id = reader.byTask.get(task) ?? (str(event.tool_use_id) || task);
-      if (!id) return [];
+      // Only the end of a lane this run opened. A resumed session reports what the previous
+      // process left running — a background shell "stopped" when it was killed — and that is
+      // neither a sub-agent nor this turn's: it drew a nameless «Subagente · Falló».
+      if (!id || !reader.open.has(id)) return [];
       reader.open.delete(id);
       return [{ id, kind: "end", failed: status !== "completed" }];
     }

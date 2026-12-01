@@ -1,5 +1,6 @@
 import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { flattenSteers } from "../../lib/chatSteer";
+import { answerableIndex, replyAfter } from "../../lib/chatQuestions";
 import { ArrowDown, ArrowUp, Clock, Download, Eraser, FilePen, FolderX, ListChecks, ListPlus, Pencil, Play, Search, Square, Users, UsersRound } from "lucide-react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { CommandMenu, appCommandFor, type ChatAppCommand } from "../chat/CommandMenu";
@@ -564,8 +565,10 @@ export function PanelChat({
   const handlers = useRef({ setDraft, pickEngine, answerQuestion, branchAt, provider });
   handlers.current = { setDraft, pickEngine, answerQuestion, branchAt, provider };
   const actions = useMemo(
-    () =>
-      session.messages.map((message, index): ChatBubbleActions | undefined => {
+    () => {
+      // The answer whose questions are still open — past a `/compact`, which answers nothing.
+      const answerable = answerableIndex(session.messages);
+      return session.messages.map((message, index): ChatBubbleActions | undefined => {
         const canAct = !session.sending;
         if (message.isError) {
           const asked = session.messages[index - 1];
@@ -596,7 +599,6 @@ export function PanelChat({
               }
             : undefined;
         }
-        const latest = index === session.messages.length - 1;
         const question = session.messages[index - 1];
         const at = message.createdAt;
         return {
@@ -609,10 +611,11 @@ export function PanelChat({
                 }
               : undefined,
           onBranch: canAct && session.persisted && !message.isCancelled && at ? () => void handlers.current.branchAt(at) : undefined,
-          onAnswer: latest && canAct ? (text: string) => handlers.current.answerQuestion(text) : undefined,
-          answeredWith: session.messages[index + 1]?.role === "user" ? session.messages[index + 1].content : undefined,
+          onAnswer: index === answerable && canAct ? (text: string) => handlers.current.answerQuestion(text) : undefined,
+          answeredWith: replyAfter(session.messages, index),
         };
-      }),
+      });
+    },
     // `toBottom` only touches refs and setters.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [session.messages, session.sending, session.persisted, projectId, conversationId, tabKey],

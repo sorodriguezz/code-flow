@@ -129,3 +129,40 @@ function optionsIn(question: ChatQuestion, line: string): string[] {
   if (question.options.includes(line)) return [line];
   return line.split(", ").filter((part) => question.options.includes(part));
 }
+
+/** A `/compact` sent as a turn — by hand or by the chat itself past the user's threshold. */
+export function isCompactCommand(content: string): boolean {
+  return /^\/compact(\s|$)/.test(content.trim());
+}
+
+/**
+ * The answer whose questions can still be answered: the last one, looking past `/compact` turns.
+ * A compaction asks nothing and answers nothing; it only shrinks what the engine carries. Taking
+ * it as "the conversation moved on" greyed out the card of the answer right before it — which
+ * the chat compacts by itself when that answer crossed the threshold, so the question it ended
+ * with could never be answered (user report, 2026-12-01). `-1` when there is none.
+ */
+export function answerableIndex(messages: readonly { role: string; content: string }[]): number {
+  for (let at = messages.length - 1; at >= 0; at--) {
+    const message = messages[at];
+    if (message.role === "user") {
+      if (isCompactCommand(message.content)) continue;
+      return -1;
+    }
+    const asked = messages[at - 1];
+    if (asked?.role === "user" && isCompactCommand(asked.content)) continue;
+    return at;
+  }
+  return -1;
+}
+
+/** The message that answered `index`'s questions: the next one the user wrote, `/compact` aside. */
+export function replyAfter(messages: readonly { role: string; content: string }[], index: number): string | undefined {
+  for (let at = index + 1; at < messages.length; at++) {
+    const message = messages[at];
+    if (message.role !== "user") continue;
+    if (isCompactCommand(message.content)) continue;
+    return message.content;
+  }
+  return undefined;
+}

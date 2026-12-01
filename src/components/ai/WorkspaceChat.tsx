@@ -1,5 +1,6 @@
 import { Fragment, Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { flattenSteers } from "../../lib/chatSteer";
+import { answerableIndex, replyAfter } from "../../lib/chatQuestions";
 import { AlertCircle, ArrowDown, ArrowUp, Download, Eraser, FolderGit2, History, Link2, ListChecks, ListPlus, Loader2, Pencil, Play, RotateCcw, Search, Square, Trash2, UsersRound } from "lucide-react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { AiRunLog } from "./AiRunLog";
@@ -509,8 +510,10 @@ export function WorkspaceChat({
   const handlers = useRef({ setDraft, pickEngine, answerQuestion, provider });
   handlers.current = { setDraft, pickEngine, answerQuestion, provider };
   const actionsByMessage = useMemo(
-    () =>
-      session.messages.map((message, index): ChatBubbleActions | undefined => {
+    () => {
+      // The answer whose questions are still open — past a `/compact`, which answers nothing.
+      const answerable = answerableIndex(session.messages);
+      return session.messages.map((message, index): ChatBubbleActions | undefined => {
         const canAct = !session.sending;
         const question = session.messages[index - 1];
         // Ask the same question again — on a failed turn this is the retry.
@@ -547,12 +550,14 @@ export function WorkspaceChat({
             canAct && session.persisted && !message.isCancelled
               ? () => void useWorkspaceChatStore.getState().branchAt(conversationId, message.turn)
               : undefined,
-          // Only the last answer, and only while nothing is running: an option clicked on an older
-          // card would be answering a question the conversation moved past.
-          onAnswer: index === session.messages.length - 1 && canAct ? (text: string) => handlers.current.answerQuestion(text) : undefined,
-          answeredWith: session.messages[index + 1]?.role === "user" ? session.messages[index + 1].content : undefined,
+          // Only the last answer (a `/compact` after it does not count), and only while nothing is
+          // running: an option clicked on an older card would be answering a question the
+          // conversation moved past.
+          onAnswer: index === answerable && canAct ? (text: string) => handlers.current.answerQuestion(text) : undefined,
+          answeredWith: replyAfter(session.messages, index),
         };
-      }),
+      });
+    },
     // `toBottom` only touches refs and setters.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [session.messages, session.sending, conversationId, tabKey],

@@ -189,7 +189,9 @@ function backgroundListed(open: Record<string, SubagentState>, tasks: Record<str
 }
 
 /** Claude Code's own words for a background shell's end — a sub-agent's end reads differently. */
-const BACKGROUND_SHELL_SUMMARY = /^Background command\b/;
+// «Background shell command didn't finish before the previous session ended» is one too (2.1.333,
+// on resuming a session whose process was stopped with a shell still running).
+const BACKGROUND_SHELL_SUMMARY = /^Background (shell )?command\b/;
 
 /**
  * The few `system` events worth a line: which model answered, and Claude summarising the

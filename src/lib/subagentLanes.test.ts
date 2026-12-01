@@ -113,6 +113,15 @@ describe("sub-agent lanes", () => {
     expect(lines.map((line) => line.text).some((text) => /Sub-agent|Subagente/.test(text))).toBe(false);
   });
 
+  it("are not drawn for the end of a task this run never started (a resumed session's stale shell, 2.1.333)", () => {
+    const lines = read([
+      `{"type":"system","subtype":"task_notification","task_id":"bnm2n3e5m","tool_use_id":"toolu_018S","status":"stopped","summary":"Background shell command didn't finish before the previous session ended"}`,
+      mainRead,
+    ]);
+    expect(lanesOf(lines).lanes).toEqual([]);
+    expect(lines.map((line) => line.text).some((text) => /Sub-agent|Subagente/.test(text))).toBe(false);
+  });
+
   it("are not there for a run that never delegated", () => {
     const lines = read([mainRead, "plain text from another engine"]);
     expect(lines.every((line) => !line.lanes)).toBe(true);

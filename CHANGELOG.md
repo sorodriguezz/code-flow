@@ -16,6 +16,17 @@ Cómo usarlo:
   y el workflow deja un aviso.
 -->
 
+## 2.9.21
+
+### 🚀 Mejorado
+
+- **La cola dice cuándo el modelo va a leer tu mensaje.** Junto a «En cola» aparece «lo lee en su próximo paso, o sale al terminar» cuando el mensaje se le ofreció al turno en curso, en vez de explicarlo solo al pasar el mouse. Claude lee un mensaje solo cuando vuelve una herramienta: si ya está escribiendo la respuesta final, el mensaje sale apenas termine.
+
+### 🐛 Corregido
+
+- **Las preguntas de una respuesta se pueden contestar después de compactar.** Cuando una respuesta terminaba con preguntas y la conversación se compactaba justo después (sola, al pasar el límite, o con `/compact`), las opciones quedaban apagadas y no había cómo responder. Ahora la compactación no cuenta como un mensaje nuevo: la tarjeta sigue activa hasta que respondas o escribas otra cosa.
+- **Ya no aparece un «Subagente · Falló» que no existía.** Al retomar una conversación de Claude cuyo turno anterior se detuvo con un comando corriendo en segundo plano, el aviso de que ese comando quedó sin terminar se mostraba como un subagente fallido del turno nuevo, sin nombre. Ahora no se dibuja, y si aparece en el registro se lee como un comando en segundo plano.
+
 ## 2.9.20
 
 ### ✨ Nuevo

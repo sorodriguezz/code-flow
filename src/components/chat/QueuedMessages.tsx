@@ -84,6 +84,11 @@ export function QueuedMessages({ queue }: { queue: ComposerQueue }) {
             <span className="tabular-nums opacity-70">{items.length}</span>
           </span>
         </Tooltip>
+        {/* Said on the strip, not only on hover: a message the model cannot take yet (Claude reads
+            one only when a tool returns) looked stuck with nothing but «En cola» beside it. */}
+        {steering && busy && !held && (
+          <span className="min-w-0 truncate text-[11px] text-[var(--cf-text-muted)]">· {t("chat.queueSteeringNote")}</span>
+        )}
         {held === "restored" && queue.onDiscardAll && (
           <button
             type="button"

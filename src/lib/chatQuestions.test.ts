@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { answerMessage, answersIn, splitQuestions } from "./chatQuestions";
+import { answerMessage, answerableIndex, answersIn, replyAfter, splitQuestions } from "./chatQuestions";
 
 describe("chatQuestions", () => {
   it("lifts a question block out of the answer", () => {
@@ -69,5 +69,28 @@ describe("chatQuestions", () => {
     expect(answersIn(two, answerMessage(two, [["Verde"], ["Chico"]]))).toEqual([["Verde"], ["Chico"]]);
     expect(answersIn(two, answerMessage(two, [["Verde"], []]))).toEqual([["Verde"], []]);
     expect(answersIn(two, "")).toEqual([[], []]);
+  });
+});
+
+describe("the answer whose questions are open", () => {
+  const msg = (role: "user" | "assistant", content: string) => ({ role, content });
+  const asked = [msg("user", "planifica"), msg("assistant", "…¿cómo lo dejo?")];
+
+  it("is the last answer", () => {
+    expect(answerableIndex(asked)).toBe(1);
+    expect(answerableIndex([...asked, msg("user", "otra cosa")])).toBe(-1);
+    expect(answerableIndex([])).toBe(-1);
+  });
+
+  it("stays open across a /compact, the chat's own or the user's (user report, 2026-12-01)", () => {
+    const compacted = [...asked, msg("user", "/compact"), msg("assistant", "Conversación compactada")];
+    expect(answerableIndex(compacted)).toBe(1);
+    expect(answerableIndex([...asked, msg("user", "/compact conserva el plan")])).toBe(1);
+    expect(replyAfter(compacted, 1)).toBeUndefined();
+    expect(replyAfter([...compacted, msg("user", "Como propongo")], 1)).toBe("Como propongo");
+  });
+
+  it("does not take a command that only starts like /compact", () => {
+    expect(answerableIndex([...asked, msg("user", "/compactar"), msg("assistant", "?")])).toBe(3);
   });
 });
