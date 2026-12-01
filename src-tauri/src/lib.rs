@@ -127,6 +127,7 @@ mod remotes;
 mod repo_files;
 mod repo_identity;
 mod requirements;
+mod tool_paths;
 mod tool_setup;
 mod usage_stats;
 mod reset;
@@ -512,6 +513,8 @@ pub fn run() {
     // and adopted in microseconds, with the re-probe moved to a background thread that only rewrites
     // the cache. Only a genuinely first launch waits, and then for at most 1.5s. See `shell_env`.
     shell_env::import_login_path();
+    // The tools chosen by hand in Instalaciones, searched first — same main-thread rule as above.
+    tool_paths::adopt_into_path();
 
     // rustls 0.23 panics from `ClientConfig::builder()` when it can't tell which crypto provider to
     // use, and several dependencies (reqwest, mongodb, tokio-postgres-rustls, tonic) each build one.
@@ -1186,6 +1189,7 @@ sharded_invoke_handler! {
         commands::app_cmd::check_requirements,
         commands::app_cmd::tool_setup_status,
         commands::app_cmd::tool_setup_install,
+        commands::app_cmd::tool_setup_set_path,
         commands::app_cmd::usage_record,
         commands::app_cmd::usage_set_context,
         commands::app_cmd::usage_report,
@@ -1255,6 +1259,7 @@ sharded_invoke_handler! {
         applog::log_frontend_error,
         applog::app_diagnostics,
         applog::diagnostics_report,
+        applog::diagnostics_list_problems,
         applog::third_party_notices,
         tray::hide_main_to_tray,
         tray::autostart_enabled,
@@ -1860,6 +1865,7 @@ sharded_invoke_handler! {
         commands::claude_cmd::storage_usage,
         commands::claude_cmd::storage_clear,
         commands::claude_cmd::cli_updates_check,
+        commands::claude_cmd::cli_updates_list_on_request,
         commands::claude_cmd::cli_updates_skip,
         commands::claude_cmd::cli_updates_install,
         commands::claude_cmd::provider_clear_error,
@@ -2351,6 +2357,7 @@ sharded_invoke_handler! {
         commands::notes_cmd::notes_clear_versions,
         commands::notes_cmd::notes_write_with_ai,
         commands::notes_cmd::notes_set_book_scope,
+        commands::notes_cmd::scope_list_shares,
         commands::notes_cmd::notes_move_book_to_workspace,
         // ---- Diagrams (workspace-scoped, like Notes above it) ----
         commands::flows_cmd::flows_node_catalog,

@@ -145,10 +145,10 @@ pub fn load_tree(conn: &Connection, workspace_id: &str) -> rusqlite::Result<ApiT
     // A global collection is on every workspace's shelf, so its folders and requests come with it
     // — which they do here for free, because they were never scoped by anything but this subquery.
     const IN_WORKSPACE: &str =
-        "collection_id IN (SELECT id FROM api_collections WHERE workspace_id = ?1 OR scope = 'global')";
+        "collection_id IN (SELECT id FROM api_collections WHERE workspace_id = ?1 OR scope = 'global' OR (scope = 'shared' AND id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?1)))";
     let collections = {
         let mut stmt = conn.prepare(&format!(
-            "SELECT {COLLECTION_COLUMNS} FROM api_collections WHERE workspace_id = ?1 OR scope = 'global' ORDER BY sort_order, created_at"
+            "SELECT {COLLECTION_COLUMNS} FROM api_collections WHERE workspace_id = ?1 OR scope = 'global' OR (scope = 'shared' AND id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?1)) ORDER BY sort_order, created_at"
         ))?;
         let rows = stmt.query_map(params![workspace_id], map_collection)?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?
@@ -554,7 +554,7 @@ pub fn reorder_collections(conn: &Connection, workspace_id: &str, ids: &[String]
             // `OR scope = 'global'`: a global collection's home is some other workspace, and
             // without this the drag that reordered it here would silently no-op.
             "UPDATE api_collections SET sort_order = ?3 \
-             WHERE id = ?1 AND (workspace_id = ?2 OR scope = 'global')",
+             WHERE id = ?1 AND (workspace_id = ?2 OR scope = 'global' OR (scope = 'shared' AND id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?2)))",
             params![id, workspace_id, index as i64],
         )?;
     }
@@ -564,12 +564,27 @@ pub fn reorder_collections(conn: &Connection, workspace_id: &str, ids: &[String]
 /// Puts a collection on every workspace's shelf, or takes it back off.
 ///
 /// Its own statement rather than a field on [`update_collection`] — see that function for why.
-pub fn set_collection_scope(conn: &Connection, id: &str, global: bool) -> rusqlite::Result<()> {
-    conn.execute(
+/// With `global` and a list of `workspaces`, onto those shelves only — see `scope_shares`.
+pub fn set_collection_scope_with(
+    conn: &Connection,
+    id: &str,
+    global: bool,
+    workspaces: Option<&[String]>,
+) -> rusqlite::Result<()> {
+    let Some(home) = conn
+        .query_row("SELECT workspace_id FROM api_collections WHERE id = ?1", params![id], |row| row.get::<_, String>(0))
+        .optional()?
+    else {
+        return Ok(());
+    };
+    let (asked, list) = super::scope_shares::resolve(global, workspaces);
+    let tx = conn.unchecked_transaction()?;
+    let scope = super::scope_shares::write(&tx, id, &home, asked, &list)?;
+    tx.execute(
         "UPDATE api_collections SET scope = ?2, updated_at = ?3 WHERE id = ?1",
-        params![id, if global { "global" } else { "workspace" }, now()],
+        params![id, scope, now()],
     )?;
-    Ok(())
+    tx.commit()
 }
 
 /// Moves a collection to another workspace and files it there.
@@ -1021,7 +1036,8 @@ pub fn move_node(
     // them is already "here" — the refusal below is about two *workspace-scoped* collections in
     // different workspaces, which is the case that would move a request somewhere its owner can no
     // longer see it.
-    if destination_scope != "global" && source_workspace != destination_workspace {
+    // A collection shared with the source's workspace is "here" in the same way.
+    if !super::scope_shares::reaches(&tx, &destination_scope, &destination_workspace, collection_id, &source_workspace) {
         return Err("A node cannot be moved to a collection in another workspace".to_string());
     }
 

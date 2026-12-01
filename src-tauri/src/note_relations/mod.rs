@@ -122,7 +122,7 @@ pub fn list_for(conn: &Connection, note_id: &str, workspace_id: Option<&str>) ->
          FROM note_relations r
          JOIN notes n ON n.id = CASE WHEN r.later_id = ?1 THEN r.earlier_id ELSE r.later_id END
          WHERE (r.later_id = ?1 OR r.earlier_id = ?1) AND r.status = 'linked' AND n.deleted_at = ''
-           AND (?2 IS NULL OR n.scope = 'global' OR n.workspace_id = ?2)
+           AND (?2 IS NULL OR n.workspace_id = ?2 OR n.scope = 'global' OR (n.scope = 'shared' AND n.book_id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?2)))
          ORDER BY CASE r.kind WHEN 'continues' THEN 0 ELSE 1 END, 11 DESC, r.score DESC"
     ))?;
     let rows = statement
@@ -154,7 +154,7 @@ pub fn edges(conn: &Connection, workspace_id: &str) -> rusqlite::Result<Vec<(Str
         "SELECT r.later_id, r.earlier_id, r.kind FROM note_relations r
          JOIN notes a ON a.id = r.later_id JOIN notes b ON b.id = r.earlier_id
          WHERE r.status = 'linked' AND a.deleted_at = '' AND b.deleted_at = ''
-           AND (a.scope = 'global' OR a.workspace_id = ?1) AND (b.scope = 'global' OR b.workspace_id = ?1)",
+           AND (a.workspace_id = ?1 OR a.scope = 'global' OR (a.scope = 'shared' AND a.book_id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?1))) AND (b.workspace_id = ?1 OR b.scope = 'global' OR (b.scope = 'shared' AND b.book_id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?1)))",
     )?;
     let rows = statement.query_map(params![workspace_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?.collect();
     rows
@@ -188,7 +188,7 @@ fn corpus(conn: &Connection, note_id: &str) -> rusqlite::Result<Vec<Loaded>> {
     let Some(home) = home else { return Ok(Vec::new()) };
     let mut statement = conn.prepare(&format!(
         "SELECT n.id, n.title, n.tags, n.content, {WHEN} FROM notes n
-         WHERE (n.workspace_id = ?1 OR n.scope = 'global' OR n.id = ?2) AND n.deleted_at = ''"
+         WHERE (n.workspace_id = ?1 OR n.scope = 'global' OR (n.scope = 'shared' AND n.book_id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?1)) OR n.id = ?2) AND n.deleted_at = ''"
     ))?;
     let mut notes: Vec<Loaded> = statement
         .query_map(params![home, note_id], |row| {
@@ -308,15 +308,15 @@ pub fn link(conn: &Connection, note_id: &str, other_id: &str) -> Result<(), Stri
         return Err("A note is not related to itself".into());
     }
     let db = |e: rusqlite::Error| e.to_string();
-    let when = |id: &str| -> Result<(String, String, String), String> {
-        conn.query_row(&format!("SELECT {WHEN}, n.workspace_id, n.scope FROM notes n WHERE n.id = ?1 AND n.deleted_at = ''"), params![id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+    let when = |id: &str| -> Result<(String, String, String, String), String> {
+        conn.query_row(&format!("SELECT {WHEN}, n.workspace_id, n.scope, COALESCE(n.book_id, '') FROM notes n WHERE n.id = ?1 AND n.deleted_at = ''"), params![id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
             .optional()
             .map_err(db)?
             .ok_or_else(|| "The note no longer exists".to_string())
     };
-    let (own_when, own_home, _) = when(note_id)?;
-    let (other_when, other_home, other_scope) = when(other_id)?;
-    if other_scope != "global" && other_home != own_home {
+    let (own_when, own_home, _, _) = when(note_id)?;
+    let (other_when, other_home, other_scope, other_book) = when(other_id)?;
+    if !crate::db::scope_shares::reaches(conn, &other_scope, &other_home, &other_book, &own_home) {
         return Err("That note is in another workspace".into());
     }
     let (later, earlier) = ordered((note_id, &own_when), (other_id, &other_when));

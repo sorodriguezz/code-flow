@@ -346,10 +346,16 @@ pub fn flows_reorder_folders(db: State<Db>, workspace_id: String, ids: Vec<Strin
 }
 
 #[tauri::command]
-pub fn flows_set_scope(app: AppHandle, db: State<Db>, id: String, global: bool) -> Result<Option<FlowMeta>, String> {
+pub fn flows_set_scope(
+    app: AppHandle,
+    db: State<Db>,
+    id: String,
+    global: bool,
+    workspaces: Option<Vec<String>>,
+) -> Result<Option<FlowMeta>, String> {
     let meta = {
         let conn = db.0.lock().map_err(|e| e.to_string())?;
-        flow_queries::set_scope(&conn, &id, global).map_err(|e| e.to_string())?
+        flow_queries::set_scope(&conn, &id, global, workspaces.as_deref()).map_err(|e| e.to_string())?
     };
     // Which workspace's error triggers and status lists it belongs to just changed.
     if meta.as_ref().is_some_and(|m| m.active) {
@@ -1578,9 +1584,14 @@ pub fn flows_delete_variable(db: State<Db>, id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn flows_set_variable_scope(db: State<Db>, id: String, global: bool) -> Result<(), String> {
+pub fn flows_set_variable_scope(
+    db: State<Db>,
+    id: String,
+    global: bool,
+    workspaces: Option<Vec<String>>,
+) -> Result<(), String> {
     let conn = db.0.lock().map_err(|e| e.to_string())?;
-    flow_run_queries::set_variable_scope(&conn, &id, global).map_err(|e| e.to_string())
+    flow_run_queries::set_variable_scope(&conn, &id, global, workspaces.as_deref()).map_err(|e| e.to_string())
 }
 
 // ---------- credentials ----------
@@ -1950,7 +1961,12 @@ pub fn flows_delete_credential(db: State<Db>, id: String) -> Result<(), String> 
 }
 
 #[tauri::command]
-pub fn flows_set_credential_scope(db: State<Db>, id: String, global: bool) -> Result<(), String> {
+pub fn flows_set_credential_scope(
+    db: State<Db>,
+    id: String,
+    global: bool,
+    workspaces: Option<Vec<String>>,
+) -> Result<(), String> {
     let conn = db.0.lock().map_err(|e| e.to_string())?;
-    flow_run_queries::set_credential_scope(&conn, &id, global).map_err(|e| e.to_string())
+    flow_run_queries::set_credential_scope(&conn, &id, global, workspaces.as_deref()).map_err(|e| e.to_string())
 }

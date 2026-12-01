@@ -397,6 +397,8 @@ async fn run_headless<H: Host>(host: H, team_run_id: String, dispatch: Dispatch,
         }
         Err(error) => {
             let cancelled = error.contains(crate::ai_runs::CANCELLED_MARKER);
+            // Who asked for the stop, read before the turn's registration goes.
+            let canceller = crate::ai_runs::take_canceller(&turn_id);
             let busy = error.contains(crate::ai_locks::BUSY_MARKER);
             let status = if cancelled { "cancelled" } else if busy { "idle" } else { "error" };
             let last_error = if busy || cancelled { "" } else { error.as_str() };
@@ -408,13 +410,30 @@ async fn run_headless<H: Host>(host: H, team_run_id: String, dispatch: Dispatch,
                 settle(&host, &team_run_id, &item_id, &dispatch_id, "busy", "", &error).await;
                 tokio::time::sleep(Duration::from_secs(4)).await;
                 kick_on(&host, &team_run_id);
-            } else if cancelled {
+            } else if cancelled && stopped_on_purpose(&cancel, canceller.as_deref()) {
                 settle(&host, &team_run_id, &item_id, &dispatch_id, "cancelled", "", "").await;
+            } else if cancelled {
+                // Cut short by something that is not the user's Stop, the team's abort or the app
+                // quitting: it is not «La detuviste». Filed as a failure, and where it came from is
+                // written down for the next report (2026-11-30, Claude on Intel macOS, opencode).
+                let by = canceller;
+                crate::applog::warn(&format!(
+                    "team: turn {turn_id} of {team_run_id} ended cancelled with no Stop from the user (cancel from {})",
+                    by.as_deref().unwrap_or("nowhere — the engine ended it so")
+                ));
+                let error = "El turno se cortó sin que lo detuvieras: el agente o su CLI lo terminó antes de responder. Se reintenta según la política del equipo.";
+                settle(&host, &team_run_id, &item_id, &dispatch_id, "error", "", error).await;
             } else {
                 settle(&host, &team_run_id, &item_id, &dispatch_id, "error", "", &error).await;
             }
         }
     }
+}
+
+/// Whether a turn that ended cancelled was meant to stop: the run was aborted or deleted (its flight
+/// was called off), the user pressed Stop on it, or the app is quitting.
+fn stopped_on_purpose(flight: &CancellationToken, canceller: Option<&str>) -> bool {
+    flight.is_cancelled() || crate::ai_runs::stopping() || canceller == Some(crate::ai_runs::BY_USER)
 }
 
 async fn settle<H: Host>(host: &H, team_run_id: &str, item_id: &str, dispatch_id: &str, outcome: &str, text: &str, error: &str) {

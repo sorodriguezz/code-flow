@@ -249,6 +249,11 @@ pub fn offered(grants: Grants, map: bool, checks: bool, inventory: &Inventory, g
     // same two, and what it designs waits for the user's yes.
     if grants.reach >= Reach::Observe && inventory.workspace {
         names.extend([crate::team::designer::BRIEF_TOOL, crate::team::designer::CREATE_TOOL]);
+        // The Agents view's board: looking for anyone, moving a card for a run that acts.
+        names.push(crate::crew::board_tools::VIEW_TOOL);
+        if grants.reach == Reach::Act {
+            names.push(crate::crew::board_tools::MOVE_TOOL);
+        }
     }
     if grants.reach == Reach::Act {
         names.push(crate::ai_memory::tools::WRITE);
@@ -587,6 +592,12 @@ impl Toolbox {
             return crate::ai_memory::tools::schemas(true).into_iter().find(|t| t["name"] == name)
                 .map(|t| json!({"type": "function", "function": {"name": name, "description": t["description"], "parameters": t["inputSchema"]}}));
         }
+        if crate::crew::board_tools::is_tool(name) {
+            return crate::crew::board_tools::schemas(self.grants.reach == Reach::Act)
+                .into_iter()
+                .find(|t| t["name"] == name)
+                .map(|t| json!({ "type": "function", "function": { "name": name, "description": t["description"], "parameters": t["inputSchema"] } }));
+        }
         if crate::team::designer::is_tool(name) {
             return crate::team::designer::schemas(self.grants.reach == Reach::Act)
                 .into_iter()
@@ -901,12 +912,16 @@ impl Toolbox {
             || OBSERVE_TOOLS.contains(&name)
             || ACT_TOOLS.contains(&name)
             || SCRIPT_TOOLS.contains(&name)
-            || crate::team::designer::is_tool(name);
+            || crate::team::designer::is_tool(name)
+            || crate::crew::board_tools::is_tool(name);
         if gated && !self.offered().contains(&name) {
             return Outcome::err(format!("there is no tool named {name:?}"));
         }
         if crate::team::designer::is_tool(name) {
             return self.team_tool(name, args).await;
+        }
+        if crate::crew::board_tools::is_tool(name) {
+            return self.board_tool(name, args);
         }
         if SCRIPT_TOOLS.contains(&name) {
             return self.script_tool(name, args).await;
@@ -1057,6 +1072,23 @@ impl Toolbox {
                 let summary = text.lines().next().unwrap_or("not created").chars().take(120).collect::<String>();
                 Outcome { content: text, summary, ok: false, changed: None }
             }
+        }
+    }
+
+    /// `board_view` / `board_move` on this run's workspace (`crew::board_tools`).
+    fn board_tool(&self, name: &str, args: &Value) -> Outcome {
+        let Some(app) = crate::ai_usage::app() else { return Outcome::err("CodeFlow is not ready yet") };
+        let place = crate::agentcli::place::of(app, &self.root_str, &self.session);
+        let Some(workspace_id) = place.workspace_id.clone().or_else(|| self.workspace_id.clone()) else {
+            return Outcome::err("This run is not in a workspace of CodeFlow, so it has no board");
+        };
+        let acts = self.grants.reach == Reach::Act;
+        match crate::ai_usage::with_conn(|conn| crate::crew::board_tools::call(conn, &workspace_id, acts, name, args)).unwrap_or_else(|| Err("CodeFlow is not ready yet".into())) {
+            Ok(text) => {
+                let about = text.lines().next().unwrap_or("board").chars().take(80).collect::<String>();
+                Outcome::ok(text, about)
+            }
+            Err(error) => Outcome::err(error),
         }
     }
 
@@ -1885,7 +1917,7 @@ fn take_inventory(conn: &rusqlite::Connection, root: &str, reach: Reach) -> (Opt
     let Some(ws) = workspace.as_deref() else { return (workspace, inventory, workspace_chat) };
     inventory.notes = conn
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM notes WHERE deleted_at = '' AND (scope = 'global' OR workspace_id = ?1))",
+            "SELECT EXISTS(SELECT 1 FROM notes WHERE deleted_at = '' AND (workspace_id = ?1 OR scope = 'global' OR (scope = 'shared' AND book_id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?1))))",
             rusqlite::params![ws],
             |row| row.get::<_, bool>(0),
         )

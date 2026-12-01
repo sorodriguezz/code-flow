@@ -1404,11 +1404,28 @@ pub enum EmbeddingFallback {
 /// never held while the index is searched or the code map is built: a search used to hold it the
 /// whole time, and every other screen waited on a code map being built.
 pub async fn search_answer(scope: &Scope, question: &str, limit: usize) -> Result<Answer, String> {
+    search_answer_by(scope, question, limit, None).await
+}
+
+/// [`search_answer`] for a caller with a time limit (Codi's fast answer): the refresh is waited for
+/// half of `budget` at most, and the semantic retriever only until `budget` runs out — then the
+/// answer is the lexical one, which is milliseconds. The whole search used to be cut instead, and
+/// a question asked while the background was vectorizing (the embedder busy with a batch of
+/// passages, ~40 s each on a laptop: user report, 2026-11-28) lost the words it had found too.
+pub async fn search_answer_within(scope: &Scope, question: &str, limit: usize, budget: Duration) -> Result<Answer, String> {
+    search_answer_by(scope, question, limit, Some(tokio::time::Instant::now() + budget)).await
+}
+
+async fn search_answer_by(scope: &Scope, question: &str, limit: usize, deadline: Option<tokio::time::Instant>) -> Result<Answer, String> {
     let refresh_scope = scope.clone();
     let refreshing = tokio::task::spawn_blocking(move || refresh_blocking(&refresh_scope, false));
     // Not waited for beyond the bound: the refresh carries on, and the answer says it is partial.
-    let _ = tokio::time::timeout(FIRST_WAIT, refreshing).await;
-    let mut answer = search_indexed(scope, question, limit * 2).await?;
+    let wait = match deadline {
+        Some(deadline) => FIRST_WAIT.min(deadline.saturating_duration_since(tokio::time::Instant::now()) / 2),
+        None => FIRST_WAIT,
+    };
+    let _ = tokio::time::timeout(wait, refreshing).await;
+    let mut answer = search_indexed_by(scope, question, limit * 2, deadline).await?;
     let cloud = scope.cloud;
     if let Some(kept) = crate::ai_usage::with_conn(|conn| drop_unshareable(conn, &answer.found, cloud)) {
         answer.found = kept;
@@ -1421,6 +1438,13 @@ pub async fn search_answer(scope: &Scope, question: &str, limit: usize) -> Resul
 /// app's database. For a caller that refreshed the scope itself from a database of its own (the
 /// bench's retrieval tasks, `crate::evals`); everything else goes through [`search_answer`].
 pub async fn search_indexed(scope: &Scope, question: &str, limit: usize) -> Result<Answer, String> {
+    search_indexed_by(scope, question, limit, None).await
+}
+
+/// With a `deadline`, the semantic retriever embeds nothing of the backlog itself (the background
+/// does) and is waited for only until then; it runs in a task of its own, so an embedder still
+/// starting or a query still queued finishes rather than being cut half way.
+async fn search_indexed_by(scope: &Scope, question: &str, limit: usize, deadline: Option<tokio::time::Instant>) -> Result<Answer, String> {
     let (setting, ollama_url, code) = crate::ai_usage::with_conn(|conn| {
         (
             crate::db::queries::get_setting(conn, embed::KEY_EMBED_MODEL).ok().flatten(),
@@ -1430,18 +1454,47 @@ pub async fn search_indexed(scope: &Scope, question: &str, limit: usize) -> Resu
     })
     .unwrap_or((None, None, true));
     let space = embed::Space::resolve(setting.as_deref(), ollama_url.as_deref().unwrap_or("http://127.0.0.1:11434")).await;
+    let model_named = setting.as_deref().is_some_and(|id| !id.trim().is_empty());
+    search_in(scope, question, limit, space, model_named, code, deadline).await
+}
+
+/// [`search_indexed_by`] with the embedding space already resolved (`model_named`: one was set,
+/// whether or not it could be used).
+async fn search_in(
+    scope: &Scope,
+    question: &str,
+    limit: usize,
+    space: Option<embed::Space>,
+    model_named: bool,
+    code: bool,
+    deadline: Option<tokio::time::Instant>,
+) -> Result<Answer, String> {
     let lexical_hits = {
         let scope = scope.clone();
         let question = question.to_string();
         tokio::task::spawn_blocking(move || lexical(&scope, &question, limit * 3, MapUse::Build)).await.map_err(|e| e.to_string())?
     };
-    let (semantic_hits, embedding_model, embedding_fallback, embedding_indexing) = match &space {
-        Some(space) => match semantic(scope, question, space, code).await {
-            Ok((hits, indexing)) => (hits, Some(space.model_label()), None, indexing),
-            Err(reason) => (Vec::new(), None, Some(reason), false),
-        },
-        None => {
-            let reason = if setting.as_deref().is_some_and(|id| !id.trim().is_empty()) {
+    let semantic_result = match (&space, deadline) {
+        (Some(space), None) => Some(semantic(scope, question, space, code, true).await),
+        (Some(space), Some(deadline)) => {
+            let (scope, question, space) = (scope.clone(), question.to_string(), space.clone());
+            let running = tauri::async_runtime::spawn(async move { semantic(&scope, &question, &space, code, false).await });
+            Some(match tokio::time::timeout_at(deadline, running).await {
+                Ok(Ok(result)) => result,
+                Ok(Err(_)) => Err(EmbeddingFallback::Failed),
+                Err(_) => {
+                    crate::applog::info("knowledge: the vector search did not answer in time (the embedder is busy); answering from words only");
+                    Err(EmbeddingFallback::Indexing)
+                }
+            })
+        }
+        (None, _) => None,
+    };
+    let (semantic_hits, embedding_model, embedding_fallback, embedding_indexing) = match (&space, semantic_result) {
+        (Some(space), Some(Ok((hits, indexing)))) => (hits, Some(space.model_label()), None, indexing),
+        (Some(_), Some(Err(reason))) => (Vec::new(), None, Some(reason), false),
+        _ => {
+            let reason = if model_named {
                 EmbeddingFallback::ModelUnavailable
             } else {
                 EmbeddingFallback::NoModel
@@ -1467,7 +1520,10 @@ pub async fn search_indexed(scope: &Scope, question: &str, limit: usize) -> Resu
 /// The semantic retriever: a few pending chunks embedded first, then the question's nearest
 /// chunks above [`COSINE_FLOOR`] — private ones only for a local model.
 /// An empty list means the vector search ran without relevant matches.
-async fn semantic(scope: &Scope, question: &str, space: &embed::Space, code: bool) -> Result<(Vec<Found>, bool), EmbeddingFallback> {
+///
+/// `sync_embed` false (a search with a time limit): the pending prose goes to the background too —
+/// up to [`SYNC_EMBED`] passages embedded here is minutes when the embedder is slow or busy.
+async fn semantic(scope: &Scope, question: &str, space: &embed::Space, code: bool, sync_embed: bool) -> Result<(Vec<Found>, bool), EmbeddingFallback> {
     use EmbeddingFallback::{Failed, Indexing, NoVectors};
 
     let keys = scope.keys();
@@ -1482,8 +1538,8 @@ async fn semantic(scope: &Scope, question: &str, space: &embed::Space, code: boo
     let pending = pending.unwrap_or_default();
     let code_left = code
         && index::global().ok().and_then(|index| index::count_pending_vectors(&index, &space.name, &keys, true).ok()).is_some_and(|left| left > pending.len());
-    let indexing = pending.len() > SYNC_EMBED || code_left;
-    if !pending.is_empty() && pending.len() <= SYNC_EMBED {
+    let indexing = pending.len() > SYNC_EMBED || code_left || (!sync_embed && !pending.is_empty());
+    if sync_embed && !pending.is_empty() && pending.len() <= SYNC_EMBED {
         if code_left {
             vectorize_in_background(scope.clone(), space.clone());
         }
@@ -1867,15 +1923,17 @@ pub fn read_note(conn: &Connection, workspace_id: Option<&str>, note_id: &str, c
     }
     let row = conn
         .query_row(
-            "SELECT n.workspace_id, n.scope, n.title, n.content, n.updated_at, COALESCE(b.name, '')
+            "SELECT n.workspace_id, n.scope, n.title, n.content, n.updated_at, COALESCE(b.name, ''), COALESCE(n.book_id, '')
              FROM notes n LEFT JOIN note_books b ON b.id = n.book_id
              WHERE n.id = ?1 AND n.deleted_at = ''",
             params![id],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?)),
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, String>(6)?)),
         )
         .map_err(|_| format!("There is no note note:{id}."))?;
-    let (owner, scope, title, content, updated_at, book) = row;
-    let visible = scope == "global" || workspace_id.is_some_and(|ws| ws == owner);
+    let (owner, scope, title, content, updated_at, book, book_id) = row;
+    // A note in a book shared with some workspaces is visible from those (`scope_shares`).
+    let visible = scope == "global"
+        || workspace_id.is_some_and(|ws| crate::db::scope_shares::reaches(conn, &scope, &owner, &book_id, ws));
     if !visible {
         // Said the same way as a missing note: whether a note exists elsewhere is not this caller's.
         return Err(format!("There is no note note:{id}."));
@@ -1988,7 +2046,36 @@ mod tests {
     async fn a_model_without_vectors_reports_why_the_query_stayed_lexical() {
         let model = crate::localai::embedder::find(crate::localai::embedder::DEFAULT_EMBED_MODEL_ID).unwrap();
         let space = embed::Space::bundled(model);
-        assert_eq!(semantic(&Scope::default(), "search", &space, true).await, Err(EmbeddingFallback::NoVectors));
+        assert_eq!(semantic(&Scope::default(), "search", &space, true, true).await, Err(EmbeddingFallback::NoVectors));
+    }
+
+    /// Codi's fast answer cut the whole search after 8 s, and a question asked while the background
+    /// was vectorizing — the embedder busy with batches of ~40 s — lost what the words had found too:
+    /// «the index took too long to answer» (user report, 2026-11-28). With a time limit, the vector
+    /// half is let go and the words answer.
+    #[tokio::test]
+    async fn a_search_with_a_time_limit_answers_from_words_when_the_embedder_does_not() {
+        let conn = notes_db();
+        let scope = notes_scope(&conn, false);
+        refresh_with(&Main::Conn(&conn), &scope, true).unwrap();
+        // An embedder that takes the connection and never answers.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", silent.local_addr().unwrap());
+        let space = embed::Space::configured(Some(&format!("ollama:silent-{}", uuid::Uuid::new_v4())), &url).unwrap();
+        // Every passage has a vector, so the search goes as far as embedding the question.
+        {
+            let mut index = index::global().unwrap();
+            let pending = index::pending_vectors(&index, &space.name, &scope.keys(), 10_000, true).unwrap();
+            assert!(!pending.is_empty());
+            let items: Vec<(i64, Vec<f32>)> = pending.into_iter().map(|(id, _)| (id, vec![1.0, 0.0, 0.0])).collect();
+            index::store_vectors(&mut index, &space.name, &items).unwrap();
+        }
+        let started = std::time::Instant::now();
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+        let answer = search_in(&scope, "¿Cuándo se revisan los sueldos del almacén?", 8, Some(space), true, false, Some(deadline)).await.unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5), "waited {:?} for an embedder that never answers", started.elapsed());
+        assert!(answer.found.iter().any(|f| f.path == "note:n-vault"), "the words still found it: {:?}", answer.found);
+        assert_eq!(answer.embedding_fallback, Some(EmbeddingFallback::Indexing));
     }
 
     /// Fusion merged by path and lines alone, so the `README.md` of two repositories — found by the

@@ -363,6 +363,8 @@ pub struct PocketStatus {
     /// How many voices its catalogue has.
     voices: usize,
     licence: &'static str,
+    /// Why it cannot be installed on this computer (an Intel Mac), or `None`.
+    unsupported: Option<&'static str>,
 }
 
 /// Whether the natural voices — the calls', and the reading aloud's and Codi's when chosen — are
@@ -376,6 +378,7 @@ pub fn speech_pocket_status() -> PocketStatus {
         estimate_bytes: speech::pocket::ESTIMATE_BYTES,
         voices: speech::pocket::VOICES.len(),
         licence: speech::pocket::LICENCE,
+        unsupported: speech::pocket::unsupported_here(),
     }
 }
 

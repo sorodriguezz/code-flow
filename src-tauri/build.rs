@@ -7,6 +7,7 @@ fn main() {
     if let Err(error) = tauri_build::try_build(Attributes::new().windows_attributes(windows)) {
         panic!("failed to run tauri-build: {error:#}");
     }
+    app_version();
     app_manifest();
     main_thread_stack();
     quiet_eh_frame_warning();
@@ -109,4 +110,25 @@ fn app_manifest() {
     .expect("the manifest is written next to the other build outputs");
     println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
     println!("cargo:rustc-link-arg=/MANIFESTINPUT:{}", manifest.display());
+}
+
+/// Hands the crate the version the app really has, as `CODEFLOW_VERSION`.
+///
+/// The app's version lives in `package.json` (`tauri.conf.json` points at it), and `Cargo.toml`
+/// has said `0.1.0` since the first commit. So everything that asked the crate for its version —
+/// the log's first line, the user agent of every request, what the app tells an agent's CLI it is —
+/// said `0.1.0` in every release: a log sent by a user did not say which version wrote it
+/// (2026-11-30). Read here rather than bumped by hand in a second file that would fall behind again.
+fn app_version() {
+    println!("cargo:rerun-if-changed=../package.json");
+    let version = std::fs::read_to_string("../package.json")
+        .ok()
+        .and_then(|text| {
+            let rest = &text[text.find("\"version\"")? + "\"version\"".len()..];
+            let rest = &rest[rest.find('"')? + 1..];
+            Some(rest[..rest.find('"')?].to_string())
+        })
+        .filter(|version| !version.is_empty() && version.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+')))
+        .unwrap_or_else(|| std::env::var("CARGO_PKG_VERSION").unwrap_or_default());
+    println!("cargo:rustc-env=CODEFLOW_VERSION={version}");
 }

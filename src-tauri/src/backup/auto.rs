@@ -120,9 +120,11 @@ pub async fn run(app: &AppHandle, force: bool) -> Result<RunOutcome, String> {
     let Some(_guard) = begin(app) else { return Ok(skipped("busy")); };
 
     let version = app.package_info().version.to_string();
+    let started = std::time::Instant::now();
 
-    // ---- under the lock: settings, credentials and database rows ----
-    let (mut settings, drive, onedrive, snapshot, passphrase) = {
+    // ---- under the lock: the settings, and nothing that takes time ----
+    stage(Stage::Rows);
+    let (mut settings, drive, onedrive, last_glance, database) = {
         let db = app.state::<Db>();
         let conn = db.0.lock().map_err(|e| e.to_string())?;
         let settings = super::load_settings(&conn);
@@ -134,22 +136,58 @@ pub async fn run(app: &AppHandle, force: bool) -> Result<RunOutcome, String> {
         if !destination_ready(&settings, &drive.client_id, &onedrive.client_id) {
             return Ok(skipped("no-destination"));
         }
-        let Some(passphrase) = super::passphrase()? else {
-            return Ok(skipped("no-password"));
-        };
-        let snapshot = super::collect_snapshot(&conn)?;
-        (settings, drive, onedrive, snapshot, passphrase)
+        let last_glance = super::last_glance(&conn, &settings.last_hash);
+        (settings, drive, onedrive, last_glance, conn.path().map(str::to_string))
     };
-    let payload = super::build_payload(snapshot)?;
+    let Some(passphrase) = super::passphrase()? else {
+        return Ok(skipped("no-password"));
+    };
+
+    // ---- the rows and credentials: read through a connection of the run's own ----
+    // Every table and every keychain entry were read with the app's one connection held, which
+    // kept every other command waiting a quarter to a third of a second each half hour.
+    let snapshot = match reader(database.as_deref()) {
+        Some(conn) => super::collect_snapshot(&conn)?,
+        None => {
+            let db = app.state::<Db>();
+            let conn = db.0.lock().map_err(|e| e.to_string())?;
+            super::collect_snapshot(&conn)?
+        }
+    };
+    let rows_ms = started.elapsed().as_millis();
+
+    // ---- nothing changed? Known by looking at the folders, without packing them ----
+    stage(Stage::Looking);
+    let glance = super::glance(&snapshot)?;
+    if !force && !last_glance.is_empty() && glance.digest == last_glance {
+        return Ok(skipped("unchanged"));
+    }
+    let looking_ms = started.elapsed().as_millis() - rows_ms;
+
+    stage(Stage::Packing);
+    let packing = std::time::Instant::now();
+    let payload = super::build_payload_with(snapshot, Some(&glance.prints))?;
+    let packing_ms = packing.elapsed().as_millis();
 
     if !force && payload.hash == settings.last_hash {
+        // Looked different and packs the same — a file touched, a timestamp: remembered, so the
+        // next run stops at the glance.
+        let db = app.state::<Db>();
+        let conn = db.0.lock().map_err(|e| e.to_string())?;
+        super::save_glance(&conn, &glance.digest, &settings.last_hash)?;
         return Ok(skipped("unchanged"));
     }
 
     let hash = payload.hash.clone();
+    let reused = payload.reused;
+    stage(Stage::Sealing);
+    let sealing = std::time::Instant::now();
     let (sealed, contents) = super::seal_payload(payload, &passphrase, &version)?;
+    let sealing_ms = sealing.elapsed().as_millis();
 
     // ---- outside the lock: encrypt-and-send ----
+    stage(Stage::Writing);
+    let writing = std::time::Instant::now();
     let at = chrono::Utc::now().to_rfc3339();
     let written = match settings.target.as_str() {
         "gdrive" => {
@@ -195,9 +233,60 @@ pub async fn run(app: &AppHandle, force: bool) -> Result<RunOutcome, String> {
         let db = app.state::<Db>();
         let conn = db.0.lock().map_err(|e| e.to_string())?;
         super::save_settings(&conn, &settings)?;
+        super::save_glance(&conn, &glance.digest, &settings.last_hash)?;
     }
+    // One line per backup written, with where the time went: a backup that takes minutes, or a
+    // closing one that does not fit its budget, is then read off the log instead of guessed at.
+    crate::applog::info(&format!(
+        "backup: wrote {:.1} MB in {} ms (rows {rows_ms} ms, looking at folders {looking_ms} ms, repositories {packing_ms} ms with {reused} of {} reused, sealing {sealing_ms} ms, writing {} ms)",
+        contents.bytes as f64 / 1_000_000.0,
+        started.elapsed().as_millis(),
+        contents.repositories,
+        writing.elapsed().as_millis(),
+    ));
 
     Ok(RunOutcome { wrote: true, path: written, at, contents, skipped: String::new() })
+}
+
+/// What a run is doing, for the closing backup to say where it was when its time ran out.
+#[derive(Clone, Copy)]
+enum Stage {
+    Rows,
+    Looking,
+    Packing,
+    Sealing,
+    Writing,
+}
+
+static STAGE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+fn stage(now: Stage) {
+    STAGE.store(now as u8, Ordering::Relaxed);
+}
+
+fn stage_name() -> &'static str {
+    match STAGE.load(Ordering::Relaxed) {
+        0 => "reading the database",
+        1 => "looking at the repository folders",
+        2 => "packing the repository folders",
+        3 => "sealing the file",
+        _ => "writing to the destination",
+    }
+}
+
+/// A read-only connection to the database file the app has open, for a run to read every table
+/// without holding the app's own connection. The database is in WAL mode, so a reader waits for no
+/// writer and makes none wait; `snapshot::export` reads the tables in one transaction, which keeps
+/// them consistent with each other as holding the app's connection did. `None` for a database with
+/// no file (a test's), or one that will not open twice: the caller then reads under the lock, as
+/// before.
+fn reader(path: Option<&str>) -> Option<rusqlite::Connection> {
+    let path = path.filter(|path| !path.is_empty() && *path != ":memory:")?;
+    let conn = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX).ok()?;
+    conn.busy_timeout(Duration::from_secs(5)).ok()?;
+    // A database that cannot be read this way says so here, not halfway through the export.
+    conn.query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get::<_, i64>(0)).ok()?;
+    Some(conn)
 }
 
 /// Records a failed automatic run so it is visible in settings rather than only in a toast that
@@ -288,7 +377,7 @@ pub fn flush_on_exit(app: &AppHandle) {
         let _ = done.send(());
     });
     if spawned.is_ok() && finished.recv_timeout(EXIT_BUDGET).is_err() {
-        crate::applog::warn(&format!("backup: the closing backup did not finish in {} ms; quitting without it", started.elapsed().as_millis()));
+        crate::applog::warn(&format!("backup: the closing backup did not finish in {} ms (it was {}); quitting without it", started.elapsed().as_millis(), stage_name()));
     }
 }
 
@@ -298,6 +387,37 @@ mod tests {
 
     fn at(minutes_ago: i64) -> String {
         (chrono::Utc::now() - chrono::Duration::minutes(minutes_ago)).to_rfc3339()
+    }
+
+    /// The run's own reader sees what the app's connection wrote, and the app's connection keeps
+    /// writing while the reader is in the middle of its read — neither waits for the other.
+    #[test]
+    fn the_reader_reads_beside_the_apps_connection_without_holding_it() {
+        let dir = std::env::temp_dir().join(format!("cf-backup-reader-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("app.db");
+        let app = rusqlite::Connection::open(&path).unwrap();
+        app.execute_batch("PRAGMA journal_mode = WAL; CREATE TABLE notes (title TEXT); INSERT INTO notes VALUES ('one');").unwrap();
+
+        let reader = reader(app.path()).expect("a file database opens twice");
+        let count = |conn: &rusqlite::Connection| conn.query_row("SELECT count(*) FROM notes", [], |row| row.get::<_, i64>(0)).unwrap();
+        assert_eq!(count(&reader), 1);
+        // The app writes while the reader is in the middle of a read of its own: it does not
+        // wait, and the reader keeps the picture that read started with.
+        let read = reader.unchecked_transaction().unwrap();
+        assert_eq!(count(&read), 1);
+        app.execute("INSERT INTO notes VALUES ('two')", []).unwrap();
+        assert_eq!(count(&app), 2);
+        assert_eq!(count(&read), 1);
+        drop(read);
+        assert_eq!(count(&reader), 2);
+        assert!(reader.execute("INSERT INTO notes VALUES ('three')", []).is_err(), "the reader must not write");
+
+        // A database with no file is read under the lock, as before.
+        assert!(super::reader(None).is_none());
+        assert!(super::reader(Some("")).is_none());
+        drop((reader, app));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

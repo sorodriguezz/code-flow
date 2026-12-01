@@ -24,6 +24,7 @@
     "dialog:allow-open",
     "dialog:allow-save",
     "os:allow-platform",
+    "os:allow-arch",
     "updater:default",
     "process:allow-restart",
     "notification:default"

@@ -27,7 +27,8 @@ pub const VERSION_KIND: &str = "flow";
 
 const META_COLUMNS: &str = "id, workspace_id, scope, folder_id, name, description, node_count, \
                             trigger_types, active, version, sort_order, created_at, updated_at, \
-                            exec_hash, (exec_hash = '' OR exec_hash = trusted_hash)";
+                            exec_hash, (exec_hash = '' OR exec_hash = trusted_hash), \
+                            COALESCE((SELECT group_concat(workspace_id) FROM scope_shares WHERE row_id = flows.id), '')";
 const FOLDER_COLUMNS: &str = "id, workspace_id, name, sort_order, created_at, updated_at";
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -54,6 +55,16 @@ pub struct FlowMeta {
     /// Whether what it runs is what the user trusted: written in this app's editor, or reviewed and
     /// accepted. An imported flow is not, until someone looks at it.
     pub trusted: bool,
+    /// For `scope = 'shared'`: the workspaces it is on the shelf of, home included
+    /// (`db::scope_shares`). Read along with the row so the trigger hub can answer without a query.
+    pub shared_with: Vec<String>,
+}
+
+impl FlowMeta {
+    /// Whether workspace `workspace` sees this flow — its home, every one, or the ones it is shared with.
+    pub fn reaches(&self, workspace: &str) -> bool {
+        super::scope_shares::reaches_listed(&self.scope, &self.workspace_id, &self.shared_with, workspace)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -108,6 +119,7 @@ fn map_meta(row: &rusqlite::Row) -> rusqlite::Result<FlowMeta> {
         updated_at: row.get(12)?,
         exec_hash: row.get(13)?,
         trusted: row.get::<_, i64>(14)? != 0,
+        shared_with: super::scope_shares::split_listed(&row.get::<_, String>(15)?),
     })
 }
 
@@ -138,7 +150,7 @@ pub fn load_tree(conn: &Connection, workspace_id: &str) -> rusqlite::Result<Flow
         .query_map(params![workspace_id], map_folder)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut flows = conn.prepare(&format!(
-        "SELECT {META_COLUMNS} FROM flows WHERE workspace_id = ?1 OR scope = 'global' \
+        "SELECT {META_COLUMNS} FROM flows WHERE workspace_id = ?1 OR scope = 'global' OR (scope = 'shared' AND id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?1)) \
          ORDER BY sort_order, name COLLATE NOCASE"
     ))?;
     let flows = flows
@@ -157,7 +169,7 @@ pub fn get_flow(conn: &Connection, id: &str) -> rusqlite::Result<Option<FlowRow>
     conn.query_row(
         &format!("SELECT {META_COLUMNS}, spec FROM flows WHERE id = ?1"),
         params![id],
-        |row| Ok(FlowRow { meta: map_meta(row)?, spec: row.get(15)? }),
+        |row| Ok(FlowRow { meta: map_meta(row)?, spec: row.get(16)? }),
     )
     .optional()
 }
@@ -389,9 +401,9 @@ pub fn reorder_folders(conn: &Connection, workspace_id: &str, ids: &[String]) ->
 }
 
 /// `true` puts the flow on every workspace's shelf; `false` back on its home's alone.
-pub fn set_scope(conn: &Connection, id: &str, global: bool) -> rusqlite::Result<Option<FlowMeta>> {
-    let scope = if global { "global" } else { "workspace" };
-    conn.execute("UPDATE flows SET scope = ?2, updated_at = ?3 WHERE id = ?1", params![id, scope, now()])?;
+/// With `global` and a list of `workspaces`, on those shelves only — see `scope_shares`.
+pub fn set_scope(conn: &Connection, id: &str, global: bool, workspaces: Option<&[String]>) -> rusqlite::Result<Option<FlowMeta>> {
+    super::scope_shares::set_row_scope(conn, "flows", id, global, workspaces, true)?;
     get_meta(conn, id)
 }
 
@@ -684,7 +696,7 @@ mod tests {
         let theirs = create(&conn, "w2", "Respaldo");
         assert_eq!(load_tree(&conn, "w1").unwrap().flows, vec![mine.clone()]);
 
-        set_scope(&conn, &theirs.id, true).unwrap();
+        set_scope(&conn, &theirs.id, true, None).unwrap();
         let seen: Vec<String> = load_tree(&conn, "w1").unwrap().flows.into_iter().map(|f| f.id).collect();
         assert_eq!(seen.len(), 2);
         assert!(seen.contains(&theirs.id));
@@ -761,7 +773,7 @@ mod tests {
         let b = create(&conn, "w1", "B");
         let c = create(&conn, "w1", "C");
         let foreign = create(&conn, "w2", "Ajeno");
-        set_scope(&conn, &foreign.id, true).unwrap();
+        set_scope(&conn, &foreign.id, true, None).unwrap();
         let before = get_meta(&conn, &a.id).unwrap().unwrap().updated_at;
 
         reorder_flows(&conn, "w1", &[c.id.clone(), a.id.clone(), b.id.clone(), foreign.id.clone()]).unwrap();
@@ -890,7 +902,7 @@ mod tests {
         let flow = create(&conn, "w1", "Informe");
         let folder = create_folder(&conn, "w1", "Pagos").unwrap();
         move_flow(&conn, &flow.id, Some(&folder.id)).unwrap();
-        set_scope(&conn, &flow.id, true).unwrap();
+        set_scope(&conn, &flow.id, true, None).unwrap();
 
         let moved = move_to_workspace(&conn, &flow.id, "w2").unwrap().unwrap();
         assert_eq!(moved.workspace_id, "w2");
@@ -906,7 +918,7 @@ mod tests {
         let conn = workspaces();
         let global = create(&conn, "w1", "Compartido");
         let local = create(&conn, "w1", "Local");
-        set_scope(&conn, &global.id, true).unwrap();
+        set_scope(&conn, &global.id, true, None).unwrap();
         crate::db::queries::delete_workspace(&conn, "w1").unwrap();
         let left: Vec<String> = load_tree(&conn, "w2").unwrap().flows.into_iter().map(|f| f.id).collect();
         assert_eq!(left, vec![global.id]);

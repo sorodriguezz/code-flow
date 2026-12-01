@@ -104,7 +104,9 @@ export interface FlowParamSpec {
 export interface FlowMetaRow {
   id: string;
   workspace_id: string;
-  scope: "workspace" | "global";
+  scope: "workspace" | "global" | "shared";
+  /** For `shared`: the workspaces it is on the shelf of, its home included. */
+  shared_with: string[];
   folder_id: string | null;
   name: string;
   description: string;
@@ -334,8 +336,9 @@ export const flowsReorderFlows = (workspaceId: string, ids: string[]) =>
 export const flowsReorderFolders = (workspaceId: string, ids: string[]) =>
   invoke<void>("flows_reorder_folders", { workspaceId, ids });
 
-export const flowsSetScope = (id: string, global: boolean) =>
-  invoke<FlowMetaRow | null>("flows_set_scope", { id, global });
+/** With `workspaces`, onto those shelves only (`global` on) — see `db::scope_shares`. */
+export const flowsSetScope = (id: string, global: boolean, workspaces: string[] | null = null) =>
+  invoke<FlowMetaRow | null>("flows_set_scope", { id, global, workspaces });
 
 export const flowsMoveToWorkspace = (id: string, workspaceId: string) =>
   invoke<FlowMetaRow | null>("flows_move_to_workspace", { id, workspaceId });
@@ -713,7 +716,7 @@ export const flowsUnpinNode = (flowId: string, nodeId: string) => invoke<void>("
 export interface FlowVariable {
   id: string;
   workspaceId: string;
-  scope: "workspace" | "global";
+  scope: "workspace" | "global" | "shared";
   name: string;
   value: string;
   updatedAt: string;
@@ -728,8 +731,8 @@ export const flowsRenameVariable = (id: string, name: string) => invoke<void>("f
 
 export const flowsDeleteVariable = (id: string) => invoke<void>("flows_delete_variable", { id });
 
-export const flowsSetVariableScope = (id: string, global: boolean) =>
-  invoke<void>("flows_set_variable_scope", { id, global });
+export const flowsSetVariableScope = (id: string, global: boolean, workspaces: string[] | null = null) =>
+  invoke<void>("flows_set_variable_scope", { id, global, workspaces });
 
 export type FlowCredentialKind = "bearer" | "basic" | "header" | "query" | "hmac" | "smtp" | "imap" | "webhook" | "oauth2" | "aws";
 
@@ -737,7 +740,7 @@ export type FlowCredentialKind = "bearer" | "basic" | "header" | "query" | "hmac
 export interface FlowCredential {
   id: string;
   workspaceId: string;
-  scope: "workspace" | "global";
+  scope: "workspace" | "global" | "shared";
   name: string;
   kind: FlowCredentialKind;
   meta: {
@@ -784,8 +787,8 @@ export const flowsDeleteCredential = (id: string) => invoke<void>("flows_delete_
 /** Signs an OAuth 2 credential in, in the browser; resolves once the tokens are in the keychain. */
 export const flowsOauthConnect = (id: string) => invoke<FlowCredential>("flows_oauth_connect", { id });
 
-export const flowsSetCredentialScope = (id: string, global: boolean) =>
-  invoke<void>("flows_set_credential_scope", { id, global });
+export const flowsSetCredentialScope = (id: string, global: boolean, workspaces: string[] | null = null) =>
+  invoke<void>("flows_set_credential_scope", { id, global, workspaces });
 
 // ---------- triggers ----------
 
@@ -814,7 +817,7 @@ export interface FlowArmedView {
   flowId: string;
   flowName: string;
   workspaceId: string;
-  scope: "workspace" | "global";
+  scope: "workspace" | "global" | "shared";
   overlap: "skip" | "queue" | "parallel";
   triggers: FlowTriggerView[];
 }

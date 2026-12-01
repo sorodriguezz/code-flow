@@ -589,6 +589,12 @@ export function NoteExplorer() {
           // Read off the store at click time rather than closed over, so this callback's identity
           // stays stable — `NoteTreeRow`'s hand-written memo comparator compares `onMenu`.
           onSetGlobal: (global) => void useNotesStore.getState().setBookScope(bookId, global),
+          share: {
+            name: useNotesStore.getState().books.find((book) => book.id === bookId)?.name ?? "",
+            rowIds: [bookId],
+            home: useNotesStore.getState().books.find((book) => book.id === bookId)?.workspace_id ?? null,
+            onShare: (workspaces) => void useNotesStore.getState().setBookScope(bookId, true, workspaces),
+          },
           onMoveToWorkspace: (workspaceId) =>
             void useNotesStore.getState().moveBookToWorkspace(bookId, workspaceId),
           separated: true,

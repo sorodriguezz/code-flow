@@ -10,6 +10,8 @@
 //! - **The decision log** (`agent_decisions`): every finite choice the decision layer made
 //!   (`crate::decide`), with its probability and whether the code acted on it or escalated.
 
+pub mod board_tools;
+
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;

@@ -143,6 +143,9 @@ export const checkRequirements = () => invoke<Requirement[]>("check_requirements
 export const toolSetupStatus = () => invoke<ToolStatus[]>("tool_setup_status");
 /** Installs one with the command from `tool_setup.rs`; output streams as `tool-setup:progress`. */
 export const toolSetupInstall = (id: string) => invoke<ToolInstallResult>("tool_setup_install", { id });
+/** Where tool `id` lives, chosen by hand (`null` forgets it); answers every tool's status. */
+export const toolSetupSetPath = (id: string, path: string | null) =>
+  invoke<ToolStatus[]>("tool_setup_set_path", { id, path });
 
 /** Settings › Estadísticas: a batch of counters, the context backend events go to, the report,
  *  the raw rows for «Exportar», and clearing a scope. `null` workspace/repo = all of them. */
@@ -1745,7 +1748,8 @@ export interface CliUpdate {
 
 export interface CliUpdateResult {
   provider: string;
-  outcome: "done" | "busy" | "failed" | "not_applied" | "broken";
+  /** `current`: updated on request (no version to compare with) and it was already the newest. */
+  outcome: "done" | "busy" | "failed" | "not_applied" | "broken" | "current";
   versionAfter: string;
   errorKind: UserErrorKind | null;
   reference: string | null;
@@ -1753,6 +1757,8 @@ export interface CliUpdateResult {
 }
 
 export const cliUpdatesCheck = (force = false) => invoke<CliUpdate[]>("cli_updates_check", { force });
+/** The installed AI CLIs updated on request only (Antigravity): `latest` is empty. */
+export const cliUpdatesOnRequest = () => invoke<CliUpdate[]>("cli_updates_list_on_request");
 export const cliUpdatesSkip = (provider: string, version: string) =>
   invoke<void>("cli_updates_skip", { provider, version });
 export const cliUpdatesInstall = (provider: string, before: string) =>
@@ -2152,6 +2158,8 @@ export const reviewPullRequest = (
   level: string,
   force = false,
   agent?: ChatAgentOverride | null,
+  /** How hard this review thinks (`low`…`max`); empty keeps the level's own. */
+  effort = "",
 ) =>
   invoke<string>("review_pull_request", {
     projectId,
@@ -2163,6 +2171,7 @@ export const reviewPullRequest = (
     agentModel: agent?.model ?? null,
     agentPrompt: agent?.prompt ?? null,
     agentAccount: agent?.account ?? null,
+    effort: effort || null,
   });
 
 /** Prefix the backend puts on a review it stopped to ask about, so the panel can offer "review
@@ -2276,6 +2285,8 @@ export const reviewPrFromLink = (
   agent?: ChatAgentOverride | null,
   /** The human already said "review it anyway" to the question a first review asked (a promotion). */
   force = false,
+  /** How hard this review thinks (`low`…`max`); empty keeps the level's own. */
+  effort = "",
 ) =>
   invoke<string>("review_pr_from_link", {
     url,
@@ -2287,6 +2298,7 @@ export const reviewPrFromLink = (
     agentPrompt: agent?.prompt || null,
     agentAccount: agent?.account ?? null,
     force,
+    effort: effort || null,
   });
 
 /** One human-selected finding to post. `id` (its `F-NNN`) is what matches it to its stored finding
@@ -3665,3 +3677,6 @@ export const toolboxJsonDiff = (left: string, right: string) =>
   invoke<{ path: string; op: "added" | "removed" | "changed"; from?: unknown; to?: unknown }[]>("toolbox_json_diff", { left, right });
 /** `image` is the file's bytes in Base64. */
 export const toolboxQrRead = (image: string) => invoke<string[]>("toolbox_qr_read", { image });
+
+/** The workspaces rows are shared with, their home included — see `db::scope_shares`. */
+export const scopeSharesOf = (rowIds: string[]) => invoke<string[]>("scope_list_shares", { rowIds });

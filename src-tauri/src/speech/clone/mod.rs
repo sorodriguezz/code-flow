@@ -59,7 +59,9 @@ impl Engine {
     fn packages(self) -> &'static [&'static str] {
         match self {
             Engine::Chatterbox => &["chatterbox-tts==0.1.7"],
-            Engine::Xtts => &["coqui-tts==0.28.0"],
+            // `[cpu]`: coqui-tts lists torch only under its extras, so the bare package installed no
+            // torch at all and the probe below failed on every machine without one (2026-11-30).
+            Engine::Xtts => &["coqui-tts[cpu]==0.28.0"],
         }
     }
 
@@ -164,6 +166,13 @@ pub async fn prepare(engine: Engine, terms_accepted: bool, say: &(dyn Fn(&str) +
     use crate::learning::env;
     if engine == Engine::Xtts && !terms_accepted {
         return Err("XTTS_TERMS".into());
+    }
+    // Chatterbox pins torch 2.6, and PyTorch's last build for Intel Macs is 2.2.2: said up front
+    // rather than after a Python download and a pip that cannot resolve it (2026-11-30).
+    // XTTS too: on Intel it would resolve torch 2.2.2, built against NumPy 1, beside a NumPy 2 —
+    // never tried there, so not offered (the settings hide cloning on an Intel Mac).
+    if cfg!(target_os = "macos") && cfg!(target_arch = "x86_64") {
+        return Err("Voice cloning needs a Mac with Apple silicon: its engines use PyTorch builds that are no longer made for Intel Macs.".into());
     }
     let root = root();
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;

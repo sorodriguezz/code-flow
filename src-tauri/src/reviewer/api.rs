@@ -50,7 +50,7 @@ impl SonarClient {
         let mut builder = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(120))
-            .user_agent(concat!("CodeFlow/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("CodeFlow/", env!("CODEFLOW_VERSION")))
             .danger_accept_invalid_certs(!verify_tls);
         if verify_tls {
             for certificate in rustls_native_certs::load_native_certs().certs {

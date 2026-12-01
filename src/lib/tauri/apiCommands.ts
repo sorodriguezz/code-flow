@@ -59,8 +59,9 @@ export const apiDuplicateCollection = (id: string) =>
  *  Its own command rather than a field on `apiUpdateCollection`, which fires on every debounced
  *  edit of the collection's settings — a scope that could ride along with a renamed header is a
  *  scope that moves by accident. */
-export const apiSetCollectionScope = (id: string, global: boolean) =>
-  invoke<void>("api_set_collection_scope", { id, global });
+/** With `workspaces`, onto those shelves only (`global` on) — see `db::scope_shares`. */
+export const apiSetCollectionScope = (id: string, global: boolean, workspaces: string[] | null = null) =>
+  invoke<void>("api_set_collection_scope", { id, global, workspaces });
 
 /** Moves a collection to another workspace and files it there. Carries the share row's workspace
  *  with it, so a shared collection keeps syncing into the right place. */

@@ -218,8 +218,12 @@ async fn explained(app: &AppHandle, log: Log, subject: &str, question: &str, mat
 /// passages of at most 700 characters — about 1,500 tokens, against the tens of thousands an agent
 /// spends walking a repository).
 const KNOW_PASSAGES: usize = 6;
-/// How long the index may take before the fast answer gives up on it.
+/// How long the fast answer gives the index: past it, the passages are the ones found by words
+/// (the vector search is let go: [`crate::knowledge::search_answer_within`]).
 const KNOW_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
+/// When the fast answer gives up on the index altogether: only a search whose word half is stuck
+/// (the index locked by a long write) gets here.
+const KNOW_CEILING: std::time::Duration = std::time::Duration::from_secs(20);
 /// What the engine answers when the passages do not answer the question.
 const NOT_IN_IT: &str = "SIN_RESPUESTA";
 
@@ -288,7 +292,7 @@ pub async fn know(app: &AppHandle, place: Place, subject: String, question: Stri
     let started = std::time::Instant::now();
     let local_first = super::settings(app).brain != "provider";
     let scope = scope_of(app, &place, !local_first)?.ok_or_else(|| cloud_off_message(super::lang(app), &subject))?;
-    let answer = tokio::time::timeout(KNOW_WAIT, crate::knowledge::search_answer(&scope, &question, KNOW_PASSAGES))
+    let answer = tokio::time::timeout(KNOW_CEILING, crate::knowledge::search_answer_within(&scope, &question, KNOW_PASSAGES, KNOW_WAIT))
         .await
         .map_err(|_| "the index took too long to answer".to_string())??;
     let looked = Looked { found: answer.found.len(), partial: answer.partial.clone(), ms: started.elapsed().as_millis() as u64 };
@@ -371,7 +375,7 @@ async fn write_answer(app: &AppHandle, place: &Place, subject: &str, question: &
     // model was the one meant to read it.
     let material = if local_first {
         let scope = scope_of(app, place, true)?.ok_or_else(|| cloud_off_message(lang, subject))?;
-        let answer = tokio::time::timeout(KNOW_WAIT, crate::knowledge::search_answer(&scope, question, KNOW_PASSAGES))
+        let answer = tokio::time::timeout(KNOW_CEILING, crate::knowledge::search_answer_within(&scope, question, KNOW_PASSAGES, KNOW_WAIT))
             .await
             .map_err(|_| "the index took too long to answer".to_string())??;
         if answer.found.is_empty() {

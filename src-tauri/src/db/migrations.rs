@@ -2102,6 +2102,8 @@ pub fn run(conn: &Connection) -> rusqlite::Result<()> {
     crate::note_relations::migrate(conn)?;
     allow_repo_only_review_runs(conn)?;
     keep_repo_chats_past_their_repository(conn)?;
+    // Rows shared with some workspaces rather than all (`scope = 'shared'`).
+    super::scope_shares::migrate(conn)?;
     // «Equipo»: teams, their runs, items and channel (`team`).
     crate::team::migrate(conn)?;
     // The agent library, the local backlog and the decision log of the Agents view (`crew`).
@@ -4817,7 +4819,7 @@ fn migrate_note_folders_to_books(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn table_exists(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
+pub(crate) fn table_exists(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
     Ok(conn
         .query_row(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",

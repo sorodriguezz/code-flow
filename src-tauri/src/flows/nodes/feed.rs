@@ -124,7 +124,7 @@ pub fn parse(xml: &str) -> Result<(Value, Vec<Value>), String> {
 pub async fn fetch(url: &str) -> Result<(Value, Vec<Value>), String> {
     let response = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
-        .user_agent(concat!("CodeFlow/", env!("CARGO_PKG_VERSION"), " (+feeds)"))
+        .user_agent(concat!("CodeFlow/", env!("CODEFLOW_VERSION"), " (+feeds)"))
         .build()
         .map_err(|e| e.to_string())?
         .get(url)

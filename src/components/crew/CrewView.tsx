@@ -36,6 +36,7 @@ import { ChainEditorPane, ChainPane, RacePane, StoryPane, TaskPane } from "./Pan
 import { DeciderDialog, GovernorDialog } from "./Settings";
 import { BoardSpace } from "./board/BoardSpace";
 import { CardDrawer } from "./board/CardDrawer";
+import { TicketDrawer } from "./board/TicketDrawer";
 import { TeamsSpace } from "./teams/TeamsSpace";
 import { TeamTemplatesDialog } from "./teams/TeamTemplates";
 import { RosterSpace } from "./roster/RosterSpace";
@@ -165,7 +166,7 @@ export function CrewView() {
       badge: liveCount ? <span className="grid h-[17px] min-w-[17px] place-items-center rounded-full bg-[var(--cf-accent)] px-1 text-[10.5px] font-semibold text-[var(--cf-on-accent)]">{liveCount}</span> : undefined,
     },
     { value: "rutinas", label: l("Rutinas", "Routines"), icon: CalendarClock, title: l("Los agentes y equipos que trabajan solos: por horario o cuando pasa algo. Se arman en Flujos; aquí ves cuáles tienes y cómo les fue.", "The agents and teams that work on their own: on a schedule or when something happens. They are built in Flows; here you see which you have and how they did.") },
-    { value: "taller", label: l("Taller", "Workshop"), icon: SquareTerminal, title: l("Las terminales de los agentes que trabajan en modo terminal: míralos trabajar o escríbeles.", "The terminals of agents that work in terminal mode: watch them work or type to them.") },
+    { value: "taller", label: l("Taller", "Workshop"), icon: SquareTerminal, title: l("El lado práctico: los worktrees donde trabaja cada agente, sus terminales, las tareas y flujos de un solo agente, y la comparación de equipos.", "The hands-on side: the worktrees each agent works in, their terminals, single-agent tasks and flows, and the team comparison.") },
   ];
 
   return (
@@ -246,6 +247,7 @@ export function CrewView() {
       {overlay?.kind === "launch" && <LaunchDialog goal={overlay.goal} assignee={overlay.assignee} cardId={overlay.cardId} projectId={overlay.projectId} attachments={overlay.attachments} />}
       {overlay?.kind === "wizard" && <AgentWizard templateId={overlay.templateId} agentId={overlay.agentId} />}
       {overlay?.kind === "card" && <CardDrawer cardId={overlay.id} />}
+      {overlay?.kind === "ticket" && <TicketDrawer uid={overlay.uid} />}
       {overlay?.kind === "chat" && <MemberChat key={`${overlay.runId}:${overlay.memberId}:${overlay.taskId ?? ""}`} runId={overlay.runId} memberId={overlay.memberId} taskId={overlay.taskId} />}
       {overlay?.kind === "task" && <TaskPane taskId={overlay.id} />}
       {overlay?.kind === "chain" && <ChainPane chainId={overlay.id} />}

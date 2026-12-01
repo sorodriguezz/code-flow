@@ -1183,7 +1183,7 @@ pub fn note_mention_note(
             .collect()
     };
     let candidates: Vec<(String, String)> = conn
-        .prepare("SELECT id, title FROM notes WHERE deleted_at = '' AND (workspace_id = ?1 OR scope = 'global')")
+        .prepare("SELECT id, title FROM notes WHERE deleted_at = '' AND (workspace_id = ?1 OR scope = 'global' OR (scope = 'shared' AND book_id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?1)))")
         .and_then(|mut stmt| {
             stmt.query_map(rusqlite::params![workspace_id.unwrap_or_default()], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
         })
@@ -2301,7 +2301,8 @@ impl AiEngine for AccountEngine {
 #[cfg(not(target_os = "windows"))]
 fn install_dirs() -> Vec<std::path::PathBuf> {
     use std::path::PathBuf;
-    let mut dirs: Vec<PathBuf> = Vec::new();
+    // The tools chosen by hand in Instalaciones come first (`tool_paths`).
+    let mut dirs: Vec<PathBuf> = crate::tool_paths::dirs();
     if let Some(home) = dirs::home_dir() {
         dirs.push(home.join(".local/bin"));
         dirs.push(home.join(".claude/local"));
@@ -2331,7 +2332,8 @@ fn install_dirs() -> Vec<std::path::PathBuf> {
 
 #[cfg(target_os = "windows")]
 fn install_dirs() -> Vec<std::path::PathBuf> {
-    let mut dirs = Vec::new();
+    // The tools chosen by hand in Instalaciones come first (`tool_paths`).
+    let mut dirs = crate::tool_paths::dirs();
     if let Some(home) = dirs::home_dir() {
         dirs.push(home.join(".local").join("bin")); // native installer (Claude)
         dirs.push(home.join(".claude").join("local"));
@@ -3759,17 +3761,36 @@ pub async fn list_models(engine: &dyn AiEngine, binary: &str) -> Result<Vec<Stri
         return Ok(Vec::new());
     };
     // Asked as the engine's account: a plan decides which models there are.
-    let output = capture_as(binary, &args, engine.account()).await?;
+    let output = capture_as(binary, &args, engine.account()).await.inspect_err(|why| {
+        crate::applog::warn(&format!("ai: listing the models of {binary} failed: {why}"));
+    })?;
     if !output.status.success() {
         let detail = String::from_utf8_lossy(&output.stderr);
         let detail = detail.trim();
-        return Err(format!(
+        let error = format!(
             "'{binary} {}' failed: {}",
             args.join(" "),
             if detail.is_empty() { "no output" } else { detail }
-        ));
+        );
+        // The picker falls back to examples; the log says why, for a report from another machine.
+        crate::applog::warn(&format!("ai: {}", crate::applog::scrub(&error)));
+        return Err(error);
     }
-    Ok(engine.parse_models(&String::from_utf8_lossy(&output.stdout)))
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let models = engine.parse_models(&stdout);
+    if models.is_empty() {
+        // It answered, with nothing that reads as a model: said, with what it did print, rather
+        // than the picker falling back to examples in silence (2026-11-30, opencode Go).
+        let printed = [stdout.trim(), String::from_utf8_lossy(&output.stderr).trim()]
+            .into_iter()
+            .find(|text| !text.is_empty())
+            .map(|text| strip_ansi(text).lines().take(3).collect::<Vec<_>>().join(" · "))
+            .unwrap_or_else(|| "nothing".to_string());
+        let error = format!("'{binary} {}' listed no models (it printed: {printed})", args.join(" "));
+        crate::applog::warn(&format!("ai: {}", crate::applog::scrub(&error)));
+        return Err(error);
+    }
+    Ok(models)
 }
 
 fn version_cache() -> &'static Mutex<HashMap<String, Option<String>>> {

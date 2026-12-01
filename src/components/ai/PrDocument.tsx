@@ -85,7 +85,7 @@ import { PrCommentCard, PrCommentsSkeleton } from "./PrCommentCard";
 import { PrChecksChip, PrChecksList, usePrChecks } from "./PrChecks";
 import { AiRunLog } from "./AiRunLog";
 import { AiErrorBanner } from "./AiErrorBanner";
-import { ReviewEngineTag } from "./ReviewEngineTag";
+import { ReviewEffortTag, ReviewEngineTag } from "./ReviewEngineTag";
 import { ReviewLevelSelector } from "./ReviewLevelSelector";
 import {
   ActionBar,
@@ -1264,6 +1264,7 @@ export function PrDocument({
             <span className="shrink-0 text-[12px] text-[var(--cf-text-muted)]">{t("pr.levelLabel")}</span>
             <ReviewLevelSelector value={reviewLevel} onChange={setReviewLevel} disabled={Boolean(runningJob)} />
             <ReviewEngineTag />
+            <ReviewEffortTag disabled={Boolean(runningJob)} />
             {preview && !runningJob && <PreviewEstimate preview={preview} />}
             {/* `ml-auto` keeps it at the right edge when a narrow panel wraps it onto a line of
                 its own, instead of letting it fall back under the selector. */}
@@ -1280,6 +1281,7 @@ export function PrDocument({
           <div className="flex items-center gap-1.5">
             <ReReviewButton disabled={Boolean(runningJob)} level={reviewLevel} onRun={(level) => runReview(level)} />
             <ReviewEngineTag />
+            <ReviewEffortTag disabled={Boolean(runningJob)} />
             <span className="flex-1" />
             {/* The title rides on a wrapper: a disabled recipe button takes no pointer events, and
                 "already on the pull request" is exactly what the disabled one has to say. */}
@@ -1841,7 +1843,9 @@ function LinkReviewNotice({ session }: { session: LinkPrSession }) {
   return (
     <div className="flex items-center gap-2 rounded-lg border border-dashed border-[var(--cf-border-strong)] py-1.5 pl-3 pr-1.5">
       <Link2 size={13} className="shrink-0 text-[var(--cf-text-faint)]" />
-      <p className="min-w-0 flex-1 text-[12px] leading-relaxed text-[var(--cf-text-muted)]" title={t("prLink.quickNote")}>
+      {/* `overflow-wrap: anywhere`: an Azure DevOps label is one long word to the browser
+          (`Org_Name_Y_Otro/Dev.Repo.Name`), which overflowed into the button beside it. */}
+      <p className="min-w-0 flex-1 text-[12px] leading-relaxed text-[var(--cf-text-muted)] [overflow-wrap:anywhere]" title={t("prLink.quickNote")}>
         <span className="font-medium text-[var(--cf-text)]">{session.repoLabel}</span> · {t("doc.noLocalClone")}
       </p>
       <button

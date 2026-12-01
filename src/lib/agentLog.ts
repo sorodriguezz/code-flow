@@ -302,6 +302,38 @@ function clineLine(event: unknown): string | null {
   return null;
 }
 
+/** The first value of string field `key` in a JSON fragment, unescaped as far as it goes. */
+function fragmentString(fragment: string, key: string): string | null {
+  const match = new RegExp(`"${key}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)`).exec(fragment);
+  if (!match) return null;
+  try {
+    return JSON.parse(`"${match[1].replace(/\\$/, "")}"`) as string;
+  } catch {
+    return match[1];
+  }
+}
+
+/**
+ * What a stream-json event cut short says: `undefined` when the line is not one (it is shown raw),
+ * `null` when it is one with nothing worth a line, else the line.
+ */
+function cutEventLine(fragment: string): string | null | undefined {
+  const type = /^\{\s*"type"\s*:\s*"([a-z_]+)"/.exec(fragment)?.[1];
+  if (!type) return undefined;
+  if (type === "system") {
+    const subtype = fragmentString(fragment, "subtype");
+    const model = fragmentString(fragment, "model");
+    return subtype === "init" && model ? `${STATUS_MARK}${model}` : null;
+  }
+  if (type === "assistant") {
+    const text = fragmentString(fragment, "text");
+    if (text && text.trim()) return truncate(text);
+    const tool = fragmentString(fragment, "name");
+    return tool ? tool : null;
+  }
+  return null;
+}
+
 export function formatAgentLogLine(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed.startsWith("{")) return raw;
@@ -310,6 +342,11 @@ export function formatAgentLogLine(raw: string): string | null {
   try {
     event = JSON.parse(trimmed);
   } catch {
+    // An event the backend cut at its line limit (`ai_runs::MAX_LINE_CHARS`, 2000 characters) —
+    // Claude's `system/init` lists every tool and server and always is. Shown raw it was a wall of
+    // JSON in the review's progress (2026-11-30); what it says is read off the fragment instead.
+    const cut = cutEventLine(trimmed);
+    if (cut !== undefined) return cut;
     // A partial line (the process was killed mid-write) or plain text that merely starts with a
     // brace — showing it raw beats dropping output the user might need.
     return raw;

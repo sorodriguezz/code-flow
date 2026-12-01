@@ -63,6 +63,9 @@ pub struct ToolStatus {
     /// says so rather than failing with "command not found".
     pub missing_prerequisite: Option<String>,
     pub url: String,
+    /// Where it was said to live, by hand, in Instalaciones (`tool_paths`, or an AI CLI's own path
+    /// setting) — `None` when CodeFlow looks for it by itself.
+    pub manual_path: Option<String>,
 }
 
 /// How an install ended.
@@ -336,7 +339,7 @@ fn status_with(fresh: Option<&str>) -> Vec<ToolStatus> {
             .and_then(prerequisite)
             .filter(|program| !has(program))
             .map(str::to_string);
-        ToolStatus { id: id.to_string(), label: label.to_string(), group, installed, detail, command, missing_prerequisite, url: url.to_string() }
+        ToolStatus { id: id.to_string(), label: label.to_string(), group, installed, detail, command, missing_prerequisite, url: url.to_string(), manual_path: manual_path_of(id) }
     };
     let from_path = |id: &str, label: &str, group, found: Option<std::path::PathBuf>, url: &str| {
         entry(id, label, group, found.is_some(), found.map(|path| path.to_string_lossy().into_owned()).unwrap_or_default(), url)
@@ -385,6 +388,43 @@ fn status_with(fresh: Option<&str>) -> Vec<ToolStatus> {
         _ => {}
     }
     tools
+}
+
+/// The path chosen by hand for `id`: an AI CLI's own setting, or `tool_paths` for the rest.
+fn manual_path_of(id: &str) -> Option<String> {
+    if cli_providers().iter().any(|caps| caps.id == id) {
+        return crate::ai_usage::setting(&format!("{id}_binary_path")).filter(|value| !value.trim().is_empty());
+    }
+    crate::tool_paths::chosen_for(id)
+}
+
+/// The name CodeFlow calls tool `id` by, or `None` for an id it does not know.
+fn binary_for(id: &str) -> Option<String> {
+    if id == "git" {
+        return Some("git".into());
+    }
+    if matches!(id, "brew" | "winget" | "choco") {
+        return Some(id.into());
+    }
+    if id == "python" && cfg!(windows) {
+        return Some("python".into());
+    }
+    EXTERNAL_TOOLS.iter().find(|tool| tool.id == id).map(|tool| tool.binary.to_string())
+}
+
+/// Says where tool `id` lives (or forgets it, `None`). An AI CLI keeps it in its own path setting,
+/// which its runs already read; every other tool in `tool_paths`, which every lookup searches first.
+pub fn set_path(db: &crate::db::Db, id: &str, path: Option<&str>) -> Result<(), String> {
+    if cli_providers().iter().any(|caps| caps.id == id) {
+        let value = path.map(str::trim).unwrap_or_default();
+        if !value.is_empty() && !std::path::Path::new(value).is_file() {
+            return Err(format!("No existe el archivo {value}."));
+        }
+        let conn = db.0.lock().map_err(|e| e.to_string())?;
+        return crate::db::queries::set_setting(&conn, &format!("{id}_binary_path"), value).map_err(|e| e.to_string());
+    }
+    let binary = binary_for(id).ok_or_else(|| format!("CodeFlow no conoce la herramienta «{id}»."))?;
+    crate::tool_paths::set(id, &binary, path)
 }
 
 /// Every tool the setup offers and whether it is installed. Blocking (it may run a login shell):

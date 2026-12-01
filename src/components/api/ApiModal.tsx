@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { useFocusTrap } from "../../lib/useFocusTrap";
+import { isTopLayer, useFocusTrap } from "../../lib/useFocusTrap";
 import { createPortal } from "react-dom";
 import { X, type LucideIcon } from "lucide-react";
 import { useT } from "../../state/languageStore";
@@ -101,11 +101,14 @@ export function ApiModal({
   useEffect(() => {
     if (busy || !dismissOnEscape) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      // `defaultPrevented`: a dialog over this one already answered it (`useDialog` marks it).
+      if (e.key !== "Escape" || e.defaultPrevented) return;
       // A popover open inside the dialog owns Escape first. Its own handler is a React one on the
       // trigger, which can't stop this native listener, so the dialog has to yield: otherwise
       // dismissing the engine list would take the half-filled form under it with it.
       if (document.querySelector('[role="listbox"], [role="menu"]')) return;
+      // A dialog opened over this one (the «Compartir con…» picker from the flows' vault) owns it.
+      if (panelRef.current && !isTopLayer(panelRef.current)) return;
       if (overDrawers) e.preventDefault();
       onClose();
     };

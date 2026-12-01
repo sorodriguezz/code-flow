@@ -1,3 +1,4 @@
+import { scopeAfter } from "../lib/scopeAfter";
 import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -588,11 +589,12 @@ interface DbState {
   setConnectionGroup: (id: string, group: string) => Promise<void>;
   /** Puts a connection on every workspace's shelf, or takes it back off. Leaves any open session
    *  and its SSH tunnel alone. */
-  setConnectionScope: (id: string, global: boolean) => Promise<void>;
+  /** With `workspaces`, onto those shelves only — see `db::scope_shares`. */
+  setConnectionScope: (id: string, global: boolean, workspaces?: string[] | null) => Promise<void>;
   /** Moves a connection to another workspace and files it there. */
   moveConnectionToWorkspace: (id: string, workspaceId: string) => Promise<void>;
   /** Puts a group **and its members** on every workspace's shelf, or takes them back off. */
-  setGroupScope: (name: string, global: boolean) => Promise<void>;
+  setGroupScope: (name: string, global: boolean, workspaces?: string[] | null) => Promise<void>;
   /** Moves a group and its members to another workspace. */
   moveGroupToWorkspace: (name: string, workspaceId: string) => Promise<void>;
   /** A dragged connection released somewhere: into `group`, ahead of `beforeConnectionId` (or last
@@ -741,6 +743,9 @@ interface DbState {
 
   closeTab: (tabId: string) => void;
   setActiveTab: (tabId: string) => void;
+  /** Moves a tab to the gap `toIndex` of the strip (`0` before the first, `tabs.length` after the
+   * last) — what dragging it there does. The order is persisted with the tabs. */
+  moveTab: (tabId: string, toIndex: number) => void;
 
   refreshHistory: () => Promise<void>;
   deleteHistory: (id: string) => Promise<void>;
@@ -1262,11 +1267,14 @@ export const useDbStore = create<DbState>((set, get) => ({
     if (!(await guarded(() => dbDeleteGroup(workspaceId, name)))) void get().init(workspaceId);
   },
 
-  setConnectionScope: async (id, global) => {
+  setConnectionScope: async (id, global, workspaces = null) => {
     const previous = get().connections;
-    const scope = global ? "global" : "workspace";
-    set({ connections: previous.map((c) => (c.id === id ? { ...c, scope } : c)) });
-    if (!(await guarded(() => dbSetConnectionScope(id, global)))) set({ connections: previous });
+    set({
+      connections: previous.map((c) =>
+        c.id === id ? { ...c, scope: scopeAfter(global, workspaces, c.workspace_id) } : c,
+      ),
+    });
+    if (!(await guarded(() => dbSetConnectionScope(id, global, workspaces)))) set({ connections: previous });
   },
 
   moveConnectionToWorkspace: async (id, workspaceId) => {
@@ -1278,14 +1286,14 @@ export const useDbStore = create<DbState>((set, get) => ({
     void get().init(from);
   },
 
-  setGroupScope: async (name, global) => {
+  setGroupScope: async (name, global, workspaces = null) => {
     const workspaceId = get().workspaceId;
     // `UNGROUPED` is the absence of a group, not a group called "". Re-scoping it would ask the
     // backend to write a literal empty name onto every deliberately-ungrouped connection.
     if (!workspaceId || name === UNGROUPED) return;
     const previousGroups = get().groups;
     const previousConnections = get().connections;
-    const scope = global ? "global" : "workspace";
+    const scope = scopeAfter(global, workspaces, workspaceId);
     // The members move with the folder, exactly as `set_group_scope` does in SQL: a group whose
     // connections stayed behind renders as an empty folder on every other workspace's shelf.
     set({
@@ -1294,7 +1302,7 @@ export const useDbStore = create<DbState>((set, get) => ({
         c.group_name === name ? { ...c, scope } : c,
       ),
     });
-    if (!(await guarded(() => dbSetGroupScope(workspaceId, name, global)))) {
+    if (!(await guarded(() => dbSetGroupScope(workspaceId, name, global, workspaces)))) {
       set({ groups: previousGroups, connections: previousConnections });
     }
   },
@@ -2760,6 +2768,20 @@ export const useDbStore = create<DbState>((set, get) => ({
 
   setActiveTab: (tabId) => {
     set({ activeTabId: tabId });
+    persistTabs(get);
+  },
+
+  moveTab: (tabId, toIndex) => {
+    const tabs = get().tabs;
+    const from = tabs.findIndex((tab) => tab.id === tabId);
+    if (from < 0) return;
+    // A gap past the tab's own slot counts the tab itself, which leaves first.
+    const to = Math.max(0, Math.min(tabs.length - 1, toIndex > from ? toIndex - 1 : toIndex));
+    if (to === from) return;
+    const next = [...tabs];
+    const [moved] = next.splice(from, 1);
+    next.splice(to, 0, moved);
+    set({ tabs: next });
     persistTabs(get);
   },
 

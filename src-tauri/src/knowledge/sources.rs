@@ -48,9 +48,14 @@ pub fn local_only_books(conn: &Connection) -> HashSet<String> {
     stmt.query_map([], |r| r.get::<_, String>(0)).map(|rows| rows.filter_map(Result::ok).collect()).unwrap_or_default()
 }
 
-/// The `WHERE` part that picks the notes `owner` holds: a workspace's own (not global) notes, or the
-/// global ones.
-const OWNED_NOTES: &str = "n.deleted_at = '' AND (CASE WHEN ?1 = 'global' THEN n.scope = 'global' ELSE n.workspace_id = ?1 AND n.scope != 'global' END)";
+/// The `WHERE` part that picks the notes `owner` holds: a workspace's own (not global) notes and
+/// those of books shared with it (`db::scope_shares`), or the global ones.
+///
+/// A note shared with three workspaces is a passage in each of their collections. Only the chunk
+/// rows repeat: vectors are keyed by what was embedded (`embeddings.hash`), so it is embedded once.
+const OWNED_NOTES: &str = "n.deleted_at = '' AND (CASE WHEN ?1 = 'global' THEN n.scope = 'global' \
+     ELSE (n.workspace_id = ?1 AND n.scope != 'global') \
+       OR (n.scope = 'shared' AND n.book_id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?1)) END)";
 
 fn title_or_excerpt(title: String, excerpt: &str) -> String {
     if title.trim().is_empty() { excerpt.chars().take(80).collect() } else { title }
@@ -367,5 +372,28 @@ mod tests {
         assert!(text.contains("## Acceptance criteria\n\n- Dado X\n  Cuando Y\n- Entonces Z"));
         assert!(text.contains("Checked against the code: pass — todo cubierto"));
         assert!(text.ends_with("Published as PROJ-7"));
+    }
+
+    /// A note in a book shared with B is part of B's notes (so Codi finds it from there) and not of
+    /// C's; the global collection stays the global notes alone.
+    #[test]
+    fn a_note_in_a_shared_book_is_in_the_collections_of_the_workspaces_it_is_shared_with() {
+        use crate::db::note_queries as notes;
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::migrations::run(&conn).unwrap();
+        conn.execute_batch(
+            "INSERT INTO workspaces (id, name, icon, color, sort_order, created_at) VALUES
+                 ('a', 'A', '', '', 0, 't'), ('b', 'B', '', '', 1, 't'), ('c', 'C', '', '', 2, 't');",
+        )
+        .unwrap();
+        let book = notes::create_book(&conn, "a", None, "Runbooks", "").unwrap();
+        let note = notes::create_note(&conn, "a", &book.id, "Deploy", "pasos", "").unwrap();
+        notes::set_book_scope_with(&conn, &book.id, true, Some(&["b".to_string()])).unwrap();
+        let paths = |owner: &str| note_stamps(&conn, owner).unwrap().into_iter().map(|s| s.path).collect::<Vec<_>>();
+        let wanted = vec![format!("note:{}", note.id)];
+        assert_eq!(paths("a"), wanted);
+        assert_eq!(paths("b"), wanted);
+        assert!(paths("c").is_empty());
+        assert!(paths(GLOBAL).is_empty());
     }
 }

@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { getSetting, listAiModels, setSetting } from "../lib/tauri/commands";
-import { PROVIDER_MODELS, registerAdapterNames } from "../lib/aiProviders";
+import { PROVIDER_MODELS, groupOpencodeModels, registerAdapterNames } from "../lib/aiProviders";
 import { ADAPTER_PREFIX, learningAdapterNames } from "../lib/tauri/learningCommands";
 
 /** Model ids the user has typed into a "Custom" field for this provider. Kept as CSV in settings.
@@ -69,6 +69,9 @@ interface AiModelsState {
   /** When each provider's list was last fetched. Separate from `byProvider` because a cached list
    *  has to be judged *old*, not merely present — the absence of this is the whole bug above. */
   fetchedAt: Record<string, number>;
+  /** Why a provider's live list could not be read the last time it was asked — shown under its
+   *  picker, which otherwise fell back to the curated examples without a word (2026-11-30, opencode). */
+  errors: Record<string, string>;
   loading: boolean;
   /** Fetches any of `providerIds` not already cached. Safe to call repeatedly.
    *
@@ -98,6 +101,7 @@ function merge(live: string[], remembered: string[]): string[] {
 export const useAiModelsStore = create<AiModelsState>((set, get) => ({
   byProvider: {},
   fetchedAt: {},
+  errors: {},
   loading: false,
 
   ensure: async (providerIds, maxAgeMs) => {
@@ -112,10 +116,18 @@ export const useAiModelsStore = create<AiModelsState>((set, get) => ({
     set({ loading: true });
     const entries = await Promise.all(
       missing.map(async (id) => {
+        let failure = "";
         const [live, remembered] = await Promise.all([
-          listAiModels(id).catch(() => [] as string[]),
+          listAiModels(id).catch((error: unknown) => {
+            failure = String(error);
+            return [] as string[];
+          }),
           loadRemembered(id),
         ]);
+        set((s) => {
+          const { [id]: _was, ...errors } = s.errors;
+          return { errors: failure ? { ...errors, [id]: failure } : errors };
+        });
         // CodeFlow lists fine-tuned adapters by id; their names come from the learning tables.
         if (id === "codeflow" && live.some((model) => model.startsWith(ADAPTER_PREFIX))) {
           await learningAdapterNames().then(registerAdapterNames).catch(() => {});
@@ -127,7 +139,8 @@ export const useAiModelsStore = create<AiModelsState>((set, get) => ({
         if (kept.length !== remembered.length) {
           await setSetting(rememberedKey(id), kept.join(",")).catch(() => {});
         }
-        return [id, merge(live, kept)] as const;
+        const merged = merge(live, kept);
+        return [id, id === "opencode" ? groupOpencodeModels(merged) : merged] as const;
       }),
     );
     const stamped = Object.fromEntries(entries.map(([id]) => [id, Date.now()]));

@@ -14,6 +14,7 @@ import {
   RotateCw,
   Star,
   X,
+  Download,
 } from "lucide-react";
 import { AUTO_RESUME_QUOTA_KEY } from "../../lib/chainPause";
 import {
@@ -28,6 +29,8 @@ import {
   setSetting,
   type ClaudeChatPlugin,
   type ProviderLastError,
+  cliUpdatesOnRequest,
+  type CliUpdate,
 } from "../../lib/tauri/commands";
 import { AI_PROVIDERS, isAgenticProvider, modelDisplayLabel, type AiProviderOption } from "../../lib/aiProviders";
 import { ProviderGlyph } from "../ai/ProviderGlyph";
@@ -340,6 +343,7 @@ function ProviderRow({ provider }: { provider: AiProviderOption }) {
   // `undefined` until the shared store has this provider's list — i.e. still loading.
   const dynamicModels = useAiModelsStore((s) => s.byProvider[provider.id]);
   const modelsLoaded = dynamicModels !== undefined;
+  const modelsError = useAiModelsStore((s) => s.errors[provider.id]);
 
   const agentic = isAgenticProvider(provider.id);
   const label = provider.label ?? (provider.labelKey ? t(provider.labelKey) : provider.id);
@@ -597,6 +601,11 @@ function ProviderRow({ provider }: { provider: AiProviderOption }) {
                     void saveModel(v.trim());
                   }}
                 />
+                {modelsError && (
+                  <p className="mt-1.5 select-text break-words text-[11.5px] leading-relaxed text-[var(--cf-warning)]">
+                    {t("settings.modelsListFailed", { error: modelsError })}
+                  </p>
+                )}
               </Field>
 
               {/* Only Claude Code's CLI takes an allow-list. For the other agentic CLIs the
@@ -974,6 +983,14 @@ function CliUpdatesField() {
   const [on, setOn] = useState(true);
   const [looking, setLooking] = useState(false);
   const check = useCliUpdatesStore((s) => s.check);
+  const updateOnRequest = useCliUpdatesStore((s) => s.updateOnRequest);
+  const updating = useCliUpdatesStore((s) => s.cards);
+  // The CLIs nothing tells us are out of date (Antigravity): an «Actualizar» of their own.
+  const [onRequest, setOnRequest] = useState<CliUpdate[]>([]);
+
+  useEffect(() => {
+    void cliUpdatesOnRequest().then(setOnRequest).catch(() => setOnRequest([]));
+  }, []);
 
   useEffect(() => {
     let live = true;
@@ -1010,6 +1027,19 @@ function CliUpdatesField() {
         {looking ? <Loader2 size={13} className="animate-spin" /> : <RotateCw size={13} />}
         {t("cliUpdates.checkNow")}
       </button>
+      {onRequest.map((cli) => (
+        <button
+          key={cli.provider}
+          type="button"
+          disabled={updating[cli.provider]?.state === "updating"}
+          title={t("cliUpdates.onRequestHint")}
+          onClick={() => void updateOnRequest(cli)}
+          className={buttonClass({ variant: "ghost", size: "sm", className: "-my-1" })}
+        >
+          {updating[cli.provider]?.state === "updating" ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
+          {t("cliUpdates.onRequest", { name: cli.label })}
+        </button>
+      ))}
     </div>
   );
 }

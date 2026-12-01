@@ -490,26 +490,23 @@ fn cascade_offset(app: &AppHandle) -> f64 {
     120.0 + (open % 5) as f64 * 32.0
 }
 
-/// Percent-encoding for the two characters a rail id can actually contain that a query string
-/// would otherwise read as structure. Not a general encoder, and deliberately not: pulling in a
-/// URL crate to escape a colon would be the tail wagging the dog.
+/// Percent-encoding for a query value: everything but the unreserved characters (and `/`, kept so
+/// a floating editor's path stays readable in the log) goes as `%XX` of its UTF-8 bytes.
+///
+/// It used to escape only what a query would read as structure (`:`, `&`, `=`, `#`, space, `%`,
+/// `+`) and pass the rest through. A floating chat's ref is `key|chat|workspace|owner`, and older
+/// macOS — what an Intel Mac usually runs — refuses a URL with a literal `|` (or an accented letter
+/// in a path): the window loaded with no query and said «Esta ventana no tiene nada que mostrar»
+/// (2026-11-30). `URLSearchParams` decodes every escape, so the window reads back exactly what was put in.
 fn urlencode(value: &str) -> String {
-    value
-        .chars()
-        .map(|c| match c {
-            ':' => "%3A".to_string(),
-            '&' => "%26".to_string(),
-            '=' => "%3D".to_string(),
-            '#' => "%23".to_string(),
-            ' ' => "%20".to_string(),
-            // Two a floating editor's path can carry and a rail id never did: `URLSearchParams`
-            // reads `+` as a space and `%` as the start of an escape, so `c++/a.cpp` or `100%.md`
-            // would come out the other end as a different file.
-            '%' => "%25".to_string(),
-            '+' => "%2B".to_string(),
-            other => other.to_string(),
-        })
-        .collect()
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => out.push(byte as char),
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
 }
 
 /// Brings one to the front. What the main window's rail does when its icon is already marked.
@@ -2210,6 +2207,9 @@ mod tests {
         assert_eq!(urlencode("plain-id"), "plain-id");
         // A floating editor's id is a path, and `URLSearchParams` would read these two back wrong.
         assert_eq!(urlencode("p1:c++/100%.md"), "p1%3Ac%2B%2B/100%25.md");
+        // A floating chat's ref, and a path older macOS would refuse raw.
+        assert_eq!(urlencode("team:t1|c1|w1|t1"), "team%3At1%7Cc1%7Cw1%7Ct1");
+        assert_eq!(urlencode("p1:año.md"), "p1%3Aa%C3%B1o.md");
     }
 
     /// A file's id is a path, and two paths that fold to the same spelling are still two files —

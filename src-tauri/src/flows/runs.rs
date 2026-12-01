@@ -759,10 +759,17 @@ impl RunHost for AppHost {
     }
 
     fn credential(&self, id: &str) -> Result<Credential, String> {
-        let row = self
-            .with_db(|conn| queries::get_credential(conn, id))?
+        let (row, reachable) = self
+            .with_db(|conn| {
+                queries::get_credential(conn, id).map(|row| {
+                    row.map(|row| {
+                        let reachable = crate::db::scope_shares::reaches(conn, &row.scope, &row.workspace_id, &row.id, &self.workspace_id);
+                        (row, reachable)
+                    })
+                })
+            })?
             .ok_or_else(|| "The credential this node uses no longer exists".to_string())?;
-        if row.workspace_id != self.workspace_id && row.scope != "global" {
+        if !reachable {
             return Err(format!("The credential \"{}\" belongs to another workspace", row.name));
         }
         let secret = crate::secrets::get_secret(&crate::secrets::flow_credential_key(id))?
@@ -811,7 +818,7 @@ impl RunHost for AppHost {
                 let db = self.app.state::<Db>();
                 let conn = db.0.lock().map_err(|e| e.to_string())?;
                 let row = flow_queries::get_flow(&conn, &flow_id).map_err(|e| e.to_string())?.ok_or("The flow to run no longer exists")?;
-                let ok = row.meta.workspace_id == self.workspace_id || row.meta.scope == "global";
+                let ok = row.meta.reaches(&self.workspace_id);
                 (row, ok)
             };
             if !workspace_ok {

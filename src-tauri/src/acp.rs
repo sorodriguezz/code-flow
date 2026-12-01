@@ -229,7 +229,7 @@ impl Connection {
         let params = json!({
             "protocolVersion": 1,
             "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
-            "clientInfo": {"name": "CodeFlow", "version": env!("CARGO_PKG_VERSION")},
+            "clientInfo": {"name": "CodeFlow", "version": env!("CODEFLOW_VERSION")},
         });
         match self.request("initialize", params, Duration::from_secs(60)).await {
             Ok(init) => {
@@ -618,7 +618,14 @@ async fn turn(
     let result = match answer {
         _ if looped.is_some() => Err(looped_error(looped.as_deref().unwrap_or_default())),
         None => Err(format!("{} se cerró en medio de la respuesta.", engine.label())),
-        Some(Err(error)) => Err(failure(&error)),
+        Some(Err(error)) => {
+            // Refused for running on a model the plan does not cover: said with which, and which it does.
+            let hint = if engine.id() == "opencode" { crate::opencode::pay_as_you_go_hint(&error, model.as_deref().or(Some(inv.model))) } else { None };
+            Err(match hint {
+                Some(hint) => format!("{}\n\n{hint}", failure(&error)),
+                None => failure(&error),
+            })
+        }
         Some(Ok(result)) => finish(engine, &result, translator, session, model, cancelled_at.is_some()),
     };
     Turn::Done(result, healthy)
@@ -728,8 +735,21 @@ async fn configure(engine: &dyn AiEngine, connection: &Connection, session: &str
 /// The turn's answer from its `session/prompt` result and what the translator collected.
 fn finish(engine: &dyn AiEngine, result: &Value, translator: Translator, session: String, model: Option<String>, cancelled: bool) -> Result<AiRun, String> {
     let stop = result.get("stopReason").and_then(Value::as_str).unwrap_or("end_turn");
-    if stop == "cancelled" || cancelled {
+    if cancelled {
         return Err(ai_runs::CANCELLED_MARKER.to_string());
+    }
+    // The agent ended the turn as cancelled with nobody having asked it to — what it does once a
+    // permission is refused, or when it interrupts itself. Filed as a stop, a team read it as the
+    // user's and paused itself with «La detuviste» (2026-11-30): it is a failure with its reason.
+    if stop == "cancelled" {
+        if !translator.refused.is_empty() {
+            let what = translator.refused.iter().map(|r| format!("«{}»", short(r, 80))).collect::<Vec<_>>().join(", ");
+            return Err(format!(
+                "{} cortó su turno: CodeFlow no permitió {what}. En un turno de solo lectura no se escriben archivos ni se ejecutan comandos fuera del sandbox; en uno que actúa, lo que no apruebes.",
+                engine.label()
+            ));
+        }
+        return Err(format!("{} cortó su turno por su cuenta (stopReason: cancelled), sin que nadie lo detuviera.", engine.label()));
     }
     let usage = usage_of(result);
     let text = translator.answer.trim().to_string();
@@ -1419,6 +1439,23 @@ mod tests {
         assert!(second.text.to_lowercase().contains("tangerine"), "{}", second.text);
         assert_eq!(second.session_id.as_deref(), Some(session.as_str()));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A turn opencode ends as `cancelled` on its own — a refused permission, a provider error —
+    /// is a failure with its reason. Filed as a stop, a team took it for the user's and paused
+    /// with «La detuviste» (opencode + MiniMax, 2026-11-30). Only a stop CodeFlow asked for is one.
+    #[test]
+    fn a_turn_the_agent_cancels_by_itself_is_a_failure_not_the_users_stop() {
+        let engine = crate::opencode::OpenCodeEngine;
+        let result = json!({"stopReason": "cancelled"});
+        let alone = finish(&engine, &result, Translator::new(vec![]), "s".into(), None, false).unwrap_err();
+        assert!(!alone.contains(ai_runs::CANCELLED_MARKER) && alone.contains("por su cuenta"), "{alone}");
+        let mut refused = Translator::new(vec![]);
+        refused.refused.push("rm -rf build".into());
+        let after_refusal = finish(&engine, &result, refused, "s".into(), None, false).unwrap_err();
+        assert!(after_refusal.contains("no permitió") && after_refusal.contains("rm -rf build"), "{after_refusal}");
+        let asked = finish(&engine, &result, Translator::new(vec![]), "s".into(), None, true).unwrap_err();
+        assert_eq!(asked, ai_runs::CANCELLED_MARKER);
     }
 
     /// Permissions, for real: a turn that acts writes the file it was asked for; a read-only one is

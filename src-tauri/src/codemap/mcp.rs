@@ -1210,6 +1210,8 @@ pub fn tools_for(acts: bool) -> Vec<Value> {
     all.extend(crate::app_gateway::tools(acts));
     // A team for this workspace, designed from the chat (`team::designer`).
     all.extend(crate::team::designer::schemas(acts));
+    // The Agents view's board: what is planned, and moving a card (`crew::board_tools`).
+    all.extend(crate::crew::board_tools::schemas(acts));
     // The browser: reading a page for anyone, showing one to the user for a run that may act.
     all.extend(crate::browser_tools::schemas(acts));
     if acts {
@@ -1921,7 +1923,7 @@ async fn answer(access: &Access, message: Value) -> Option<Value> {
                 json!({
                     "protocolVersion": version,
                     "capabilities": {"tools": {"listChanged": false}},
-                    "serverInfo": {"name": "codeflow-map", "version": env!("CARGO_PKG_VERSION")},
+                    "serverInfo": {"name": "codeflow-map", "version": env!("CODEFLOW_VERSION")},
                     "instructions": instructions,
                 }),
             )
@@ -1937,6 +1939,7 @@ async fn answer(access: &Access, message: Value) -> Option<Value> {
                 own.extend(infra_tools());
                 own.extend(crate::app_gateway::tools(access.acts));
                 own.extend(crate::team::designer::schemas(access.acts));
+                own.extend(crate::crew::board_tools::schemas(access.acts));
                 own
             } else if access.grounding {
                 grounding_tools()
@@ -2015,13 +2018,27 @@ async fn answer(access: &Access, message: Value) -> Option<Value> {
                 });
             }
             let about_a_reference = REFERENCE_TOOLS.contains(&name) || (MAP_TOOLS.contains(&name) && args.get("repo").and_then(Value::as_str).is_some_and(|r| !r.trim().is_empty()));
-            let workspace_app_tool = is_workspace_app_tool(name) || crate::app_gateway::is_tool(name) || crate::browser_tools::is_tool(name) || crate::team::designer::is_tool(name);
+            let workspace_app_tool = is_workspace_app_tool(name) || crate::app_gateway::is_tool(name) || crate::browser_tools::is_tool(name) || crate::team::designer::is_tool(name) || crate::crew::board_tools::is_tool(name);
             if access.workspace && !WORKSPACE_TOOLS.contains(&name) && !DB_TOOLS.contains(&name) && !workspace_app_tool && !about_a_reference {
                 let why = if MAP_TOOLS.contains(&name) { "name a reference repository in repo — there is no single repository of its own here" } else { "there is no single repository here" };
                 return Some(text_result(id, format!("{name} is not available in the workspace chat: {why}"), true));
             }
             if access.grounding && !GROUNDING_TOOLS.contains(&name) && !REFERENCE_TOOLS.contains(&name) {
                 return Some(text_result(id, format!("{name} is not available to this run: it answers about the material it was given, with the map and the knowledge"), true));
+            }
+            if crate::crew::board_tools::is_tool(name) {
+                let Some(app) = crate::ai_usage::app() else { return Some(text_result(id, "CodeFlow is not ready yet".to_string(), true)) };
+                let place = crate::agentcli::place::of(app, &access.root, &access.session);
+                let Some(workspace_id) = place.workspace_id else {
+                    return Some(text_result(id, "This run is not in a workspace of CodeFlow, so it has no board".to_string(), true));
+                };
+                let acts = access.acts;
+                let outcome = crate::ai_usage::with_conn(|conn| crate::crew::board_tools::call(conn, &workspace_id, acts, name, &args))
+                    .unwrap_or_else(|| Err("CodeFlow is not ready yet".into()));
+                return Some(match outcome {
+                    Ok(text) => text_result(id, text, false),
+                    Err(error) => text_result(id, error, true),
+                });
             }
             if crate::team::designer::is_tool(name) {
                 let Some(app) = crate::ai_usage::app() else { return Some(text_result(id, "CodeFlow is not ready yet".to_string(), true)) };
@@ -2255,7 +2272,7 @@ mod tests {
         // so does the whole app (`app_gateway`).
         let own: Vec<String> = tool_names(&reply)
             .into_iter()
-            .filter(|n| !INFRA_TOOLS.contains(&n.as_str()) && !crate::chat_refs::is_tool(n) && !crate::app_gateway::is_tool(n) && !crate::browser_tools::is_tool(n) && !crate::team::designer::is_tool(n) && n != PERMISSION_PROMPT_TOOL)
+            .filter(|n| !INFRA_TOOLS.contains(&n.as_str()) && !crate::chat_refs::is_tool(n) && !crate::app_gateway::is_tool(n) && !crate::browser_tools::is_tool(n) && !crate::team::designer::is_tool(n) && !crate::crew::board_tools::is_tool(n) && n != PERMISSION_PROMPT_TOOL)
             .collect();
         let expected: Vec<&str> = ["search_knowledge", "recall", "read_note", "memory_list", "read_memory"].into_iter().chain(WORKSPACE_APP_READ_TOOLS.iter().copied()).collect();
         assert_eq!(own, expected);
@@ -2366,7 +2383,7 @@ mod tests {
         // as in the workspace chat's test. This counted them as they were added and went stale.
         let own: Vec<String> = tool_names(&reply)
             .into_iter()
-            .filter(|n| !INFRA_TOOLS.contains(&n.as_str()) && !crate::chat_refs::is_tool(n) && !crate::app_gateway::is_tool(n) && !crate::browser_tools::is_tool(n) && !crate::team::designer::is_tool(n) && n != PERMISSION_PROMPT_TOOL)
+            .filter(|n| !INFRA_TOOLS.contains(&n.as_str()) && !crate::chat_refs::is_tool(n) && !crate::app_gateway::is_tool(n) && !crate::browser_tools::is_tool(n) && !crate::team::designer::is_tool(n) && !crate::crew::board_tools::is_tool(n) && n != PERMISSION_PROMPT_TOOL)
             .collect();
         let expected: Vec<&str> = MAP_TOOLS
             .iter()

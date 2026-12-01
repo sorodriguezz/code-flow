@@ -303,6 +303,56 @@ pub struct Payload {
     pub bytes: Vec<u8>,
     pub hash: String,
     pub contents: BackupContents,
+    /// How many repository folders came from the pack cache instead of being compressed again.
+    pub reused: usize,
+}
+
+/// What a run looks like before any file is read: the rows and credentials it collected, and each
+/// repository folder's fingerprint.
+pub struct Glance {
+    /// One digest of all of it. The same as the last run's means nothing changed.
+    pub digest: String,
+    /// The fingerprints it was taken from, for [`build_payload_with`] not to take them again.
+    pub prints: repositories::Fingerprints,
+}
+
+/// The run's [`Glance`]. Cheap where [`build_payload`] is not: it reads no file contents but the
+/// small ones Git keeps about a checkout, so a run that finds nothing changed ends here, without
+/// packing, serialising and hashing hundreds of megabytes to learn the same.
+pub fn glance(snapshot: &Snapshot) -> Result<Glance, String> {
+    let prints = repositories::fingerprints(&snapshot.tables, &snapshot.selection)?;
+    let mut hasher = Sha256::new();
+    for part in [
+        serde_json::to_vec(&snapshot.tables),
+        serde_json::to_vec(&snapshot.secrets),
+        serde_json::to_vec(&snapshot.selection),
+        serde_json::to_vec(&prints),
+    ] {
+        let part = part.map_err(|e| e.to_string())?;
+        hasher.update((part.len() as u64).to_le_bytes());
+        hasher.update(&part);
+    }
+    Ok(Glance { digest: format!("{:x}", hasher.finalize()), prints })
+}
+
+/// The [`Glance::digest`] of the last backup written, kept beside the settings rather than in them:
+/// the settings are saved whole by the window, which would drop a field it does not know. Never
+/// exported (`snapshot::dump_table`).
+pub(crate) const GLANCE_KEY: &str = "backup_last_glance";
+
+/// The glance of the backup whose content hash is `last_hash`, or nothing. Tied to the hash so that
+/// whatever makes the settings forget their last backup — a new destination clears `lastHash`,
+/// because it is empty — makes the glance forgotten too.
+pub fn last_glance(conn: &Connection, last_hash: &str) -> String {
+    let kept: String = read_json(conn, GLANCE_KEY);
+    match kept.split_once('|') {
+        Some((digest, hash)) if !last_hash.is_empty() && hash == last_hash => digest.to_string(),
+        _ => String::new(),
+    }
+}
+
+pub fn save_glance(conn: &Connection, digest: &str, hash: &str) -> Result<(), String> {
+    write_json(conn, GLANCE_KEY, &format!("{digest}|{hash}"))
 }
 
 /// Collects database rows and credentials from what the user chose to include.
@@ -324,8 +374,14 @@ pub fn collect_snapshot(conn: &Connection) -> Result<Snapshot, String> {
 /// backups use the same collector and include repository changes in their unchanged-data digest.
 /// Which folders go in is the persisted selection's call (`include.repositories` and its per-project
 /// exclusions); the ones left out travel as a [`repositories::RepositoryRef`] instead.
-pub fn build_payload(mut snapshot: Snapshot) -> Result<Payload, String> {
-    let collected = repositories::collect(&snapshot.tables, &snapshot.selection)?;
+pub fn build_payload(snapshot: Snapshot) -> Result<Payload, String> {
+    build_payload_with(snapshot, None)
+}
+
+/// [`build_payload`], with the fingerprints a [`glance`] already took.
+pub fn build_payload_with(mut snapshot: Snapshot, prints: Option<&repositories::Fingerprints>) -> Result<Payload, String> {
+    let collected = repositories::collect_with(&snapshot.tables, &snapshot.selection, prints)?;
+    let reused = collected.reused;
     snapshot.repositories = collected.archives;
     snapshot.skipped_repositories = collected.skipped;
     let contents = BackupContents {
@@ -340,7 +396,7 @@ pub fn build_payload(mut snapshot: Snapshot) -> Result<Payload, String> {
     // Over the plaintext, not the file: two seals of identical data differ by design (fresh salt
     // and nonce every time), so hashing the file would make every run look like a change.
     let hash = format!("{:x}", Sha256::digest(&bytes));
-    Ok(Payload { bytes, hash, contents })
+    Ok(Payload { bytes, hash, contents, reused })
 }
 
 /// Seals an already-built payload. Split out so a caller holding the database lock can drop it
@@ -568,6 +624,27 @@ pub fn inspect(bytes: &[u8], path: &str) -> Result<BackupInfo, String> {
 mod tests {
     use super::*;
     use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+
+    /// The glance says «nothing changed» for the same rows and «something did» for different ones,
+    /// and what it remembers survives beside the settings.
+    #[test]
+    fn a_glance_tells_a_changed_run_from_an_unchanged_one() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::migrations::run(&conn).unwrap();
+        let first = glance(&collect_snapshot(&conn).unwrap()).unwrap();
+        assert_eq!(first.digest, glance(&collect_snapshot(&conn).unwrap()).unwrap().digest);
+
+        // Remembered for the backup it belongs to — and not itself something that changes a run.
+        assert_eq!(last_glance(&conn, "hash-1"), "");
+        save_glance(&conn, &first.digest, "hash-1").unwrap();
+        assert_eq!(last_glance(&conn, "hash-1"), first.digest);
+        assert_eq!(last_glance(&conn, ""), "", "a destination that forgot its last backup");
+        assert_eq!(last_glance(&conn, "hash-2"), "");
+        assert_eq!(first.digest, glance(&collect_snapshot(&conn).unwrap()).unwrap().digest);
+
+        queries::set_setting(&conn, "theme", "dark").unwrap();
+        assert_ne!(first.digest, glance(&collect_snapshot(&conn).unwrap()).unwrap().digest);
+    }
 
     fn create(
         conn: &Connection,

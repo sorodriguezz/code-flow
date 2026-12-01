@@ -22,6 +22,7 @@ use std::path::{Component, Path, PathBuf};
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 
 use super::snapshot::{Selection, TableDump};
 
@@ -60,12 +61,17 @@ pub struct RepositoryRef {
     pub branch: String,
 }
 
-/// What [`collect`] gathered: the folders that go into the file, and the ones that stay behind.
+/// What [`collect_with`] gathered: the folders that go into the file, and the ones that stay behind.
 #[derive(Debug, Default)]
 pub struct Collected {
     pub archives: Vec<RepositoryArchive>,
     pub skipped: Vec<RepositoryRef>,
+    /// How many of `archives` were taken from the pack cache instead of being compressed again.
+    pub reused: usize,
 }
+
+/// What each folder that goes into the file looks like right now: its path → its [`fingerprint`].
+pub type Fingerprints = BTreeMap<String, String>;
 
 /// One project's folder, as the `projects` dump has it.
 struct ProjectFolder {
@@ -381,7 +387,124 @@ fn gather_in(
     Ok(())
 }
 
+/// Bumped when [`pack`] writes something different for the same files, so no archive packed the
+/// old way is taken for one packed the new way.
+const PACK_FORMAT: &str = "tar+br5/22 v1";
+
+/// What a folder's archive depends on, without reading the files it would pack: the same file list
+/// [`pack`] walks, and for each file what tells a changed one from an unchanged one.
+///
+/// - **Working tree:** size and modification time. A file touched without changing fingerprints
+///   differently and packs to the same archive, which costs one compression and nothing else.
+/// - **Git objects:** the name and size alone — they are content-addressed and never rewritten.
+/// - **The rest of `.git`** (index, refs, logs, configuration): its bytes. Git rewrites the index
+///   to refresh its stat cache on a mere `status`, so its timestamp says nothing.
+///
+/// Packing every repository of a workspace took minutes, and it was done on every scheduled run
+/// and on quitting whether or not anything had changed (2026-11-30: 13 repositories, 223 MB,
+/// written every half hour; the closing backup never fit its 10 s). This is what lets an unchanged
+/// folder be recognised by looking at it.
+pub fn fingerprint(root: &Path) -> Result<String, String> {
+    let mut files = BTreeMap::new();
+    gather(root, Path::new(""), false, &mut files)?;
+    let mut hasher = Sha256::new();
+    hasher.update(PACK_FORMAT.as_bytes());
+    for (relative, source) in &files {
+        let metadata = fs::symlink_metadata(source).map_err(|e| format!("{}: {e}", source.display()))?;
+        hasher.update(relative.to_string_lossy().as_bytes());
+        hasher.update([0]);
+        if metadata.is_dir() {
+            hasher.update(b"d");
+            continue;
+        }
+        if metadata.is_symlink() {
+            hasher.update(b"l");
+            hasher.update(fs::read_link(source).map_err(|e| e.to_string())?.to_string_lossy().as_bytes());
+            continue;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            hasher.update([u8::from(metadata.permissions().mode() & 0o111 != 0)]);
+        }
+        hasher.update(metadata.len().to_le_bytes());
+        let mut inside_git = relative.components().skip_while(|part| part.as_os_str() != ".git");
+        if inside_git.next().is_none() {
+            let modified = metadata.modified().ok().and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |since| since.as_nanos());
+            hasher.update(b"w");
+            hasher.update(modified.to_le_bytes());
+        } else if inside_git.any(|part| part.as_os_str() == "objects") {
+            hasher.update(b"o");
+        } else {
+            hasher.update(b"g");
+            hasher.update(Sha256::digest(fs::read(source).map_err(|e| format!("{}: {e}", source.display()))?));
+        }
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// Where the packed folders are kept between runs; `None` under test, where every pack is real.
+fn pack_cache() -> Option<PathBuf> {
+    if cfg!(test) {
+        None
+    } else {
+        Some(crate::paths::cache_dir().join("backup-packs"))
+    }
+}
+
+/// The cache file of the folder at `path`: named by the path's digest, so it says nothing about it.
+fn cached_name(path: &str) -> String {
+    format!("{:.32x}.pack", Sha256::digest(path.as_bytes()))
+}
+
+/// The folder's archive, from `cache` when the folder still has the fingerprint it was packed
+/// with, and packed (and kept for next time) otherwise. The flag says it was reused.
+///
+/// A cache file is the fingerprint, a newline, and the compressed tar as it is. A folder that
+/// changes while it is being packed is not kept: its archive answers to neither fingerprint.
+fn pack_cached(root: &Path, print: &str, cache: Option<&Path>) -> Result<(String, bool), String> {
+    let Some(cache) = cache else {
+        return pack(root).map(|archive| (archive, false));
+    };
+    let file = cache.join(cached_name(&root.to_string_lossy()));
+    if let Ok(bytes) = fs::read(&file) {
+        if let Some(at) = bytes.iter().position(|byte| *byte == b'\n') {
+            if &bytes[..at] == print.as_bytes() {
+                return Ok((B64.encode(&bytes[at + 1..]), true));
+            }
+        }
+    }
+    let packed = pack_bytes(root)?;
+    if fingerprint(root).is_ok_and(|after| after == print) {
+        // Written beside and renamed: a quit in the middle must not leave half an archive under a
+        // fingerprint that says it is whole.
+        let partial = file.with_extension("partial");
+        let mut kept = Vec::with_capacity(print.len() + 1 + packed.len());
+        kept.extend_from_slice(print.as_bytes());
+        kept.push(b'\n');
+        kept.extend_from_slice(&packed);
+        if fs::create_dir_all(cache).is_ok() && fs::write(&partial, kept).is_ok() {
+            let _ = fs::rename(&partial, &file);
+        }
+    }
+    Ok((B64.encode(packed), false))
+}
+
+/// Forgets the archives of folders that no longer go into the file.
+fn prune_pack_cache(cache: &Path, kept: &HashSet<String>) {
+    let Ok(entries) = fs::read_dir(cache) else { return };
+    for entry in entries.flatten() {
+        if !kept.contains(entry.file_name().to_string_lossy().as_ref()) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
 fn pack(root: &Path) -> Result<String, String> {
+    pack_bytes(root).map(|bytes| B64.encode(bytes))
+}
+
+fn pack_bytes(root: &Path) -> Result<Vec<u8>, String> {
     let mut files = BTreeMap::new();
     gather(root, Path::new(""), false, &mut files)?;
     // Windows checkouts do not expose Git's executable bit in filesystem metadata.
@@ -443,16 +566,12 @@ fn pack(root: &Path) -> Result<String, String> {
     // `into_inner` on the encoder finishes the brotli stream.
     archive
         .into_inner()
-        .map(|encoder| B64.encode(encoder.into_inner()))
+        .map(|encoder| encoder.into_inner())
         .map_err(|e| e.to_string())
 }
 
-/// The folders the selection asks for, packed; and, for every project whose folder it leaves out,
-/// what a restore needs to offer cloning it instead.
-///
-/// A folder shared by several projects travels when any of them wants it. An unavailable folder
-/// fails the backup only when it was asked for: one the user left out is not a hole in the file.
-pub fn collect(tables: &[TableDump], selection: &Selection) -> Result<Collected, String> {
+/// The folders the selection asks for and the projects it leaves out, by path.
+fn split(tables: &[TableDump], selection: &Selection) -> (Vec<String>, BTreeMap<String, ProjectFolder>) {
     let mut wanted = BTreeMap::new();
     let mut left_out: BTreeMap<String, ProjectFolder> = BTreeMap::new();
     for project in project_folders(tables) {
@@ -463,15 +582,60 @@ pub fn collect(tables: &[TableDump], selection: &Selection) -> Result<Collected,
         }
     }
     left_out.retain(|path, _| !wanted.contains_key(path));
-    let archives = wanted
-        .into_keys()
+    (wanted.into_keys().collect(), left_out)
+}
+
+fn unavailable(path: &str) -> String {
+    format!("repository folder is unavailable; the backup was not written: {path}")
+}
+
+/// The [`fingerprint`] of every folder the selection asks for — what a run compares with the last
+/// one to know nothing changed, before packing anything.
+pub fn fingerprints(tables: &[TableDump], selection: &Selection) -> Result<Fingerprints, String> {
+    split(tables, selection)
+        .0
+        .into_iter()
         .map(|path| {
             if !Path::new(&path).is_dir() {
-                return Err(format!(
-                    "repository folder is unavailable; the backup was not written: {path}"
-                ));
+                return Err(unavailable(&path));
             }
-            let archive = pack(Path::new(&path))?;
+            let print = fingerprint(Path::new(&path))?;
+            Ok((path, print))
+        })
+        .collect()
+}
+
+/// The folders the selection asks for, packed; and, for every project whose folder it leaves out,
+/// what a restore needs to offer cloning it instead.
+///
+/// A folder shared by several projects travels when any of them wants it. An unavailable folder
+/// fails the backup only when it was asked for: one the user left out is not a hole in the file.
+///
+/// `known` are the fingerprints already taken for this run, so no folder is walked twice for them.
+pub fn collect_with(tables: &[TableDump], selection: &Selection, known: Option<&Fingerprints>) -> Result<Collected, String> {
+    let (wanted, left_out) = split(tables, selection);
+    let cache = pack_cache();
+    let mut reused = 0;
+    let mut kept = HashSet::new();
+    let archives = wanted
+        .into_iter()
+        .map(|path| {
+            if !Path::new(&path).is_dir() {
+                return Err(unavailable(&path));
+            }
+            let archive = match &cache {
+                None => pack(Path::new(&path))?,
+                Some(cache) => {
+                    let print = match known.and_then(|known| known.get(&path)) {
+                        Some(print) => print.clone(),
+                        None => fingerprint(Path::new(&path))?,
+                    };
+                    kept.insert(cached_name(&path));
+                    let (archive, from_cache) = pack_cached(Path::new(&path), &print, Some(cache))?;
+                    reused += usize::from(from_cache);
+                    archive
+                }
+            };
             Ok(RepositoryArchive {
                 source_path: path,
                 archive,
@@ -479,6 +643,9 @@ pub fn collect(tables: &[TableDump], selection: &Selection) -> Result<Collected,
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
+    if let Some(cache) = &cache {
+        prune_pack_cache(cache, &kept);
+    }
     let skipped = left_out
         .into_values()
         .map(|project| {
@@ -495,7 +662,7 @@ pub fn collect(tables: &[TableDump], selection: &Selection) -> Result<Collected,
             }
         })
         .collect();
-    Ok(Collected { archives, skipped })
+    Ok(Collected { archives, skipped, reused })
 }
 
 /// Roughly what a folder adds to a backup: the bytes [`pack`] would read from it, with the same
@@ -1044,6 +1211,10 @@ mod tests {
         }
     }
 
+    fn collect(tables: &[TableDump], selection: &Selection) -> Result<Collected, String> {
+        collect_with(tables, selection, None)
+    }
+
     fn write(root: &Path, path: &str, text: &str) {
         let path = root.join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1174,6 +1345,63 @@ mod tests {
         assert_eq!(first, pack(&temp.0).unwrap());
         write(&temp.0, "source.txt", "two");
         assert_ne!(first, pack(&temp.0).unwrap());
+    }
+
+    /// A folder is recognised as unchanged by looking at it; a change, a new file or a removed one
+    /// gives it another fingerprint, and a file a backup leaves out does not.
+    #[test]
+    fn a_fingerprint_follows_what_would_be_packed() {
+        let temp = TestDir::new();
+        write(&temp.0, "source.txt", "one");
+        let first = fingerprint(&temp.0).unwrap();
+        assert_eq!(first, fingerprint(&temp.0).unwrap());
+        write(&temp.0, "node_modules/dependency", "generated");
+        assert_eq!(first, fingerprint(&temp.0).unwrap());
+        write(&temp.0, "source.txt", "three");
+        let changed = fingerprint(&temp.0).unwrap();
+        assert_ne!(first, changed);
+        write(&temp.0, "added.txt", "");
+        let added = fingerprint(&temp.0).unwrap();
+        assert_ne!(changed, added);
+        fs::remove_file(temp.0.join("added.txt")).unwrap();
+        assert_eq!(changed, fingerprint(&temp.0).unwrap());
+    }
+
+    /// An unchanged folder comes out of the cache, byte for byte what packing gives; a changed one
+    /// is packed again and replaces it; and a cache that says nothing useful is simply not used.
+    #[test]
+    fn an_unchanged_folder_is_not_packed_twice() {
+        let temp = TestDir::new();
+        let source = temp.0.join("repo");
+        let cache = temp.0.join("cache");
+        write(&source, "source.txt", "one");
+        let print = fingerprint(&source).unwrap();
+
+        let (packed, reused) = pack_cached(&source, &print, Some(&cache)).unwrap();
+        assert!(!reused);
+        assert_eq!(packed, pack(&source).unwrap());
+        let (again, reused) = pack_cached(&source, &print, Some(&cache)).unwrap();
+        assert!(reused);
+        assert_eq!(again, packed);
+
+        write(&source, "source.txt", "two, and longer");
+        let changed = fingerprint(&source).unwrap();
+        let (repacked, reused) = pack_cached(&source, &changed, Some(&cache)).unwrap();
+        assert!(!reused);
+        assert_eq!(repacked, pack(&source).unwrap());
+        assert_ne!(repacked, packed);
+        assert!(pack_cached(&source, &changed, Some(&cache)).unwrap().1);
+
+        // A cache file cut short, or from another format: packed for real.
+        let file = cache.join(cached_name(&source.to_string_lossy()));
+        fs::write(&file, b"no newline here").unwrap();
+        let (recovered, reused) = pack_cached(&source, &changed, Some(&cache)).unwrap();
+        assert!(!reused);
+        assert_eq!(recovered, repacked);
+
+        // A folder that no longer goes into the file leaves the cache.
+        prune_pack_cache(&cache, &HashSet::new());
+        assert!(!file.exists());
     }
 
     #[test]

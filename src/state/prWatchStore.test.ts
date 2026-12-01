@@ -80,4 +80,21 @@ describe("prWatchStore", () => {
     await vi.waitFor(() => expect(written["pr_watchlist_ws-1"]).toBe("[]"));
     expect(usePrWatchStore.getState().byWorkspace["ws-1"]).toEqual([]);
   });
+
+  /** A link review started with the field emptied was saved with `url: ""`: the Inbox had no row
+   * for it, and its badge said «1» anyway (user report, 2026-11-30). */
+  it("a link entry with no link is neither kept nor tracked, so the badge cannot count it", async () => {
+    const linkless: TrackedPr = { ...entry(94, 300), key: "pr-link:", kind: "link", projectId: undefined, url: "" };
+    settings["pr_watchlist_ws-1"] = JSON.stringify([linkless, entry(1, 100)]);
+    const { usePrWatchStore, needKey } = await boot();
+    expect(needKey(linkless)).toBeNull();
+    expect(needKey({ ...linkless, url: "https://git.example.com/acme/web/pull/94" })).toBe("prlink:https://git.example.com/acme/web/pull/94");
+    expect(needKey(entry(1, 100))).toBe("pr:p-1:1");
+    await usePrWatchStore.getState().load("ws-1");
+    expect(usePrWatchStore.getState().byWorkspace["ws-1"].map((e) => e.prId)).toEqual([1]);
+    usePrWatchStore.getState().track({ ...linkless, at: 400 });
+    usePrWatchStore.getState().track(entry(2, 500));
+    await vi.waitFor(() => expect(written["pr_watchlist_ws-1"]).toBeDefined());
+    expect((JSON.parse(written["pr_watchlist_ws-1"]) as TrackedPr[]).map((e) => e.prId)).toEqual([2, 1]);
+  });
 });

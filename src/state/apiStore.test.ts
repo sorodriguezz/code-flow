@@ -199,3 +199,51 @@ describe("a request tab's unsaved state", () => {
     expect(sameValue([], {})).toBe(false);
   });
 });
+
+/** Walking the tree used to leave one settings tab behind per folder clicked (user report,
+ * 2026-11-30): a click now opens a preview that the next click replaces. */
+describe("a settings tab opened from the tree", () => {
+  const folder = (id: string) =>
+    ({ id, collection_id: "c-1", parent_id: null, name: id, description: "", auth: "", pre_script: "", post_script: "", variables: "[]" }) as never;
+
+  beforeEach(() => {
+    useApiStore.setState({
+      collections: [{ id: "c-1", name: "c", description: "", auth: "", pre_script: "", post_script: "", variables: "[]" } as never],
+      folders: [folder("f-1"), folder("f-2"), folder("f-3")],
+      openTabs: [],
+      entityTabs: [],
+      tabOrder: ["req"],
+      activeTabId: null,
+    });
+  });
+
+  const names = () => useApiStore.getState().entityTabs.map((tab) => tab.entityId);
+
+  it("is replaced, in its slot, by the next folder clicked", () => {
+    const store = useApiStore.getState();
+    store.openEntityTab("folder", "f-1", { preview: true });
+    const second = store.openEntityTab("folder", "f-2", { preview: true });
+    expect(names()).toEqual(["f-2"]);
+    expect(useApiStore.getState().tabOrder).toEqual(["req", second]);
+    expect(useApiStore.getState().activeTabId).toBe(second);
+  });
+
+  it("stays once it is edited, double-clicked or opened on purpose", () => {
+    const store = useApiStore.getState();
+    const first = store.openEntityTab("folder", "f-1", { preview: true })!;
+    store.updateEntityDraft(first, { description: "typed" });
+    store.openEntityTab("folder", "f-2", { preview: true });
+    expect(names()).toEqual(["f-1", "f-2"]);
+
+    const second = useApiStore.getState().entityTabs[1].id;
+    store.keepEntityTab(second);
+    store.openEntityTab("folder", "f-3", { preview: true });
+    expect(names()).toEqual(["f-1", "f-2", "f-3"]);
+
+    // The menu's «Configuración» on a row already showing as a preview keeps that tab.
+    store.openEntityTab("folder", "f-3");
+    expect(useApiStore.getState().entityTabs[2].preview).toBeUndefined();
+    store.openEntityTab("collection", "c-1", { preview: true });
+    expect(names()).toEqual(["f-1", "f-2", "f-3", "c-1"]);
+  });
+});

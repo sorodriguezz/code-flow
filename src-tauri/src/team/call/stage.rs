@@ -251,6 +251,35 @@ pub fn facts(conn: &rusqlite::Connection, chat: &Chat, lang: &str) -> String {
             out.push(format!("  - {}: {} ({state}){trouble}", item.member_name, item.title));
         }
     }
+    // The workspace's board (Agents › Tablero): without it an agent on a call said it could not see
+    // the board at all (2026-11-30). Moving a card is work — asked for with `[[revisar: …]]`, whose
+    // turn has `board_move`.
+    let cards = crate::crew::backlog_list(conn, &chat.workspace_id).unwrap_or_default();
+    if !cards.is_empty() {
+        let done = cards.iter().filter(|card| card.status == "done").count();
+        out.push(if es {
+            format!("- Tablero del espacio de trabajo: {} tarjetas, {done} hechas. Las abiertas:", cards.len())
+        } else {
+            format!("- The workspace's board: {} cards, {done} done. The open ones:", cards.len())
+        });
+        let column = |status: &str| -> String {
+            match (status, es) {
+                ("backlog", true) => "pendiente".into(),
+                ("ready", true) => "lista".into(),
+                ("doing", true) => "en curso".into(),
+                ("review", true) => "en revisión".into(),
+                (other, _) => other.to_string(),
+            }
+        };
+        for card in cards.iter().filter(|card| card.status != "done" && card.parent_id.is_empty()).take(15) {
+            out.push(format!("  - {} ({})", card.title, column(&card.status)));
+        }
+        out.push(if es {
+            "  Para mover una tarjeta de columna, pídelo con [[revisar: …]]: ese turno puede hacerlo.".into()
+        } else {
+            "  To move a card to another column, ask for it with [[revisar: …]]: that turn can do it.".into()
+        });
+    }
     out.join("\n")
 }
 

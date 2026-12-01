@@ -447,11 +447,25 @@ pub fn notes_set_book_color(db: State<Db>, id: String, color: String) -> Result<
     note_queries::set_book_color(&conn, &id, &color).map_err(|e| e.to_string())
 }
 
-/// Puts a book and everything under it on every workspace's shelf, or takes it back off.
+/// Puts a book and everything under it on every workspace's shelf, or takes it back off. With
+/// `workspaces`, onto those shelves only (`global` must be on; see `db::scope_shares`).
 #[tauri::command]
-pub fn notes_set_book_scope(db: State<Db>, id: String, global: bool) -> Result<(), String> {
+pub fn notes_set_book_scope(
+    db: State<Db>,
+    id: String,
+    global: bool,
+    workspaces: Option<Vec<String>>,
+) -> Result<(), String> {
     let conn = db.0.lock().map_err(|e| e.to_string())?;
-    note_queries::set_book_scope(&conn, &id, global).map_err(|e| e.to_string())
+    note_queries::set_book_scope_with(&conn, &id, global, workspaces.as_deref()).map_err(|e| e.to_string())
+}
+
+/// The workspaces rows are shared with — the home included — for the «Compartir con…» picker to
+/// start from. Several ids for a database group, whose rows and members share one list.
+#[tauri::command]
+pub fn scope_list_shares(db: State<Db>, row_ids: Vec<String>) -> Result<Vec<String>, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    crate::db::scope_shares::shares_of(&conn, &row_ids).map_err(|e| e.to_string())
 }
 
 /// Moves a book and everything under it to another workspace, and files it there.

@@ -24,7 +24,7 @@ import { badgeColor, badgeLabel, statusColor } from "./methodStyle";
 import { useApiStore } from "../../state/apiStore";
 import { pushErrorToast, useToastStore } from "../../state/toastStore";
 import { useT } from "../../state/languageStore";
-import { detectFormat, importAny, importBrunoAnyFolder } from "../../lib/api/importers";
+import { detectFormat, importAny, importCollectionFolder } from "../../lib/api/importers";
 import { buildImportPayload } from "../../lib/api/importPayload";
 import { SpecFetchError, fetchSpec } from "../../lib/api/specFetch";
 import { apiImportTree, apiPickFile, apiReadCollectionDir, apiReadTextFile } from "../../lib/tauri/apiCommands";
@@ -380,8 +380,9 @@ export function ImportModal({ onClose }: { onClose: () => void }) {
 
   // Detection is cheap (structure sniffing, no full parse) so the badge can follow every keystroke.
   const format = useMemo(
-    () => (folder ? "bruno" : text.trim() ? detectFormat(text) : null),
-    [text, folder],
+    // A folder can be Bruno or a pile of exports; what it was is known once it has been read.
+    () => (folder ? (result?.format ?? null) : text.trim() ? detectFormat(text) : null),
+    [text, folder, result],
   );
   /** What the current selection was made for: the pasted text, or the folder standing in for it. */
   const documentKey = folder ? `folder:${folder.path}` : text;
@@ -390,9 +391,17 @@ export function ImportModal({ onClose }: { onClose: () => void }) {
     if (folder) {
       const name = folder.path.split(/[\\/]/).filter(Boolean).pop() ?? "";
       let current = true;
-      void importBrunoAnyFolder(folder.files, name).then((parsed) => {
-        if (current) setResult(parsed);
-      });
+      void importCollectionFolder(folder.files, name, { includeExamples })
+        .then((parsed) => {
+          if (current) setResult(parsed);
+        })
+        .catch((e: unknown) => {
+          // The readers don't throw by design; if one ever does, say so instead of showing the
+          // previous folder's preview as if it were this one's.
+          if (!current) return;
+          setResult(null);
+          pushErrorToast(t("api.import.failed", { error: String(e) }));
+        });
       return () => {
         current = false;
       };
@@ -416,7 +425,7 @@ export function ImportModal({ onClose }: { onClose: () => void }) {
       live = false;
       clearTimeout(timer);
     };
-  }, [text, includeExamples, sourceUrl, folder]);
+  }, [text, includeExamples, sourceUrl, folder, t]);
 
   // A fresh document starts fully selected; a re-parse of the same one (toggling examples) keeps
   // whatever the user had unticked, because the keys are positional and the positions didn't move.
@@ -436,7 +445,8 @@ export function ImportModal({ onClose }: { onClose: () => void }) {
   const loadFile = useCallback(
     async (path: string) => {
       try {
-        // A folder is a Bruno collection; anything else is read as the one document it is.
+        // A folder is read as a collection folder (see `importCollectionFolder`); anything else is
+        // read as the one document it is.
         const files = await apiReadCollectionDir(path);
         if (files !== null) {
           setFolder({ path, files });
@@ -566,8 +576,25 @@ export function ImportModal({ onClose }: { onClose: () => void }) {
       requests,
       examples,
       environments: result?.environments.length ?? 0,
+      variables: (result?.environments ?? []).reduce((sum, e) => sum + e.variables.length, 0),
     };
   }, [pruned, result]);
+
+  /**
+   * What the import will create, environments included: an environment-only file (a Postman
+   * environment export) used to read "0 request(s), 0 example(s)" and look like nothing happened.
+   */
+  const willCreate = [
+    totals.collections > 0 &&
+      t("api.import.willCreate", { requests: totals.requests, examples: totals.examples }),
+    totals.environments > 0 &&
+      t("api.import.willCreateEnvironments", {
+        environments: totals.environments,
+        variables: totals.variables,
+      }),
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   const hasSomething = totals.collections > 0 || totals.environments > 0;
   const hasAnyRequest = (result?.collections.length ?? 0) > 0;
@@ -612,16 +639,35 @@ export function ImportModal({ onClose }: { onClose: () => void }) {
     if (workspaceId === null) return;
     setImporting(true);
     try {
-      await apiImportTree(
+      const outcome = await apiImportTree(
         workspaceId,
         buildImportPayload(result.format, pruned, result.environments, name),
       );
       await store.reloadTree();
       await store.reloadEnvironments();
-      pushToast(
-        t("api.import.done", { collections: totals.collections, requests: totals.requests }),
-        "success",
-      );
+      // An import that brought only environments leaves nothing new in the tree to look at, so the
+      // first one becomes active: the selector is where it shows up, and it is ready to send with.
+      const environmentOnly = totals.collections === 0 && outcome.environment_ids.length > 0;
+      if (environmentOnly) useApiStore.getState().setActiveEnvironment(outcome.environment_ids[0]);
+      const message =
+        environmentOnly && result.environments.length === 1
+          ? t("api.import.doneEnvironmentActive", {
+              name: result.environments[0].name,
+              variables: totals.variables,
+            })
+          : environmentOnly
+            ? t("api.import.doneEnvironments", {
+                environments: totals.environments,
+                variables: totals.variables,
+              })
+            : totals.environments > 0
+              ? t("api.import.doneWithEnvironments", {
+                  collections: totals.collections,
+                  requests: totals.requests,
+                  environments: totals.environments,
+                })
+              : t("api.import.done", { collections: totals.collections, requests: totals.requests });
+      pushToast(message, "success");
       onClose();
     } catch (e) {
       pushErrorToast(t("api.import.failed", { error: String(e) }));
@@ -643,10 +689,7 @@ export function ImportModal({ onClose }: { onClose: () => void }) {
         <>
           <span className="mr-auto text-[11px] text-[var(--cf-text-muted)]">
             {hasSomething
-              ? t("api.import.willCreate", {
-                  requests: totals.requests,
-                  examples: totals.examples,
-                })
+              ? willCreate
               : format
                 ? t("api.import.detected", { format: FORMAT_LABELS[format] })
                 : text.trim()

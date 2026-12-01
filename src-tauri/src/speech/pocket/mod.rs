@@ -147,6 +147,15 @@ fn ready_marker() -> PathBuf {
     root().join("pocket.ready")
 }
 
+/// Why the engine cannot be installed on this computer, or `None` when it can. `pocket-tts` needs
+/// torch 2.5 or newer, and PyTorch's last build for Intel Macs is 2.2.2: there, pip would download a
+/// Python and then fail to resolve torch, several minutes in (2026-11-30, an Intel Mac).
+pub fn unsupported_here() -> Option<&'static str> {
+    (cfg!(target_os = "macos") && cfg!(target_arch = "x86_64")).then_some(
+        "The natural voices need a Mac with Apple silicon: their engine needs PyTorch 2.5 or newer, which is no longer built for Intel Macs. The other voices (Piper, Kokoro and the system's) work here.",
+    )
+}
+
 pub fn installed() -> bool {
     python().is_file() && ready_marker().is_file()
 }
@@ -255,6 +264,9 @@ pub struct PrepareEvent {
 /// line by line through `say`.
 pub async fn prepare(lang: &str, say: &(dyn Fn(&str) + Sync)) -> Result<(), String> {
     use crate::learning::env;
+    if let Some(why) = unsupported_here() {
+        return Err(why.to_string());
+    }
     let root = root();
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
     let interpreter = python();

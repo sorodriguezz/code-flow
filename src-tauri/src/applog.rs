@@ -62,7 +62,7 @@ pub fn init() {
     // version above it costs a round trip to make sense of.
     info(&format!(
         "CodeFlow {} starting · state={} · cache={} · user={}",
-        env!("CARGO_PKG_VERSION"),
+        env!("CODEFLOW_VERSION"),
         crate::paths::state_dir().to_string_lossy(),
         crate::paths::cache_dir().to_string_lossy(),
         crate::paths::user_dir().to_string_lossy(),
@@ -470,8 +470,95 @@ pub fn app_diagnostics(app: tauri::AppHandle) -> AppDiagnostics {
     }
 }
 
+/// One problem the log recorded: an `ERROR` or a `WARN` line.
+#[derive(serde::Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LoggedProblem {
+    /// When, as the log wrote it (local time with its offset).
+    pub at: String,
+    /// `error` or `warn`.
+    pub level: &'static str,
+    pub message: String,
+}
+
+/// An `ERROR` or `WARN` line of the log, taken apart; anything else is `None`.
+fn problem_of(line: &str) -> Option<LoggedProblem> {
+    // `stamp  LEVEL  message`, the level padded to five characters (see `write`).
+    let (at, rest) = line.split_once("  ")?;
+    let (level, message) = (rest.get(..5)?, rest.get(5..)?.strip_prefix("  ")?);
+    let level = match level.trim() {
+        "ERROR" => "error",
+        "WARN" => "warn",
+        _ => return None,
+    };
+    // A stamp starts with the year: a continuation line of some multi-line message does not.
+    if at.len() < 19 || !at.as_bytes()[0].is_ascii_digit() {
+        return None;
+    }
+    Some(LoggedProblem { at: at.to_string(), level, message: message.to_string() })
+}
+
+/// Lines that say nothing went wrong, written by builds that did not yet leave them out: the
+/// browser's `ResizeObserver loop` notice was two in five of a real log's «errors» (2026-11-30).
+fn noise(message: &str) -> bool {
+    message.contains("ResizeObserver loop")
+}
+
+/// The last `n` problems among `lines`, oldest first.
+fn last_problems<'a>(lines: impl Iterator<Item = &'a str>, n: usize) -> Vec<LoggedProblem> {
+    let mut found: Vec<LoggedProblem> = lines.filter_map(problem_of).filter(|problem| !noise(&problem.message)).collect();
+    let skip = found.len().saturating_sub(n);
+    found.drain(..skip);
+    found
+}
+
+/// The last `n` errors and warnings of the whole log — the previous generation and the live file —
+/// oldest first. The log's last lines are mostly `INFO`: a problem from this morning is long gone
+/// from them by the afternoon, and it is the one line a report needs.
+pub(crate) fn problems(n: usize) -> Vec<LoggedProblem> {
+    let live = crate::paths::logs_dir().join("codeflow.log");
+    let mut text = String::new();
+    for path in [live.with_extension("log.1"), live] {
+        if let Ok(bytes) = std::fs::read(&path) {
+            text.push_str(&String::from_utf8_lossy(&bytes));
+            text.push('\n');
+        }
+    }
+    last_problems(text.lines(), n)
+}
+
+/// `text` as it may leave the machine: secrets masked, the home directory written as `~`.
+fn private(text: &str) -> String {
+    let text = scrub(text);
+    match dirs::home_dir().map(|h| h.to_string_lossy().into_owned()) {
+        Some(home) if !home.is_empty() => text.replace(home.as_str(), "~"),
+        _ => text,
+    }
+}
+
+/// How many problems Settings › About lists.
+const LISTED_PROBLEMS: usize = 200;
+
+/// What Settings › About lists under «Errores recientes»: the log's last errors and warnings,
+/// newest first, as private as a copied diagnosis.
+#[tauri::command]
+pub async fn diagnostics_list_problems() -> Vec<LoggedProblem> {
+    tokio::task::spawn_blocking(|| {
+        let mut found = problems(LISTED_PROBLEMS);
+        for problem in &mut found {
+            problem.message = private(&problem.message);
+        }
+        found.reverse();
+        found
+    })
+    .await
+    .unwrap_or_default()
+}
+
 /// How many log lines a copied diagnosis carries.
 const REPORT_LINES: usize = 200;
+/// And how many errors and warnings, from the whole log, above them.
+const REPORT_PROBLEMS: usize = 100;
 
 /// The text "Copy diagnostics" puts on the clipboard: the build and the machine, then the log's
 /// last lines — scrubbed again on the way out, and with the home directory written as `~`, so what
@@ -479,24 +566,22 @@ const REPORT_LINES: usize = 200;
 #[tauri::command]
 pub fn diagnostics_report(app: tauri::AppHandle) -> String {
     let facts = app_diagnostics(app);
-    let home = dirs::home_dir().map(|h| h.to_string_lossy().into_owned());
-    let private = |text: &str| {
-        let text = scrub(text);
-        match &home {
-            Some(home) if !home.is_empty() => text.replace(home.as_str(), "~"),
-            _ => text,
-        }
-    };
     let mut report = format!(
-        "CodeFlow {}\n{} {} ({})\nlocale: {}\nstate: {}\n\n--- last {} log lines ---\n",
+        "CodeFlow {}\n{} {} ({})\nlocale: {}\nstate: {}\n",
         facts.version,
         facts.os,
         facts.os_version,
         facts.arch,
         facts.locale.as_deref().unwrap_or("?"),
         private(&facts.state_dir),
-        REPORT_LINES,
     );
+    let found = problems(REPORT_PROBLEMS);
+    report.push_str(&format!("\n--- last {} errors and warnings (whole log) ---\n", found.len()));
+    for problem in &found {
+        report.push_str(&private(&format!("{}  {:<5}  {}", problem.at, problem.level.to_uppercase(), problem.message)));
+        report.push('\n');
+    }
+    report.push_str(&format!("\n--- last {REPORT_LINES} log lines ---\n"));
     for line in tail(REPORT_LINES) {
         report.push_str(&private(&line));
         report.push('\n');
@@ -519,6 +604,25 @@ pub fn third_party_notices() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only errors and warnings are problems, each taken apart, and the last ones win.
+    #[test]
+    fn the_problems_of_a_log_are_its_errors_and_warnings() {
+        let log = [
+            "2026-11-30 19:00:00.000-03:00  INFO   CodeFlow 2.9.18 starting",
+            "2026-11-30 19:00:01.000-03:00  WARN   team run r1: a turn stopped on its own",
+            "    a continuation line  ERROR  that is not an entry",
+            "2026-11-30 19:00:02.000-03:00  ERROR  frontend[main] command: tickets_detail: 401  with two spaces",
+            "2026-11-30 19:00:03.000-03:00  INFO   clean shutdown",
+            "2026-11-30 19:00:04.000-03:00  ERROR  frontend[main] error: ResizeObserver loop completed with undelivered notifications. — tauri://localhost:0:0",
+        ];
+        let found = last_problems(log.iter().copied(), 10);
+        assert_eq!(found.len(), 2);
+        assert_eq!((found[0].level, found[0].message.as_str()), ("warn", "team run r1: a turn stopped on its own"));
+        assert_eq!(found[1].at, "2026-11-30 19:00:02.000-03:00");
+        assert_eq!(found[1].message, "frontend[main] command: tickets_detail: 401  with two spaces");
+        assert_eq!(last_problems(log.iter().copied(), 1)[0].level, "error");
+    }
 
     /// The notices are the generated file itself, not a stub, and include the components with
     /// obligations of their own.

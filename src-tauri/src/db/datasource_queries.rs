@@ -99,7 +99,7 @@ fn map_history(row: &rusqlite::Row) -> rusqlite::Result<DbQueryHistoryEntry> {
 /// dragged into a name nobody created. The tree unions them.
 pub fn load_tree(conn: &Connection, workspace_id: &str) -> rusqlite::Result<DbWorkspaceTree> {
     let mut statement = conn.prepare(&format!(
-        "SELECT {CONNECTION_COLUMNS} FROM db_connections WHERE workspace_id = ?1 OR scope = 'global' \
+        "SELECT {CONNECTION_COLUMNS} FROM db_connections WHERE workspace_id = ?1 OR scope = 'global' OR (scope = 'shared' AND id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?1)) \
          ORDER BY sort_order, name"
     ))?;
     let connections = statement
@@ -107,7 +107,7 @@ pub fn load_tree(conn: &Connection, workspace_id: &str) -> rusqlite::Result<DbWo
         .collect::<rusqlite::Result<Vec<_>>>()?;
 
     let mut statement = conn.prepare(&format!(
-        "SELECT {GROUP_COLUMNS} FROM db_groups WHERE workspace_id = ?1 OR scope = 'global' \
+        "SELECT {GROUP_COLUMNS} FROM db_groups WHERE workspace_id = ?1 OR scope = 'global' OR (scope = 'shared' AND id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?1)) \
          ORDER BY sort_order, name"
     ))?;
     let groups = statement
@@ -120,7 +120,7 @@ pub fn load_tree(conn: &Connection, workspace_id: &str) -> rusqlite::Result<DbWo
     let mut statement = conn.prepare(&format!(
         "SELECT {} FROM db_consoles c \
          JOIN db_connections n ON n.id = c.connection_id \
-         WHERE n.workspace_id = ?1 OR n.scope = 'global' ORDER BY c.sort_order, c.created_at",
+         WHERE n.workspace_id = ?1 OR n.scope = 'global' OR (n.scope = 'shared' AND n.id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?1)) ORDER BY c.sort_order, c.created_at",
         CONSOLE_COLUMNS.split(", ").map(|c| format!("c.{c}")).collect::<Vec<_>>().join(", ")
     ))?;
     let consoles = statement
@@ -159,19 +159,24 @@ pub fn create_connection(
         .unwrap_or(0);
     // A connection made inside a group that is already global is global too — otherwise it would
     // be filed in a folder every workspace can see and be invisible from all but one of them.
-    let scope: String = conn
+    // A shared group hands its list on the same way (`scope_shares::inherit`).
+    let (scope, group_id): (String, Option<String>) = conn
         .query_row(
-            "SELECT scope FROM db_groups WHERE (workspace_id = ?1 OR scope = 'global') AND name = ?2",
+            "SELECT scope, id FROM db_groups WHERE (workspace_id = ?1 OR scope = 'global' OR (scope = 'shared' AND id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?1))) AND name = ?2 \
+             ORDER BY CASE scope WHEN 'global' THEN 0 WHEN 'shared' THEN 1 ELSE 2 END LIMIT 1",
             params![workspace_id, group_name],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, Some(row.get(1)?))),
         )
         .optional()?
-        .unwrap_or_else(|| "workspace".to_string());
+        .unwrap_or_else(|| ("workspace".to_string(), None));
     conn.execute(
         "INSERT INTO db_connections (id, workspace_id, name, group_name, kind, spec, color, sort_order, created_at, updated_at, scope) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10)",
         params![id, workspace_id, name, group_name, kind, spec, color, sort_order, timestamp, scope],
     )?;
+    if let (true, Some(group_id)) = (scope == super::scope_shares::SCOPE_SHARED, group_id) {
+        super::scope_shares::inherit(conn, &id, &group_id)?;
+    }
     Ok(DbConnectionRow {
         id,
         workspace_id: workspace_id.to_string(),
@@ -329,19 +334,19 @@ pub fn rename_group(
 ) -> rusqlite::Result<()> {
     conn.execute(
         "UPDATE db_connections SET group_name = ?3, updated_at = ?4 \
-         WHERE (workspace_id = ?1 OR scope = 'global') AND group_name = ?2",
+         WHERE (workspace_id = ?1 OR scope = 'global' OR (scope = 'shared' AND id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?1))) AND group_name = ?2",
         params![workspace_id, from, to, now()],
     )?;
 
     let target_exists: bool = conn.query_row(
-        "SELECT COUNT(*) > 0 FROM db_groups WHERE (workspace_id = ?1 OR scope = 'global') AND name = ?2",
+        "SELECT COUNT(*) > 0 FROM db_groups WHERE (workspace_id = ?1 OR scope = 'global' OR (scope = 'shared' AND id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?1))) AND name = ?2",
         params![workspace_id, to],
         |row| row.get(0),
     )?;
     if target_exists {
         // The members are already there; the source folder is now a duplicate of the target.
         conn.execute(
-            "DELETE FROM db_groups WHERE (workspace_id = ?1 OR scope = 'global') AND name = ?2",
+            "DELETE FROM db_groups WHERE (workspace_id = ?1 OR scope = 'global' OR (scope = 'shared' AND id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?1))) AND name = ?2",
             params![workspace_id, from],
         )?;
     } else {
@@ -351,7 +356,7 @@ pub fn rename_group(
         // the surviving one to render the bucket.
         conn.execute(
             "UPDATE OR IGNORE db_groups SET name = ?3 \
-             WHERE (workspace_id = ?1 OR scope = 'global') AND name = ?2",
+             WHERE (workspace_id = ?1 OR scope = 'global' OR (scope = 'shared' AND id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?1))) AND name = ?2",
             params![workspace_id, from, to],
         )?;
     }
@@ -367,11 +372,11 @@ pub fn rename_group(
 pub fn delete_group(conn: &Connection, workspace_id: &str, name: &str) -> rusqlite::Result<()> {
     conn.execute(
         "UPDATE db_connections SET group_name = '', updated_at = ?3 \
-         WHERE (workspace_id = ?1 OR scope = 'global') AND group_name = ?2",
+         WHERE (workspace_id = ?1 OR scope = 'global' OR (scope = 'shared' AND id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?1))) AND group_name = ?2",
         params![workspace_id, name, now()],
     )?;
     conn.execute(
-        "DELETE FROM db_groups WHERE (workspace_id = ?1 OR scope = 'global') AND name = ?2",
+        "DELETE FROM db_groups WHERE (workspace_id = ?1 OR scope = 'global' OR (scope = 'shared' AND id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?1))) AND name = ?2",
         params![workspace_id, name],
     )?;
     Ok(())
@@ -382,12 +387,32 @@ pub fn delete_group(conn: &Connection, workspace_id: &str, name: &str) -> rusqli
 /// Its own statement rather than a field on [`update_connection`], and for the reason
 /// [`set_connection_group`] gives: this must not disturb the session. Nothing about the server has
 /// changed, so a live connection — and the SSH tunnel under it — survives being re-scoped.
+#[cfg(test)]
 pub fn set_connection_scope(conn: &Connection, id: &str, global: bool) -> rusqlite::Result<()> {
-    conn.execute(
+    set_connection_scope_with(conn, id, global, None)
+}
+
+/// [`set_connection_scope`], or onto the shelves of the `workspaces` named — see `scope_shares`.
+pub fn set_connection_scope_with(
+    conn: &Connection,
+    id: &str,
+    global: bool,
+    workspaces: Option<&[String]>,
+) -> rusqlite::Result<()> {
+    let Some(home) = conn
+        .query_row("SELECT workspace_id FROM db_connections WHERE id = ?1", params![id], |row| row.get::<_, String>(0))
+        .optional()?
+    else {
+        return Ok(());
+    };
+    let (asked, list) = super::scope_shares::resolve(global, workspaces);
+    let tx = conn.unchecked_transaction()?;
+    let scope = super::scope_shares::write(&tx, id, &home, asked, &list)?;
+    tx.execute(
         "UPDATE db_connections SET scope = ?2, updated_at = ?3 WHERE id = ?1",
-        params![id, if global { "global" } else { "workspace" }, now()],
+        params![id, scope, now()],
     )?;
-    Ok(())
+    tx.commit()
 }
 
 /// Moves a connection to another workspace and files it there.
@@ -417,21 +442,57 @@ pub fn move_connection_to_workspace(
 /// group_name` is the sole record of membership — so a group row that went global while its
 /// connections did not would render, from every other workspace, as a folder that is there and
 /// empty. That is not a lesser version of the feature; it is a bug that looks like one.
+#[cfg(test)]
 pub fn set_group_scope(
     conn: &Connection,
     workspace_id: &str,
     name: &str,
     global: bool,
 ) -> rusqlite::Result<()> {
-    let scope = if global { "global" } else { "workspace" };
+    set_group_scope_with(conn, workspace_id, name, global, None)
+}
+
+/// [`set_group_scope`], or onto the shelves of the `workspaces` named — the group's rows and every
+/// member get the same list (see `scope_shares`), for the reason the members go along at all.
+pub fn set_group_scope_with(
+    conn: &Connection,
+    workspace_id: &str,
+    name: &str,
+    global: bool,
+    workspaces: Option<&[String]>,
+) -> rusqlite::Result<()> {
+    let (asked, list) = super::scope_shares::resolve(global, workspaces);
     let tx = conn.unchecked_transaction()?;
+    let visible = super::scope_shares::visible("", "?1");
+    let mut rows: Vec<(String, String)> = Vec::new();
+    for (table, column) in [("db_connections", "group_name"), ("db_groups", "name")] {
+        let mut statement = tx.prepare(&format!(
+            "SELECT id, workspace_id FROM {table} WHERE {visible} AND {column} = ?2"
+        ))?;
+        rows.extend(
+            statement
+                .query_map(params![workspace_id, name], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?,
+        );
+    }
+    // Every row is written against the list with the workspace asking included, so the group
+    // resolves to one scope even when its members were made in different workspaces.
+    let mut list = list;
+    if asked == super::scope_shares::SCOPE_SHARED && !list.iter().any(|w| w == workspace_id) {
+        list.push(workspace_id.to_string());
+    }
+    let mut scope = asked;
+    for (id, _) in &rows {
+        scope = super::scope_shares::write(&tx, id, workspace_id, asked, &list)?;
+    }
     tx.execute(
-        "UPDATE db_connections SET scope = ?3, updated_at = ?4 \
-         WHERE (workspace_id = ?1 OR scope = 'global') AND group_name = ?2",
+        &format!(
+            "UPDATE db_connections SET scope = ?3, updated_at = ?4 WHERE {visible} AND group_name = ?2"
+        ),
         params![workspace_id, name, scope, now()],
     )?;
     tx.execute(
-        "UPDATE db_groups SET scope = ?3 WHERE (workspace_id = ?1 OR scope = 'global') AND name = ?2",
+        &format!("UPDATE db_groups SET scope = ?3 WHERE {visible} AND name = ?2"),
         params![workspace_id, name, scope],
     )?;
     tx.commit()
@@ -447,7 +508,7 @@ pub fn move_group_to_workspace(
     let tx = conn.unchecked_transaction()?;
     tx.execute(
         "UPDATE db_connections SET workspace_id = ?3, scope = 'workspace', updated_at = ?4 \
-         WHERE (workspace_id = ?1 OR scope = 'global') AND group_name = ?2",
+         WHERE (workspace_id = ?1 OR scope = 'global' OR (scope = 'shared' AND id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?1))) AND group_name = ?2",
         params![from, name, to, now()],
     )?;
     // `OR IGNORE` then a conditional delete: the destination may already have a folder of this
@@ -455,7 +516,7 @@ pub fn move_group_to_workspace(
     // surviving row is the destination's own, which is the same merge `rename_group` performs.
     tx.execute(
         "UPDATE OR IGNORE db_groups SET workspace_id = ?3, scope = 'workspace' \
-         WHERE (workspace_id = ?1 OR scope = 'global') AND name = ?2",
+         WHERE (workspace_id = ?1 OR scope = 'global' OR (scope = 'shared' AND id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?1))) AND name = ?2",
         params![from, name, to],
     )?;
     tx.execute(

@@ -69,7 +69,7 @@ import { TreeGuide } from "../common/TreeGuide";
 import { EMPTY_LINKS, nestByLineage, parentMap, useChatLineageStore } from "../../state/chatLineageStore";
 import type { ChatConversation } from "../../lib/tauri/chatCommands";
 import { liveSessionsOf, useChatStore, type ChatSession } from "../../state/chatStore";
-import { EMPTY_TRACKED, usePrWatchStore } from "../../state/prWatchStore";
+import { EMPTY_TRACKED, needKey, usePrWatchStore } from "../../state/prWatchStore";
 import { useAiRunStore } from "../../state/aiRunStore";
 import { chatTabKey, useAiPanelStore, wsChatTabKey, type UnreadMark } from "../../state/aiPanelStore";
 import { followTarget } from "../../state/notificationStore";
@@ -213,7 +213,7 @@ export function AssistantInbox({ workspaceId }: { workspaceId: string }) {
       rows.push(row);
     }
     for (const pr of tracked) {
-      const key = pr.kind === "link" && pr.url ? `prlink:${pr.url}` : pr.projectId ? `pr:${pr.projectId}:${pr.prId}` : null;
+      const key = needKey(pr);
       if (!key || seen.has(key)) continue;
       rows.push({
         key,

@@ -411,7 +411,7 @@ pub fn run_periods(
     let mut statement = conn.prepare(
         "SELECT d.flow_id, f.name, d.day, d.success, d.error, d.canceled
          FROM flow_run_days d JOIN flows f ON f.id = d.flow_id
-         WHERE (f.workspace_id = ?1 OR f.scope = 'global') AND d.day >= ?2",
+         WHERE (f.workspace_id = ?1 OR f.scope = 'global' OR (f.scope = 'shared' AND f.id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?1))) AND d.day >= ?2",
     )?;
     let rows = statement.query_map(params![workspace_id, from], |row| {
         Ok((
@@ -761,7 +761,7 @@ fn variable_row(row: &Row<'_>) -> rusqlite::Result<FlowVariable> {
 pub fn list_variables(conn: &Connection, workspace_id: &str) -> rusqlite::Result<Vec<FlowVariable>> {
     let mut statement = conn.prepare(
         "SELECT id, workspace_id, scope, name, value, updated_at FROM flow_variables
-         WHERE workspace_id = ?1 OR scope = 'global' ORDER BY name, scope DESC",
+         WHERE workspace_id = ?1 OR scope = 'global' OR (scope = 'shared' AND id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?1)) ORDER BY name, scope DESC",
     )?;
     let rows = statement.query_map(params![workspace_id], variable_row)?;
     rows.collect()
@@ -771,7 +771,8 @@ pub fn list_variables(conn: &Connection, workspace_id: &str) -> rusqlite::Result
 pub fn variables_map(conn: &Connection, workspace_id: &str) -> rusqlite::Result<serde_json::Map<String, Value>> {
     let mut out = serde_json::Map::new();
     let all = list_variables(conn, workspace_id)?;
-    for variable in all.iter().filter(|v| v.scope == "global" && v.workspace_id != workspace_id) {
+    // Every row listed that is not this workspace's own is one it sees from elsewhere (global or shared).
+    for variable in all.iter().filter(|v| v.workspace_id != workspace_id) {
         out.insert(variable.name.clone(), Value::String(variable.value.clone()));
     }
     for variable in all.iter().filter(|v| v.workspace_id == workspace_id) {
@@ -785,7 +786,7 @@ pub fn variables_map(conn: &Connection, workspace_id: &str) -> rusqlite::Result<
 pub fn put_variable(conn: &Connection, workspace_id: &str, name: &str, value: &str, now: &str) -> rusqlite::Result<FlowVariable> {
     let existing: Option<String> = conn
         .query_row(
-            "SELECT id FROM flow_variables WHERE name = ?2 AND (workspace_id = ?1 OR scope = 'global')
+            "SELECT id FROM flow_variables WHERE name = ?2 AND (workspace_id = ?1 OR scope = 'global' OR (scope = 'shared' AND id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?1)))
              ORDER BY CASE WHEN workspace_id = ?1 THEN 0 ELSE 1 END LIMIT 1",
             params![workspace_id, name],
             |row| row.get(0),
@@ -821,19 +822,16 @@ pub fn rename_variable(conn: &Connection, id: &str, name: &str, now: &str) -> ru
     Ok(())
 }
 
-pub fn set_variable_scope(conn: &Connection, id: &str, global: bool) -> rusqlite::Result<()> {
-    conn.execute(
-        "UPDATE flow_variables SET scope = ?2 WHERE id = ?1",
-        params![id, if global { "global" } else { "workspace" }],
-    )?;
-    Ok(())
+/// With `global` and a list of `workspaces`, on those shelves only — see `scope_shares`.
+pub fn set_variable_scope(conn: &Connection, id: &str, global: bool, workspaces: Option<&[String]>) -> rusqlite::Result<()> {
+    super::scope_shares::set_row_scope(conn, "flow_variables", id, global, workspaces, false).map(|_| ())
 }
 
 /// Deletes the variable `name` the workspace sees (its own first). True when one was deleted.
 pub fn delete_variable_named(conn: &Connection, workspace_id: &str, name: &str) -> rusqlite::Result<bool> {
     let id: Option<String> = conn
         .query_row(
-            "SELECT id FROM flow_variables WHERE name = ?2 AND (workspace_id = ?1 OR scope = 'global')
+            "SELECT id FROM flow_variables WHERE name = ?2 AND (workspace_id = ?1 OR scope = 'global' OR (scope = 'shared' AND id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?1)))
              ORDER BY CASE WHEN workspace_id = ?1 THEN 0 ELSE 1 END LIMIT 1",
             params![workspace_id, name],
             |row| row.get(0),
@@ -885,7 +883,7 @@ const CREDENTIAL_COLUMNS: &str = "id, workspace_id, scope, name, kind, meta, cre
 
 pub fn list_credentials(conn: &Connection, workspace_id: &str) -> rusqlite::Result<Vec<FlowCredential>> {
     let mut statement = conn.prepare(&format!(
-        "SELECT {CREDENTIAL_COLUMNS} FROM flow_credentials WHERE workspace_id = ?1 OR scope = 'global' ORDER BY name"
+        "SELECT {CREDENTIAL_COLUMNS} FROM flow_credentials WHERE workspace_id = ?1 OR scope = 'global' OR (scope = 'shared' AND id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?1)) ORDER BY name"
     ))?;
     let rows = statement.query_map(params![workspace_id], credential_row)?;
     rows.collect()
@@ -921,12 +919,9 @@ pub fn update_credential(conn: &Connection, id: &str, name: &str, meta: &Value, 
     Ok(())
 }
 
-pub fn set_credential_scope(conn: &Connection, id: &str, global: bool) -> rusqlite::Result<()> {
-    conn.execute(
-        "UPDATE flow_credentials SET scope = ?2 WHERE id = ?1",
-        params![id, if global { "global" } else { "workspace" }],
-    )?;
-    Ok(())
+/// With `global` and a list of `workspaces`, on those shelves only — see `scope_shares`.
+pub fn set_credential_scope(conn: &Connection, id: &str, global: bool, workspaces: Option<&[String]>) -> rusqlite::Result<()> {
+    super::scope_shares::set_row_scope(conn, "flow_credentials", id, global, workspaces, false).map(|_| ())
 }
 
 pub fn delete_credential(conn: &Connection, id: &str) -> rusqlite::Result<()> {
@@ -1212,7 +1207,7 @@ mod tests {
     fn variables_prefer_the_workspace_over_the_global() {
         let conn = conn();
         let global = put_variable(&conn, "w2", "REGION", "us", "now").unwrap();
-        set_variable_scope(&conn, &global.id, true).unwrap();
+        set_variable_scope(&conn, &global.id, true, None).unwrap();
         assert_eq!(variables_map(&conn, "w1").unwrap()["REGION"], "us");
         put_variable(&conn, "w1", "OTHER", "x", "now").unwrap();
         // Setting a name the workspace sees only as a global updates the global.

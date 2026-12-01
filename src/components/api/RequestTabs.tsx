@@ -192,6 +192,8 @@ export function RequestTabs() {
             kind === "request" &&
             (tab.staleAgainst !== undefined ||
               (tab.requestId !== null && conflicted.has(tab.requestId)));
+          // A settings tab opened by walking the tree: the next folder clicked takes its place.
+          const preview = kind === "entity" && tab.preview === true;
           return (
             <div
               key={tab.id}
@@ -216,6 +218,8 @@ export function RequestTabs() {
                 setTabMenu({ x: e.clientX, y: e.clientY, id: tab.id });
               }}
               onClick={() => setActiveTab(tab.id)}
+              onDoubleClick={preview ? () => useApiStore.getState().keepEntityTab(tab.id) : undefined}
+              title={preview ? t("api.entity.previewHint") : undefined}
               onAuxClick={(e) => {
                 if (e.button !== 1) return;
                 e.preventDefault();
@@ -248,7 +252,11 @@ export function RequestTabs() {
               ) : (
                 <Folder size={14} className="shrink-0 text-[var(--cf-text-muted)]" />
               )}
-              <span className={`truncate ${tab.dirty ? "italic" : ""}`}>
+              <span
+                className={`truncate ${tab.dirty ? "italic" : ""} ${
+                  preview ? "italic text-[var(--cf-text-muted)]" : ""
+                }`}
+              >
                 {tab.name || t(kind === "request" ? "api.untitledRequest" : "api.untitledCollection")}
               </span>
               {inConflict && (

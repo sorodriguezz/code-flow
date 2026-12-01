@@ -2,7 +2,7 @@ import { type ReactNode } from "react";
 import { Select } from "../common/Select";
 import { fieldClass } from "../common/recipes";
 import { useT } from "../../state/languageStore";
-import { PROVIDER_MODELS, type AiModelOption } from "../../lib/aiProviders";
+import { PROVIDER_MODELS, opencodeModelLabel, type AiModelOption } from "../../lib/aiProviders";
 
 /** Sentinel choice meaning "the id is in the free-text field", not a listed model. */
 export const CUSTOM_MODEL = "__custom__";
@@ -39,7 +39,10 @@ export function modelOptionsFor(providerId: string, dynamicModels?: string[]): A
     const extra = (dynamicModels ?? []).filter((id) => !known.has(id)).map((id) => ({ id, label: id }));
     return [...curated, ...extra];
   }
-  if (dynamicModels && dynamicModels.length > 0) return dynamicModels.map((id) => ({ id, label: id }));
+  if (dynamicModels && dynamicModels.length > 0) {
+    // OpenCode's ids say which provider bills the model; its label says it in words.
+    return dynamicModels.map((id) => ({ id, label: providerId === "opencode" ? opencodeModelLabel(id) : id }));
+  }
   return curated;
 }
 

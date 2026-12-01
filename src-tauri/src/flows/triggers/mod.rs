@@ -109,6 +109,8 @@ struct Armed {
     flow_name: String,
     workspace_id: String,
     scope: String,
+    /// The flow's list for `scope = 'shared'` (`FlowMeta::shared_with`).
+    shared_with: Vec<String>,
     overlap: Overlap,
     cancel: CancellationToken,
     triggers: Vec<Arc<Mutex<TriggerView>>>,
@@ -153,6 +155,9 @@ pub struct ContextEntry {
     pub flow_name: String,
     pub workspace_id: String,
     pub scope: String,
+    /// The flow's list for `scope = 'shared'` (`FlowMeta::shared_with`).
+    #[serde(skip)]
+    pub shared_with: Vec<String>,
     pub label: String,
     /// `file`, `folder`, `selection`, `commit`, `pr`.
     pub places: Vec<String>,
@@ -171,6 +176,9 @@ pub struct ChatAssistant {
     pub flow_name: String,
     pub workspace_id: String,
     pub scope: String,
+    /// The flow's list for `scope = 'shared'` (`FlowMeta::shared_with`).
+    #[serde(skip)]
+    pub shared_with: Vec<String>,
     pub name: String,
     pub description: String,
     pub history_turns: u32,
@@ -225,7 +233,7 @@ pub fn context_entries(workspace_id: &str, place: &str, path: Option<&str>) -> V
     let Ok(entries) = CONTEXT.lock() else { return vec![] };
     let mut out: Vec<ContextEntry> = entries
         .iter()
-        .filter(|e| e.workspace_id == workspace_id || e.scope == "global")
+        .filter(|e| crate::db::scope_shares::reaches_listed(&e.scope, &e.workspace_id, &e.shared_with, workspace_id))
         .filter(|e| e.places.iter().any(|p| p == place))
         .filter(|e| e.glob.is_empty() || !filtered || path.is_none_or(|p| glob_fits(&e.glob, p)))
         .cloned()
@@ -251,7 +259,7 @@ pub fn fire_context(app: &AppHandle, flow_id: &str, node_id: &str, payload: Valu
 /// The flows the Chat app can talk to in a workspace.
 pub fn chat_assistants(workspace_id: &str) -> Vec<ChatAssistant> {
     let Ok(chats) = CHATS.lock() else { return vec![] };
-    let mut out: Vec<ChatAssistant> = chats.iter().filter(|c| c.workspace_id == workspace_id || c.scope == "global").cloned().collect();
+    let mut out: Vec<ChatAssistant> = chats.iter().filter(|c| crate::db::scope_shares::reaches_listed(&c.scope, &c.workspace_id, &c.shared_with, workspace_id)).cloned().collect();
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     out
 }
@@ -287,7 +295,7 @@ pub async fn chat_turn(
     stop: impl std::future::Future<Output = ()>,
 ) -> Result<Value, String> {
     let assistant = CHATS.lock().ok().and_then(|chats| chats.iter().find(|c| c.flow_id == flow_id).cloned()).ok_or("That flow no longer answers in the chat — switch it on in Flujos")?;
-    if assistant.scope != "global" && !workspace_id.is_empty() && assistant.workspace_id != workspace_id {
+    if !workspace_id.is_empty() && !crate::db::scope_shares::reaches_listed(&assistant.scope, &assistant.workspace_id, &assistant.shared_with, workspace_id) {
         return Err(format!("“{}” answers in another workspace's chats", assistant.name));
     }
     let keep = assistant.history_turns as usize * 2;
@@ -331,7 +339,7 @@ pub fn status(workspace_id: Option<&str>) -> Vec<ArmedFlowView> {
     let Ok(hub) = HUB.lock() else { return vec![] };
     let mut out: Vec<ArmedFlowView> = hub
         .iter()
-        .filter(|(_, armed)| workspace_id.is_none_or(|ws| armed.workspace_id == ws || armed.scope == "global"))
+        .filter(|(_, armed)| workspace_id.is_none_or(|ws| crate::db::scope_shares::reaches_listed(&armed.scope, &armed.workspace_id, &armed.shared_with, ws)))
         .map(|(id, armed)| ArmedFlowView {
             flow_id: id.clone(),
             flow_name: armed.flow_name.clone(),
@@ -595,9 +603,13 @@ fn credential_row(app: &AppHandle, flow_id: &str, id: &str, kinds: &[&str]) -> R
         let conn = db.0.lock().map_err(|e| e.to_string())?;
         let row = flow_run_queries::get_credential(&conn, id).map_err(|e| e.to_string())?.ok_or("The credential no longer exists")?;
         let workspace = flow_queries::get_flow(&conn, flow_id).map_err(|e| e.to_string())?.map(|flow| flow.meta.workspace_id);
-        (row, workspace)
+        // Shared with the flow's workspace counts as its own (`scope_shares`).
+        let reachable = workspace
+            .as_deref()
+            .is_some_and(|ws| crate::db::scope_shares::reaches(&conn, &row.scope, &row.workspace_id, &row.id, ws));
+        (row, reachable)
     };
-    if row.scope != "global" && workspace.as_deref() != Some(row.workspace_id.as_str()) {
+    if !workspace {
         return Err(format!("The credential \"{}\" belongs to another workspace", row.name));
     }
     if !kinds.contains(&row.kind.as_str()) {
@@ -1051,6 +1063,7 @@ pub fn arm(app: &AppHandle, flow_id: &str) -> Result<(), String> {
                         flow_name: row.meta.name.clone(),
                         workspace_id: row.meta.workspace_id.clone(),
                         scope: row.meta.scope.clone(),
+                        shared_with: row.meta.shared_with.clone(),
                         label,
                         places,
                         glob: param_text(&params, "fileGlob"),
@@ -1066,6 +1079,7 @@ pub fn arm(app: &AppHandle, flow_id: &str) -> Result<(), String> {
                         flow_name: row.meta.name.clone(),
                         workspace_id: row.meta.workspace_id.clone(),
                         scope: row.meta.scope.clone(),
+                        shared_with: row.meta.shared_with.clone(),
                         name,
                         description: param_text(&params, "assistantDescription"),
                         history_turns: params.get("historyTurns").and_then(Value::as_f64).unwrap_or(10.0).clamp(0.0, 100.0) as u32,
@@ -1098,6 +1112,7 @@ pub fn arm(app: &AppHandle, flow_id: &str) -> Result<(), String> {
                 flow_name: row.meta.name.clone(),
                 workspace_id: row.meta.workspace_id.clone(),
                 scope: row.meta.scope.clone(),
+                shared_with: row.meta.shared_with.clone(),
                 overlap,
                 cancel,
                 triggers,
@@ -1184,7 +1199,7 @@ fn app_event_matches(app: &AppHandle, flow: &str, node: &str, event: &str, param
     }
     if event == "noteSaved" {
         let tag = param_text(params, "noteTag").trim_start_matches('#').to_lowercase();
-        let in_workspace = HUB.lock().ok().and_then(|hub| hub.get(flow).map(|armed| armed.scope == "global" || payload.get("workspaceId").and_then(Value::as_str) == Some(armed.workspace_id.as_str()))).unwrap_or(false);
+        let in_workspace = HUB.lock().ok().and_then(|hub| hub.get(flow).map(|armed| payload.get("workspaceId").and_then(Value::as_str).is_some_and(|ws| crate::db::scope_shares::reaches_listed(&armed.scope, &armed.workspace_id, &armed.shared_with, ws)) || armed.scope == "global")).unwrap_or(false);
         let tagged = tag.is_empty() || payload.get("tags").and_then(Value::as_array).is_some_and(|tags| tags.iter().any(|t| t.as_str().is_some_and(|t| t.to_lowercase() == tag)));
         return in_workspace && tagged;
     }
@@ -1454,7 +1469,7 @@ pub fn run_finished(app: &AppHandle, row: &FlowRunRow, origin: RunOrigin, depth:
         .map(|hub| {
             hub.iter()
                 .filter(|(flow, armed)| {
-                    **flow != row.flow_id && (armed.workspace_id == row.workspace_id || armed.scope == "global")
+                    **flow != row.flow_id && crate::db::scope_shares::reaches_listed(&armed.scope, &armed.workspace_id, &armed.shared_with, &row.workspace_id)
                 })
                 .flat_map(|(flow, armed)| {
                     armed
@@ -1499,7 +1514,7 @@ fn flow_done(app: &AppHandle, row: &FlowRunRow, depth: u32, last_output: &[Item]
         .lock()
         .map(|hub| {
             hub.iter()
-                .filter(|(flow, armed)| **flow != row.flow_id && (armed.workspace_id == row.workspace_id || armed.scope == "global"))
+                .filter(|(flow, armed)| **flow != row.flow_id && crate::db::scope_shares::reaches_listed(&armed.scope, &armed.workspace_id, &armed.shared_with, &row.workspace_id))
                 .flat_map(|(flow, armed)| {
                     armed
                         .done_watch

@@ -13,8 +13,10 @@ import { useT } from "../../../state/languageStore";
 import { confirmAction } from "../../../state/confirmStore";
 import { pushErrorToast } from "../../../state/toastStore";
 import { recoveryNeedsUser, runIsLive, type TeamRun, type TeamRunState } from "../../../types/team";
-import { TeamAvatar } from "../kit/Avatar";
-import { Btn, Chip, Empty, Seg, field } from "../kit/ui";
+import { useAgentsStore } from "../../../state/agentsStore";
+import { AvatarStack, TeamAvatar } from "../kit/Avatar";
+import { BAR, Btn, Chip, Empty, Seg, field } from "../kit/ui";
+import { ago } from "../kit/time";
 import { money, useCrewStore, useL } from "../state";
 import { RUN_STATUS, isWorking } from "./look";
 import { WorkGraph } from "./WorkGraph";
@@ -41,6 +43,71 @@ function waitingQuestions(state: TeamRunState | undefined): number {
   return state?.messages.filter((m) => m.kind === "question" && m.to_id === "user" && !m.answered_at).length ?? 0;
 }
 
+/** The work of a run that counts as progress: not the plan, the wrap-up nor the side answers. */
+function progressOf(state: TeamRunState | undefined): { done: number; total: number } | null {
+  if (!state) return null;
+  const work = state.items.filter((i) => !["plan", "final", "answer", "advise", "amend"].includes(i.kind));
+  if (work.length === 0) return null;
+  return { done: work.filter((i) => i.status === "done" || i.status === "skipped").length, total: work.length };
+}
+
+function RunCard({ run, state, pending }: { run: TeamRun; state: TeamRunState | undefined; pending: number }) {
+  const l = useL();
+  const roster = useAgentsStore((s) => s.roster);
+  const [es, en, tone] = RUN_STATUS[run.status];
+  const live = runIsLive(run);
+  const working = state?.items.some(isWorking);
+  const progress = live ? progressOf(state) : null;
+  const members = run.members.map((m) => {
+    const agent = roster.find((a) => a.id === m.agent_id);
+    return { id: m.agent_id || m.id, icon: agent?.icon, color: agent?.color };
+  });
+  return (
+    <button
+      type="button"
+      onClick={() => void useTeamStore.getState().select(run.id)}
+      title={l("Abre la corrida: sus tareas, el canal del equipo y sus números", "Opens the run: its tasks, the team's channel and its numbers")}
+      className={`flex min-w-0 flex-col gap-2.5 rounded-[14px] border bg-[var(--cf-surface-raised)] p-3.5 text-left transition-colors hover:border-[var(--cf-accent-line)] ${pending > 0 ? "border-[color-mix(in_oklab,var(--cf-warning)_45%,var(--cf-border))]" : "border-[var(--cf-border)]"}`}>
+      <span className="flex w-full items-center gap-2.5">
+        <TeamAvatar size={36} state={working ? "thinking" : "idle"} />
+        <span className="min-w-0 flex-1">
+          <b className={`block truncate text-[13.5px] ${live ? "" : "font-medium"}`}>{run.title || run.goal}</b>
+          <span className="flex items-center gap-2 text-[11.5px] text-[var(--cf-text-muted)]">
+            <span className="min-w-0 flex-1 truncate">
+              {run.team_name} · <span title={new Date(run.updated_at).toLocaleString()}>{ago(run.updated_at, l)}</span>
+            </span>
+            <span className="shrink-0" title={run.members.map((m) => m.name).join(", ")}><AvatarStack agents={members} size={16} max={4} /></span>
+          </span>
+        </span>
+        {run.pinned && <Pin aria-label={l("Fijada", "Pinned")} className="h-3.5 w-3.5 shrink-0 text-[var(--cf-text-muted)]" />}
+      </span>
+      {progress && (
+        <span className="flex w-full items-center gap-2" title={l("Tareas terminadas de las planificadas", "Tasks finished of those planned")}>
+          <span className="h-[5px] min-w-0 flex-1 overflow-hidden rounded-full bg-[var(--cf-border)]">
+            <span className="block h-full rounded-full bg-[var(--cf-accent)]" style={{ width: `${Math.max(4, Math.round((progress.done / progress.total) * 100))}%` }} />
+          </span>
+          <span className="shrink-0 text-[11px] tabular-nums text-[var(--cf-text-muted)]">{progress.done}/{progress.total}</span>
+        </span>
+      )}
+      <span className="flex w-full flex-wrap items-center gap-1.5">
+        <Chip tone={tone}>{l(es, en)}</Chip>
+        {pending > 0 && (
+          <Chip tone="warn" icon={Hand} title={l("Preguntas o aprobaciones que esperan por ti", "Questions or approvals waiting for you")}>
+            {pending === 1 ? l("1 aviso pendiente", "1 pending notice") : l(`${pending} avisos pendientes`, `${pending} pending notices`)}
+          </Chip>
+        )}
+        <span className="flex-1" />
+        <span className="whitespace-nowrap text-[11px] tabular-nums text-[var(--cf-text-faint)]" title={l("Turnos usados de los permitidos", "Turns used of those allowed")}>{l(`${run.dispatches}/${run.policy.max_dispatches} turnos`, `${run.dispatches}/${run.policy.max_dispatches} turns`)}</span>
+      </span>
+    </button>
+  );
+}
+
+/**
+ * Every run of the workspace, in the order you would look for it: what waits on you, what is
+ * moving, and then what is over. One flat grid mixed a run from last week with the one asking a
+ * question right now, told apart only by the colour of a chip.
+ */
 function RunList({ runs, states }: { runs: TeamRun[]; states: Record<string, TeamRunState> }) {
   const l = useL();
   const [query, setQuery] = useState("");
@@ -50,16 +117,18 @@ function RunList({ runs, states }: { runs: TeamRun[]; states: Record<string, Tea
       pending: waitingQuestions(states[run.id]) + Number(run.status === "gated")
         + Number(runIsLive(run) && recoveryNeedsUser(states[run.id]).length > 0),
     }))
-    .sort((a, b) => Number(b.pending > 0) - Number(a.pending > 0)
-      || Number(runIsLive(b.run)) - Number(runIsLive(a.run))
-      || Number(b.run.pinned) - Number(a.run.pinned)
-      || b.run.updated_at.localeCompare(a.run.updated_at)), [runs, states]);
+    .sort((a, b) => Number(b.run.pinned) - Number(a.run.pinned) || b.run.updated_at.localeCompare(a.run.updated_at)), [runs, states]);
   const q = query.trim().toLowerCase();
   const shown = entries.filter(({ run }) => `${run.title} ${run.goal} ${run.team_name}`.toLowerCase().includes(q));
+  const groups = [
+    { key: "you", label: l("Te esperan", "Waiting on you"), hint: l("Corridas con una pregunta o una aprobación pendiente", "Runs with a question or an approval pending"), entries: shown.filter((e) => e.pending > 0) },
+    { key: "live", label: l("En marcha", "In progress"), hint: l("Corridas trabajando o en pausa", "Runs working or paused"), entries: shown.filter((e) => e.pending === 0 && runIsLive(e.run)) },
+    { key: "over", label: l("Terminadas", "Finished"), hint: l("Corridas hechas, fallidas o canceladas", "Runs done, failed or cancelled"), entries: shown.filter((e) => e.pending === 0 && !runIsLive(e.run)) },
+  ].filter((group) => group.entries.length > 0);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex shrink-0 items-center gap-2 border-b border-[var(--cf-border)] px-3.5 py-2.5">
+      <div className={BAR}>
         <label className="relative w-[240px]">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--cf-text-faint)]" />
           <input value={query} onChange={(e) => setQuery(e.target.value)} aria-label={l("Buscar corrida o equipo", "Search run or team")} placeholder={l("Buscar corrida o equipo", "Search run or team")} className={`${field} h-[30px] pl-8`} />
@@ -68,34 +137,33 @@ function RunList({ runs, states }: { runs: TeamRun[]; states: Record<string, Tea
           {runs.length === 1 ? l("1 corrida", "1 run") : l(`${runs.length} corridas`, `${runs.length} runs`)}
         </span>
       </div>
-      <div className="grid min-h-0 flex-1 auto-rows-min grid-cols-[repeat(auto-fill,minmax(min(300px,100%),1fr))] gap-3 overflow-y-auto p-3.5">
-        {shown.map(({ run, pending }) => {
-          const [es, en, tone] = RUN_STATUS[run.status];
-          const working = states[run.id]?.items.some(isWorking);
-          return (
-            <button key={run.id} type="button" onClick={() => void useTeamStore.getState().select(run.id)} className="flex min-w-0 flex-col gap-2.5 rounded-[14px] border border-[var(--cf-border)] bg-[var(--cf-surface-raised)] p-3.5 text-left transition-colors hover:border-[var(--cf-accent-line)]">
-              <span className="flex w-full items-center gap-2.5">
-                <TeamAvatar size={36} state={working ? "thinking" : "idle"} />
-                <span className="min-w-0 flex-1">
-                  <b className="block truncate text-[13.5px]">{run.title || run.goal}</b>
-                  <span className="block truncate text-[11.5px] text-[var(--cf-text-muted)]">{run.team_name}</span>
-                </span>
-                {run.pinned && <Pin aria-label={l("Fijada", "Pinned")} className="h-3.5 w-3.5 shrink-0 text-[var(--cf-text-muted)]" />}
-              </span>
-              <span className="flex flex-wrap gap-1.5">
-                <Chip tone={tone}>{l(es, en)}</Chip>
-                {pending > 0 && (
-                  <Chip tone="warn" icon={Hand} title={l("Preguntas o aprobaciones que esperan por ti", "Questions or approvals waiting for you")}>
-                    {pending === 1 ? l("1 aviso pendiente", "1 pending notice") : l(`${pending} avisos pendientes`, `${pending} pending notices`)}
-                  </Chip>
-                )}
-              </span>
-            </button>
-          );
-        })}
-        {shown.length === 0 && <p className="col-span-full m-0 p-6 text-center text-[12.5px] text-[var(--cf-text-muted)]">{l("Ninguna corrida coincide.", "No run matches.")}</p>}
+      <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-3.5">
+        {groups.map((group) => (
+          <section key={group.key} className="flex flex-col gap-2">
+            <h3 className="m-0 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--cf-text-muted)]" title={group.hint}>
+              {group.key === "you" && <Hand className="h-3 w-3 text-[var(--cf-warning)]" />}
+              {group.label}
+              <span className="font-normal tabular-nums text-[var(--cf-text-faint)]">{group.entries.length}</span>
+            </h3>
+            <div className="grid auto-rows-min grid-cols-[repeat(auto-fill,minmax(min(300px,100%),1fr))] gap-3">
+              {group.entries.map(({ run, pending }) => <RunCard key={run.id} run={run} state={states[run.id]} pending={pending} />)}
+            </div>
+          </section>
+        ))}
+        {shown.length === 0 && <p className="m-0 p-6 text-center text-[12.5px] text-[var(--cf-text-muted)]">{l("Ninguna corrida coincide.", "No run matches.")}</p>}
       </div>
     </div>
+  );
+}
+
+/** The way back to the list, as the header's first control: a bar of its own for one button put
+ *  four stacked bars over a run before any of its work. */
+function BackToRuns() {
+  const l = useL();
+  return (
+    <button type="button" title={l("Vuelve a la lista de corridas", "Back to the run list")} aria-label={l("Corridas", "Runs")} onClick={() => void useTeamStore.getState().select(null)} className="grid h-[28px] w-[28px] shrink-0 place-items-center rounded-[8px] text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)]">
+      <ArrowLeft className="h-4 w-4" />
+    </button>
   );
 }
 
@@ -113,8 +181,9 @@ function RunHeader({ state }: { state: TeamRunState }) {
     if (await confirmAction(l("¿Borrar esta corrida, con su canal y sus worktrees? Lo integrado queda en tus ramas.", "Delete this run, with its channel and worktrees? What was merged stays on your branches."))) await store.removeRun(run.id);
   };
   return (
-    <div className="flex shrink-0 flex-col gap-1.5 border-b border-[var(--cf-border)] px-3 py-2.5">
+    <div className="flex shrink-0 flex-col gap-1.5 border-b border-[var(--cf-border)] px-3.5 py-2.5">
       <div className="flex flex-wrap items-center gap-2">
+        <BackToRuns />
         <TeamAvatar size={30} state={state.items.some(isWorking) ? "thinking" : "idle"} />
         <div className="min-w-[200px] flex-1">
           <b className="block truncate text-[14px]">{run.title || run.goal}</b>
@@ -135,6 +204,8 @@ function RunHeader({ state }: { state: TeamRunState }) {
         )}
         <RunShareControls state={state} />
         <Btn small kind="ghost" icon={GitFork} title={l("Empieza otra corrida desde lo que esta lleva integrado, con otro objetivo o con otro equipo. Esta no se toca.", "Starts another run from what this one has integrated, with another goal or another team. This one is not touched.")} onClick={() => crew.open({ kind: "fork", runId: run.id })}>{l("Bifurcar", "Fork")}</Btn>
+        {/* What looks at the run, then — set apart — what changes its course. */}
+        {runIsLive(run) && <span className="mx-0.5 h-5 w-px shrink-0 bg-[var(--cf-border)]" />}
         {run.status === "running" && <Btn small icon={Pause} title={l("Detiene a todos los miembros sin perder el trabajo", "Stops every member without losing work")} onClick={() => void store.control(run.id, "pause")}>{l("Pausar", "Pause")}</Btn>}
         {run.status === "paused" && <Btn small kind="primary" icon={Play} title={l("Reanuda la corrida donde quedó", "Resumes the run where it stopped")} onClick={() => void store.control(run.id, "resume")}>{l("Seguir", "Resume")}</Btn>}
         {runIsLive(run) && (
@@ -152,7 +223,8 @@ function RunHeader({ state }: { state: TeamRunState }) {
         )}
       </div>
       {state.repos.length > 0 && (
-        <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-[var(--cf-text-muted)]">
+        // Under the title, not under the way back: it is the run's own line.
+        <div className="flex flex-wrap gap-x-4 gap-y-0.5 pl-[74px] text-[11px] text-[var(--cf-text-muted)]">
           {state.repos.map((r) => (
             // The repository and where the work lands; the run's own branch and folder are in the tooltip.
             <span key={r.project_id} className="inline-flex items-center gap-1" title={`${r.integration_branch} → ${r.target_branch}\n${r.integration_path}`}>
@@ -173,7 +245,7 @@ function RunHeader({ state }: { state: TeamRunState }) {
           ))}
         </div>
       )}
-      {run.status === "paused" && run.last_reason && <span className="text-[11.5px] text-[var(--cf-warning)]">{t(run.last_reason as never)}</span>}
+      {run.status === "paused" && run.last_reason && <span className="pl-[74px] text-[11.5px] text-[var(--cf-warning)]">{t(run.last_reason as never)}</span>}
     </div>
   );
 }
@@ -273,11 +345,12 @@ export function LiveSpace() {
     const state = states[selectedRunId];
     return (
       <div className="flex min-h-0 flex-1 flex-col">
-        <div className="flex shrink-0 items-center gap-2 border-b border-[var(--cf-border)] px-3 py-2">
-          <Btn small kind="ghost" icon={ArrowLeft} title={l("Vuelve a la lista de corridas", "Back to the run list")} onClick={() => void useTeamStore.getState().select(null)}>
-            {l("Corridas", "Runs")}
-          </Btn>
-        </div>
+        {!state && (
+          <div className={BAR}>
+            <BackToRuns />
+            <span className="text-[12px] text-[var(--cf-text-muted)]">{l("Corridas", "Runs")}</span>
+          </div>
+        )}
         {state ? <RunPage key={selectedRunId} state={state} /> : failed ? (
           <Empty icon={CloudOff} title={l("No se pudo abrir la corrida", "The run could not be opened")} hint={l("La corrida sigue existiendo y, si estaba trabajando, sigue en segundo plano. Falló la consulta de su estado.", "The run still exists and, if it was working, it keeps going in the background. The query for its state failed.")}>
             <Btn kind="primary" icon={RefreshCw} onClick={() => void useTeamStore.getState().refresh(selectedRunId)}>{l("Reintentar", "Retry")}</Btn>

@@ -7,7 +7,8 @@
  * workspace is deleted. A global row cannot be spelled with an empty `workspace_id` — the column is
  * a foreign key.
  */
-export type RowScope = "workspace" | "global";
+/** `shared`: on the shelves of the workspaces it was shared with — see `db::scope_shares`. */
+export type RowScope = "workspace" | "global" | "shared";
 
 export interface Workspace {
   id: string;
@@ -1384,6 +1385,8 @@ export interface ToolStatus {
   /** A program the command needs that is missing (`npm`, `winget`, `brew`). */
   missingPrerequisite: string | null;
   url: string;
+  /** Where it was said to live by hand in Instalaciones; `null` when CodeFlow looks for it itself. */
+  manualPath: string | null;
 }
 
 export type ToolInstallOutcome = "done" | "busy" | "failed" | "not_detected" | "handed_off";

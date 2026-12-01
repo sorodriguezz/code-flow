@@ -1,3 +1,4 @@
+import { scopeAfter } from "../lib/scopeAfter";
 import { create } from "zustand";
 import {
   apiAddHistory,
@@ -158,6 +159,13 @@ export interface ApiEntityTab {
   name: string;
   dirty: boolean;
   draft: EntityDraft;
+  /**
+   * A tab opened by clicking the row in the tree, there to be looked at on the way past. The next
+   * row clicked takes this tab's place instead of adding another, so walking the tree leaves one
+   * tab behind, not one per folder. It stops being a preview — and stays — when something is
+   * edited in it, when it is double-clicked in the strip, or when it is opened on purpose.
+   */
+  preview?: boolean;
 }
 
 /** Persisted shape of `api_open_tabs`. Versioned so a later change can be migrated, not guessed. */
@@ -216,7 +224,8 @@ interface ApiState {
   deleteCollection: (id: string) => Promise<void>;
   duplicateCollection: (id: string) => Promise<void>;
   /** Puts a collection on every workspace's shelf, or takes it back off. */
-  setCollectionScope: (id: string, global: boolean) => Promise<void>;
+  /** With `workspaces`, onto those shelves only — see `db::scope_shares`. */
+  setCollectionScope: (id: string, global: boolean, workspaces?: string[] | null) => Promise<void>;
   /** Moves a collection to another workspace and files it there. */
   moveCollectionToWorkspace: (id: string, workspaceId: string) => Promise<void>;
   reorderCollections: (ids: string[]) => Promise<void>;
@@ -282,7 +291,10 @@ interface ApiState {
    * Returns the tab id, or `null` when the row is gone — the tree can race a delete from a
    * teammate's pull.
    */
-  openEntityTab: (kind: "collection" | "folder", entityId: string) => string | null;
+  /** `preview` is the tree row's click: see `ApiEntityTab.preview`. Anything else opens a tab that stays. */
+  openEntityTab: (kind: "collection" | "folder", entityId: string, opts?: { preview?: boolean }) => string | null;
+  /** Turns a preview tab into one that stays. */
+  keepEntityTab: (tabId: string) => void;
   updateEntityDraft: (tabId: string, patch: Partial<EntityDraft>) => void;
   /** Writes the draft back to the row. The only way auth, scripts or variables reach a parent. */
   saveEntityTab: (tabId: string) => Promise<void>;
@@ -636,12 +648,15 @@ export const useApiStore = create<ApiState>((set, get) => ({
     });
   },
 
-  setCollectionScope: async (id, global) => {
+  setCollectionScope: async (id, global, workspaces = null) => {
     const previous = get().collections;
-    const scope = global ? "global" : "workspace";
-    set({ collections: previous.map((c) => (c.id === id ? { ...c, scope } : c)) });
+    set({
+      collections: previous.map((c) =>
+        c.id === id ? { ...c, scope: scopeAfter(global, workspaces, c.workspace_id) } : c,
+      ),
+    });
     try {
-      await apiSetCollectionScope(id, global);
+      await apiSetCollectionScope(id, global, workspaces);
     } catch (error) {
       set({ collections: previous });
       pushErrorToast(String(error));
@@ -1017,15 +1032,31 @@ export const useApiStore = create<ApiState>((set, get) => ({
     return clone.id;
   },
 
-  openEntityTab: (kind, entityId) => {
+  openEntityTab: (kind, entityId, opts) => {
+    const preview = opts?.preview === true;
     const existing = get().entityTabs.find((tab) => tab.kind === kind && tab.entityId === entityId);
     if (existing) {
+      if (!preview && existing.preview) get().keepEntityTab(existing.id);
       get().setActiveTab(existing.id);
       return existing.id;
     }
     const fresh = readEntity(get(), kind, entityId);
     if (fresh === null) return null;
-    const tab: ApiEntityTab = { id: newId(), kind, entityId, dirty: false, ...fresh };
+    const tab: ApiEntityTab = { id: newId(), kind, entityId, dirty: false, ...fresh, ...(preview ? { preview } : {}) };
+    // The preview already on the strip gives up its slot, so the new one appears where the eye
+    // already is rather than at the far end. One with edits is never a preview (editing keeps it),
+    // but it is checked anyway: replacing it would throw those edits away.
+    const replaced = preview ? get().entityTabs.find((entry) => entry.preview && !entry.dirty) : undefined;
+    if (replaced) {
+      set((s) => ({
+        entityTabs: s.entityTabs.map((entry) => (entry.id === replaced.id ? tab : entry)),
+        tabOrder: s.tabOrder.map((id) => (id === replaced.id ? tab.id : id)),
+        activeTabId: tab.id,
+      }));
+      persistTabs(get);
+      releaseTab(replaced.id);
+      return tab.id;
+    }
     set((s) => ({
       entityTabs: [...s.entityTabs, tab],
       tabOrder: [...s.tabOrder, tab.id],
@@ -1035,12 +1066,21 @@ export const useApiStore = create<ApiState>((set, get) => ({
     return tab.id;
   },
 
+  keepEntityTab: (tabId) => {
+    if (!get().entityTabs.some((tab) => tab.id === tabId && tab.preview)) return;
+    set((s) => ({
+      entityTabs: s.entityTabs.map((tab) => (tab.id === tabId ? { ...tab, preview: undefined } : tab)),
+    }));
+    persistTabs(get);
+  },
+
   updateEntityDraft: (tabId, patch) => {
     set((s) => ({
       entityTabs: s.entityTabs.map((tab) => {
         if (tab.id !== tabId) return tab;
         const draft = { ...tab.draft, ...patch };
-        return { ...tab, draft, dirty: entityDirty(s, tab, draft) };
+        // Typing in a preview keeps it: the next click in the tree must not take the edits away.
+        return { ...tab, draft, dirty: entityDirty(s, tab, draft), preview: undefined };
       }),
     }));
     schedulePersistTabs(get);

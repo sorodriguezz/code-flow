@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { humanizeRaw } from "../lib/rawErrors";
+import { traceProblem } from "../lib/diagnostics";
 
 /** What pressing the card does, instead of closing it — "Undo". */
 export interface ToastAction {
@@ -29,6 +30,8 @@ export const useToastStore = create<ToastState>((set) => ({
 
   pushToast: (message, type = "error", options) => {
     // An error from git or the disk, as the tool printed it, is said in plain words where known.
+    // What the user was told went wrong, as it arrived: the log keeps the tool's own words.
+    if (type === "error") traceProblem("toast", message);
     if (type === "error") message = humanizeRaw(message, typeof document === "undefined" || (document.documentElement.lang || "es").startsWith("es"));
     const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     set((s) => ({ toasts: [...s.toasts, { id, message, type, ...options }] }));

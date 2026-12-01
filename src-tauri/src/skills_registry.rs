@@ -59,7 +59,7 @@ struct SearchAnswer {
 
 fn client() -> Result<reqwest::Client, String> {
     crate::http_clients::cached("skills-registry", || {
-        reqwest::Client::builder().timeout(Duration::from_secs(15)).user_agent(concat!("CodeFlow/", env!("CARGO_PKG_VERSION")))
+        reqwest::Client::builder().timeout(Duration::from_secs(15)).user_agent(concat!("CodeFlow/", env!("CODEFLOW_VERSION")))
     })
 }
 

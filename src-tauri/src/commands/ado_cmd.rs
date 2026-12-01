@@ -1142,6 +1142,8 @@ pub async fn review_pr_from_link(
     agent_account: Option<String>,
     // The human already said "review it anyway" to a question the review asked (a promotion).
     force: Option<bool>,
+    // How hard this one review thinks, picked beside its button; `None` keeps the level's own.
+    effort: Option<String>,
 ) -> Result<String, String> {
     let force = force.unwrap_or(false);
     let (target, credential) = link_credentials(&db, &url)?;
@@ -1158,7 +1160,8 @@ pub async fn review_pr_from_link(
         };
         // The same methodology and the same level directive the project-backed pipeline uses — a
         // review with no clone is shallower in what it can *read*, not in the rules it is held to.
-        let (engine_config, contract) = review_pipeline::contract_for(&conn, &workspace_id, &level);
+        let (engine_config, mut contract) = review_pipeline::contract_for(&conn, &workspace_id, &level);
+        review_pipeline::pick_effort(&mut contract, effort.as_deref());
         let prompts = review_pipeline::ReviewPrompts::load(&conn, &workspace_id, &contract)?;
         // The single reviewer writes the report's prose, so it is asked for what is right too.
         let prompt = format!("{}{}", prompts.for_role(None), ai::REVIEW_POSITIVES_NOTE);
@@ -2344,6 +2347,8 @@ pub async fn review_pull_request(
     agent_prompt: Option<String>,
     // The account to run under when the review names its own engine; `None` resolves it as usual.
     agent_account: Option<String>,
+    // How hard this one review thinks, picked beside its button; `None` keeps the level's own.
+    effort: Option<String>,
 ) -> Result<String, String> {
     let project = load_project(&db, &project_id)?;
     let link = linked_repo(&project)?;
@@ -2366,7 +2371,8 @@ pub async fn review_pull_request(
         // The workspace's review policy: what this depth level costs, what fails the gate, what is
         // in scope. Resolved once here and frozen into the run's memory, so a review read months
         // from now still says which rules produced it.
-        let (engine_config, contract) = review_pipeline::contract_for(&conn, &workspace_id, &level);
+        let (engine_config, mut contract) = review_pipeline::contract_for(&conn, &workspace_id, &level);
+        review_pipeline::pick_effort(&mut contract, effort.as_deref());
         // The methodology, the level's directive and the two fan-out roles — all editable per
         // workspace; project-specific rules ride along in `contexts`.
         let prompts = review_pipeline::ReviewPrompts::load(&conn, &workspace_id, &contract)?;

@@ -107,9 +107,13 @@ function Card({ card }: { card: CliUpdateCard }) {
         <div className="min-w-0 flex-1">
           <p className="truncate text-[13px] font-medium text-[var(--cf-text)]">{title}</p>
           <p className="mt-0.5 text-[12px] text-[var(--cf-text-muted)]">
-            {state === "done" && result?.versionAfter
-              ? versionLabel(result.versionAfter)
-              : `${versionLabel(update.installed)} → ${versionLabel(update.latest)}`}
+            {state === "done" && result?.outcome === "current"
+              ? t("cliUpdates.current", { version: versionLabel(result.versionAfter) })
+              : state === "done" && result?.versionAfter
+                ? versionLabel(result.versionAfter)
+                : update.latest
+                  ? `${versionLabel(update.installed)} → ${versionLabel(update.latest)}`
+                  : versionLabel(update.installed)}
           </p>
         </div>
         <button

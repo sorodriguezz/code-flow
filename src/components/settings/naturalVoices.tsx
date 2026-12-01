@@ -37,7 +37,10 @@ export function useNaturalVoices(onChange?: () => void): NaturalVoices {
   changed.current = onChange;
 
   useEffect(() => {
-    void speechPocketStatus().then(setEngine).catch(() => setEngine(null));
+    // Where the engine cannot be installed (an Intel Mac: it needs a PyTorch no longer built there)
+    // it is not there at all: no row in Modelos, no hint in Llamadas, no option in the pickers.
+    const offer = (status: PocketStatus) => setEngine(status.unsupported && !status.installed ? null : status);
+    void speechPocketStatus().then(offer).catch(() => setEngine(null));
     // An install started before this pane was opened keeps reporting here.
     const stop = onPocketInstall((event) => {
       if (event.state === "running") {
@@ -46,7 +49,7 @@ export function useNaturalVoices(onChange?: () => void): NaturalVoices {
       }
       setInstalling(null);
       if (event.state === "failed" && event.line) pushErrorToast(event.line);
-      void speechPocketStatus().then(setEngine).catch(() => {});
+      void speechPocketStatus().then(offer).catch(() => {});
       // The voices every picker lists come from the speech status.
       void useSpeechStore.getState().refresh();
       changed.current?.();
@@ -101,6 +104,13 @@ export function NaturalVoicesControl({ natural }: { natural: NaturalVoices }) {
           {t("teamCall.settings.naturalRemove")}
         </Button>
       </>
+    );
+  }
+  if (engine?.unsupported) {
+    return (
+      <span className="text-[12px] leading-snug text-[var(--cf-text-muted)]" title={engine.unsupported}>
+        {t("teamCall.settings.naturalUnsupported")}
+      </span>
     );
   }
   return (

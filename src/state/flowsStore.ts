@@ -167,7 +167,8 @@ interface FlowsState {
   ) => Promise<void>;
   /** The same for a folder, which has no inside to be dropped into: only its place among folders. */
   dropFolder: (id: string, anchor: { id: string; after: boolean }) => Promise<void>;
-  setScope: (id: string, global: boolean) => Promise<void>;
+  /** With `workspaces`, onto those shelves only — see `db::scope_shares`. */
+  setScope: (id: string, global: boolean, workspaces?: string[] | null) => Promise<void>;
   /** Switches a flow's automatic triggers on or off. The flow is saved first: what gets armed is
    *  what is on the canvas. */
   setActive: (id: string, active: boolean) => Promise<boolean>;
@@ -833,9 +834,9 @@ export const useFlowsStore = create<FlowsState>((set, get) => {
       }
     },
 
-    setScope: async (id, global) => {
+    setScope: async (id, global, workspaces = null) => {
       try {
-        replaceRow(id, await flowsSetScope(id, global));
+        replaceRow(id, await flowsSetScope(id, global, workspaces));
       } catch (error) {
         pushErrorToast(String(error));
       }

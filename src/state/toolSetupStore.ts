@@ -1,6 +1,8 @@
 import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
-import { toolSetupInstall, toolSetupStatus } from "../lib/tauri/commands";
+import { toolSetupInstall, toolSetupSetPath, toolSetupStatus } from "../lib/tauri/commands";
+import { apiPickFile } from "../lib/tauri/apiCommands";
+import { pushErrorToast } from "./toastStore";
 import type { ToolInstallResult, ToolStatus } from "../types/domain";
 import { useProviderStatusStore } from "./providerStatusStore";
 
@@ -15,6 +17,10 @@ interface ToolSetupState {
   results: Record<string, ToolInstallResult>;
   load: () => Promise<void>;
   install: (id: string) => Promise<ToolInstallResult | null>;
+  /** Asks for the program's file and keeps it as where tool `id` lives. */
+  choosePath: (id: string) => Promise<void>;
+  /** Forgets that choice: CodeFlow looks for it by itself again. */
+  clearPath: (id: string) => Promise<void>;
 }
 
 let pendingLoad: Promise<void> | null = null;
@@ -59,6 +65,26 @@ export const useToolSetupStore = create<ToolSetupState>((set, get) => ({
     }
     set((s) => ({ installing: null, results: { ...s.results, [id]: result } }));
     return result;
+  },
+
+  choosePath: async (id) => {
+    const path = await apiPickFile([]).catch(() => null);
+    if (!path) return;
+    try {
+      set({ tools: await toolSetupSetPath(id, path) });
+      const tool = get().tools?.find((entry) => entry.id === id);
+      if (tool?.group === "agent") void useProviderStatusStore.getState().check(id);
+    } catch (error) {
+      pushErrorToast(String(error));
+    }
+  },
+
+  clearPath: async (id) => {
+    try {
+      set({ tools: await toolSetupSetPath(id, null) });
+    } catch (error) {
+      pushErrorToast(String(error));
+    }
   },
 }));
 

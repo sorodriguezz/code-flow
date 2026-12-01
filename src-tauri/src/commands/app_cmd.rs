@@ -289,6 +289,14 @@ pub async fn tool_setup_install(app: tauri::AppHandle, id: String) -> Result<cra
     crate::tool_setup::install(&app, &id).await
 }
 
+/// Where tool `id` lives, chosen by hand when CodeFlow does not find it (`path`), or that choice
+/// forgotten (`None`). Answers the tools' status as it is now. See `tool_paths`.
+#[tauri::command(async)]
+pub fn tool_setup_set_path(db: State<Db>, id: String, path: Option<String>) -> Result<Vec<crate::tool_setup::ToolStatus>, String> {
+    crate::tool_setup::set_path(&db, &id, path.as_deref())?;
+    Ok(crate::tool_setup::status())
+}
+
 /// A batch of usage counters from the frontend. See `usage_stats`.
 #[tauri::command]
 pub fn usage_record(db: State<Db>, events: Vec<crate::usage_stats::UsageEvent>) -> Result<(), String> {

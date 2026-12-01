@@ -22,7 +22,7 @@ import { flowsSetActive } from "../../../lib/tauri/flowsCommands";
 import { teamRoutines, type TeamRoutine, type TeamRoutineWorker } from "../../../lib/tauri/teamCommands";
 import { showAppHere } from "../../../lib/codi/actions/shared";
 import { AgentAvatar, TeamAvatar } from "../kit/Avatar";
-import { Btn, Chip, Empty, SOFT, Switch, field, type Tone } from "../kit/ui";
+import { BAR, Btn, Chip, Empty, SOFT, Switch, field, type Tone } from "../kit/ui";
 import { ago } from "../kit/time";
 import { useL } from "../state";
 
@@ -72,6 +72,17 @@ function lastRunLook(status: string, l: L): { label: string; tone: Tone; icon: L
   }
 }
 
+/** Whether something other than you starts it: a routine with only the manual trigger never runs alone. */
+function isArmed(routine: TeamRoutine): boolean {
+  return routine.triggers.some((type) => type !== "trigger.manual");
+}
+
+/** What to look at first within a group: what failed or waits, then what ran last. */
+function byAttention(a: TeamRoutine, b: TeamRoutine): number {
+  const weight = (routine: TeamRoutine) => (["error", "failed", "waiting"].includes(routine.lastRun?.status ?? "") ? 0 : routine.lastRun?.status === "running" ? 1 : 2);
+  return weight(a) - weight(b) || (b.lastRun?.startedAt ?? "").localeCompare(a.lastRun?.startedAt ?? "") || a.name.localeCompare(b.name);
+}
+
 function WorkerRow({ worker }: { worker: TeamRoutineWorker }) {
   const l = useL();
   const teams = useTeamStore((s) => s.teams);
@@ -107,7 +118,9 @@ function WorkerRow({ worker }: { worker: TeamRoutineWorker }) {
 function RoutineCard({ routine, onChanged }: { routine: TeamRoutine; onChanged: () => void }) {
   const l = useL();
   const [busy, setBusy] = useState(false);
-  const armed = routine.triggers.some((type) => type !== "trigger.manual");
+  const armed = isArmed(routine);
+  // The card wears what starts it — a clock, a pull request, a pipeline — not one icon for all.
+  const HeadIcon = armed ? triggerLook(routine.triggers.find((type) => type !== "trigger.manual") ?? "", l).icon : MousePointerClick;
   const last = routine.lastRun ? lastRunLook(routine.lastRun.status, l) : null;
   const openInFlows = () => {
     showAppHere("flows");
@@ -126,16 +139,14 @@ function RoutineCard({ routine, onChanged }: { routine: TeamRoutine; onChanged: 
     }
   };
   return (
-    <motion.article layout transition={SOFT} className={`flex min-w-0 flex-col gap-3 rounded-[14px] border bg-[var(--cf-surface-raised)] p-3.5 ${routine.active ? "border-[var(--cf-border)]" : "border-dashed border-[var(--cf-border-strong)]"}`}>
+    <motion.article layout transition={SOFT} className={`flex min-w-0 flex-col gap-3 rounded-[14px] border bg-[var(--cf-surface-raised)] p-3.5 ${routine.active || !armed ? "border-[var(--cf-border)]" : "border-dashed border-[var(--cf-border-strong)]"}`}>
       <header className="flex items-start gap-2.5">
-        <span className={`mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-[10px] ${routine.active ? "bg-[var(--cf-accent-soft)] text-[var(--cf-accent)]" : "bg-[var(--cf-sunken)] text-[var(--cf-text-faint)]"}`}>
-          <CalendarClock className="h-4 w-4" />
+        <span className={`mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-[10px] ${routine.active && armed ? "bg-[var(--cf-accent-soft)] text-[var(--cf-accent)]" : "bg-[var(--cf-sunken)] text-[var(--cf-text-faint)]"}`}>
+          <HeadIcon className="h-4 w-4" />
         </span>
-        <span className="min-w-0 flex-1">
+        <span className="min-w-0 flex-1 self-center">
           <b className="block truncate text-[13.5px]" title={routine.name}>{routine.name}</b>
-          <span className="line-clamp-2 text-[11.5px] leading-snug text-[var(--cf-text-muted)]">
-            {routine.description || (routine.active ? l("Activa: corre sola cuando ocurre lo que la dispara.", "Active: it runs on its own when its trigger fires.") : l("Apagada: solo corre si la inicias a mano.", "Off: it only runs when you start it by hand."))}
-          </span>
+          {routine.description && <span className="line-clamp-2 text-[11.5px] leading-snug text-[var(--cf-text-muted)]" title={routine.description}>{routine.description}</span>}
         </span>
         {armed && (
           <span className="w-[42px] shrink-0" title={routine.active ? l("Apágala: deja de correr sola", "Turn it off: it stops running on its own") : l("Actívala: vuelve a correr sola", "Turn it on: it runs on its own again")}>
@@ -215,7 +226,7 @@ export function RoutinesSpace() {
     if (!q) return routines ?? [];
     return (routines ?? []).filter((routine) => `${routine.name} ${routine.description} ${routine.workers.map((w) => `${w.nodeName} ${w.ask}`).join(" ")}`.toLowerCase().includes(q));
   }, [routines, query]);
-  const active = (routines ?? []).filter((routine) => routine.active).length;
+  const active = (routines ?? []).filter((routine) => routine.active && isArmed(routine)).length;
   const openFlows = () => showAppHere("flows");
 
   if (routines === null) {
@@ -243,9 +254,17 @@ export function RoutinesSpace() {
     );
   }
 
+  // In the order they matter: what runs on its own, what could and is switched off, and what only
+  // runs when you start it. One grid mixed all three, told apart by a dashed border.
+  const groups = [
+    { key: "on", label: l("Activas", "Active"), hint: l("Corren solas cuando ocurre lo que las dispara", "They run on their own when their trigger fires"), list: shown.filter((r) => isArmed(r) && r.active) },
+    { key: "off", label: l("Apagadas", "Switched off"), hint: l("Tienen un disparador, pero están apagadas: no corren hasta que las actives", "They have a trigger but are switched off: they do not run until you turn them on"), list: shown.filter((r) => isArmed(r) && !r.active) },
+    { key: "manual", label: l("Solo a mano", "By hand only"), hint: l("No tienen disparador: corren cuando las inicias desde Flujos", "They have no trigger: they run when you start them from Flows"), list: shown.filter((r) => !isArmed(r)) },
+  ].filter((group) => group.list.length > 0);
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[var(--cf-border)] px-3.5 py-2.5">
+      <div className={BAR}>
         <label className="relative w-[240px]">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--cf-text-faint)]" />
           <input value={query} onChange={(e) => setQuery(e.target.value)} aria-label={l("Buscar rutina", "Search routine")} placeholder={l("Buscar rutina", "Search routine")} className={`${field} h-[30px] pl-8`} />
@@ -259,9 +278,19 @@ export function RoutinesSpace() {
         <Btn small kind="ghost" icon={RefreshCw} disabled={loading} title={l("Vuelve a leer las rutinas", "Reads the routines again")} onClick={() => void load()}>{l("Actualizar", "Refresh")}</Btn>
         <Btn small icon={Workflow} title={l("Abre Flujos para crear o cambiar una rutina", "Opens Flows to create or change a routine")} onClick={openFlows}>{l("Abrir Flujos", "Open Flows")}</Btn>
       </div>
-      <div className="grid min-h-0 flex-1 auto-rows-min grid-cols-[repeat(auto-fill,minmax(min(340px,100%),1fr))] gap-3 overflow-y-auto p-3.5">
-        {shown.map((routine) => <RoutineCard key={routine.flowId} routine={routine} onChanged={() => void load()} />)}
-        {shown.length === 0 && <p className="col-span-full m-0 p-6 text-center text-[12.5px] text-[var(--cf-text-muted)]">{l("Ninguna rutina coincide.", "No routine matches.")}</p>}
+      <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-3.5">
+        {groups.map((group) => (
+          <section key={group.key} className="flex flex-col gap-2">
+            <h3 className="m-0 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--cf-text-muted)]" title={group.hint}>
+              {group.label}
+              <span className="font-normal tabular-nums text-[var(--cf-text-faint)]">{group.list.length}</span>
+            </h3>
+            <div className="grid auto-rows-min grid-cols-[repeat(auto-fill,minmax(min(340px,100%),1fr))] gap-3">
+              {[...group.list].sort(byAttention).map((routine) => <RoutineCard key={routine.flowId} routine={routine} onChanged={() => void load()} />)}
+            </div>
+          </section>
+        ))}
+        {shown.length === 0 && <p className="m-0 p-6 text-center text-[12.5px] text-[var(--cf-text-muted)]">{l("Ninguna rutina coincide.", "No routine matches.")}</p>}
       </div>
     </div>
   );

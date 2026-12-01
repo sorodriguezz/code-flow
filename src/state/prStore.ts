@@ -153,6 +153,9 @@ interface PrState {
    * shortcut launch at the same level. */
   reviewLevel: ReviewLevel;
   reviewEngine: ReviewEngine | null;
+  /** How hard the next review thinks (`low`…`max`), chosen beside its button like the engine; `""`
+   * keeps the level's own effort from the workspace's review policy. Session only. */
+  reviewEffort: string;
   /**
    * Publishing in flight, and publishing done, per pull request ([`targetPrKey`]).
    *
@@ -201,6 +204,7 @@ interface PrState {
   ensureProjectPr: (projectId: string, prId: number) => Promise<PullRequestSummary | null>;
   setReviewLevel: (level: ReviewLevel) => void;
   setReviewEngine: (engine: ReviewEngine | null) => void;
+  setReviewEffort: (effort: string) => void;
   /** Fire-and-forget — the run is tracked in `jobsStore`, not here, precisely so it survives
    * switching away from this PR (or this project) before it finishes. Uses `reviewLevel` unless
    * an explicit `level` is passed. A link review passes its `session`: the row it files has to say
@@ -293,6 +297,7 @@ export const usePrStore = create<PrState>((set, get) => ({
 
   reviewLevel: "completo",
   reviewEngine: null,
+  reviewEffort: "",
   postingByPr: {},
   postedByPr: {},
   postedFindingsByRun: {},
@@ -363,12 +368,14 @@ export const usePrStore = create<PrState>((set, get) => ({
 
   setReviewLevel: (level) => set({ reviewLevel: level }),
   setReviewEngine: (engine) => set({ reviewEngine: engine }),
+  setReviewEffort: (effort) => set({ reviewEffort: effort }),
 
   reviewPr: (target, pr, opts = {}) => {
     const key = targetKey(target);
     const activeLevel = opts.level ?? get().reviewLevel;
     const force = opts.force ?? false;
     const engine = get().reviewEngine;
+    const effort = get().reviewEffort;
     // A link review shares its bucket with every other repository reviewed from a link in this
     // workspace, so the row has to say which repo it is — and carry enough to reopen the session
     // later. The same shape the backend persists (see `link_activity_meta`), so the row reads
@@ -383,7 +390,7 @@ export const usePrStore = create<PrState>((set, get) => ({
       kind: "pr-review",
       label,
       meta: { prId: pr.id, level: activeLevel, ...linkMeta },
-      task: (jobId) => prTarget.review(target, pr.id, jobId, activeLevel, force, engine),
+      task: (jobId) => prTarget.review(target, pr.id, jobId, activeLevel, force, engine, effort),
     });
   },
 

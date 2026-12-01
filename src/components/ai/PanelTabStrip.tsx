@@ -45,7 +45,7 @@ import { EMPTY_JOBS, useJobsStore } from "../../state/jobsStore";
 import { useChatStore } from "../../state/chatStore";
 import { useChatHistoryStore } from "../../state/activityStore";
 import { usePrStore } from "../../state/prStore";
-import { usePrWatchStore, EMPTY_TRACKED } from "../../state/prWatchStore";
+import { usePrWatchStore, EMPTY_TRACKED, needKey } from "../../state/prWatchStore";
 import { INBOX_KEY, NO_WORKSPACE, useAiPanelStore, type PanelTab } from "../../state/aiPanelStore";
 import { EMPTY_LINKS, nestByLineage, parentMap, useChatLineageStore } from "../../state/chatLineageStore";
 import type { ChatLink } from "../../lib/tauri/chatLineage";
@@ -213,7 +213,8 @@ function useNeedsCount(workspaceId: string): number {
   return useMemo(() => {
     const keys = new Set(Object.entries(unread).filter(([, m]) => m.workspaceId === workspaceId).map(([key]) => key));
     for (const pr of tracked) {
-      keys.add(pr.kind === "link" && pr.url ? `prlink:${pr.url}` : `pr:${pr.projectId}:${pr.prId}`);
+      const key = needKey(pr);
+      if (key) keys.add(key);
     }
     return keys.size;
   }, [tracked, unread, workspaceId]);

@@ -552,7 +552,7 @@ pub(crate) async fn draft_reply_on(
 /// between clicking stop and the reply arriving is perfectly normal.
 #[tauri::command]
 pub fn cancel_ai_run(run_id: String) -> bool {
-    ai_runs::cancel(&run_id)
+    ai_runs::cancel_by_user(&run_id)
 }
 
 /// The providers whose read-only mode is a limit their CLI **enforces** — see
@@ -620,6 +620,13 @@ pub fn ai_read_only_engines() -> Vec<String> {
 #[tauri::command]
 pub async fn cli_updates_check(force: Option<bool>) -> Vec<crate::cli_updates::CliUpdate> {
     crate::cli_updates::check_all(force.unwrap_or(false)).await
+}
+
+/// The installed AI CLIs that are updated on request only (no version to compare with), for the
+/// «Actualizar» buttons in Ajustes › Proveedores. See `cli_updates::on_request`.
+#[tauri::command]
+pub async fn cli_updates_list_on_request() -> Vec<crate::cli_updates::CliUpdate> {
+    crate::cli_updates::on_request().await
 }
 
 /// "Skip this version": no card for it until a newer one is published.

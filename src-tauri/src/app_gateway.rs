@@ -301,7 +301,13 @@ fn outside(scope: &Scope, area: &str, args: &serde_json::Map<String, Value>, roo
                 if let Some(ws) = &scope.workspace_id {
                     let row = crate::ai_usage::with_conn(|conn| crate::db::datasource_queries::get_connection(conn, text).ok().flatten()).flatten();
                     if let Some(row) = row {
-                        if !connection_belongs(&row.workspace_id, &row.scope, ws) {
+                        // A connection shared with some workspaces asks the share list.
+                        let shared_here = row.scope == crate::db::scope_shares::SCOPE_SHARED
+                            && crate::ai_usage::with_conn(|conn| {
+                                crate::db::scope_shares::reaches(conn, &row.scope, &row.workspace_id, &row.id, ws)
+                            })
+                            .unwrap_or(false);
+                        if !shared_here && !connection_belongs(&row.workspace_id, &row.scope, ws) {
                             return Some(format!("{key} {text} is a database connection of another workspace"));
                         }
                     }

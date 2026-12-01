@@ -36,7 +36,7 @@ pub fn list_for_workspace(conn: &Connection, workspace_id: &str) -> rusqlite::Re
     let mut stmt = conn.prepare(
         "SELECT m.collection_id, c.name, m.config FROM api_mocks m
          JOIN api_collections c ON c.id = m.collection_id
-         WHERE c.workspace_id = ?1 OR c.scope = 'global'
+         WHERE c.workspace_id = ?1 OR c.scope = 'global' OR (c.scope = 'shared' AND c.id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?1))
          ORDER BY c.name COLLATE NOCASE",
     )?;
     let rows = stmt.query_map(params![workspace_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
@@ -63,6 +63,7 @@ mod tests {
         conn.execute_batch(
             "PRAGMA foreign_keys = ON;
              CREATE TABLE api_collections (id TEXT PRIMARY KEY, workspace_id TEXT, name TEXT, scope TEXT DEFAULT 'workspace');
+             CREATE TABLE scope_shares (row_id TEXT NOT NULL, workspace_id TEXT NOT NULL, PRIMARY KEY (row_id, workspace_id));
              INSERT INTO api_collections (id, workspace_id, name) VALUES ('c1', 'w1', 'Shop'), ('c2', 'w2', 'Other');",
         )
         .unwrap();

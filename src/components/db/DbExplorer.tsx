@@ -13,6 +13,7 @@ import {
   FolderCode,
   FolderOpen,
   Globe,
+  Users,
   Grid2x2X,
   FolderPlus,
   Hash,
@@ -1218,6 +1219,12 @@ function ConnectionBranch({
         setScopeMenu(next);
       },
       onSetGlobal: (global) => void useDbStore.getState().setConnectionScope(row.id, global),
+      share: {
+        name: row.name,
+        rowIds: [row.id],
+        home: row.workspace_id,
+        onShare: (workspaces) => void useDbStore.getState().setConnectionScope(row.id, true, workspaces),
+      },
       onMoveToWorkspace: (workspaceId) =>
         void useDbStore.getState().moveConnectionToWorkspace(row.id, workspaceId),
     }),
@@ -1288,17 +1295,17 @@ function ConnectionBranch({
         // exists for it — so "this one is on every workspace's shelf" reads identically in all
         // three trees.
         badge={
-          environment || aiAccess || row.scope === "global" ? (
+          environment || aiAccess || row.scope !== "workspace" ? (
             <span className="flex shrink-0 items-center gap-1">
               <AiAccessMark access={aiAccess} />
               <EnvironmentChip environment={environment} />
-              {row.scope === "global" && (
+              {row.scope !== "workspace" && (
                 <span
-                  title={t("scope.globalBadge")}
-                  aria-label={t("scope.globalBadge")}
+                  title={t(row.scope === "shared" ? "scope.sharedBadge" : "scope.globalBadge")}
+                  aria-label={t(row.scope === "shared" ? "scope.sharedBadge" : "scope.globalBadge")}
                   className="flex shrink-0 items-center text-[var(--cf-text-faint)]"
                 >
-                  <Globe size={12} />
+                  {row.scope === "shared" ? <Users size={12} /> : <Globe size={12} />}
                 </span>
               )}
             </span>
@@ -1628,7 +1635,9 @@ function GroupSection({
     groups.find((entry) => entry.name.trim() === group)?.scope ??
     (members.length > 0 && members.every((member) => member.scope === "global")
       ? "global"
-      : "workspace");
+      : members.length > 0 && members.every((member) => member.scope === "shared")
+        ? "shared"
+        : "workspace");
 
   const label = group || t("db.ungrouped");
 
@@ -1700,6 +1709,16 @@ function GroupSection({
           setScopeMenu(next);
         },
         onSetGlobal: (global) => void useDbStore.getState().setGroupScope(group, global),
+        share: {
+          name: label,
+          // The folder's own row and its members: they all carry one list (`set_group_scope_with`).
+          rowIds: [
+            ...groups.filter((entry) => entry.name.trim() === group).map((entry) => entry.id),
+            ...members.map((member) => member.id),
+          ],
+          home: null,
+          onShare: (workspaces) => void useDbStore.getState().setGroupScope(group, true, workspaces),
+        },
         onMoveToWorkspace: (workspaceId) =>
           void useDbStore.getState().moveGroupToWorkspace(group, workspaceId),
         separated: true,

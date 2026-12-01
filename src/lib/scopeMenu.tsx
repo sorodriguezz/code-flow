@@ -16,10 +16,11 @@
  * `NoteExplorer` and the group chooser in `DbExplorer` already use.
  */
 
-import { Globe, House, FolderInput } from "lucide-react";
+import { Globe, House, FolderInput, Users } from "lucide-react";
 
 import type { MenuItem } from "../components/common/ContextMenu";
 import { translate } from "../state/languageStore";
+import { useScopeShareStore } from "../state/scopeShareStore";
 import { useWorkspaceStore } from "../state/workspaceStore";
 import type { RowScope } from "../types/domain";
 
@@ -45,6 +46,20 @@ export interface ScopeMenuArgs {
   /** `true` = on every workspace's shelf. */
   onSetGlobal: (global: boolean) => void;
   onMoveToWorkspace: (workspaceId: string) => void;
+  /**
+   * «Compartir con espacios de trabajo…»: some workspaces rather than all of them. Left out by a
+   * tree whose rows cannot be shared that way yet, which then offers only all-or-here.
+   */
+  share?: {
+    /** For the picker's heading. */
+    name: string;
+    /** The rows whose current list the picker opens on (a group passes its row and members). */
+    rowIds: string[];
+    /** Where the row lives; `null` for the workspace on screen. */
+    home: string | null;
+    /** The workspaces picked, the home among them. */
+    onShare: (workspaces: string[]) => void;
+  };
   /** Marks the first entry with a hairline above it. Off when the block opens a menu, since a
    *  separator on the first item is suppressed anyway. */
   separated?: boolean;
@@ -63,11 +78,12 @@ export function scopeMenuItems({
   openMenu,
   onSetGlobal,
   onMoveToWorkspace,
+  share,
   separated,
 }: ScopeMenuArgs): MenuItem[] {
   const items: MenuItem[] = [];
 
-  if (scope === "global") {
+  if (scope !== "workspace") {
     items.push({
       label: translate("scope.restrictToWorkspace"),
       icon: House,
@@ -80,6 +96,26 @@ export function scopeMenuItems({
       icon: Globe,
       onClick: () => onSetGlobal(true),
       separated,
+    });
+  }
+
+  if (share) {
+    items.push({
+      label: translate("scope.shareWith"),
+      icon: Users,
+      onClick: () => {
+        const home = share.home ?? useWorkspaceStore.getState().activeWorkspaceId ?? "";
+        useScopeShareStore.getState().open({
+          name: share.name,
+          rowIds: share.rowIds,
+          home,
+          scope,
+          onAll: () => onSetGlobal(true),
+          // Only the home ticked is «solo aquí», which is what the backend makes of it too.
+          onSome: (workspaces) =>
+            workspaces.some((workspace) => workspace !== home) ? share.onShare(workspaces) : onSetGlobal(false),
+        });
+      },
     });
   }
 
@@ -122,3 +158,4 @@ export function scopeMenuItems({
 
   return items;
 }
+

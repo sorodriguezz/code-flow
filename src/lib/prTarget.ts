@@ -222,14 +222,15 @@ export function review(
   level: string,
   force = false,
   engine: { provider: string; model: string; account?: string | null } | null = null,
+  effort = "",
 ): Promise<string> {
   // A review with no clone builds no plan, but its first run asks the same promotion question a
   // project's does (answered with `force`, like a project's "review anyway"). Only the project half
   // emits: a phone lists a project's reviews, not the workspace's link ones.
   const agent = engine ? { ...engine, prompt: "" } : null;
-  if (target.kind !== "project") return api.reviewPrFromLink(target.url, jobId, level, target.workspaceId, agent, force);
+  if (target.kind !== "project") return api.reviewPrFromLink(target.url, jobId, level, target.workspaceId, agent, force, effort);
   const projectId = target.projectId;
-  return api.reviewPullRequest(projectId, prId, jobId, level, force, agent).then(
+  return api.reviewPullRequest(projectId, prId, jobId, level, force, agent, effort).then(
     (result) => {
       api.notifyStateChange("reviews", projectId);
       return result;

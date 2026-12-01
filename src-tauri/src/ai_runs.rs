@@ -229,6 +229,9 @@ pub async fn scoped_with_trace<F: Future>(
     if let Ok(mut map) = registry().lock() {
         map.remove(&run_id);
     }
+    if let Ok(mut by) = cancellers().lock() {
+        by.remove(&run_id);
+    }
     // "This run is over", said by the run itself.
     //
     // Every desktop caller already knows this — its `invoke` promise resolves — which is why there
@@ -291,6 +294,9 @@ impl Drop for Reservation {
             set.remove(&self.run_id);
         }
         let had = registry().lock().map(|mut map| map.remove(&self.run_id).is_some()).unwrap_or(false);
+        if let Ok(mut by) = cancellers().lock() {
+            by.remove(&self.run_id);
+        }
         if had {
             let _ = self.app.emit("ai:done", AiDoneEvent { run_id: self.run_id.clone() });
         }
@@ -362,8 +368,15 @@ pub fn active() -> Vec<String> {
 
 /// Signals cancellation. `false` means there was no such live run — already finished, or the id
 /// never existed.
+#[track_caller]
 pub fn cancel(run_id: &str) -> bool {
+    let at = std::panic::Location::caller();
     let Ok(map) = registry().lock() else { return false };
+    if map.contains_key(run_id) {
+        if let Ok(mut by) = cancellers().lock() {
+            by.insert(run_id.to_string(), Canceller::At(at));
+        }
+    }
     match map.get(run_id) {
         // `send_replace`, not `send`: `send` refuses — and leaves the value unchanged — while no
         // receiver exists, which is exactly the window before the engine subscribes. The value is
@@ -376,7 +389,49 @@ pub fn cancel(run_id: &str) -> bool {
     }
 }
 
-/// Resolves once the run is cancelled. A run with no cancel channel waits forever, which is
+/// Where each live run's Stop came from (`file:line` of the [`cancel`] call). A team turn that ends
+/// cancelled reads this to tell the user's Stop from anything else that cut it short: before it, every
+/// cancelled turn paused its team as «La detuviste», whoever had stopped it (2026-11-30).
+fn cancellers() -> &'static Mutex<HashMap<String, Canceller>> {
+    static BY: std::sync::OnceLock<Mutex<HashMap<String, Canceller>>> = std::sync::OnceLock::new();
+    BY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[derive(Clone, Copy)]
+enum Canceller {
+    User,
+    At(&'static std::panic::Location<'static>),
+}
+
+/// What [`take_canceller`] says for a Stop the user asked for (the Stop buttons, from any window
+/// or a paired phone — `cancel_ai_run`).
+pub const BY_USER: &str = "user";
+
+/// [`cancel`], marked as the user's own Stop.
+pub fn cancel_by_user(run_id: &str) -> bool {
+    let found = cancel(run_id);
+    if found {
+        if let Ok(mut by) = cancellers().lock() {
+            by.insert(run_id.to_string(), Canceller::User);
+        }
+    }
+    found
+}
+
+/// Who called [`cancel`] for `run_id`, as `file:line` (or [`BY_USER`]), taken off the record — `None` when nothing
+/// did (the run ended as a cancellation some other way, such as the app quitting).
+pub fn take_canceller(run_id: &str) -> Option<String> {
+    cancellers()
+        .lock()
+        .ok()?
+        .remove(run_id)
+        .map(|by| match by {
+            Canceller::User => BY_USER.to_string(),
+            Canceller::At(at) => format!("{}:{}", at.file(), at.line()),
+        })
+}
+
+/// Resolves once the run is cancelled./// Resolves once the run is cancelled. A run with no cancel channel waits forever, which is
 /// exactly what a `select!` arm wants: it simply never wins.
 pub async fn cancelled(rx: &mut Option<watch::Receiver<bool>>) {
     match rx {

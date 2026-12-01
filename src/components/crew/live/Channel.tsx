@@ -172,22 +172,28 @@ export function Channel({ state, memberId, compact }: { state: TeamRunState; mem
         <div ref={end} />
       </div>
       {live && (
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-t border-[var(--cf-border)] p-2">
-          {!memberId && (
-            <SelectBox value={to} onChange={(v) => setTo(v)} ariaLabel={l("Para", "To")} title={l("Elige quién recibe tu nota", "Choose who receives your note")} className="w-[120px] shrink-0">
-              <option value="all">{l("Todos", "Everyone")}</option>
-              {run.lead && <option value="lead">{l("Líder", "Lead")}</option>}
-              {run.members.filter((m) => m.id !== run.lead).map((m) => (
-                <option key={m.id} value={m.id}>{m.name}</option>
-              ))}
-            </SelectBox>
-          )}
-          <input value={body} onChange={(e) => setBody(e.target.value)} onKeyDown={(e) => e.key === "Enter" && send()} placeholder={memberId ? l("Una nota para este miembro…", "A note for this member…") : l("Escribe una nota o un cambio al encargo…", "Write a note or a change to the request…")} className={`${field} h-[30px] min-w-[90px] flex-1`} />
-          <button type="button" title={l("Envía la nota al equipo", "Sends the note to the team")} aria-label={l("Enviar", "Send")} disabled={!body.trim()} onClick={send} className="grid h-[30px] w-[30px] shrink-0 place-items-center rounded-[8px] bg-[var(--cf-accent)] text-[var(--cf-on-accent)] disabled:opacity-40">
-            <Send className="h-3.5 w-3.5" />
-          </button>
-          {canAmend && <Btn small disabled={!body.trim() || asking} onClick={() => void amend()}
-            title={l("Pide al líder un ajuste revisable de esta corrida", "Ask the lead for a reviewable change to this run")}>{l("Ajustar plan", "Amend plan")}</Btn>}
+        // Two rows: what you write gets the whole width, and who it goes to sits with the buttons.
+        // On one row the side rail left the text some ninety pixels, placeholder cut in half.
+        <div className="flex shrink-0 flex-col gap-1.5 border-t border-[var(--cf-border)] p-2">
+          <input value={body} onChange={(e) => setBody(e.target.value)} onKeyDown={(e) => e.key === "Enter" && send()} placeholder={memberId ? l("Una nota para este miembro…", "A note for this member…") : l("Escribe una nota o un cambio al encargo…", "Write a note or a change to the request…")} className={`${field} h-[30px]`} />
+          <div className="flex items-center gap-1.5">
+            {!memberId && (
+              <>
+                <span className="shrink-0 text-[11.5px] text-[var(--cf-text-muted)]">{l("Para", "To")}</span>
+                <SelectBox value={to} onChange={(v) => setTo(v)} ariaLabel={l("Para", "To")} title={l("Elige quién recibe tu nota", "Choose who receives your note")} className="w-[132px] shrink-0">
+                  <option value="all">{l("Todos", "Everyone")}</option>
+                  {run.lead && <option value="lead">{l("Líder", "Lead")}</option>}
+                  {run.members.filter((m) => m.id !== run.lead).map((m) => (
+                    <option key={m.id} value={m.id}>{m.name}</option>
+                  ))}
+                </SelectBox>
+              </>
+            )}
+            <span className="flex-1" />
+            {canAmend && <Btn small disabled={!body.trim() || asking} onClick={() => void amend()}
+              title={l("Pide al líder un ajuste revisable de esta corrida", "Ask the lead for a reviewable change to this run")}>{l("Ajustar plan", "Amend plan")}</Btn>}
+            <Btn small kind="primary" icon={Send} disabled={!body.trim()} onClick={send} title={l("Envía la nota al equipo", "Sends the note to the team")}>{l("Enviar", "Send")}</Btn>
+          </div>
         </div>
       )}
       {!live && !memberId && (

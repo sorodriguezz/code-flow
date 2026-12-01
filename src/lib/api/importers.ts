@@ -3866,6 +3866,112 @@ export async function importBrunoAnyFolder(
   return isOpenCollectionFolder(files) ? importOpenCollectionFolder(files, folderName) : importBrunoFolder(files, folderName);
 }
 
+type FolderFile = { path: string; text: string };
+
+const BRUNO_ROOT_FILE = /(?:^|\/)(?:bruno\.json|opencollection\.ya?ml)$/i;
+
+/**
+ * Any folder picked or dropped on the import panel, as `api_read_collection_dir` reads it.
+ *
+ * Three shapes, in this order:
+ * - **A Bruno collection** (`.bru` files, or a Bruno 3 YAML one) — read as before.
+ * - **A folder holding Bruno collections** a level or more down — a repo with a `bruno/` folder,
+ *   a folder of several collections. Each one is read from its own root and becomes its own
+ *   collection; reading them from the folder picked turned the collection into a folder of
+ *   itself and lost its environments.
+ * - **A folder of exported documents** — Postman's bulk export, a few OpenAPI or Insomnia files.
+ *   Each document is read on its own and the results are put together; files that are not a
+ *   format the panel reads (a `package.json`) are skipped and counted.
+ */
+export async function importCollectionFolder(
+  files: FolderFile[],
+  folderName = "",
+  options: ImportOptions = {},
+): Promise<ImportResult> {
+  const bruno = files.some((file) => /\.bru$/i.test(file.path) || BRUNO_ROOT_FILE.test(file.path));
+  return bruno ? importBrunoCollections(files, folderName) : importDocumentFolder(files, options);
+}
+
+async function importBrunoCollections(files: FolderFile[], folderName: string): Promise<ImportResult> {
+  const roots = [...new Set(files.filter((file) => BRUNO_ROOT_FILE.test(file.path)).map((file) => parentDir(file.path)))];
+  // The folder picked is the collection (or nothing marks one): read it whole, as always.
+  if (roots.length === 0 || roots.includes("")) return importBrunoAnyFolder(files, folderName);
+
+  // Deepest first, so a file belongs to the nearest collection above it.
+  roots.sort((a, b) => b.length - a.length);
+  const byRoot = new Map<string, FolderFile[]>(roots.map((root) => [root, []]));
+  let outside = 0;
+  for (const file of files) {
+    const root = roots.find((candidate) => file.path.startsWith(`${candidate}/`));
+    if (root === undefined) {
+      if (/\.bru$/i.test(file.path)) outside += 1;
+      continue;
+    }
+    byRoot.get(root)!.push({ path: file.path.slice(root.length + 1), text: file.text });
+  }
+
+  const merged: ImportResult = { format: "bruno", collections: [], environments: [], warnings: [] };
+  const parts: { name: string; result: ImportResult }[] = [];
+  for (const root of [...roots].sort()) {
+    const name = root.slice(root.lastIndexOf("/") + 1);
+    parts.push({ name, result: await importBrunoAnyFolder(byRoot.get(root)!, name) });
+  }
+  const several = parts.filter((part) => part.result.collections.length > 0).length > 1;
+  for (const { result } of parts) {
+    merged.collections.push(...result.collections);
+    // Several collections each bring their own «local»: the collection's name tells them apart.
+    const owner = result.collections[0]?.name;
+    merged.environments.push(
+      ...result.environments.map((environment) =>
+        several && owner ? { ...environment, name: `${owner} · ${environment.name}` } : environment,
+      ),
+    );
+    merged.warnings.push(...result.warnings.filter((warning) => warning !== "No Bruno requests were found."));
+  }
+  if (outside > 0) merged.warnings.push(`${outside} .bru file(s) outside any collection (no bruno.json above them) were skipped.`);
+  if (merged.collections.length === 0 && merged.environments.length === 0) merged.warnings.push("No Bruno requests were found.");
+  merged.warnings = [...new Set(merged.warnings)];
+  return merged;
+}
+
+async function importDocumentFolder(files: FolderFile[], options: ImportOptions): Promise<ImportResult> {
+  const merged: ImportResult = { format: "postman", collections: [], environments: [], warnings: [] };
+  const formats: ImportFormat[] = [];
+  let skipped = 0;
+  for (const file of files) {
+    // `detectFormat` sniffs; a JSON that is no API document (a `package.json`) stops here.
+    if (detectFormat(file.text) === null) {
+      skipped += 1;
+      continue;
+    }
+    const result = await importAny(file.text, options);
+    if (result.collections.length === 0 && result.environments.length === 0) {
+      skipped += 1;
+      merged.warnings.push(...result.warnings.map((warning) => `${file.path}: ${warning}`));
+      continue;
+    }
+    formats.push(result.format);
+    merged.collections.push(...result.collections);
+    merged.environments.push(...result.environments);
+    merged.warnings.push(...result.warnings.map((warning) => `${file.path}: ${warning}`));
+  }
+  // What the scripts are recorded as coming from: the format most of the folder was.
+  const tally = new Map<ImportFormat, number>();
+  for (const format of formats) tally.set(format, (tally.get(format) ?? 0) + 1);
+  merged.format = [...tally.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "postman";
+  if (formats.length === 0) {
+    merged.warnings.push(
+      files.length === 0
+        ? "This folder holds no Bruno collection and no file the import reads (.json, .yaml, .har, .http)."
+        : "None of the files in this folder is a collection, environment or API description the import reads.",
+    );
+  } else if (skipped > 0) {
+    merged.warnings.push(`${skipped} file(s) in the folder were not an API document and were skipped.`);
+  }
+  merged.warnings = [...new Set(merged.warnings)];
+  return merged;
+}
+
 // ---------------------------------------------------------------------------
 // Native (round trip)
 // ---------------------------------------------------------------------------

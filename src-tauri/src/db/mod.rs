@@ -22,6 +22,7 @@ pub mod note_queries;
 pub mod version_queries;
 pub mod queries;
 pub mod remote_queries;
+pub mod scope_shares;
 pub mod service_queries;
 pub mod mock_queries;
 

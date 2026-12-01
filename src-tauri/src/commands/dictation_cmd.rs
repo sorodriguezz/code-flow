@@ -76,6 +76,17 @@ pub async fn dictation_install(app: AppHandle, registry: State<'_, DictationRegi
     // Its speed here, measured rather than estimated (`voice_fit`).
     if result.is_ok() {
         crate::voice_fit::measure_in_background(&app, &model_id);
+        // The speech detector Codi and the team calls listen through (640 KB). Only Codi's
+        // «Preparar» fetched it, so a model installed here still left a call saying a model was
+        // missing (2026-11-30). A failure here does not undo the install: those flows fetch it too.
+        if !crate::codi::vad::model_path().is_file() {
+            let detector = crate::codi::vad::MODEL;
+            if let Err(FetchError::Failed(why)) =
+                download::fetch(detector.url, detector.size, detector.sha256, &crate::codi::vad::model_path(), &cancel, |_, _| {}).await
+            {
+                crate::applog::warn(&format!("dictation: the speech detector did not download with the model: {why}"));
+            }
+        }
     }
     result
 }

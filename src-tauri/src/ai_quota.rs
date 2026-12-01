@@ -1912,7 +1912,7 @@ mod codex {
         let timeout = Duration::from_secs(30);
         let answer = tokio::time::timeout(timeout, async {
             connection
-                .request("initialize", serde_json::json!({"clientInfo": {"name": "codeflow", "title": "CodeFlow", "version": env!("CARGO_PKG_VERSION")}}), timeout)
+                .request("initialize", serde_json::json!({"clientInfo": {"name": "codeflow", "title": "CodeFlow", "version": env!("CODEFLOW_VERSION")}}), timeout)
                 .await?;
             connection.notify("initialized", serde_json::json!({})).await?;
             connection.request("account/rateLimits/read", serde_json::json!({}), timeout).await

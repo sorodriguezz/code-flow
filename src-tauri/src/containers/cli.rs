@@ -48,7 +48,8 @@ impl Output {
 
 /// Where these tools install themselves without telling the shell.
 fn extra_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
+    // The tools chosen by hand in Instalaciones (`tool_paths`).
+    let mut dirs = crate::tool_paths::dirs();
     if let Some(home) = dirs::home_dir() {
         for rel in [".orbstack/bin", ".docker/bin", ".rd/bin", ".kiri/bin", ".local/bin", ".krew/bin", "bin"] {
             dirs.push(home.join(rel));

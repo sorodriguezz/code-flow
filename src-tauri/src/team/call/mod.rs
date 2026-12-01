@@ -993,6 +993,9 @@ async fn close<S: Stage>(stage: &S, call: &Shared, events: &mpsc::UnboundedSende
     let wrap = match written.and_then(|written| wrap::parse(&written, &seats_of(&names))) {
         Ok(wrap) => wrap,
         Err(error) => {
+            // The engine's own words, without the marker the app tags a quota refusal with.
+            let error = error.replace(crate::ai::QUOTA_MARKER, "");
+            let error = error.trim().trim_end_matches('.');
             ended(if lang == "es" { format!("No se pudo escribir el acta: {error}. La conversación quedó guardada en el chat del equipo.") } else { format!("The minutes could not be written: {error}. The conversation is kept in the team's chat.") });
             return publish(stage, call);
         }

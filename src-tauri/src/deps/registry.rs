@@ -25,7 +25,7 @@ use super::{license, now_ms, parse_time, Ecosystem};
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 pub fn user_agent() -> String {
-    format!("CodeFlow/{} (dependency health; +https://getcodeflow.vercel.app)", env!("CARGO_PKG_VERSION"))
+    format!("CodeFlow/{} (dependency health; +https://getcodeflow.vercel.app)", env!("CODEFLOW_VERSION"))
 }
 
 pub fn client() -> reqwest::Client {

@@ -584,3 +584,13 @@ export interface TeamRunMetrics {
   edges: { from: string; to: string; count: number }[];
   alerts: TeamAlert[];
 }
+
+/**
+ * An item's `last_error` as shown: the engine files some of its own reasons as a translation key
+ * (`team.stopped`), which read as code when shown verbatim («Último error: team.stopped»).
+ */
+export function errorText(error: string, translate: (key: string) => string): string {
+  if (!/^team\.[A-Za-z0-9_.]+$/.test(error)) return error;
+  const said = translate(error);
+  return said && said !== error ? said : error;
+}

@@ -41,7 +41,7 @@ pub(crate) fn client() -> Result<reqwest::Client, String> {
         .read_timeout(Duration::from_secs(60))
         .connect_timeout(Duration::from_secs(30))
         .redirect(reqwest::redirect::Policy::limited(10))
-        .user_agent(concat!("CodeFlow/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("CodeFlow/", env!("CODEFLOW_VERSION")))
         .build()
         .map_err(|e| format!("Couldn't create the HTTP client: {e}"))
 }
@@ -97,6 +97,18 @@ pub async fn fetch(
     // A server that ignored the Range header sends the whole file again: start over rather than
     // append it to the partial one.
     let append = resume_from > 0 && status == reqwest::StatusCode::PARTIAL_CONTENT;
+    // The server says up front how much it is about to send. When that is not what the pin expects,
+    // the file there was replaced (upstream re-uploads under the same name): say so now instead of
+    // downloading hundreds of megabytes to fail at the end, every time it is retried.
+    if size > 0 {
+        let expected = if append { size - resume_from } else { size };
+        if let Some(sent) = response.content_length().filter(|&sent| sent != expected) {
+            if append {
+                let _ = std::fs::remove_file(&part);
+            }
+            return Err(FetchError::Failed(changed_on_server(url, if append { sent + resume_from } else { sent }, size)));
+        }
+    }
     let mut done = if append { resume_from } else { 0 };
     let total = if size > 0 { size } else { done + response.content_length().unwrap_or(0) };
 
@@ -158,8 +170,12 @@ pub async fn fetch(
     progress(done, total);
 
     let written = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
-    if size > 0 && written != size {
+    if size > 0 && written > size {
         let _ = std::fs::remove_file(&part);
+        return Err(FetchError::Failed(changed_on_server(url, written, size)));
+    }
+    if size > 0 && written < size {
+        // Kept: it is a true prefix, and the next attempt resumes from it as the message promises.
         return Err(FetchError::Failed(format!(
             "The download ended early — {written} bytes of {size}. Try again; it resumes from there."
         )));
@@ -176,6 +192,15 @@ pub async fn fetch(
     }
     std::fs::rename(&part, dest).map_err(|e| FetchError::Failed(format!("Couldn't finish {}: {e}", dest.display())))?;
     Ok(())
+}
+
+/// The file at `url` is not the one this build pins: a different length is a different file.
+fn changed_on_server(url: &str, sent: u64, size: u64) -> String {
+    let name = url.rsplit('/').next().unwrap_or(url);
+    format!(
+        "The file {name} on the server is not the one this version of CodeFlow expects ({sent} bytes there, \
+         {size} expected): it was replaced upstream. Nothing was installed. Update CodeFlow to download it."
+    )
 }
 
 /// The SHA-256 of a file, read in chunks so a gigabyte never sits in memory.
@@ -208,6 +233,31 @@ mod tests {
         let result = fetch("http://127.0.0.1:9/never", 12, "00", &dest, &CancellationToken::new(), |_, _| calls += 1).await;
         assert!(result.is_ok());
         assert_eq!(calls, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A server whose file is not the pinned length is refused before the body is read, with a
+    /// message that says the file changed — not «ended early, it resumes», which it never could.
+    #[tokio::test]
+    async fn a_file_replaced_on_the_server_is_refused_up_front_and_said_so() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let body = b"twelve bytes";
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all(body);
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("cf-reviewer-changed-{}", uuid::Uuid::new_v4()));
+        let dest = dir.join("model.tar.bz2");
+        let result = fetch(&format!("http://127.0.0.1:{port}/model.tar.bz2"), 10, "00", &dest, &CancellationToken::new(), |_, _| {}).await;
+        let Err(FetchError::Failed(message)) = result else { panic!("expected a refusal") };
+        assert!(message.contains("replaced upstream") && message.contains("12 bytes there"), "{message}");
+        assert!(!dest.exists() && !dest.with_file_name("model.tar.bz2.part").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -52,7 +52,9 @@ const INSTALLS: [Install; 8] = [
     Install { id: "claude", npm_package: Some("@anthropic-ai/claude-code"), update_args: Some(&["update"]) },
     Install { id: "codex", npm_package: Some("@openai/codex"), update_args: Some(&["update"]) },
     // `agy` is a native binary: no registry to ask and no verified update command.
-    Install { id: "gemini", npm_package: None, update_args: None },
+    // Antigravity has `agy update` and nowhere to read its latest version from: updated on request
+    // (Ajustes › Proveedores), never announced.
+    Install { id: "gemini", npm_package: None, update_args: Some(&["update"]) },
     Install { id: "grok", npm_package: Some("@xai-official/grok"), update_args: Some(&["update"]) },
     Install { id: "opencode", npm_package: Some("opencode-ai"), update_args: Some(&["upgrade"]) },
     Install { id: "cline", npm_package: Some("cline"), update_args: Some(&["update"]) },
@@ -189,6 +191,12 @@ impl ProviderCaps {
     /// Whether the app can find out that this CLI is out of date *and* update it.
     pub fn updatable(&self) -> bool {
         !self.in_process && self.npm_package.is_some() && self.update_args.is_some()
+    }
+
+    /// Whether the app can update it when asked — [`updatable`](Self::updatable) or not: a CLI with
+    /// an update command and no published version to compare with (Antigravity) is updated on request.
+    pub fn can_update(&self) -> bool {
+        !self.in_process && self.update_args.is_some()
     }
 }
 

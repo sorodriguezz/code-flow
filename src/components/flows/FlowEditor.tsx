@@ -1104,6 +1104,11 @@ function Editor() {
               <Globe size={13} />
             </span>
           )}
+          {meta?.scope === "shared" && (
+            <span className="shrink-0 text-[var(--cf-text-muted)]" title={t("scope.sharedBadge")}>
+              <Users size={13} />
+            </span>
+          )}
           <span className="shrink-0 text-[11px] text-[var(--cf-text-faint)]">{status}</span>
           <span className="flex-1" />
           <Segmented

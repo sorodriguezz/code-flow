@@ -7,7 +7,8 @@ import { motion } from "framer-motion";
 import { CheckCircle2, ExternalLink, Hand, MessageCircleQuestion, Workflow } from "lucide-react";
 import { useTeamStore } from "../../../state/teamStore";
 import { useChainStore } from "../../../state/chainStore";
-import { recoveryNeedsUser, runIsLive, type TeamRun } from "../../../types/team";
+import { errorText, recoveryNeedsUser, runIsLive, type TeamRun } from "../../../types/team";
+import { translate } from "../../../state/languageStore";
 import { Btn, field } from "../kit/ui";
 import { useCrewStore, useL } from "../state";
 import { QuestionReply } from "./QuestionReply";
@@ -114,7 +115,7 @@ export function Inbox({ onClose }: { onClose: () => void }) {
         {recoveries.map(({ run, first, count }) => (
           <section key={`provider:${run.id}`} className="flex flex-col gap-1.5 rounded-[10px] border border-[var(--cf-warning)] p-2.5">
             <b className="text-[12.5px]">{run.title} · {l("Tareas esperando a un motor", "Tasks waiting on an engine")} ({count})</b>
-            <p className="m-0 line-clamp-3 text-[12px]">{first.last_error}</p>
+            <p className="m-0 line-clamp-3 text-[12px]">{errorText(first.last_error, (key) => translate(key as never))}</p>
             <div className="flex justify-end gap-1">
               <Btn small onClick={() => open(run.id)}>{l("Ver corrida", "View run")}</Btn>
               {run.status === "running" && <Btn small onClick={() => void useTeamStore.getState().control(run.id, `retry:${first.id}`)}>{l("Reintentar", "Retry")}</Btn>}

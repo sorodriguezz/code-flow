@@ -159,11 +159,17 @@ pub fn api_duplicate_collection(db: State<Db>, id: String) -> Result<ApiCollecti
     Ok(copy)
 }
 
-/// Puts a collection on every workspace's shelf, or takes it back off.
+/// Puts a collection on every workspace's shelf, or takes it back off. With `workspaces`, onto
+/// those shelves only (`global` must be on; see `db::scope_shares`).
 #[tauri::command]
-pub fn api_set_collection_scope(db: State<Db>, id: String, global: bool) -> Result<(), String> {
+pub fn api_set_collection_scope(
+    db: State<Db>,
+    id: String,
+    global: bool,
+    workspaces: Option<Vec<String>>,
+) -> Result<(), String> {
     let conn = db.0.lock().map_err(|e| e.to_string())?;
-    api_queries::set_collection_scope(&conn, &id, global).map_err(|e| e.to_string())
+    api_queries::set_collection_scope_with(&conn, &id, global, workspaces.as_deref()).map_err(|e| e.to_string())
 }
 
 /// Moves a collection to another workspace and files it there. Carries the share row's denormalised
@@ -968,69 +974,98 @@ pub struct CollectionFile {
 const COLLECTION_DIR_MAX_FILES: usize = 5000;
 const COLLECTION_DIR_MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const COLLECTION_DIR_MAX_DEPTH: usize = 32;
+/// A folder of exported documents (Postman's bulk export, a handful of OpenAPI files) is shallow
+/// and short; these keep a repo picked by mistake from being read file by file.
+const DOCUMENT_DIR_MAX_DEPTH: usize = 4;
+const DOCUMENT_DIR_MAX_FILES: usize = 200;
 
-/// Reads a Bruno collection folder: every `.bru` file and `bruno.json` (plus `.yml` for a Bruno 3 one), recursively. `None` when
-/// `path` is not a directory, so a dropped file falls back to being read as one.
+/// Reads a collection folder: a Bruno one (every `.bru` file and `bruno.json`, plus the `.yml` of a
+/// Bruno 3 one), or else the documents it holds (`.json`, `.yaml`, `.har`, `.http`…) to be read one
+/// by one. `None` when `path` is not a directory, so a dropped file falls back to being read as one.
 ///
-/// Hidden folders and `node_modules` are skipped — a collection kept in a repo sits beside both.
+/// Hidden folders and `node_modules` are skipped — a collection kept in a repo sits beside both —
+/// and so is any subfolder that can't be read, rather than failing the whole folder over it.
 #[tauri::command]
 pub fn api_read_collection_dir(path: String) -> Result<Option<Vec<CollectionFile>>, String> {
     let root = std::path::Path::new(&path);
     if !root.is_dir() {
         return Ok(None);
     }
-    // A Bruno 3 collection is YAML (`opencollection.yml` at its root); the `.yml` files are only
-    // collected then, so a repo folder full of CI configs doesn't trip the file cap.
-    let yaml = root.join("opencollection.yml").is_file() || root.join("opencollection.yaml").is_file();
-    let mut files = Vec::new();
-    read_collection_dir(root, root, 0, yaml, &mut files)?;
+    // Only the folder that was picked has to be readable.
+    std::fs::read_dir(root).map_err(|e| format!("{path}: {e}"))?;
+    let mut found = Found::default();
+    walk_collection_dir(root, 0, false, &mut found)?;
+    // Bruno wins: its folders also hold `.json`/`.yml` that are not documents of their own.
+    let chosen = if found.bruno.is_empty() { found.documents } else { found.bruno };
+    let mut files: Vec<CollectionFile> = chosen
+        .into_iter()
+        .filter_map(|file| {
+            let bytes = std::fs::read(&file).ok()?;
+            let text = String::from_utf8(bytes).ok()?;
+            let relative = file
+                .strip_prefix(root)
+                .ok()?
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            Some(CollectionFile { path: relative, text })
+        })
+        .collect();
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(Some(files))
 }
 
-fn read_collection_dir(
-    root: &std::path::Path,
-    dir: &std::path::Path,
-    depth: usize,
-    yaml: bool,
-    out: &mut Vec<CollectionFile>,
-) -> Result<(), String> {
+#[derive(Default)]
+struct Found {
+    /// `.bru`, `bruno.json`, `opencollection.yml` and the YAML under one.
+    bruno: Vec<std::path::PathBuf>,
+    /// Everything that might be a document of its own, for a folder with no Bruno in it.
+    documents: Vec<std::path::PathBuf>,
+}
+
+fn walk_collection_dir(dir: &std::path::Path, depth: usize, in_yaml_collection: bool, found: &mut Found) -> Result<(), String> {
     if depth > COLLECTION_DIR_MAX_DEPTH {
         return Ok(());
     }
-    let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let Ok(entries) = std::fs::read_dir(dir) else { return Ok(()) };
+    let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
+    entries.sort_by_key(|entry| entry.file_name());
+    // A Bruno 3 collection is YAML (`opencollection.yml` at its root); its `.yml` files are only
+    // collected below one, so a repo full of CI configs doesn't trip the file cap.
+    let yaml = in_yaml_collection
+        || entries.iter().any(|entry| {
+            let name = entry.file_name();
+            name == "opencollection.yml" || name == "opencollection.yaml"
+        });
     for entry in entries {
-        let entry = entry.map_err(|e| e.to_string())?;
         let name = entry.file_name().to_string_lossy().into_owned();
         // `symlink_metadata`, not `metadata`: a link is not followed out of the folder picked.
-        let meta = entry.path().symlink_metadata().map_err(|e| e.to_string())?;
+        let Ok(meta) = entry.path().symlink_metadata() else { continue };
         if meta.is_dir() {
             if name.starts_with('.') || name == "node_modules" {
                 continue;
             }
-            read_collection_dir(root, &entry.path(), depth + 1, yaml, out)?;
+            walk_collection_dir(&entry.path(), depth + 1, yaml, found)?;
             continue;
         }
-        let wanted = name.ends_with(".bru")
-            || name == "bruno.json"
-            || (yaml && (name.ends_with(".yml") || name.ends_with(".yaml")));
-        if !meta.is_file() || !wanted {
+        if !meta.is_file() || meta.len() > COLLECTION_DIR_MAX_FILE_BYTES {
             continue;
         }
-        if out.len() >= COLLECTION_DIR_MAX_FILES {
-            return Err(format!("more than {COLLECTION_DIR_MAX_FILES} collection files — is this the right folder?"));
-        }
-        if meta.len() > COLLECTION_DIR_MAX_FILE_BYTES {
+        let lower = name.to_ascii_lowercase();
+        let is_yaml = lower.ends_with(".yml") || lower.ends_with(".yaml");
+        if lower.ends_with(".bru") || name == "bruno.json" || (yaml && is_yaml) {
+            if found.bruno.len() >= COLLECTION_DIR_MAX_FILES {
+                return Err(format!("more than {COLLECTION_DIR_MAX_FILES} collection files — is this the right folder?"));
+            }
+            found.bruno.push(entry.path());
             continue;
         }
-        let bytes = std::fs::read(entry.path()).map_err(|e| format!("{}: {e}", entry.path().display()))?;
-        let Ok(text) = String::from_utf8(bytes) else { continue };
-        let relative = entry
-            .path()
-            .strip_prefix(root)
-            .map(|p| p.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"))
-            .unwrap_or(name);
-        out.push(CollectionFile { path: relative, text });
+        let document = is_yaml
+            || [".json", ".har", ".http", ".rest"].iter().any(|ext| lower.ends_with(ext));
+        if document && depth <= DOCUMENT_DIR_MAX_DEPTH && found.documents.len() < DOCUMENT_DIR_MAX_FILES {
+            found.documents.push(entry.path());
+        }
     }
     Ok(())
 }
@@ -1059,6 +1094,45 @@ mod collection_dir_tests {
         // A file is not a folder: the caller reads it as a file instead.
         assert_eq!(api_read_collection_dir(root.join("bruno.json").to_string_lossy().into_owned()).unwrap(), None);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A folder of exports with no Bruno in it hands back its documents, and one subfolder that
+    /// can't be read no longer fails the whole folder.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_without_bruno_gives_its_documents_and_an_unreadable_subfolder_is_skipped() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("cf-docs-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("collection")).unwrap();
+        std::fs::create_dir_all(root.join("environment")).unwrap();
+        std::fs::create_dir_all(root.join("locked")).unwrap();
+        std::fs::write(root.join("collection/orders.json"), "{}").unwrap();
+        std::fs::write(root.join("environment/local.json"), "{}").unwrap();
+        std::fs::write(root.join("spec.yaml"), "openapi: 3.0.0").unwrap();
+        std::fs::write(root.join("notes.md"), "ignored").unwrap();
+        std::fs::write(root.join("locked/x.json"), "{}").unwrap();
+        std::fs::set_permissions(root.join("locked"), std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let files = api_read_collection_dir(root.to_string_lossy().into_owned()).unwrap().unwrap();
+        let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        std::fs::set_permissions(root.join("locked"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(paths, vec!["collection/orders.json", "environment/local.json", "spec.yaml"]);
+    }
+
+    /// A Bruno 3 collection one level down still has its YAML read.
+    #[test]
+    fn a_yaml_collection_below_the_folder_picked_is_read() {
+        let root = std::env::temp_dir().join(format!("cf-oc-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("api/users")).unwrap();
+        std::fs::write(root.join("api/opencollection.yml"), "opencollection: 1.0.0").unwrap();
+        std::fs::write(root.join("api/users/List.yml"), "info: {}").unwrap();
+        std::fs::write(root.join("ci.yml"), "ignored").unwrap();
+
+        let files = api_read_collection_dir(root.to_string_lossy().into_owned()).unwrap().unwrap();
+        let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(paths, vec!["api/opencollection.yml", "api/users/List.yml"]);
     }
 }
 

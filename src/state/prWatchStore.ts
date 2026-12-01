@@ -65,6 +65,17 @@ interface PrWatchState {
 
 export const EMPTY_TRACKED: TrackedPr[] = [];
 
+/**
+ * The key a pending PR has on the Inbox's "needs you" list, or `null` for one that cannot be
+ * reopened — a link entry with no link, a project entry with no project. The Inbox's rows and the
+ * badge on its tab both read it, so they cannot disagree: the badge once counted an entry the list
+ * had no row for, and showed «1» over nothing (user report, 2026-11-30).
+ */
+export function needKey(pr: TrackedPr): string | null {
+  if (pr.kind === "link") return pr.url?.trim() ? `prlink:${pr.url}` : null;
+  return pr.projectId ? `pr:${pr.projectId}:${pr.prId}` : null;
+}
+
 /** Enough to cover a real backlog without the list becoming its own navigation problem. Oldest
  * entries fall off the end; a PR that matters is one you opened recently. */
 const MAX_TRACKED = 40;
@@ -109,7 +120,8 @@ export const usePrWatchStore = create<PrWatchState>((set, get) => ({
       }
       if (!Array.isArray(parsed)) return;
       const entries = (parsed as TrackedPr[]).filter(
-        (entry) => entry && typeof entry.key === "string" && entry.pr && typeof entry.prId === "number",
+        (entry) =>
+          entry && typeof entry.key === "string" && entry.pr && typeof entry.prId === "number" && needKey(entry) !== null,
       );
       set((s) => ({
         byWorkspace: {
@@ -128,6 +140,8 @@ export const usePrWatchStore = create<PrWatchState>((set, get) => ({
   },
 
   applyTrack: (entry) => {
+    // Nothing to reopen it with, nothing to list: it would only be a count with no row.
+    if (needKey(entry) === null) return;
     set((s) => {
       const current = s.byWorkspace[entry.workspaceId] ?? [];
       const previous = current.find((e) => e.key === entry.key);

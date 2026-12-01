@@ -1029,6 +1029,15 @@ pub fn contract_for(
     (config, contract)
 }
 
+/// The effort picked for one review beside its button, over the level's own. Empty or unknown
+/// keeps the level's: a stale value must not become an argument the CLI refuses the run over. It
+/// is frozen into the run's contract with the rest, so the review says how hard it thought.
+pub fn pick_effort(contract: &mut LevelContract, effort: Option<&str>) {
+    if let Some(effort) = effort.map(|e| e.trim().to_lowercase()).filter(|e| crate::ai::effort::valid(e)) {
+        contract.effort = effort;
+    }
+}
+
 /// The historical hints for the files a pull request touches — what this repository already settled
 /// about them, in other pull requests.
 pub fn hints_for(
@@ -1063,6 +1072,21 @@ pub fn calibration_for(
 mod tests {
     use super::*;
     use crate::review::contract::ReviewEngineConfig;
+
+    #[test]
+    fn an_effort_picked_for_one_review_wins_over_the_level_and_a_bad_one_is_ignored() {
+        let config = ReviewEngineConfig::default();
+        let mut contract = resolve_level_contract("completo", &config);
+        let level_effort = contract.effort.clone();
+        pick_effort(&mut contract, None);
+        assert_eq!(contract.effort, level_effort, "nothing picked keeps the level's");
+        pick_effort(&mut contract, Some(""));
+        assert_eq!(contract.effort, level_effort, "empty is «predeterminado»: the level's");
+        pick_effort(&mut contract, Some("turbo"));
+        assert_eq!(contract.effort, level_effort, "a value no CLI knows never reaches one");
+        pick_effort(&mut contract, Some(" MAX "));
+        assert_eq!(contract.effort, "max");
+    }
 
     fn contract(level: &str) -> LevelContract {
         resolve_level_contract(level, &ReviewEngineConfig::default())

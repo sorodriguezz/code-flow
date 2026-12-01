@@ -34,11 +34,12 @@ interface FlowVaultState {
   putVariable: (name: string, value: string) => Promise<boolean>;
   renameVariable: (id: string, name: string) => Promise<boolean>;
   deleteVariable: (id: string) => Promise<void>;
-  setVariableScope: (id: string, global: boolean) => Promise<void>;
+  /** With `workspaces`, onto those shelves only — see `db::scope_shares`. */
+  setVariableScope: (id: string, global: boolean, workspaces?: string[] | null) => Promise<void>;
   createCredential: (name: string, kind: FlowCredentialKind, meta: Record<string, string>, secret: string) => Promise<FlowCredential | null>;
   updateCredential: (id: string, name: string, meta: Record<string, string>, secret: string | null) => Promise<boolean>;
   deleteCredential: (id: string) => Promise<void>;
-  setCredentialScope: (id: string, global: boolean) => Promise<void>;
+  setCredentialScope: (id: string, global: boolean, workspaces?: string[] | null) => Promise<void>;
   /** The OAuth 2 credential whose sign-in is open in the browser. */
   connecting: string | null;
   connectCredential: (id: string) => Promise<boolean>;
@@ -79,7 +80,8 @@ export const useFlowVaultStore = create<FlowVaultState>((set, get) => {
     },
     renameVariable: (id, name) => attempt(() => flowsRenameVariable(id, name)),
     deleteVariable: async (id) => void (await attempt(() => flowsDeleteVariable(id))),
-    setVariableScope: async (id, global) => void (await attempt(() => flowsSetVariableScope(id, global))),
+    setVariableScope: async (id, global, workspaces = null) =>
+      void (await attempt(() => flowsSetVariableScope(id, global, workspaces))),
     createCredential: async (name, kind, meta, secret) => {
       const workspaceId = get().workspaceId;
       if (!workspaceId) return null;
@@ -94,7 +96,8 @@ export const useFlowVaultStore = create<FlowVaultState>((set, get) => {
     },
     updateCredential: (id, name, meta, secret) => attempt(() => flowsUpdateCredential(id, name, meta, secret)),
     deleteCredential: async (id) => void (await attempt(() => flowsDeleteCredential(id))),
-    setCredentialScope: async (id, global) => void (await attempt(() => flowsSetCredentialScope(id, global))),
+    setCredentialScope: async (id, global, workspaces = null) =>
+      void (await attempt(() => flowsSetCredentialScope(id, global, workspaces))),
     connectCredential: async (id) => {
       set({ connecting: id });
       try {

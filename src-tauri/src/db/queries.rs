@@ -687,6 +687,8 @@ fn rehome_global_rows(conn: &Connection, from: &str) -> rusqlite::Result<()> {
             |row| row.get(0),
         )
         .optional()?;
+    // Shared rows go to a workspace they were shared with, not to whichever comes first.
+    super::scope_shares::rehome_shared_rows(conn, from)?;
     // Nothing left to be global *to*. The cascade is the right answer here.
     let Some(into) = into else { return Ok(()) };
 

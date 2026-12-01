@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { detectFormat, importAny, importBrunoAnyFolder, importBrunoFolder, parseBru } from "./importers";
+import { detectFormat, importAny, importBrunoAnyFolder, importBrunoFolder, importCollectionFolder, parseBru } from "./importers";
 import { buildImportPayload } from "./importPayload";
 import type { ApiRequestSpec, ImportedItem, ImportResult } from "../../types/api";
 
@@ -622,5 +622,69 @@ describe("Bruno OpenCollection (YAML)", () => {
     expect(result.collections[0]?.name).toBe("Orders");
     expect(result.collections[0]?.items[0]?.kind).toBe("folder");
     expect(result.environments[0]?.variables[0]?.key).toBe("host");
+  });
+});
+
+/** A folder picked on the import panel was only ever read as one Bruno collection: a folder of
+ * Postman exports found nothing, and a repo holding a Bruno collection turned the collection into a
+ * folder of itself and lost its environments (user report, 2026-11-30). */
+describe("importing a folder", () => {
+  const bru = (name: string) => `meta {\n  name: ${name}\n  type: http\n  seq: 1\n}\n\nget {\n  url: https://example.com/${name}\n}\n`;
+  const env = "vars {\n  baseUrl: http://localhost\n}\n";
+
+  it("reads each Bruno collection below the folder from its own root", async () => {
+    const result = await importCollectionFolder(
+      [
+        { path: "api/orders/bruno.json", text: '{"name":"Orders"}' },
+        { path: "api/orders/List.bru", text: bru("List") },
+        { path: "api/orders/environments/local.bru", text: env },
+        { path: "api/users/bruno.json", text: '{"name":"Users"}' },
+        { path: "api/users/admin/Get.bru", text: bru("Get") },
+        { path: "api/users/environments/local.bru", text: env },
+        { path: "scratch/Loose.bru", text: bru("Loose") },
+      ],
+      "repo",
+    );
+    expect(result.collections.map((c) => c.name)).toEqual(["Orders", "Users"]);
+    expect(result.collections[0].items.map((i) => i.name)).toEqual(["List"]);
+    expect(result.collections[1].items.map((i) => i.name)).toEqual(["admin"]);
+    expect(result.environments.map((e) => e.name)).toEqual(["Orders · local", "Users · local"]);
+    expect(result.warnings.some((w) => w.includes("1 .bru file"))).toBe(true);
+  });
+
+  it("still reads the folder picked as the collection when it is one", async () => {
+    const result = await importCollectionFolder(
+      [
+        { path: "bruno.json", text: '{"name":"Orders"}' },
+        { path: "v1/List.bru", text: bru("List") },
+        { path: "environments/local.bru", text: env },
+      ],
+      "orders",
+    );
+    expect(result.collections.map((c) => c.name)).toEqual(["Orders"]);
+    expect(result.environments.map((e) => e.name)).toEqual(["local"]);
+  });
+
+  it("reads a folder of exports document by document and skips what is not one", async () => {
+    const collection = JSON.stringify({
+      info: { name: "Shop", schema: "https://schema.getpostman.com/json/collection/v2.1.0/collection.json" },
+      item: [{ name: "Ping", request: { method: "GET", url: "https://example.com/ping" } }],
+    });
+    const environment = JSON.stringify({ name: "local", values: [{ key: "baseUrl", value: "http://localhost", enabled: true }], _postman_variable_scope: "environment" });
+    const result = await importCollectionFolder([
+      { path: "collection/shop.json", text: collection },
+      { path: "environment/local.json", text: environment },
+      { path: "package.json", text: '{"name":"x","version":"1.0.0"}' },
+    ]);
+    expect(result.format).toBe("postman");
+    expect(result.collections.map((c) => c.name)).toEqual(["Shop"]);
+    expect(result.environments.map((e) => e.name)).toEqual(["local"]);
+    expect(result.warnings).toContain("1 file(s) in the folder were not an API document and were skipped.");
+  });
+
+  it("says so when nothing in the folder can be imported", async () => {
+    const result = await importCollectionFolder([{ path: "package.json", text: '{"name":"x"}' }]);
+    expect(result.collections).toEqual([]);
+    expect(result.warnings).toEqual(["None of the files in this folder is a collection, environment or API description the import reads."]);
   });
 });

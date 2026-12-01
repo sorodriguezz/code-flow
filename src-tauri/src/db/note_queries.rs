@@ -310,7 +310,7 @@ fn truncate_chars(text: &str, max: usize) -> String {
 pub fn load_tree(conn: &Connection, workspace_id: &str) -> rusqlite::Result<NotesWorkspaceTree> {
     let mut statement = conn.prepare(&format!(
         "SELECT {NOTE_META_COLUMNS} FROM notes \
-         WHERE (workspace_id = ?1 OR scope = 'global') AND deleted_at = '' \
+         WHERE (workspace_id = ?1 OR scope = 'global' OR (scope = 'shared' AND book_id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?1))) AND deleted_at = '' \
          ORDER BY pinned DESC, updated_at DESC"
     ))?;
     let notes = statement
@@ -318,7 +318,7 @@ pub fn load_tree(conn: &Connection, workspace_id: &str) -> rusqlite::Result<Note
         .collect::<rusqlite::Result<Vec<_>>>()?;
 
     let mut statement = conn.prepare(&format!(
-        "SELECT {BOOK_COLUMNS}, local_only FROM note_books WHERE workspace_id = ?1 OR scope = 'global' \
+        "SELECT {BOOK_COLUMNS}, local_only FROM note_books WHERE workspace_id = ?1 OR scope = 'global' OR (scope = 'shared' AND id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?1)) \
          ORDER BY sort_order, name"
     ))?;
     let books = statement
@@ -573,7 +573,7 @@ pub fn list_trash(conn: &Connection, workspace_id: &str) -> rusqlite::Result<Vec
         "SELECT n.id, n.workspace_id, n.book_id, COALESCE(b.name, ''), n.title, n.excerpt, \
                 n.word_count, n.scope, n.deleted_at \
          FROM notes n LEFT JOIN note_books b ON b.id = n.book_id \
-         WHERE (n.workspace_id = ?1 OR n.scope = 'global') AND n.deleted_at <> '' \
+         WHERE (n.workspace_id = ?1 OR n.scope = 'global' OR (n.scope = 'shared' AND n.book_id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?1))) AND n.deleted_at <> '' \
          ORDER BY n.deleted_at DESC",
     )?;
     let rows = statement
@@ -680,7 +680,7 @@ pub fn empty_trash(conn: &Connection, workspace_id: &str) -> rusqlite::Result<us
     let ids: Vec<String> = conn
         .prepare(
             "SELECT id FROM notes \
-             WHERE (workspace_id = ?1 OR scope = 'global') AND deleted_at <> ''",
+             WHERE (workspace_id = ?1 OR scope = 'global' OR (scope = 'shared' AND book_id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?1))) AND deleted_at <> ''",
         )?
         .query_map(params![workspace_id], |row| row.get(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -963,6 +963,9 @@ pub fn create_book(
             scope
         ],
     )?;
+    if let (true, Some(parent)) = (scope == super::scope_shares::SCOPE_SHARED, parent_id) {
+        super::scope_shares::inherit(conn, &id, parent)?;
+    }
     Ok(NoteBookRow {
         id,
         workspace_id: workspace_id.to_string(),
@@ -1060,7 +1063,12 @@ pub fn move_book(
             .unwrap_or_else(|| "workspace".to_string()),
         None => "workspace".to_string(),
     };
-    set_book_scope(conn, id, scope == "global")?;
+    // A shared parent hands its list down, as `create_book` does.
+    let list = match (scope.as_str(), parent_id) {
+        (super::scope_shares::SCOPE_SHARED, Some(parent)) => Some(super::scope_shares::shares_of(conn, &[parent.to_string()])?),
+        _ => None,
+    };
+    set_book_scope_with(conn, id, scope != "workspace", list.as_deref())?;
     Ok(true)
 }
 
@@ -1073,14 +1081,43 @@ pub fn move_book(
 /// function that owes it.
 ///
 /// One transaction: a subtree half on the shelf is a state no user asked for and none can see.
+#[cfg(test)]
 pub fn set_book_scope(conn: &Connection, id: &str, global: bool) -> rusqlite::Result<()> {
-    let scope = if global { "global" } else { "workspace" };
+    set_book_scope_with(conn, id, global, None)
+}
+
+/// [`set_book_scope`], or onto the shelves of the `workspaces` named — see `scope_shares`. Every
+/// book in the subtree gets the root's list; the notes follow through their book.
+pub fn set_book_scope_with(
+    conn: &Connection,
+    id: &str,
+    global: bool,
+    workspaces: Option<&[String]>,
+) -> rusqlite::Result<()> {
     const SUBTREE: &str = "WITH RECURSIVE subtree(id) AS ( \
              SELECT ?1 \
              UNION ALL \
              SELECT book.id FROM note_books book JOIN subtree ON book.parent_id = subtree.id \
          ) ";
+    let Some(home) = conn
+        .query_row("SELECT workspace_id FROM note_books WHERE id = ?1", params![id], |row| row.get::<_, String>(0))
+        .optional()?
+    else {
+        return Ok(());
+    };
+    let (asked, list) = super::scope_shares::resolve(global, workspaces);
     let tx = conn.unchecked_transaction()?;
+    let scope = super::scope_shares::write(&tx, id, &home, asked, &list)?;
+    let below: Vec<String> = tx
+        .prepare(&format!("{SUBTREE} SELECT id FROM subtree WHERE id != ?1"))?
+        .query_map(params![id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for book in &below {
+        tx.execute("DELETE FROM scope_shares WHERE row_id = ?1", params![book])?;
+        if scope == super::scope_shares::SCOPE_SHARED {
+            super::scope_shares::inherit(&tx, book, id)?;
+        }
+    }
     tx.execute(
         &format!("{SUBTREE} UPDATE notes SET scope = ?2 WHERE book_id IN (SELECT id FROM subtree)"),
         params![id, scope],
@@ -1303,7 +1340,7 @@ pub fn search_notes(
         let fts_query = words.iter().map(|word| format!("\"{word}\"*")).collect::<Vec<_>>().join(" ");
         let mut statement = conn.prepare(
             "SELECT n.id, n.content FROM notes_fts f JOIN notes n ON n.id = f.note_id \
-             WHERE notes_fts MATCH ?1 AND (n.workspace_id = ?2 OR n.scope = 'global') AND n.deleted_at = '' \
+             WHERE notes_fts MATCH ?1 AND (n.workspace_id = ?2 OR n.scope = 'global' OR (n.scope = 'shared' AND n.book_id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?2))) AND n.deleted_at = '' \
              ORDER BY n.pinned DESC, bm25(notes_fts) LIMIT ?3",
         )?;
         let mut rows = statement.query(params![fts_query, workspace_id, limit])?;
@@ -1324,7 +1361,7 @@ pub fn search_notes(
     } else {
         let mut statement = conn.prepare(
             "SELECT id, content FROM notes \
-             WHERE (workspace_id = ?1 OR scope = 'global') AND deleted_at = '' \
+             WHERE (workspace_id = ?1 OR scope = 'global' OR (scope = 'shared' AND book_id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?1))) AND deleted_at = '' \
              ORDER BY pinned DESC, updated_at DESC",
         )?;
         let mut rows = statement.query(params![workspace_id])?;
@@ -1376,7 +1413,7 @@ fn search_transcripts(
     let mut statement = conn.prepare(
         "SELECT n.id, m.id, l.start_ms, l.text FROM meeting_lines l \
          JOIN meetings m ON m.id = l.meeting_id JOIN notes n ON n.id = m.note_id \
-         WHERE (n.workspace_id = ?1 OR n.scope = 'global') AND n.deleted_at = '' \
+         WHERE (n.workspace_id = ?1 OR n.scope = 'global' OR (n.scope = 'shared' AND n.book_id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?1))) AND n.deleted_at = '' \
          ORDER BY m.started_at DESC, l.start_ms",
     )?;
     let mut rows = statement.query(params![workspace_id])?;
@@ -1411,7 +1448,7 @@ fn search_transcripts(
 fn scan_bodies(conn: &Connection, workspace_id: &str, needle: &str, limit: i64) -> rusqlite::Result<Vec<NoteSearchHit>> {
     let mut statement = conn.prepare(
         "SELECT id, content FROM notes \
-         WHERE (workspace_id = ?1 OR scope = 'global') AND deleted_at = '' \
+         WHERE (workspace_id = ?1 OR scope = 'global' OR (scope = 'shared' AND book_id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?1))) AND deleted_at = '' \
          ORDER BY pinned DESC, updated_at DESC",
     )?;
     let mut rows = statement.query(params![workspace_id])?;
@@ -1549,7 +1586,7 @@ pub fn backlinks(
 
     let mut statement = conn.prepare(
         "SELECT id, content FROM notes \
-         WHERE (workspace_id = ?1 OR scope = 'global') AND id != ?2 AND deleted_at = '' \
+         WHERE (workspace_id = ?1 OR scope = 'global' OR (scope = 'shared' AND book_id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?1))) AND id != ?2 AND deleted_at = '' \
          ORDER BY pinned DESC, updated_at DESC",
     )?;
     let mut rows = statement.query(params![workspace_id, exclude_id])?;
@@ -1587,7 +1624,7 @@ pub fn backlinks(
 pub fn link_graph(conn: &Connection, workspace_id: &str) -> rusqlite::Result<(Vec<(String, String, String)>, Vec<(String, String)>)> {
     let mut statement = conn.prepare(
         "SELECT id, title, COALESCE(book_id, ''), content FROM notes \
-         WHERE (workspace_id = ?1 OR scope = 'global') AND deleted_at = '' ORDER BY updated_at DESC",
+         WHERE (workspace_id = ?1 OR scope = 'global' OR (scope = 'shared' AND book_id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?1))) AND deleted_at = '' ORDER BY updated_at DESC",
     )?;
     let rows: Vec<(String, String, String, String)> = statement
         .query_map(params![workspace_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?
@@ -1649,7 +1686,7 @@ pub fn count_linking_notes(
     }
     let mut statement = conn.prepare(
         "SELECT content FROM notes \
-         WHERE (workspace_id = ?1 OR scope = 'global') AND id != ?2 AND deleted_at = ''",
+         WHERE (workspace_id = ?1 OR scope = 'global' OR (scope = 'shared' AND book_id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?1))) AND id != ?2 AND deleted_at = ''",
     )?;
     let mut rows = statement.query(params![workspace_id, exclude_id])?;
     let mut count = 0;
@@ -1692,7 +1729,7 @@ pub fn rewrite_links(
     let candidates: Vec<(String, String, String)> = tx
         .prepare(
             "SELECT id, title, content FROM notes \
-             WHERE (workspace_id = ?1 OR scope = 'global') AND id != ?2 AND deleted_at = ''",
+             WHERE (workspace_id = ?1 OR scope = 'global' OR (scope = 'shared' AND book_id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?1))) AND id != ?2 AND deleted_at = ''",
         )?
         .query_map(params![workspace_id, exclude_id], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?))

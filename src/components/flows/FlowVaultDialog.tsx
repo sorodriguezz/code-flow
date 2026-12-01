@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { FlaskConical, Globe, KeyRound, Pencil, Plug, Plus, Trash2, Variable } from "lucide-react";
+import { FlaskConical, Globe, KeyRound, Pencil, Plug, Plus, Trash2, Users, Variable } from "lucide-react";
+import { useScopeShareStore } from "../../state/scopeShareStore";
 import { ApiModal } from "../api/ApiModal";
 import { Button, iconButtonClass } from "../common/Button";
 import { Select } from "../common/Select";
@@ -15,6 +16,23 @@ import { useFlowVaultStore } from "../../state/flowVaultStore";
 import { useT } from "../../state/languageStore";
 import { useWorkspaceStore } from "../../state/workspaceStore";
 import { OAUTH_SCOPES } from "../../lib/flows/oauthScopes";
+
+/** «Compartir con espacios de trabajo…» for a vault row: the same picker the trees open. */
+function shareRow(
+  name: string,
+  row: { id: string; workspaceId: string; scope: "workspace" | "global" | "shared" },
+  apply: (global: boolean, workspaces: string[] | null) => void,
+) {
+  useScopeShareStore.getState().open({
+    name,
+    rowIds: [row.id],
+    home: row.workspaceId,
+    scope: row.scope,
+    onAll: () => apply(true, null),
+    onSome: (workspaces) =>
+      workspaces.some((workspace) => workspace !== row.workspaceId) ? apply(true, workspaces) : apply(false, null),
+  });
+}
 
 /**
  * The workspace's `$vars` and its credentials, in one dialog with two tabs.
@@ -94,15 +112,33 @@ function VariablesTab() {
                   <Globe size={12} className="text-[var(--cf-text-faint)]" />
                 </span>
               )}
+              {variable.scope === "shared" && (
+                <span title={t("scope.sharedBadge")}>
+                  <Users size={12} className="text-[var(--cf-text-faint)]" />
+                </span>
+              )}
               <span className="flex opacity-0 transition-opacity group-hover:opacity-100">
                 <button
                   type="button"
                   className={iconButtonClass({ size: "xs" })}
-                  title={variable.scope === "global" ? t("flows.vault.makeLocal") : t("flows.vault.makeGlobal")}
-                  aria-label={variable.scope === "global" ? t("flows.vault.makeLocal") : t("flows.vault.makeGlobal")}
-                  onClick={() => void store().setVariableScope(variable.id, variable.scope !== "global")}
+                  title={variable.scope !== "workspace" ? t("flows.vault.makeLocal") : t("flows.vault.makeGlobal")}
+                  aria-label={variable.scope !== "workspace" ? t("flows.vault.makeLocal") : t("flows.vault.makeGlobal")}
+                  onClick={() => void store().setVariableScope(variable.id, variable.scope === "workspace")}
                 >
                   <Globe size={12} />
+                </button>
+                <button
+                  type="button"
+                  className={iconButtonClass({ size: "xs" })}
+                  title={t("scope.shareWith")}
+                  aria-label={t("scope.shareWith")}
+                  onClick={() =>
+                    shareRow(`$vars.${variable.name}`, variable, (global, workspaces) =>
+                      void store().setVariableScope(variable.id, global, workspaces),
+                    )
+                  }
+                >
+                  <Users size={12} />
                 </button>
                 <button type="button" className={iconButtonClass({ size: "xs" })} title={t("common.edit")} aria-label={t("common.edit")} onClick={() => setEditing({ id: variable.id, name: variable.name, value: variable.value })}>
                   <Pencil size={12} />
@@ -529,6 +565,11 @@ function CredentialsTab() {
             </Button>
           )}
           {credential.scope === "global" && <Globe size={12} className="shrink-0 text-[var(--cf-text-faint)]" />}
+          {credential.scope === "shared" && (
+            <span title={t("scope.sharedBadge")} className="shrink-0">
+              <Users size={12} className="text-[var(--cf-text-faint)]" />
+            </span>
+          )}
           <span className="flex opacity-0 transition-opacity group-hover:opacity-100">
             {credential.kind === "oauth2" && credential.meta.connected && connecting !== credential.id && (
               <button
@@ -556,11 +597,24 @@ function CredentialsTab() {
             <button
               type="button"
               className={iconButtonClass({ size: "xs" })}
-              title={credential.scope === "global" ? t("flows.vault.makeLocal") : t("flows.vault.makeGlobal")}
-              aria-label={credential.scope === "global" ? t("flows.vault.makeLocal") : t("flows.vault.makeGlobal")}
-              onClick={() => void store().setCredentialScope(credential.id, credential.scope !== "global")}
+              title={credential.scope !== "workspace" ? t("flows.vault.makeLocal") : t("flows.vault.makeGlobal")}
+              aria-label={credential.scope !== "workspace" ? t("flows.vault.makeLocal") : t("flows.vault.makeGlobal")}
+              onClick={() => void store().setCredentialScope(credential.id, credential.scope === "workspace")}
             >
               <Globe size={12} />
+            </button>
+            <button
+              type="button"
+              className={iconButtonClass({ size: "xs" })}
+              title={t("scope.shareWith")}
+              aria-label={t("scope.shareWith")}
+              onClick={() =>
+                shareRow(credential.name, credential, (global, workspaces) =>
+                  void store().setCredentialScope(credential.id, global, workspaces),
+                )
+              }
+            >
+              <Users size={12} />
             </button>
             <button type="button" className={iconButtonClass({ size: "xs" })} title={t("common.edit")} aria-label={t("common.edit")} onClick={() => edit(credential)}>
               <Pencil size={12} />

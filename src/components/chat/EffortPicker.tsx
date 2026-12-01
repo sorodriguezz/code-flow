@@ -60,7 +60,13 @@ export function EffortPicker({
   disabled,
   onPick,
   compact = false,
+  title,
+  defaultLabel,
 }: {
+  /** The tooltip and menu heading, when "reasoning effort" needs saying for something specific. */
+  title?: string;
+  /** What `""` means where this is used — a PR review's is the level's own effort, not the CLI's. */
+  defaultLabel?: string;
   /** The AI panel's composer row, whose controls are a step smaller than the chat workspace's. */
   compact?: boolean;
   /** The conversation's level, or `""` for the CLI's own default. */
@@ -92,7 +98,9 @@ export function EffortPicker({
 
   if (!supported) return null;
 
-  const current = t(LABEL[value] ?? LABEL[""]);
+  const heading = title ?? t("chat.effortTitle");
+  const labelOf = (level: string) => (level === "" && defaultLabel ? defaultLabel : t(LABEL[level] ?? LABEL[""]));
+  const current = labelOf(value);
 
   return (
     <div ref={boxRef} className="relative">
@@ -100,7 +108,8 @@ export function EffortPicker({
         type="button"
         disabled={disabled}
         onClick={() => setOpen((was) => !was)}
-        title={t("chat.effortTitle")}
+        title={heading}
+        aria-label={heading}
         className={`flex ${compact ? "h-6 px-1.5 text-[11px]" : "h-[26px] px-2 text-[12px]"} items-center gap-1 rounded-md text-[var(--cf-text-muted)] transition-colors hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)] disabled:cursor-not-allowed disabled:opacity-40`}
       >
         <AiBrain size={13} />
@@ -112,7 +121,7 @@ export function EffortPicker({
       {open && (
         <div className="absolute bottom-[calc(100%+6px)] left-0 z-30 w-[220px] overflow-hidden rounded-lg border border-[var(--cf-border)] bg-[var(--cf-surface)] py-1 shadow-[var(--cf-shadow)]">
           <p className="px-2.5 pb-1 pt-1 text-[10.5px] uppercase tracking-wide text-[var(--cf-text-muted)]">
-            {t("chat.effortTitle")}
+            {heading}
           </p>
           {["", ...CHAT_EFFORTS].map((level) => (
             <button
@@ -124,7 +133,7 @@ export function EffortPicker({
               }}
               className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-[12px] hover:bg-[var(--cf-surface-2)]"
             >
-              <span>{t(LABEL[level])}</span>
+              <span>{labelOf(level)}</span>
               {value === level && <Check size={12} className="text-[var(--cf-accent)]" />}
             </button>
           ))}

@@ -820,10 +820,11 @@ async fn pr_review(host: &AppHost, args: &Value, cancel: CancellationToken) -> R
                 None,
                 None,
                 Some(force),
+                None,
             )
             .await
         } else {
-            ado_cmd::review_pull_request(host.app.clone(), db(host), project_id.clone(), pr_id, job_id.clone(), level.clone(), force, provider.clone(), model.clone(), None, None)
+            ado_cmd::review_pull_request(host.app.clone(), db(host), project_id.clone(), pr_id, job_id.clone(), level.clone(), force, provider.clone(), model.clone(), None, None, None)
                 .await
         }
     };
@@ -1294,7 +1295,7 @@ fn flow_tools(host: &AppHost, args: &Value) -> Result<Value, String> {
         let row = crate::db::flow_queries::get_flow(&conn, &id)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "One of the tool flows no longer exists".to_string())?;
-        if row.meta.workspace_id != host.workspace_id && row.meta.scope != "global" {
+        if !row.meta.reaches(&host.workspace_id) {
             return Err(format!("“{}” belongs to another workspace", row.meta.name));
         }
         let parsed = super::spec::parse(&row.spec)?;
@@ -1335,7 +1336,7 @@ async fn call_flow_tool(host: &AppHost, args: &Value, cancel: CancellationToken)
         let state = db(host);
         let conn = state.0.lock().map_err(|e| e.to_string())?;
         let row = crate::db::flow_queries::get_flow(&conn, &flow_id).map_err(|e| e.to_string())?.ok_or("The tool's flow no longer exists")?;
-        if row.meta.workspace_id != host.workspace_id && row.meta.scope != "global" {
+        if !row.meta.reaches(&host.workspace_id) {
             return Err(format!("“{}” belongs to another workspace", row.meta.name));
         }
         let parsed = super::spec::parse(&row.spec)?;
@@ -1469,7 +1470,8 @@ fn note_json(row: &crate::db::models::NoteRow) -> Value {
 /// or one on every shelf (`scope = 'global'`) — the notes `note.search` lists.
 fn note_in_reach(conn: &rusqlite::Connection, note_id: &str, workspace_id: &str) -> Result<(), String> {
     let row = crate::db::note_queries::get_note(conn, note_id).map_err(|e| e.to_string())?.ok_or_else(|| "That note no longer exists".to_string())?;
-    if row.workspace_id == workspace_id || row.scope == "global" {
+    // A note in a book shared with the flow's workspace is in reach too (`scope_shares`).
+    if crate::db::scope_shares::reaches(conn, &row.scope, &row.workspace_id, row.book_id.as_deref().unwrap_or(""), workspace_id) {
         Ok(())
     } else {
         Err("That note belongs to another workspace".into())

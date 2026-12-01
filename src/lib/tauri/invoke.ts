@@ -9,6 +9,17 @@ export function setInvokeObserver(next: InvokeObserver | null): void {
   observer = next;
 }
 
+type FailureReporter = (command: string, error: unknown) => void;
+
+let failureReporter: FailureReporter | null = null;
+
+/** Who hears of every command that fails in this window — the app log, once error reporting is
+ *  installed (`lib/diagnostics.ts`). A caller that catches the failure still decides what the user
+ *  sees; this only makes sure the failure is written down. */
+export function setInvokeFailureReporter(next: FailureReporter | null): void {
+  failureReporter = next;
+}
+
 /** The commands of this window still waiting for an answer, and when each was asked — what a long
  *  task in the webview is reported beside (`lib/diagnostics.ts`), names only. */
 const inFlight = new Map<number, { command: string; at: number }>();
@@ -26,7 +37,14 @@ export function invoke<T>(...parameters: [command: string, args?: InvokeArgs, op
   const call = nextCall++;
   inFlight.set(call, { command, at: performance.now() });
   const settle = () => void inFlight.delete(call);
-  void pending.then(settle, settle);
+  void pending.then(settle, (error: unknown) => {
+    settle();
+    try {
+      failureReporter?.(command, error);
+    } catch {
+      // Writing a failure down must never become a second one.
+    }
+  });
   const watching = observer;
   if (watching && !command.startsWith("plugin:")) {
     const plain = (args && typeof args === "object" ? args : {}) as Record<string, unknown>;

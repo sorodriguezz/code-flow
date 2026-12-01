@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Forward, Loader2, Lock, Settings2 } from "lucide-react";
-import { AI_PROVIDERS, isAgenticProvider, isLegacyModel, modelDisplayLabel } from "../../lib/aiProviders";
+import { AI_PROVIDERS, isAgenticProvider, isLegacyModel, modelDisplayLabel, opencodeSource, opencodeSourceHeading } from "../../lib/aiProviders";
 import { ProviderGlyph } from "./ProviderGlyph";
 import { modelOptionsFor } from "../settings/modelPicker";
 import { MODELS_MAX_AGE_MS, useAiModelsStore } from "../../state/aiModelsStore";
@@ -157,6 +157,13 @@ export function ChatModelPicker({
     void ensureAccounts();
   }, [ensureAccounts]);
 
+  // Which engines this machine can run is asked when the picker appears, not when its menu opens:
+  // asked on opening, the menu listed every engine and then dropped the ones that cannot run.
+  useEffect(() => {
+    const status = useProviderStatusStore.getState();
+    if (Object.keys(status.byProvider).length === 0 && !status.checking) void status.checkAll();
+  }, []);
+
   const [open, setOpen] = useState(false);
   /** `null` = the provider list; otherwise the provider whose versions are being shown. */
   const [browsing, setBrowsing] = useState<string | null>(null);
@@ -241,26 +248,37 @@ export function ChatModelPicker({
       setPos(null);
       return;
     }
-    const hangs = variant === "split" || variant === "button";
-    const anchor = hangs ? splitRef.current : triggerRef.current;
+    const place = () => {
+      const hangs = variant === "split" || variant === "button";
+      const anchor = hangs ? splitRef.current : triggerRef.current;
+      const menu = menuRef.current;
+      if (!anchor || !menu) return;
+      const rect = anchor.getBoundingClientRect();
+      const { height } = menu.getBoundingClientRect();
+      const above = rect.top - height - GAP;
+      const below = rect.bottom + GAP;
+      const top =
+        hangs
+          ? // A header dropdown: below it, unless only the space above can hold it.
+            below + height <= window.innerHeight - EDGE || above < EDGE
+            ? Math.min(below, window.innerHeight - height - EDGE)
+            : above
+          : // Opens upward by default — the chip lives at the bottom of the panel.
+            above >= EDGE
+            ? above
+            : Math.min(below, window.innerHeight - height - EDGE);
+      const left = Math.max(EDGE, Math.min(rect.left, window.innerWidth - WIDTH - EDGE));
+      setPos((was) => (was && was.top === top && was.left === left ? was : { top, left }));
+    };
+    place();
+    // And whenever the menu itself changes height. It opens upward, placed by its top edge: when
+    // the engines that cannot run left the list once their check answered, the menu got shorter
+    // and stayed where the taller one had been — floating above the chip with a gap under it.
     const menu = menuRef.current;
-    if (!anchor || !menu) return;
-    const rect = anchor.getBoundingClientRect();
-    const { height } = menu.getBoundingClientRect();
-    const above = rect.top - height - GAP;
-    const below = rect.bottom + GAP;
-    const top =
-      hangs
-        ? // A header dropdown: below it, unless only the space above can hold it.
-          below + height <= window.innerHeight - EDGE || above < EDGE
-          ? Math.min(below, window.innerHeight - height - EDGE)
-          : above
-        : // Opens upward by default — the chip lives at the bottom of the panel.
-          above >= EDGE
-          ? above
-          : Math.min(below, window.innerHeight - height - EDGE);
-    const left = Math.max(EDGE, Math.min(rect.left, window.innerWidth - WIDTH - EDGE));
-    setPos({ top, left });
+    if (!menu || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(place);
+    observer.observe(menu);
+    return () => observer.disconnect();
   }, [open, browsing, modelsByProvider, variant]);
 
   useEffect(() => {
@@ -591,6 +609,13 @@ export function ChatModelPicker({
                       />
                       {versions.map((id, index) => (
                         <div key={id}>
+                          {/* OpenCode's models, under whoever bills them: the subscription, pay as
+                              you go, or a provider the user plugged in. */}
+                          {browsing === "opencode" && opencodeSource(id) && opencodeSource(id)?.prefix !== opencodeSource(versions[index - 1] ?? "")?.prefix && (
+                            <p className="px-2 pb-0.5 pt-2 text-[10px] font-medium uppercase tracking-wide text-[var(--cf-text-muted)]">
+                              {opencodeSourceHeading(opencodeSource(id)!)}
+                            </p>
+                          )}
                           {/* One divider, above the first earlier-generation model. */}
                           {isLegacyModel(browsing, id) && !isLegacyModel(browsing, versions[index - 1] ?? "") && (
                             <p className="px-2 pb-0.5 pt-2 text-[10px] font-medium uppercase tracking-wide text-[var(--cf-text-muted)]">
@@ -598,7 +623,7 @@ export function ChatModelPicker({
                             </p>
                           )}
                           <VersionItem
-                            label={modelDisplayLabel(browsing, id, t)}
+                            label={browsing === "opencode" ? (opencodeSource(id)?.model ?? id) : modelDisplayLabel(browsing, id, t)}
                             selected={browsing === providerId && configuredModel === id}
                             onClick={() => void pick(browsing, id)}
                           />

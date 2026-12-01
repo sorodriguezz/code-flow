@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { platform } from "@tauri-apps/plugin-os";
+import { arch, platform } from "@tauri-apps/plugin-os";
 
 export type Platform = "macos" | "windows" | "linux" | "unknown";
 
@@ -32,4 +32,22 @@ export function isMac(): boolean {
 export function usePlatform(): Platform {
   const [value] = useState<Platform>(currentPlatform);
   return value;
+}
+
+let intelMac: boolean | null = null;
+
+/**
+ * A Mac with an Intel processor. Some engines exist only for Apple silicon — PyTorch stopped
+ * building for Intel Macs at 2.2.2, and MLX is Apple silicon by design — so what needs them is
+ * hidden there rather than offered and then failing (2026-11-30).
+ */
+export function isIntelMac(): boolean {
+  if (intelMac === null) {
+    try {
+      intelMac = isMac() && arch() === "x86_64";
+    } catch {
+      intelMac = false;
+    }
+  }
+  return intelMac;
 }

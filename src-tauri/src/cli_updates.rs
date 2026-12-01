@@ -132,10 +132,17 @@ async fn check_one(caps: ProviderCaps) -> Option<CliUpdate> {
     let binary = binary_of(&caps);
     // Not on this machine: nothing to update, and not this feature's place to say so.
     crate::ai::find_on_path(&binary)?;
+    // A CLI that can say for itself whether it is current is asked, not compared with npm.
+    if let Some((installed, latest)) = self_reported(&caps.id, &binary).await {
+        if !is_newer(&installed, &latest) || skipped().get(&caps.id).is_some_and(|version| version == &latest) {
+            return None;
+        }
+        return Some(CliUpdate { provider: caps.id, label: caps.label, binary, installed, latest });
+    }
     // Asked fresh: a CLI updated in a terminal since the app opened is not what was read before.
     crate::ai::forget_engine_version(&binary);
     let installed = tokio::time::timeout(LOOKUP_TIMEOUT, crate::ai::engine_version(&binary)).await.ok().flatten()?;
-    let latest = tokio::time::timeout(LOOKUP_TIMEOUT, crate::npm::latest_version(&package)).await.ok()?.ok()?;
+    let latest = tokio::time::timeout(LOOKUP_TIMEOUT, latest_of(&caps.id, &package, &installed)).await.ok()??;
     if !is_newer(&installed, &latest) {
         return None;
     }
@@ -143,6 +150,96 @@ async fn check_one(caps: ProviderCaps) -> Option<CliUpdate> {
         return None;
     }
     Some(CliUpdate { provider: caps.id, label: caps.label, binary, installed, latest })
+}
+
+/// What a CLI says itself about its version and the newest one, for those that can: Grok's
+/// `update --check --json`. Its npm package is numbered apart from the binary — the npm `latest`
+/// said 1.0.96 while Grok 2.0.1 had 2.0.5 waiting, so the comparison never found it (2026-11-30).
+async fn self_reported(provider: &str, binary: &str) -> Option<(String, String)> {
+    if provider != "grok" {
+        return None;
+    }
+    let mut command = crate::ai::aux_command(binary);
+    command.args(["update", "--check", "--json"]).stdin(std::process::Stdio::null());
+    let output = tokio::time::timeout(LOOKUP_TIMEOUT, command.output()).await.ok()?.ok()?;
+    parse_self_check(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// `{"installedVersion":"2.0.1","latestVersion":"2.0.5",…}` → (installed, latest).
+fn parse_self_check(stdout: &str) -> Option<(String, String)> {
+    let line = stdout.lines().map(str::trim).find(|line| line.starts_with('{'))?;
+    let value: serde_json::Value = serde_json::from_str(line).ok()?;
+    let field = |key: &str| value.get(key).and_then(serde_json::Value::as_str).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+    Some((field("installedVersion").or_else(|| field("currentVersion"))?, field("latestVersion")?))
+}
+
+/// CLIs whose newest release is not the npm registry's `latest`: opencode publishes two lines at
+/// once — 1.x, still `latest` on npm and on GitHub, and 2.x, the current one — so a 2.x install was
+/// compared with 1.19.6 and never offered an update it had pending (2026-11-30). For these, the
+/// newest release *of the installed line* is read from the project's GitHub releases.
+const RELEASE_REPOS: &[(&str, &str)] = &[("opencode", "anomalyco/opencode")];
+
+/// The latest version for `provider`: its GitHub releases in the installed line where it publishes
+/// there (see [`RELEASE_REPOS`]), else the npm registry's `latest`.
+async fn latest_of(provider: &str, package: &str, installed: &str) -> Option<String> {
+    if let Some((_, repo)) = RELEASE_REPOS.iter().find(|(id, _)| *id == provider) {
+        if let Some(latest) = latest_release_in_line(repo, installed).await {
+            return Some(latest);
+        }
+    }
+    crate::npm::latest_version(package).await.ok()
+}
+
+/// The newest stable release of `repo` whose major version is `installed`'s, from its tags (`v2.4.3`).
+async fn latest_release_in_line(repo: &str, installed: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Release {
+        tag_name: String,
+        #[serde(default)]
+        prerelease: bool,
+        #[serde(default)]
+        draft: bool,
+    }
+    let major = *numbers(installed).first()?;
+    let client = reqwest::Client::builder().timeout(LOOKUP_TIMEOUT).user_agent("CodeFlow").build().ok()?;
+    let releases: Vec<Release> = client
+        .get(format!("https://api.github.com/repos/{repo}/releases?per_page=50"))
+        .header("accept", "application/vnd.github+json")
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?
+        .json()
+        .await
+        .ok()?;
+    newest_in_line(releases.iter().filter(|r| !r.prerelease && !r.draft).map(|r| r.tag_name.as_str()), major)
+}
+
+/// Of `tags`, the newest plain version (`v2.4.3`, not `process-daemon-v0.6.0`) with major `major`.
+fn newest_in_line<'a>(tags: impl Iterator<Item = &'a str>, major: u64) -> Option<String> {
+    tags.filter(|tag| tag.trim_start_matches('v').starts_with(|c: char| c.is_ascii_digit()))
+        .map(|tag| tag.trim_start_matches('v').to_string())
+        .filter(|version| numbers(version).first() == Some(&major) && !version.contains('-'))
+        .fold(None::<String>, |best, version| match best {
+            Some(best) if !is_newer(&best, &version) => Some(best),
+            _ => Some(version),
+        })
+}
+
+/// The installed CLIs that can only be updated on request — no published version tells when there
+/// is a newer one (Antigravity) — with the version each reports now. `latest` is empty.
+pub async fn on_request() -> Vec<CliUpdate> {
+    let mut out = Vec::new();
+    for caps in provider_caps::all().into_iter().filter(|caps| caps.can_update() && !caps.updatable()) {
+        let binary = binary_of(&caps);
+        if crate::ai::find_on_path(&binary).is_none() {
+            continue;
+        }
+        let installed = tokio::time::timeout(LOOKUP_TIMEOUT, crate::ai::engine_version(&binary)).await.ok().flatten().unwrap_or_default();
+        out.push(CliUpdate { provider: caps.id, label: caps.label, binary, installed, latest: String::new() });
+    }
+    out
 }
 
 /// Which CLIs have a newer version. Empty when the feature is off, when it ran too recently (unless
@@ -179,6 +276,9 @@ pub enum Outcome {
     NotApplied,
     /// The command failed and the CLI no longer starts.
     Broken,
+    /// Updated on request (a CLI with no published version to compare with) and it was already the
+    /// newest: nothing to do.
+    Current,
 }
 
 /// The result of one update, for the card.
@@ -241,8 +341,17 @@ fn result(
 /// than by an exit code alone: a command can exit cleanly having updated a copy that is not the one on
 /// `PATH`.
 pub async fn update(app: &AppHandle, provider: &str, before: &str) -> Result<UpdateResult, String> {
-    let caps = provider_caps::caps_of(provider).filter(ProviderCaps::updatable).ok_or_else(|| format!("{provider} cannot be updated from here"))?;
-    let args = caps.update_args.clone().unwrap_or_default();
+    let caps = provider_caps::caps_of(provider).filter(ProviderCaps::can_update).ok_or_else(|| format!("{provider} cannot be updated from here"))?;
+    // Updated on request, with no latest version known beforehand (`can_update` without `updatable`).
+    let on_request = !caps.updatable();
+    let mut args = caps.update_args.clone().unwrap_or_default();
+    // Named, for a CLI with two release lines: `opencode upgrade` alone may pick the other line's
+    // `latest`, which for a 2.x install is a downgrade to 1.x.
+    if let Some((_, repo)) = RELEASE_REPOS.iter().find(|(id, _)| *id == provider) {
+        if let Some(target) = latest_release_in_line(repo, before).await {
+            args.push(target);
+        }
+    }
     if crate::ai_runs::live_processes() > 0 {
         return Ok(result(provider, Outcome::Busy, String::new(), &[], false));
     }
@@ -323,6 +432,10 @@ pub async fn update(app: &AppHandle, provider: &str, before: &str) -> Result<Upd
         let broken = after.is_empty() && !before.is_empty();
         let outcome = if broken { Outcome::Broken } else { Outcome::Failed };
         return Ok(result(provider, outcome, after, &lines, true));
+    }
+    if on_request && !after.is_empty() && !is_newer(before, &after) && !is_newer(&after, before) {
+        // Asked to update with no version to aim at, and it was already the newest.
+        return Ok(result(provider, Outcome::Current, after, &lines, false));
     }
     if after.is_empty() || !is_newer(before, &after) {
         // Exited cleanly and reports no newer version than before.
@@ -407,4 +520,25 @@ mod tests {
         skip("claude", "9.9.9");
         assert!(skipped().is_empty() || skipped().contains_key("claude"));
     }
+
+    /// opencode's two lines: a 2.x install is compared with the newest 2.x, a 1.x one with the
+    /// newest 1.x, and a tag that is not a plain version (`process-daemon-v0.6.0`) is never one.
+    #[test]
+    fn a_cli_with_two_release_lines_is_compared_within_its_own() {
+        let tags = ["v2.4.3", "v2.4.2", "v1.19.6", "process-daemon-v0.6.0", "v2.3.0", "v1.19.5"];
+        assert_eq!(newest_in_line(tags.into_iter(), 2).as_deref(), Some("2.4.3"));
+        assert_eq!(newest_in_line(tags.into_iter(), 1).as_deref(), Some("1.19.6"));
+        assert_eq!(newest_in_line(tags.into_iter(), 3), None);
+        assert!(is_newer("2.3.1", "2.4.3") && !is_newer("2.3.1", "1.19.6"));
+    }
+
+    #[test]
+    fn grok_says_for_itself_whether_it_is_current() {
+        let said = r#"{"currentVersion":"2.0.1","installedVersion":"2.0.1","latestVersion":"2.0.5","updateAvailable":true}"#;
+        assert_eq!(parse_self_check(said), Some(("2.0.1".into(), "2.0.5".into())));
+        assert!(is_newer("2.0.1", "2.0.5"));
+        assert_eq!(parse_self_check("not json"), None);
+    }
 }
+
+

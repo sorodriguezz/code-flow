@@ -22,7 +22,7 @@ import { useAiPanelStore } from "../../state/aiPanelStore";
 import { pushErrorToast } from "../../state/toastStore";
 import { useT } from "../../state/languageStore";
 import { ReviewLevelSelector } from "../ai/ReviewLevelSelector";
-import { ReviewEngineTag } from "../ai/ReviewEngineTag";
+import { ReviewEffortTag, ReviewEngineTag } from "../ai/ReviewEngineTag";
 import { CloneRepoModal } from "./CloneRepoModal";
 import type { PrLinkResolution, PullRequestSummary } from "../../types/domain";
 import { buttonClass } from "../common/Button";
@@ -125,6 +125,10 @@ export function OpenPrLinkModal({ onClose }: { onClose: () => void }) {
   const [url, setUrl] = useState("");
   const [resolving, setResolving] = useState(false);
   const [resolution, setResolution] = useState<PrLinkResolution | null>(null);
+  // The link `resolution` was found from. The field stays editable — and can be emptied — after a
+  // lookup, and a review started from what it held then went out with no link at all: a pending PR
+  // nobody could reopen, counted on the Inbox badge with no row behind it (user report, 2026-11-30).
+  const [resolvedLink, setResolvedLink] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [showClone, setShowClone] = useState(false);
   // Only the newest lookup may write state — the field stays editable while one is in flight.
@@ -146,6 +150,7 @@ export function OpenPrLinkModal({ onClose }: { onClose: () => void }) {
       const result = await resolvePrLink(link);
       if (requestRef.current !== token) return null;
       setResolution(result);
+      setResolvedLink(link);
       return result;
     } catch (e) {
       if (requestRef.current === token) setError(String(e));
@@ -248,7 +253,7 @@ export function OpenPrLinkModal({ onClose }: { onClose: () => void }) {
   // After cloning, the new repository's remote is what makes the link resolvable — so the same
   // URL is looked up again and, this time, goes straight into the review the user asked for.
   const onCloned = async () => {
-    const result = await resolve(url);
+    const result = await resolve(resolvedLink || url);
     if (result?.status === "Ready") void openPr(result, true);
   };
 
@@ -256,7 +261,7 @@ export function OpenPrLinkModal({ onClose }: { onClose: () => void }) {
    * same findings, same comment threads, same approve / request changes / close, same Activity —
    * just reading its diff from the host instead of from a working copy. */
   const showWithoutCloning = (link: string, found: NoLocalLink, review = true) => {
-    if (!activeWorkspaceId) return;
+    if (!activeWorkspaceId || !link.trim()) return;
     const session = {
       url: link.trim(),
       pr: found.pr,
@@ -273,7 +278,7 @@ export function OpenPrLinkModal({ onClose }: { onClose: () => void }) {
 
   const openWithoutCloning = (found: NoLocalLink) => {
     if (!activeWorkspaceId) return;
-    showWithoutCloning(url, found);
+    showWithoutCloning(resolvedLink || found.pr.url, found);
     onClose();
   };
 
@@ -403,12 +408,21 @@ export function OpenPrLinkModal({ onClose }: { onClose: () => void }) {
         </div>
       )}
 
+      {/* How the review will run — depth, engine and model, effort — chosen here, before the click
+          that starts it: by the time the panel shows its own pickers the review is already paid
+          for. Its own row, so the two buttons below keep their width in a 480 px dialog. */}
+      {(batch || resolution?.status === "Ready" || resolution?.status === "NoLocalRepo") && (
+        <div className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1.5">
+          <span className="shrink-0 text-[12px] text-[var(--cf-text-muted)]">{t("pr.levelLabel")}</span>
+          <ReviewLevelSelector value={reviewLevel} onChange={setReviewLevel} disabled={opening} />
+          <ReviewEngineTag />
+          <ReviewEffortTag disabled={opening} />
+        </div>
+      )}
+
       <div className="flex items-center justify-end gap-2">
         {batch && (
           <>
-            <ReviewLevelSelector value={reviewLevel} onChange={setReviewLevel} disabled={false} />
-            <ReviewEngineTag />
-            <div className="flex-1" />
             <button
               onClick={() => void openBatch(false)}
               disabled={batchActionable.length === 0 || opening}
@@ -429,9 +443,6 @@ export function OpenPrLinkModal({ onClose }: { onClose: () => void }) {
 
         {resolution?.status === "Ready" && (
           <>
-            <ReviewLevelSelector value={reviewLevel} onChange={setReviewLevel} disabled={false} />
-            <ReviewEngineTag />
-            <div className="flex-1" />
             <button
               onClick={() => void openPr(resolution, false)}
               className={buttonClass({ variant: "secondary" })}

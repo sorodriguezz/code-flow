@@ -110,8 +110,8 @@ export const dbSetConnectionGroup = (id: string, groupName: string) =>
 
 /** Puts a connection on every workspace's shelf, or takes it back off. Leaves any open session and
  *  its SSH tunnel alone, for the same reason `dbSetConnectionGroup` does. */
-export const dbSetConnectionScope = (id: string, global: boolean) =>
-  invoke<void>("db_set_connection_scope", { id, global });
+export const dbSetConnectionScope = (id: string, global: boolean, workspaces: string[] | null = null) =>
+  invoke<void>("db_set_connection_scope", { id, global, workspaces });
 
 /** Moves a connection to another workspace and files it there. */
 export const dbMoveConnectionToWorkspace = (id: string, workspaceId: string) =>
@@ -120,8 +120,12 @@ export const dbMoveConnectionToWorkspace = (id: string, workspaceId: string) =>
 /** Puts a group **and its member connections** on every workspace's shelf, or takes them back off.
  *  The members always travel with it — a group is a name, not a container, so one whose members
  *  stayed behind would render as an empty folder everywhere else. */
-export const dbSetGroupScope = (workspaceId: string, name: string, global: boolean) =>
-  invoke<void>("db_set_group_scope", { workspaceId, name, global });
+export const dbSetGroupScope = (
+  workspaceId: string,
+  name: string,
+  global: boolean,
+  workspaces: string[] | null = null,
+) => invoke<void>("db_set_group_scope", { workspaceId, name, global, workspaces });
 
 /** Moves a group and its members to another workspace. */
 export const dbMoveGroupToWorkspace = (from: string, name: string, to: string) =>

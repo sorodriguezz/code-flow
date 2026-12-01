@@ -266,8 +266,9 @@ interface TreeRowProps {
   /** Collections only: current pin state, and the toggle for it. */
   pinned?: boolean;
   onTogglePin?: (node: NodeRef) => void;
-  /** Collections only: on every workspace's shelf. Drawn, not actionable — the act is in the menu. */
-  global?: boolean;
+  /** Collections only: on every workspace's shelf, or on some (`"shared"`). Drawn, not actionable —
+   *  the act is in the menu. */
+  global?: false | "global" | "shared";
   /** Collections only: `null` when the collection isn't shared. */
   share?: ShareHealth | null;
   /** Requests only: this record is frozen waiting for a decision. */
@@ -518,10 +519,10 @@ function TreeRowBase({
       )}
       {global && (
         <span
-          title={t("scope.globalBadge")}
+          title={t(global === "shared" ? "scope.sharedBadge" : "scope.globalBadge")}
           className="flex h-5 w-5 shrink-0 items-center justify-center text-[var(--cf-text-faint)]"
         >
-          <Globe size={13} />
+          {global === "shared" ? <Users size={13} /> : <Globe size={13} />}
         </span>
       )}
 
@@ -922,11 +923,14 @@ export function CollectionTree() {
    * auth, variables and scripts of every collection unreachable; opening the tab alone would cost
    * the single most common gesture in the sidebar. The tab is reused, so a second click on the
    * same row folds it back without piling up tabs.
+   *
+   * And it opens as a *preview*: clicking the next folder replaces it, so walking down the tree
+   * leaves one settings tab behind rather than one per folder visited (user report, 2026-11-30).
    */
   const activateContainer = useCallback(
     (kind: "collection" | "folder", id: string) => {
       toggle(id);
-      useApiStore.getState().openEntityTab(kind, id);
+      useApiStore.getState().openEntityTab(kind, id, { preview: true });
     },
     [toggle],
   );
@@ -1152,6 +1156,12 @@ export function CollectionTree() {
           },
           onSetGlobal: (global) =>
             void useApiStore.getState().setCollectionScope(node.id, global),
+          share: {
+            name: node.name,
+            rowIds: [node.id],
+            home: collections.find((c) => c.id === node.id)?.workspace_id ?? null,
+            onShare: (workspaces) => void useApiStore.getState().setCollectionScope(node.id, true, workspaces),
+          },
           onMoveToWorkspace: (workspaceId) =>
             void useApiStore.getState().moveCollectionToWorkspace(node.id, workspaceId),
         }),
@@ -1587,7 +1597,7 @@ export function CollectionTree() {
                   expanded={isExpanded}
                   onToggle={handleToggle}
                   pinned={collection.pinned}
-                  global={collection.scope === "global"}
+                  global={collection.scope === "workspace" ? false : (collection.scope as "global" | "shared")}
                   onTogglePin={handleTogglePin}
                   share={sharedIds.has(collection.id) ? shareHealth(collection.id) : null}
                   renaming={renaming?.id === collection.id}

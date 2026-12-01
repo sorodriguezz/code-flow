@@ -272,6 +272,12 @@ export function FlowExplorer() {
         anchor,
         openMenu: setMenu,
         onSetGlobal: (global) => void store().setScope(flow.id, global),
+        share: {
+          name: flow.name,
+          rowIds: [flow.id],
+          home: flow.workspace_id,
+          onShare: (workspaces) => void store().setScope(flow.id, true, workspaces),
+        },
         onMoveToWorkspace: (target) => void store().moveToWorkspace(flow.id, target),
         separated: true,
       }),
@@ -368,6 +374,11 @@ export function FlowExplorer() {
         {flow.scope === "global" && (
           <span className="shrink-0 text-[var(--cf-text-faint)]" title={t("flows.global")}>
             <Globe size={12} />
+          </span>
+        )}
+        {flow.scope === "shared" && (
+          <span className="shrink-0 text-[var(--cf-text-faint)]" title={t("scope.sharedBadge")}>
+            <Users size={12} />
           </span>
         )}
         {linkBadge(flow.id)}

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { motion } from "framer-motion";
-import { Bug, BookOpen, Coins, Download, Flag, FolderGit2, Hand, Link2, ListChecks, MessageSquare, Plus, RefreshCw, Search, SquareCheckBig } from "lucide-react";
+import { Bug, BookOpen, ChevronsLeft, ChevronsRight, Coins, Download, Flag, FolderGit2, Hand, Link2, ListChecks, MessageSquare, Plus, RefreshCw, Search, SquareCheckBig } from "lucide-react";
 import { useBacklogStore } from "../../../state/backlogStore";
 import { useTicketStore } from "../../../state/ticketStore";
 import { useAgentsStore } from "../../../state/agentsStore";
@@ -13,8 +13,9 @@ import { emptyBacklogItem, type BacklogItem, type BacklogKind, type BacklogStatu
 import type { Ticket } from "../../../lib/tauri/ticketCommands";
 import { AgentAvatar, AvatarStack, TeamAvatar } from "../kit/Avatar";
 import { useDragSource, useDropTarget, type DragPayload, useDragStore } from "../kit/drag";
-import { Btn, Chip, ToggleChip, field } from "../kit/ui";
+import { BAR, Btn, Chip, ToggleChip, field } from "../kit/ui";
 import { activeAgents, money, useCrewStore, useL } from "../state";
+import { importTicket } from "./TicketDrawer";
 
 const COLUMNS: { id: BacklogStatus; es: string; en: string; color: string }[] = [
   { id: "backlog", es: "Pendientes", en: "Backlog", color: "var(--cf-text-faint)" },
@@ -98,7 +99,7 @@ function CardView({ item }: { item: BacklogItem }) {
       onClick={() => crew.open({ kind: "card", id: item.id })}
       tabIndex={0}
       onKeyDown={(e) => e.key === "Enter" && crew.open({ kind: "card", id: item.id })}
-      className={`relative flex cursor-grab touch-none flex-col gap-1.5 rounded-[11px] border bg-[var(--cf-surface-raised)] p-2.5 transition-shadow hover:shadow-[var(--cf-shadow)] active:cursor-grabbing ${
+      className={`relative flex min-w-0 cursor-grab touch-none flex-col gap-1.5 rounded-[11px] border bg-[var(--cf-surface-raised)] p-2.5 transition-shadow hover:shadow-[var(--cf-shadow)] active:cursor-grabbing ${
         running ? "cf-crew-working border-[var(--cf-accent-line)]" : "border-[var(--cf-border)] hover:border-[var(--cf-border-strong)]"
       }`}
       style={{ ["--cf-crew-c" as string]: "var(--cf-accent)" }}
@@ -118,7 +119,7 @@ function CardView({ item }: { item: BacklogItem }) {
         )}
         {needsYou && <Chip tone="warn" icon={Hand} className="ml-auto" title={l("Un agente espera tu respuesta o aprobación", "An agent is waiting for your answer or approval")}>{l("Te necesita", "Needs you")}</Chip>}
       </div>
-      <h4 className="m-0 text-[13px] font-semibold leading-snug">{item.title}</h4>
+      <h4 className="m-0 text-[13px] font-semibold leading-snug [overflow-wrap:anywhere]">{item.title}</h4>
       {(item.criteria.length > 0 || item.repos.length > 0 || subtasks > 0 || cost > 0) && (
         <div className="flex flex-wrap items-center gap-2.5 text-[11.5px] text-[var(--cf-text-muted)]">
           {item.criteria.length > 0 && <span title={l("Criterios de aceptación cumplidos", "Acceptance criteria met")} className="inline-flex items-center gap-1"><ListChecks className="h-3.5 w-3.5" />{done}/{item.criteria.length}</span>}
@@ -186,13 +187,13 @@ function Column({ id, title, color, cards }: { id: BacklogStatus; title: string;
   });
   const dragging = useDragStore((s) => s.payload !== null && (s.payload.kind === "card" || s.payload.kind === "ticket"));
   return (
-    <section {...drop.props} className={`flex min-h-0 w-[272px] shrink-0 flex-col rounded-[12px] border bg-[var(--cf-sunken)] transition-colors ${drop.over ? "border-[var(--cf-accent)]" : "border-[var(--cf-border)]"}`}>
+    <section {...drop.props} className={`flex min-h-0 min-w-[212px] max-w-[380px] flex-1 basis-0 flex-col rounded-[12px] border bg-[var(--cf-sunken)] transition-colors ${drop.over ? "border-[var(--cf-accent)]" : "border-[var(--cf-border)]"}`}>
       <header className="flex items-center gap-2 px-3 pb-1.5 pt-2.5">
         <span className="h-2 w-2 rounded-[3px]" style={{ background: color }} />
         <h3 className="m-0 text-[12.5px] font-semibold">{title}</h3>
         <span title={l("Tarjetas en esta columna", "Cards in this column")} className="text-[11px] tabular-nums text-[var(--cf-text-faint)]">{cards.length}</span>
       </header>
-      <div className="flex min-h-[60px] flex-1 flex-col gap-2 overflow-y-auto px-2 pb-2.5 pt-1">
+      <div className="flex min-h-[60px] min-w-0 flex-1 flex-col gap-2 overflow-y-auto overflow-x-hidden px-2 pb-2.5 pt-1">
         {cards.map((c) => (
           <CardView key={c.id} item={c} />
         ))}
@@ -204,27 +205,23 @@ function Column({ id, title, color, cards }: { id: BacklogStatus; title: string;
   );
 }
 
-async function importTicket(uid: string, status: BacklogStatus) {
-  const ticket = useTicketStore.getState().tickets.find((t) => ticketUid(t) === uid);
-  if (!ticket) return;
-  const kind: BacklogKind = /bug|defect|incid/i.test(ticket.work_item_type) ? "bug" : /story|historia|feature|epic/i.test(ticket.work_item_type) ? "story" : "task";
-  const [card] = await useBacklogStore.getState().importTickets([
-    { provider: ticket.provider, uid, key: ticket.key || `#${ticket.id}`, url: ticket.url, title: ticket.title, kind, body: "" },
-  ]);
-  if (card && status !== "backlog") await useBacklogStore.getState().move(card.id, status, card.rank);
-}
-
 function TicketView({ ticket }: { ticket: Ticket }) {
   const l = useL();
   const uid = ticketUid(ticket);
   const drag = useDragSource({ kind: "ticket", id: uid }, () => <div className="w-[240px] rounded-[11px] border border-[var(--cf-blue)] bg-[var(--cf-surface-raised)] p-2.5 text-[12.5px] font-semibold">{ticket.title}</div>);
   return (
-    <article {...drag} title={`${ticket.state} · ${l("arrástralo a Pendientes", "drag it to the backlog")}`} className="flex cursor-grab touch-none flex-col gap-1.5 rounded-[11px] border border-[var(--cf-border)] bg-[var(--cf-surface-raised)] p-2.5 hover:border-[var(--cf-border-strong)] active:cursor-grabbing">
-      <div className="flex items-center gap-1.5">
-        <Chip tone={/bug/i.test(ticket.work_item_type) ? "bad" : "violet"} title={l("Tipo de ticket", "Ticket type")}>{ticket.work_item_type || "Ticket"}</Chip>
-        <span title={l("Clave del ticket", "Ticket key")} className="font-mono text-[10.5px] text-[var(--cf-text-muted)]">{ticket.key || `#${ticket.id}`}</span>
+    <article
+      {...drag}
+      onClick={() => useCrewStore.getState().open({ kind: "ticket", uid })}
+      title={`${ticket.state} · ${l("clic para leerlo, arrástralo a Pendientes para tomarlo", "click to read it, drag it to the backlog to take it")}`}
+      className="flex min-w-0 cursor-grab touch-none flex-col gap-1.5 rounded-[11px] border border-[var(--cf-border)] bg-[var(--cf-surface-raised)] p-2.5 hover:border-[var(--cf-border-strong)] active:cursor-grabbing">
+      <div className="flex min-w-0 items-center gap-1.5">
+        <Chip tone={/bug/i.test(ticket.work_item_type) ? "bad" : "violet"} title={ticket.work_item_type || l("Tipo de ticket", "Ticket type")} className="min-w-0 max-w-full">
+          <span className="truncate">{ticket.work_item_type || "Ticket"}</span>
+        </Chip>
+        <span title={l("Clave del ticket", "Ticket key")} className="shrink-0 font-mono text-[10.5px] text-[var(--cf-text-muted)]">{ticket.key || `#${ticket.id}`}</span>
       </div>
-      <h4 className="m-0 text-[12.5px] font-semibold leading-snug">{ticket.title}</h4>
+      <h4 className="m-0 text-[12.5px] font-semibold leading-snug [overflow-wrap:anywhere]">{ticket.title}</h4>
     </article>
   );
 }
@@ -232,9 +229,30 @@ function TicketView({ ticket }: { ticket: Ticket }) {
 /** How many tickets of one board the inbox draws before it asks you to search or open the rest. */
 const INBOX_SHOWN = 40;
 
+const INBOX_FOLDED_KEY = "cf.crew.inbox.folded";
+
+function readInboxFolded(): boolean {
+  try {
+    return localStorage.getItem(INBOX_FOLDED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
 function Inbox({ query }: { query: string }) {
   const l = useL();
   const [showAll, setShowAll] = useState(false);
+  // Folded, the inbox is a rail with its count: the board's own columns get its width. It opens
+  // by itself while a search is on, since the search reaches its tickets too.
+  const [folded, setFolded] = useState(readInboxFolded);
+  const fold = (next: boolean) => {
+    setFolded(next);
+    try {
+      localStorage.setItem(INBOX_FOLDED_KEY, next ? "1" : "0");
+    } catch {
+      /* private window, blocked storage */
+    }
+  };
   const tickets = useTicketStore((s) => s.tickets);
   const loading = useTicketStore((s) => s.loading);
   const workspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
@@ -246,8 +264,23 @@ function Inbox({ query }: { query: string }) {
   const found = searching ? filterTickets(pending, NO_FILTERS, query) : pending;
   const groups = new Map<string, Ticket[]>();
   for (const t of found) groups.set(t.provider, [...(groups.get(t.provider) ?? []), t]);
+  if (folded && !searching) {
+    return (
+      <button
+        type="button"
+        onClick={() => fold(false)}
+        aria-expanded={false}
+        title={l(`Entrada: ${pending.length} tickets de tus tableros sin traer. Clic para verlos.`, `Inbox: ${pending.length} tickets from your boards not yet taken. Click to see them.`)}
+        className="flex min-h-0 w-[42px] shrink-0 flex-col items-center gap-2 rounded-[12px] border border-dashed border-[var(--cf-border-strong)] bg-[color-mix(in_oklab,var(--cf-blue)_5%,var(--cf-sunken))] py-2.5 text-[var(--cf-text-muted)] hover:border-[var(--cf-blue)] hover:text-[var(--cf-text)]">
+        <ChevronsRight className="h-3.5 w-3.5" />
+        <Download className="h-3.5 w-3.5 text-[var(--cf-blue)]" />
+        <span className="text-[11px] font-semibold tabular-nums">{pending.length}</span>
+        <span className="text-[11.5px] font-semibold [writing-mode:vertical-rl]">{l("Entrada", "Inbox")}</span>
+      </button>
+    );
+  }
   return (
-    <section className="flex min-h-0 w-[262px] shrink-0 flex-col rounded-[12px] border border-dashed border-[var(--cf-border-strong)] bg-[color-mix(in_oklab,var(--cf-blue)_5%,var(--cf-sunken))]">
+    <section className="flex min-h-0 w-[252px] shrink-0 flex-col rounded-[12px] border border-dashed border-[var(--cf-border-strong)] bg-[color-mix(in_oklab,var(--cf-blue)_5%,var(--cf-sunken))]">
       <header className="flex items-center gap-2 px-3 pb-1 pt-2.5">
         <span className="h-2 w-2 rounded-[3px] bg-[var(--cf-blue)]" />
         <h3 className="m-0 text-[12.5px] font-semibold">{l("Entrada", "Inbox")}</h3>
@@ -256,9 +289,14 @@ function Inbox({ query }: { query: string }) {
         <button type="button" title={l("Trae los tickets nuevos de tus tableros", "Fetches new tickets from your boards")} onClick={() => void useTicketStore.getState().refresh(workspaceId)} className="grid h-6 w-6 place-items-center rounded-[6px] text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)]">
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
         </button>
+        {!searching && (
+          <button type="button" aria-expanded title={l("Pliega la Entrada para dejar el ancho a las columnas", "Folds the inbox to give its width to the columns")} onClick={() => fold(true)} className="grid h-6 w-6 place-items-center rounded-[6px] text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)]">
+            <ChevronsLeft className="h-3.5 w-3.5" />
+          </button>
+        )}
       </header>
       <p className="m-0 px-3 pb-1 text-[11.5px] text-[var(--cf-text-faint)]">{l("Tickets de tus tableros (Azure DevOps, Jira…). Arrástralos a Pendientes.", "Tickets from your boards (Azure DevOps, Jira…). Drag them into the backlog.")}</p>
-      <div className="flex min-h-[60px] flex-1 flex-col gap-2 overflow-y-auto px-2 pb-2.5 pt-1">
+      <div className="flex min-h-[60px] min-w-0 flex-1 flex-col gap-2 overflow-y-auto overflow-x-hidden px-2 pb-2.5 pt-1">
         {[...groups.entries()].map(([provider, list]) => (
           <div key={provider} className="flex flex-col gap-2">
             <span className="flex items-center gap-1.5 px-1 pt-1 text-[11px] font-semibold uppercase tracking-[0.05em] text-[var(--cf-text-muted)]">
@@ -316,7 +354,7 @@ export function BoardSpace() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[var(--cf-border)] px-3.5 py-2.5">
+      <div className={BAR}>
         <ToggleChip on={filter === "all"} onClick={() => setFilter("all")} title={l("Muestra todas las tarjetas", "Shows every card")}>{l("Todo", "All")}</ToggleChip>
         <ToggleChip on={filter === "none"} onClick={() => setFilter("none")} title={l("Solo las tarjetas sin responsable", "Only cards with no owner")}>{l("Sin asignar", "Unassigned")}</ToggleChip>
         {assignees.slice(0, 6).map((key) => {

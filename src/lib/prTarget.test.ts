@@ -18,9 +18,14 @@ describe("prTarget for a review by link", () => {
 
   it("passes 'review anyway' through, so a promotion's question can be answered", async () => {
     await review(link, 7, "job-1", "completo", true);
-    expect(api.reviewPrFromLink).toHaveBeenCalledWith(link.url, "job-1", "completo", "w1", null, true);
+    expect(api.reviewPrFromLink).toHaveBeenCalledWith(link.url, "job-1", "completo", "w1", null, true, "");
     await review(link, 7, "job-2", "completo");
-    expect(api.reviewPrFromLink).toHaveBeenLastCalledWith(link.url, "job-2", "completo", "w1", null, false);
+    expect(api.reviewPrFromLink).toHaveBeenLastCalledWith(link.url, "job-2", "completo", "w1", null, false, "");
+  });
+
+  it("passes the effort picked for this review, empty meaning the level's own", async () => {
+    await review(link, 7, "job-3", "ultra", false, null, "max");
+    expect(api.reviewPrFromLink).toHaveBeenLastCalledWith(link.url, "job-3", "ultra", "w1", null, false, "max");
   });
 
   it("approves on the strength of the link review's run", async () => {

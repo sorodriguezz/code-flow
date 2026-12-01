@@ -398,6 +398,66 @@ export function providerDisplayLabel(providerId: string, t: (key: TranslationKey
  * is passed at all and the CLI picks for itself (so the honest answer is "whatever it
  * defaults to", not a specific version), a known id maps to its short label, and anything
  * else is a custom id the user typed, shown verbatim. */
+/**
+ * Where an OpenCode model comes from. OpenCode is a front for many providers and addresses a model
+ * as `provider/model` — and its own two sell the same models under two bills: `opencode-go/` is the
+ * Go subscription, `opencode/` is Zen, charged per request against a balance. Listed flat and raw,
+ * `opencode/glm-5.3` and `opencode-go/glm-5.3` looked like one model twice; picking the first on a
+ * Go plan fails every request with «Insufficient balance» (2026-11-30).
+ */
+export interface OpencodeSource {
+  /** `opencode-go`, `opencode`, or whichever provider the user plugged in (`anthropic`, `ollama`…). */
+  prefix: string;
+  /** The model's name without its provider. */
+  model: string;
+  kind: "go" | "zen" | "other";
+}
+
+export function opencodeSource(modelId: string): OpencodeSource | null {
+  const at = modelId.indexOf("/");
+  if (at <= 0 || at === modelId.length - 1) return null;
+  const prefix = modelId.slice(0, at);
+  return { prefix, model: modelId.slice(at + 1), kind: prefix === "opencode-go" ? "go" : prefix === "opencode" ? "zen" : "other" };
+}
+
+function spanishNow(): boolean {
+  return typeof document === "undefined" || (document.documentElement.lang || "es").startsWith("es");
+}
+
+/** The source as a group's heading: «OpenCode Go · suscripción». */
+export function opencodeSourceHeading(source: OpencodeSource, spanish = spanishNow()): string {
+  if (source.kind === "go") return spanish ? "OpenCode Go · suscripción" : "OpenCode Go · subscription";
+  if (source.kind === "zen") return spanish ? "OpenCode Zen · pago por uso" : "OpenCode Zen · pay as you go";
+  return source.prefix;
+}
+
+/** A model with its source after it: «glm-5.3 · Go (suscripción)». What a flat list or a chip shows. */
+export function opencodeModelLabel(modelId: string, spanish = spanishNow()): string {
+  const source = opencodeSource(modelId);
+  if (!source) return modelId;
+  if (source.kind === "go") return `${source.model} · Go (${spanish ? "suscripción" : "subscription"})`;
+  if (source.kind === "zen") {
+    const free = /(^|-)free$/.test(source.model);
+    return `${source.model} · Zen (${free ? (spanish ? "gratis" : "free") : spanish ? "pago por uso" : "pay as you go"})`;
+  }
+  return `${source.model} · ${source.prefix}`;
+}
+
+/** OpenCode's models with each source's together: the subscription first, then pay-as-you-go, then
+ *  the providers the user plugged in, each in the order OpenCode listed it. */
+export function groupOpencodeModels(ids: string[]): string[] {
+  const order = new Map<string, number>();
+  const rank = (id: string) => {
+    const source = opencodeSource(id);
+    if (!source) return 1_000_000;
+    if (source.kind === "go") return 0;
+    if (source.kind === "zen") return 1;
+    if (!order.has(source.prefix)) order.set(source.prefix, 2 + order.size);
+    return order.get(source.prefix) as number;
+  };
+  return ids.map((id, index) => ({ id, index, rank: rank(id) })).sort((a, b) => a.rank - b.rank || a.index - b.index).map((entry) => entry.id);
+}
+
 export function modelDisplayLabel(
   providerId: string,
   modelId: string,
@@ -405,6 +465,7 @@ export function modelDisplayLabel(
 ): string {
   const trimmed = modelId.trim();
   if (!trimmed) return t("ai.modelDefault");
+  if (providerId === "opencode") return opencodeModelLabel(trimmed);
   if (providerId === "codeflow" && trimmed.startsWith(ADAPTER_PREFIX)) {
     return adapterNames.get(trimmed.slice(ADAPTER_PREFIX.length)) ?? t("codeflow.modelAdapter");
   }

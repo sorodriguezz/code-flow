@@ -47,6 +47,8 @@ interface State {
   closed: Record<string, true>;
   check: (force?: boolean) => Promise<void>;
   install: (provider: string) => Promise<void>;
+  /** Updates a CLI that has no version to compare with (Antigravity): a card for it, then the run. */
+  updateOnRequest: (update: CliUpdate) => Promise<void>;
   installAll: () => Promise<void>;
   close: (provider: string) => void;
   skip: (provider: string) => void;
@@ -93,12 +95,18 @@ export const useCliUpdatesStore = create<State>((set, get) => ({
       }, WAIT_RETRY_MS);
       return;
     }
-    if (result.outcome === "done") {
+    if (result.outcome === "done" || result.outcome === "current") {
       patch(provider, { state: "done", result });
       setTimeout(() => get().close(provider), DONE_LINGER_MS);
       return;
     }
     patch(provider, { state: "failed", result });
+  },
+
+  updateOnRequest: async (update) => {
+    if (get().cards[update.provider]?.state === "updating") return;
+    set((s) => ({ cards: { ...s.cards, [update.provider]: { update, state: "available", lastLine: "", result: null } } }));
+    await get().install(update.provider);
   },
 
   // One at a time: two package managers writing the same global folder is how an update half-applies.
@@ -151,8 +159,16 @@ const FIRST_CHECK_DELAY_MS = 20_000;
  * asking the registry often.
  */
 export function startCliUpdateCheck() {
-  setTimeout(() => {
+  const look = () => {
     if (saving(2)) return;
     void useCliUpdatesStore.getState().check(false);
-  }, FIRST_CHECK_DELAY_MS);
+  };
+  setTimeout(look, FIRST_CHECK_DELAY_MS);
+  // And again while the app stays open: it used to look only after launch, so an app left open for
+  // days never heard of an update (2026-11-30). Asked hourly; the backend's 12 h floor decides
+  // whether a lookup actually happens.
+  setInterval(look, RECHECK_EVERY_MS);
 }
+
+/** How often an open app asks again. Cheap: the backend answers from its 12 h floor until it is due. */
+const RECHECK_EVERY_MS = 60 * 60 * 1000;

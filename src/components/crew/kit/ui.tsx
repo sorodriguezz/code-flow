@@ -320,6 +320,11 @@ export function IconBtn({ title, onClick, icon: Icon, danger, className = "" }: 
 /** The app's text field (`fieldClass`), full width; size a field from a wrapper, not here. */
 export const field = fieldClass({ className: "w-full" });
 
+/** The bar under the spaces' tabs — search, filters, the space's own actions. One height and one
+ *  inset for every space: each had grown its own (46, 44 and 51 px; 12 and 14 px of inset), so the
+ *  page jumped a few pixels at every change of space. */
+export const BAR = "flex min-h-[48px] shrink-0 flex-wrap items-center gap-2 border-b border-[var(--cf-border)] px-3.5 py-2";
+
 function textOf(node: ReactNode): string {
   if (node == null || typeof node === "boolean") return "";
   if (typeof node === "string" || typeof node === "number") return String(node);

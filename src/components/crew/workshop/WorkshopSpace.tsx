@@ -15,12 +15,13 @@ import { isTeamTask } from "../../../types/team";
 import type { AgentChain, AgentTask } from "../../../types/domain";
 import { WorktreesView } from "../../agents/worktrees/WorktreesView";
 import { AvatarStack } from "../kit/Avatar";
-import { Btn, Chip, Empty, Label, Modal, Seg, SPRING, ToggleChip, field, type Tone } from "../kit/ui";
+import { BAR, Btn, Chip, Empty, Label, Modal, Seg, SPRING, ToggleChip, field, type Tone } from "../kit/ui";
+import { ago } from "../kit/time";
 import { money, useCrewStore, useL } from "../state";
 import { LabView } from "./LabView";
 
 /** The toolbar's height: the bench host in `CrewView` sits right under it. */
-export const WORKSHOP_BAR = 46;
+export const WORKSHOP_BAR = 48;
 
 const NO_BRIEFS: never[] = [];
 
@@ -103,23 +104,28 @@ function WorkList() {
     else crew.open({ kind: "chain", id: r.id });
   };
   const icon = { task: MessageSquare, race: Trophy, flow: Workflow, story: BookOpen, hybrid: Cpu } as const;
+  const kindName = { task: l("Tarea de un agente", "Single-agent task"), race: l("Carrera", "Race"), flow: l("Flujo fijo", "Fixed flow"), story: l("Historia", "Story"), hybrid: l("Híbrido", "Hybrid") } as const;
 
   return (
     <div className="flex min-h-0 flex-1">
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-[var(--cf-border)] px-3 py-2">
-          <label className="relative">
+        <div className={BAR}>
+          <label className="relative w-[240px]">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--cf-text-faint)]" />
-            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={l("Buscar trabajo", "Search work")} className={`${field} h-[28px] w-[200px] pl-8`} />
+            <input value={q} onChange={(e) => setQ(e.target.value)} aria-label={l("Buscar trabajo", "Search work")} placeholder={l("Buscar trabajo", "Search work")} className={`${field} h-[30px] pl-8`} />
           </label>
           <ToggleChip on={kind === "all"} title={l("Muestra todo el trabajo", "Show all work")} onClick={() => setKind("all")}>{l("Todo", "All")}</ToggleChip>
           <ToggleChip on={kind === "task"} icon={MessageSquare} title={l("Solo tareas de un agente", "Only single-agent tasks")} onClick={() => setKind("task")}>{l("Tareas", "Tasks")}</ToggleChip>
           <ToggleChip on={kind === "race"} icon={Trophy} title={l("Solo carreras: varios agentes con la misma meta", "Only races: several agents on the same goal")} onClick={() => setKind("race")}>{l("Carreras", "Races")}</ToggleChip>
           <ToggleChip on={kind === "flow"} icon={Workflow} title={l("Solo flujos fijos e historias", "Only fixed flows and stories")} onClick={() => setKind("flow")}>{l("Flujos", "Flows")}</ToggleChip>
           <ToggleChip on={kind === "hybrid"} icon={Cpu} title={l("Solo híbridos: modelo local y plan de suscripción", "Only hybrids: local model plus subscription plan")} onClick={() => setKind("hybrid")}>{l("Híbridos", "Hybrids")}</ToggleChip>
+          {/* A switch of its own, apart from the kinds: it narrows whichever kind is picked. */}
+          <span className="mx-1 h-5 w-px bg-[var(--cf-border)]" />
           <ToggleChip on={onlyOpen} title={l("Oculta lo que ya terminó o se canceló", "Hides what is finished or cancelled")} onClick={() => setOnlyOpen((v) => !v)}>{l("Solo abiertos", "Open only")}</ToggleChip>
+          <span className="flex-1" />
+          <span className="text-[11.5px] tabular-nums text-[var(--cf-text-faint)]">{rows.length === 1 ? l("1 trabajo", "1 piece of work") : l(`${rows.length} trabajos`, `${rows.length} pieces of work`)}</span>
         </div>
-        <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-auto p-3">
+        <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-auto p-3.5">
           {rows.map((r, i) => {
             const Icon = icon[r.kind];
             const [es, en] = STATUS[r.status] ?? [r.status, r.status];
@@ -133,12 +139,14 @@ function WorkList() {
                 transition={{ ...SPRING, delay: Math.min(i, 14) * 0.015 }}
                 title={l("Abre el detalle de este trabajo", "Opens this work's details")}
                 onClick={() => open(r)}
-                className="flex items-center gap-2.5 rounded-[10px] border border-[var(--cf-border)] bg-[var(--cf-surface-raised)] px-3 py-2 text-left hover:border-[var(--cf-border-strong)]"
+                className="flex shrink-0 items-center gap-2.5 rounded-[10px] border border-[var(--cf-border)] bg-[var(--cf-surface-raised)] px-3 py-2 text-left hover:border-[var(--cf-border-strong)]"
               >
-                <Icon className="h-4 w-4 shrink-0 text-[var(--cf-text-muted)]" />
+                <span title={kindName[r.kind]} className="grid h-7 w-7 shrink-0 place-items-center rounded-[8px] bg-[var(--cf-sunken)] text-[var(--cf-text-muted)]"><Icon className="h-3.5 w-3.5" /></span>
                 <span className="min-w-0 flex-1">
                   <b className="block truncate text-[12.5px]">{r.title}</b>
-                  <span className="block truncate text-[11px] text-[var(--cf-text-faint)]">{r.sub}</span>
+                  <span className="block truncate text-[11px] text-[var(--cf-text-faint)]">
+                    {[r.sub, r.stamp ? ago(r.stamp, l) : ""].filter(Boolean).join(" · ")}
+                  </span>
                 </span>
                 {r.kind === "task" || r.kind === "race" ? <AvatarStack agents={r.agents} size={20} /> : null}
                 {r.cost > 0 && <span className="text-[11px] tabular-nums text-[var(--cf-text-muted)]">{money(r.cost)}</span>}
@@ -201,7 +209,7 @@ export function WorkshopSpace({ benchMounted }: { benchMounted: boolean }) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex shrink-0 items-center gap-2 border-b border-[var(--cf-border)] px-3" style={{ height: WORKSHOP_BAR }}>
+      <div className="flex shrink-0 items-center gap-2 border-b border-[var(--cf-border)] px-3.5" style={{ height: WORKSHOP_BAR }}>
         <Seg
           size="sm"
           value={tab}
@@ -209,7 +217,8 @@ export function WorkshopSpace({ benchMounted }: { benchMounted: boolean }) {
           options={[
             { value: "worktrees", label: "Worktrees", icon: FolderTree, title: l("Las copias de trabajo de cada agente, una por tarea, con su rama: ábrelas, revisa sus cambios o bórralas.", "Each agent's working copies, one per task, with its branch: open them, review their changes or delete them.") },
             { value: "bench", label: l("Terminales", "Terminals"), icon: SquareTerminal, title: l("Las terminales abiertas de los agentes en modo terminal: míralos trabajar o escríbeles.", "The open terminals of agents in terminal mode: watch them work or type to them."), badge: terminals ? <span className="text-[10.5px] text-[var(--cf-text-faint)]">{terminals}</span> : undefined },
-            { value: "races", label: l("Todo el trabajo", "All work"), icon: ListTree, title: l("Cada tarea, carrera, flujo y corrida de equipo, con su estado y su resultado.", "Every task, race, flow and team run, with its status and result.") },
+            // Team runs are not here — they are «En vivo» — so the tab is named for what it lists.
+            { value: "races", label: l("Tareas y flujos", "Tasks and flows"), icon: ListTree, title: l("Lo que hizo un agente solo: cada tarea, carrera, flujo fijo e híbrido, con su estado y su costo. Las corridas de equipo están en «En vivo».", "What a single agent did: every task, race, fixed flow and hybrid, with its status and cost. Team runs are in «Live».") },
             { value: "lab", label: l("Comparar equipos", "Compare teams"), icon: Scale, title: l("La misma tarea para varios equipos desde el mismo commit: cuál pasa más verificaciones, cuánto cuesta y cuánto rehace.", "The same task for several teams from the same commit: which passes more checks, what it costs and how much it redoes.") },
           ]}
         />

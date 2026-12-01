@@ -324,13 +324,15 @@ export function Dock() {
   const [menu, setMenu] = useState<{ kind: "all" } | { kind: "team"; id: string; fromAll?: boolean } | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
   const activeTeam = menu?.kind === "team" ? teams.find((team) => team.id === menu.id) : undefined;
+  const onBoard = useCrewStore((st) => st.space === "tablero");
   const rowLabel = shownTeams.length && !shownAgents.length ? l("Equipos", "Teams") : l("Agentes", "Agents");
 
   return (
     <footer className="relative flex shrink-0 items-center gap-3 border-t border-[var(--cf-border)] bg-[color-mix(in_oklab,var(--cf-sunken)_60%,var(--cf-surface))] px-3.5 py-2.5" data-tour="agents-roster">
       <div className="hidden w-[124px] shrink-0 flex-col sm:flex">
         <b className="text-[11px] uppercase tracking-[0.06em] text-[var(--cf-text-faint)]">{rowLabel}</b>
-        <span className="text-[11px] text-[var(--cf-text-faint)]">{l("arrástralos a una tarjeta", "drag them onto a card")}</span>
+        {/* Dragging only means something where there are cards to drop on. */}
+        <span className="text-[11px] text-[var(--cf-text-faint)]">{onBoard ? l("arrástralos a una tarjeta", "drag them onto a card") : l("clic para abrir su ficha", "click to open their page")}</span>
       </div>
       <div ref={row} className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden px-0.5 py-1">
         {shownAgents.length > 0 && (

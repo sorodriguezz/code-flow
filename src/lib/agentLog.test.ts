@@ -151,3 +151,25 @@ describe("formatAgentLogLine — the agent's plan", () => {
     expect((formatAgentLogLine(empty) ?? "").split("\n")).toHaveLength(1);
   });
 });
+
+/** A stream-json event the backend cut at its 2000-character line limit was shown as raw JSON in the
+ * PR review's progress (2026-11-30): it is read off the fragment instead. */
+describe("an event line cut at the line limit", () => {
+  const cut = (event: object) => `${JSON.stringify(event).slice(0, 2000)}…`;
+
+  it("says the model of a cut init, and nothing when the model was cut off too", () => {
+    const tools = Array.from({ length: 400 }, (_, i) => `mcp__server__tool_${i}`);
+    expect(formatAgentLogLine(cut({ type: "system", subtype: "init", model: "claude-sonnet-5", cwd: "/r", tools }))).toBe("· claude-sonnet-5");
+    expect(formatAgentLogLine(cut({ type: "system", subtype: "init", cwd: "/r", tools, model: "claude-sonnet-5" }))).toBeNull();
+  });
+
+  it("keeps the prose of a cut assistant turn and hides other cut events", () => {
+    const long = "Reviso el contrato del carrito. ".repeat(100);
+    expect(formatAgentLogLine(cut({ type: "assistant", message: { content: [{ type: "text", text: long }] } }))).toMatch(/^Reviso el contrato del carrito\./);
+    expect(formatAgentLogLine(cut({ type: "user", message: { content: [{ type: "tool_result", content: long }] } }))).toBeNull();
+  });
+
+  it("still shows plain text that merely starts with a brace", () => {
+    expect(formatAgentLogLine("{ not json at all")).toBe("{ not json at all");
+  });
+});

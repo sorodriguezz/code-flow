@@ -147,6 +147,9 @@ pub const TABLES: &[&str] = &[
     "db_connections",
     "db_consoles",
     "db_query_history",
+    // Which workspaces see a book, collection, connection or group shared with some of them
+    // (`db::scope_shares`). Without it a restored shared row is back on its home shelf only.
+    "scope_shares",
     // The Remote workspace. The host rows hold no credential — passwords and passphrases are in
     // the OS store, and travel or not with the `credentials` switch like every other secret.
     "remote_groups",
@@ -314,6 +317,9 @@ pub const NEVER_BACKED_UP: &[&str] = &[
     "workspace_terminals",
     "workspace_bench_tabs",
     "remote_devices",
+    // What those paired devices did on this machine (`remotectl::activity`): a log of acts by
+    // pairings that are not restored either, trimmed to the newest few hundred rows anyway.
+    "remote_activity",
     "mcp_trust",
     "flow_runs",
     "flow_run_nodes",
@@ -383,6 +389,10 @@ pub struct Group {
 /// backup without it restores into nothing.
 pub const CORE_TABLES: &[&str] = &[
     "workspaces",
+    // Which workspaces see a shared row. In the core rather than a group because it serves three
+    // (notes, the API client, databases); a share whose row was left out of a restore is swept at
+    // startup (`scope_shares::sweep_orphans`).
+    "scope_shares",
     "app_settings",
     "projects",
     "usage_daily",
@@ -841,6 +851,11 @@ fn dump_table(conn: &Connection, table: &str) -> rusqlite::Result<TableDump> {
             values.push(value_to_json(row.get_ref(index)?));
         }
         if let Some((key_column, value_column)) = settings {
+            // What this machine remembers of its last run is not something to back up — and
+            // carrying it would make every run look different from the one that wrote it.
+            if values[key_column].as_str() == Some(super::GLANCE_KEY) {
+                continue;
+            }
             if values[key_column].as_str() == Some(BACKUP_SETTINGS_KEY) {
                 let stripped = values[value_column].as_str().map(strip_machine_fields).unwrap_or_default();
                 values[value_column] = serde_json::Value::from(stripped);

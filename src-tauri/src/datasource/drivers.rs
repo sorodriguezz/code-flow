@@ -542,7 +542,7 @@ fn client() -> Result<reqwest::Client, String> {
         .read_timeout(Duration::from_secs(60))
         .connect_timeout(Duration::from_secs(30))
         .redirect(reqwest::redirect::Policy::limited(10))
-        .user_agent(concat!("CodeFlow/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("CodeFlow/", env!("CODEFLOW_VERSION")))
         .build()
         .map_err(|e| format!("Couldn't create the HTTP client: {e}"))
 }

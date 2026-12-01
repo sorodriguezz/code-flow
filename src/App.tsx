@@ -38,6 +38,7 @@ import { CreatedCards } from "./components/layout/CreatedCards";
 import { startCliUpdateCheck } from "./state/cliUpdatesStore";
 import { ConfirmModal } from "./components/common/ConfirmModal";
 import { PromptModal } from "./components/common/PromptModal";
+import { ScopeShareModal } from "./components/common/ScopeShareModal";
 import { AgentAskModal } from "./components/agents/AgentAskModal";
 import { RevisionCompareHost } from "./components/git/RevisionCompareHost";
 import { TourOverlay } from "./components/tour/TourOverlay";
@@ -1491,6 +1492,7 @@ export default function App() {
       <CreatedCards />
       <ConfirmModal />
       <PromptModal />
+      <ScopeShareModal />
       <SharedChatJoinHost />
       {/* A question an agent asked with `cf ask`. Beside the other two because it is the same kind
           of thing: a process is blocked on the answer. See `agentCliStore`. */}

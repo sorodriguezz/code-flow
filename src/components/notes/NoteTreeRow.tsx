@@ -7,11 +7,13 @@ import {
   BookOpen,
   GitBranch,
   Globe,
+  Users,
   Lock,
   Mic,
   Pin,
   type LucideIcon,
 } from "lucide-react";
+import { translate } from "../../state/languageStore";
 import type { NoteTreeRow as Row } from "../../types/notes";
 import { bookInk, ROW, ROW_ACTIVE, ROW_IDLE } from "./notesChrome";
 import { useMeetingsStore } from "../../state/meetingsStore";
@@ -205,6 +207,9 @@ export const NoteTreeRow = memo(function NoteTreeRow({
           hand-written comparator below needing a new field. */}
       {isBook && row.book.scope === "global" && (
         <Globe size={10} className="shrink-0 text-[var(--cf-text-muted)]" />
+      )}
+      {isBook && row.book.scope === "shared" && (
+        <Users size={10} aria-label={translate("scope.sharedBadge")} className="shrink-0 text-[var(--cf-text-muted)]" />
       )}
 
       {isBook && row.book.local_only && <Lock size={10} className="shrink-0 text-[var(--cf-text-muted)]" />}

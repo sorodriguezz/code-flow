@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { AlarmClock, Copy, Globe, KeyRound, Plus, Radio, Webhook, Wrench } from "lucide-react";
+import { AlarmClock, Copy, Globe, KeyRound, Plus, Radio, Users, Webhook, Wrench } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
 import { Select } from "../common/Select";
 import { iconButtonClass } from "../common/Button";
@@ -516,6 +516,7 @@ export function ScheduleView() {
                       >
                         <span className="truncate">{flow.name}</span>
                         {flow.scope === "global" && <Globe size={11} className="shrink-0 text-[var(--cf-text-faint)]" />}
+                        {flow.scope === "shared" && <Users size={11} className="shrink-0 text-[var(--cf-text-faint)]" />}
                       </button>
                     </td>
                     <td className="px-3 py-2">

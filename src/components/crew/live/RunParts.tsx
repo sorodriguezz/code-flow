@@ -5,6 +5,8 @@ import { useState } from "react";
 import { motion } from "framer-motion";
 import { CheckCircle2, GitBranch, GitFork, GitMerge, Hand, Hourglass, Link2Off, MessageSquare, MessagesSquare, RotateCcw, ShieldAlert, ShieldCheck, SkipForward, SquareTerminal, X } from "lucide-react";
 import { useTeamStore } from "../../../state/teamStore";
+import { translate } from "../../../state/languageStore";
+import { errorText } from "../../../types/team";
 import { useAgentsStore } from "../../../state/agentsStore";
 import { useBenchStore } from "../../../state/benchStore";
 import { AiRunLog } from "../../ai/AiRunLog";
@@ -282,7 +284,7 @@ export function ItemPanel({ state, item, onClose }: { state: TeamRunState; item:
         )}
         <DoneChecklist state={state} item={item} />
         {item.feedback && <Section label={l("Devolución", "Feedback")} text={item.feedback} />}
-        {item.last_error && item.status !== "done" && <Section label={l("Último error", "Last error")} tone="bad" text={item.last_error} />}
+        {item.last_error && item.status !== "done" && <Section label={l("Último error", "Last error")} tone="bad" text={errorText(item.last_error, (key) => translate(key as never))} />}
         {item.output_text && <Section label={l("Lo que entregó", "What it handed over")} text={item.output_text} />}
       </div>
       <div className="flex flex-wrap gap-1.5 border-t border-[var(--cf-border)] p-2.5">

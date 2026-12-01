@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   ChevronUp,
   Copy,
@@ -52,7 +53,8 @@ import {
 } from "../../state/dbStore";
 import { useDbModalStore } from "../../state/dbModalStore";
 import { useUiStore } from "../../state/uiStore";
-import { preventMiddleClickAutoscroll } from "../../lib/pointerDrag";
+import { DRAG_THRESHOLD, preventMiddleClickAutoscroll, setDragCursor } from "../../lib/pointerDrag";
+import { useRowHoverStore } from "../../state/rowHoverStore";
 import { useShortcutChord } from "../../lib/useShortcutHint";
 import { confirmAction } from "../../state/confirmStore";
 import { translate, useT } from "../../state/languageStore";
@@ -323,12 +325,82 @@ function DbTabStrip() {
   // put a second label on every tab, so the size that fits is a strip-wide answer, not a per-tab one.
   const width = manyConnections ? "w-[220px]" : "w-[180px]";
 
+  // ── Reordering by drag, as the editor's strip does ────────────────────────────────────────
+  // Pointer events by hand: Tauri's native drag handler swallows HTML5 drag-and-drop (see
+  // `lib/pointerDrag`). Hover is tracked in JS for the same reason the editor's is — WebKit keeps
+  // the hover flag on every tab a hand-rolled drag sweeps across (`rowHoverStore`).
+  const stripRef = useRef<HTMLDivElement>(null);
+  const ghostRef = useRef<HTMLDivElement>(null);
+  /** Set when a press turned into a drag, so the click after `pointerup` doesn't select the tab. */
+  const suppressClickRef = useRef(false);
+  const [dragging, setDragging] = useState<{ id: string; x: number; y: number } | null>(null);
+  const [dropAt, setDropAt] = useState<number | null>(null);
+  const hoveredKey = useRowHoverStore((s) => s.key);
+
+  /** The gap nearest the pointer: before the first tab whose midpoint is right of it, or the end. */
+  const gapAt = (clientX: number): number => {
+    const els = Array.from(stripRef.current?.querySelectorAll<HTMLElement>("[data-cf-dbtab]") ?? []);
+    const index = els.findIndex((el) => {
+      const rect = el.getBoundingClientRect();
+      return clientX < rect.left + rect.width / 2;
+    });
+    return index < 0 ? els.length : index;
+  };
+
+  const beginDrag = (e: React.PointerEvent<HTMLDivElement>, tabId: string) => {
+    // Left button only; the middle one closes a tab.
+    if (e.button !== 0) return;
+    const from = { x: e.clientX, y: e.clientY };
+    let started = false;
+    let gap: number | null = null;
+    const onMove = (ev: PointerEvent) => {
+      if (!started) {
+        if (Math.hypot(ev.clientX - from.x, ev.clientY - from.y) < DRAG_THRESHOLD) return;
+        started = true;
+        suppressClickRef.current = true;
+        setDragCursor(true);
+        setDragging({ id: tabId, x: ev.clientX, y: ev.clientY });
+      }
+      // The label moves directly, not through state: a re-render per pointer move would stutter.
+      if (ghostRef.current) ghostRef.current.style.transform = `translate(${ev.clientX + 12}px, ${ev.clientY + 12}px)`;
+      // Only over the strip (with some slack above and below): let go elsewhere and nothing moves.
+      const rect = stripRef.current?.getBoundingClientRect();
+      const near = rect && ev.clientY >= rect.top - 24 && ev.clientY <= rect.bottom + 24;
+      const next = near ? gapAt(ev.clientX) : null;
+      if (next !== gap) {
+        gap = next;
+        setDropAt(next);
+      }
+    };
+    const onUp = (ev: PointerEvent) => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      if (!started) return;
+      setDragCursor(false);
+      setDragging(null);
+      setDropAt(null);
+      // A cancelled gesture lands nowhere.
+      if (ev.type === "pointerup" && gap !== null) useDbStore.getState().moveTab(tabId, gap);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  };
+
+  // Where the bar is drawn: the gaps either side of the dragged tab would leave it where it is, so
+  // they show nothing rather than promising a move.
+  const draggedIndex = dragging ? tabs.findIndex((tab) => tab.id === dragging.id) : -1;
+  const shownDrop = dropAt !== null && dropAt !== draggedIndex && dropAt !== draggedIndex + 1 ? dropAt : null;
+  const dropBar = <div className="my-1 w-0.5 shrink-0 rounded-full bg-[var(--cf-accent-fill)]" />;
+  const draggedTab = dragging ? tabs.find((tab) => tab.id === dragging.id) : null;
+
   // The app's document tabs: the active one takes the sheet's colour and melts into the panel under
   // it, the rest sit on the sunken strip — the same strip the editor's files and the API client's
   // requests are drawn on, so an open query reads as an open document.
   return (
-    <div className={docStripClass}>
-      {tabs.map((tab) => {
+    <div ref={stripRef} className={docStripClass}>
+      {tabs.map((tab, index) => {
         const connection = connections.find((c) => c.id === tab.connectionId);
         const driver = connection ? effectiveDriver(rowDriverId(connection), driverSettings) : null;
         const engine = connection ? driverEngineInfo(driver, connection.kind) : null;
@@ -346,22 +418,43 @@ function DbTabStrip() {
         const dirty =
           (tab.kind === "console" && tab.dirty) ||
           (tab.kind === "data" && pendingCount(tab) > 0);
+        const hoverKey = `dbtab:${tab.id}`;
+        const hovered = !active && !dragging && hoveredKey === hoverKey;
         return (
+          <Fragment key={tab.id}>
+          {shownDrop === index && dropBar}
           <div
-            key={tab.id}
-            onClick={() => store.setActiveTab(tab.id)}
+            data-cf-dbtab={tab.id}
+            onPointerDown={(e) => beginDrag(e, tab.id)}
+            onPointerEnter={() => useRowHoverStore.getState().enter(hoverKey)}
+            onPointerLeave={() => useRowHoverStore.getState().leave(hoverKey)}
+            onClick={() => {
+              // Swallows the click the browser fires after a drag's `pointerup`.
+              if (suppressClickRef.current) {
+                suppressClickRef.current = false;
+                return;
+              }
+              store.setActiveTab(tab.id);
+            }}
             // Always in the tooltip, even when the strip has room to say it: hovering is how you
             // check "which server am I about to run this on" without moving the mouse to the
             // toolbar.
             title={connection ? `${connection.name} · ${tab.name}` : tab.name}
             // Cancels the middle button's *default* (Windows/Linux autoscroll) so the `auxclick`
             // below is all that press does — see `preventMiddleClickAutoscroll`.
-            onMouseDown={preventMiddleClickAutoscroll}
+            // The left button's default is press-and-sweep text selection, which a drag must not do;
+            // preventing it here rather than on `pointerdown` keeps the click that follows.
+            onMouseDown={(e) => {
+              if (e.button === 0) e.preventDefault();
+              else preventMiddleClickAutoscroll(e);
+            }}
             onAuxClick={(e) => {
               // Middle click closes, like every other tab strip in the app.
               if (e.button === 1) void closeTabSafely(tab);
             }}
-            className={docTabClass(active, `${width} relative cursor-default`)}
+            className={docTabClass(active, `${width} relative cursor-default select-none ${hovered ? "cf-row-hover" : ""} ${
+              dragging?.id === tab.id ? "opacity-40" : ""
+            }`).replace(/(^|\s)hover:\S+/g, "$1")}
           >
             {/* The connection's environment as the tab's top edge: production is the one tab you
                 must not mistake for another, and the strip is where you choose. Full width and
@@ -400,6 +493,8 @@ function DbTabStrip() {
                 />
               )}
               <button
+                // A press on the close button is not the start of a drag.
+                onPointerDown={(e) => e.stopPropagation()}
                 onClick={(e) => {
                   e.stopPropagation();
                   void closeTabSafely(tab);
@@ -417,8 +512,24 @@ function DbTabStrip() {
               </button>
             </span>
           </div>
+          </Fragment>
         );
       })}
+      {shownDrop === tabs.length && dropBar}
+      {/* Portalled to `body` so the strip's `overflow` can't clip it, and `pointer-events-none` so
+          it never sits between the pointer and the tabs it is measured against. */}
+      {dragging &&
+        draggedTab &&
+        createPortal(
+          <div
+            ref={ghostRef}
+            style={{ transform: `translate(${dragging.x + 12}px, ${dragging.y + 12}px)` }}
+            className="pointer-events-none fixed left-0 top-0 z-[100] flex max-w-[260px] items-center gap-1.5 rounded-md border border-[var(--cf-accent)] bg-[var(--cf-surface-raised)] px-2 py-1 text-[12px] text-[var(--cf-text)] shadow-[var(--cf-shadow)]"
+          >
+            <span className="truncate">{draggedTab.name}</span>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

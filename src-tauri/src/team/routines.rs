@@ -123,7 +123,7 @@ pub fn workers(spec: &str) -> Vec<Worker> {
 pub fn list(conn: &Connection, workspace_id: &str) -> rusqlite::Result<Vec<Routine>> {
     let mut stmt = conn.prepare(
         "SELECT id, name, description, spec, trigger_types, active, scope FROM flows
-         WHERE (workspace_id = ?1 OR scope = 'global') AND spec LIKE '%\"ai.%'
+         WHERE (workspace_id = ?1 OR scope = 'global' OR (scope = 'shared' AND id IN (SELECT row_id FROM scope_shares WHERE workspace_id = ?1))) AND spec LIKE '%\"ai.%'
          ORDER BY active DESC, name COLLATE NOCASE",
     )?;
     let rows = stmt.query_map(params![workspace_id], |row| {

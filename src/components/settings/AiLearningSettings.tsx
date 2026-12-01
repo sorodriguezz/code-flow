@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { isIntelMac } from "../../lib/platform";
 import { Check, Download, Trash2, X } from "lucide-react";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { buttonClass } from "../common/Button";
@@ -242,7 +243,8 @@ export function AiLearningSettings() {
         {!allowed && rows.some((row) => row.quality === "approved") && <Note>{t("learning.approvedButNotAllowed")}</Note>}
       </div>
 
-      <AiLearningTraining />
+      {/* Training needs MLX (Apple silicon) or an NVIDIA card, which no Intel Mac has. */}
+      {!isIntelMac() && <AiLearningTraining />}
     </div>
   );
 }

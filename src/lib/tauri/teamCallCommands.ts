@@ -133,6 +133,8 @@ export interface PocketStatus {
   estimateBytes: number;
   voices: number;
   licence: string;
+  /** Why it cannot be installed on this computer (an Intel Mac), or null. */
+  unsupported: string | null;
 }
 export const speechPocketStatus = () => invoke<PocketStatus>("speech_pocket_status");
 /** Installs it; its progress arrives through {@link onPocketInstall}. Minutes. */

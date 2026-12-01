@@ -1,3 +1,4 @@
+import { scopeAfter } from "../lib/scopeAfter";
 import { listen } from "@tauri-apps/api/event";
 import { create, type StoreApi } from "zustand";
 import {
@@ -467,7 +468,8 @@ interface NotesState {
   renameBook: (id: string, name: string) => Promise<void>;
   setBookColor: (id: string, color: string) => Promise<void>;
   /** Puts a book — subtree and notes included — on every workspace's shelf, or takes it back off. */
-  setBookScope: (id: string, global: boolean) => Promise<void>;
+  /** With `workspaces`, onto those shelves only — see `db::scope_shares`. */
+  setBookScope: (id: string, global: boolean, workspaces?: string[] | null) => Promise<void>;
   /** «Reuniones»: meetings in this book (and books inside it) stay on this computer. */
   setBookLocalOnly: (id: string, localOnly: boolean) => Promise<void>;
   /** Moves a book and everything under it to another workspace. Not optimistic: the book leaves
@@ -1734,14 +1736,15 @@ export const useNotesStore = create<NotesState>((set, get) => ({
     }
   },
 
-  setBookScope: async (id, global) => {
+  setBookScope: async (id, global, workspaces = null) => {
     const previousBooks = get().books;
     const previousNotes = get().notes;
     // The whole subtree, and the notes in it — the same reach `set_book_scope` has in SQL. A
     // half-patched tree would show a global book with workspace-only children for as long as the
     // round trip takes, which is exactly the state the backend goes out of its way to prevent.
     const subtree = descendantIds(previousBooks, id);
-    const scope = global ? "global" : "workspace";
+    const home = previousBooks.find((book) => book.id === id)?.workspace_id ?? "";
+    const scope = scopeAfter(global, workspaces, home);
     set({
       books: previousBooks.map((book) => (subtree.has(book.id) ? { ...book, scope } : book)),
       notes: previousNotes.map((note) =>
@@ -1749,7 +1752,7 @@ export const useNotesStore = create<NotesState>((set, get) => ({
       ),
     });
     try {
-      await notesSetBookScope(id, global);
+      await notesSetBookScope(id, global, workspaces);
     } catch (error) {
       set({ books: previousBooks, notes: previousNotes });
       pushErrorToast(String(error));

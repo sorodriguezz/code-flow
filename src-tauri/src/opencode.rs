@@ -58,6 +58,31 @@ const COMMIT_MESSAGE_MODEL: &str = "";
 
 const DEFAULT_BINARY: &str = "opencode";
 
+/// What to add to a request OpenCode refused as «pay-as-you-go»: which model was asked for and
+/// which ones the Go plan covers.
+///
+/// OpenCode sells the same models under two providers: `opencode-go/…` is the Go subscription and
+/// `opencode/…` is charged per request against a balance. An agent set to `opencode/glm-5.3` on a Go
+/// plan fails every turn with «Insufficient balance… OpenCode Go covers only requests to the
+/// OpenCode Go provider», which reads as a quota used up — with 1% of the plan spent (2026-11-30).
+/// `None` for any other refusal.
+pub(crate) fn pay_as_you_go_hint(error: &str, model: Option<&str>) -> Option<String> {
+    let lower = error.to_lowercase();
+    if !lower.contains("pay-as-you-go") && !lower.contains("opencode go covers only") {
+        return None;
+    }
+    let covered = "La suscripción OpenCode Go solo cubre los modelos que empiezan con «opencode-go/»";
+    Some(match model.map(str::trim).filter(|model| !model.is_empty()) {
+        None => format!("No había un modelo elegido, así que OpenCode usó el suyo por defecto, que se cobra por uso y no tiene saldo. {covered}: elige uno de esos en el agente."),
+        Some(model) if model.starts_with("opencode-go/") => format!(
+            "El modelo pedido fue «{model}», que sí es de Go: lo que OpenCode cobró por uso fue una petición suya aparte (titula cada sesión con su «small_model»). Define `small_model` con un modelo «opencode-go/…» en la configuración de OpenCode."
+        ),
+        Some(model) => format!(
+            "El modelo «{model}» no es de OpenCode Go: se cobra por uso y esa cuenta no tiene saldo. {covered}: elige uno de esos en el agente (y en su «Modelo en las llamadas», si tiene uno)."
+        ),
+    })
+}
+
 pub struct OpenCodeEngine;
 
 impl AiEngine for OpenCodeEngine {
@@ -92,95 +117,7 @@ impl AiEngine for OpenCodeEngine {
     }
 
     fn build_command(&self, binary: &str, inv: &AiInvocation) -> Command {
-        let mut cmd = crate::proc::command(binary);
-        cmd.arg("run");
-
-        // Everything textual — system instructions, the ask, and the data payload — goes into one
-        // attached file (see the module docs for why: no stdin, no `--system-prompt`, and Windows
-        // `.cmd` shims reject newline args). Order: system → ask → data, so the ask reads as the
-        // primary instruction and the data as its input.
-        let mut brief = String::new();
-        // A text-only run's system prompt is its agent's prompt instead (see [`run_config`]).
-        if let Some(sp) = inv.system_prompt.filter(|_| !inv.text_only) {
-            if !sp.trim().is_empty() {
-                brief.push_str(sp);
-                brief.push_str("\n\n");
-            }
-        }
-        brief.push_str(inv.prompt);
-        // The skills this CLI would not find by itself. It reads no stdin, so the default
-        // `stdin_payload` that carries the note for other engines never reaches it — without this
-        // line every skill synced for it was a folder nobody mentioned.
-        if !inv.skills_note.is_empty() {
-            brief.push_str("\n\n");
-            brief.push_str(inv.skills_note.trim_end());
-        }
-        if !inv.stdin_content.trim().is_empty() {
-            brief.push_str("\n\n----- INPUT -----\n\n");
-            brief.push_str(inv.stdin_content);
-        }
-
-        // Short, single-line, ASCII pointer message — safe through the `.cmd`/cmd.exe layer. MUST
-        // come before `--file` (a variadic array flag that would otherwise swallow it as a path).
-        cmd.arg(
-            "The attached file contains your full instructions and the input to work on. \
-             Follow them exactly and reply with only the requested output.",
-        );
-
-        // Structured events on stdout instead of formatted text. Needed for the session id — it is
-        // reported nowhere else — and the reply is reassembled from the `text` events, which carry
-        // exactly what the default formatter would have printed.
-        cmd.arg("--format").arg("json");
-
-        // Model as `provider/model`; empty means "use opencode's configured default".
-        if !inv.model.trim().is_empty() {
-            cmd.arg("--model").arg(inv.model);
-        }
-        // Auto-approve edits (Claude's `--permission-mode acceptEdits`). Headless runs can't answer
-        // an interactive permission prompt, so the write flows (chat, "fix with AI") set this.
-        //
-        // **`--dangerously-skip-permissions`, not `--auto`.** opencode renamed it; on 1.15.7 the old
-        // spelling is not merely ignored — yargs is strict here, so the CLI printed its own help to
-        // stdout and exited 1, and *every* write flow surfaced that help text as the engine's error.
-        // Verified against 1.15.7: with this flag the run reaches the model.
-        if inv.auto_approve_edits && !inv.read_only && !inv.text_only {
-            cmd.arg("--dangerously-skip-permissions");
-        }
-        if inv.text_only {
-            // Nothing to read, so nothing to be in: an empty folder of its own, as `cline.rs` does.
-            if let Some(dir) = inv.prompt_files.dir("opencode-scratch") {
-                cmd.arg("--dir").arg(dir);
-            }
-            cmd.arg("--agent").arg(TEXT_AGENT);
-            // Skill scans of `~/.claude` and `~/.agents`: a listing a run with no tools cannot use.
-            cmd.env("OPENCODE_DISABLE_EXTERNAL_SKILLS", "1");
-            cmd.env("OPENCODE_DISABLE_CLAUDE_CODE_SKILLS", "1");
-        } else {
-            if let Some(dir) = inv.cwd {
-                cmd.arg("--dir").arg(dir);
-            }
-            if inv.read_only {
-                cmd.arg("--agent").arg(READ_ONLY_AGENT);
-            }
-        }
-        // The app's servers for this run — the repository map — as inline config, which opencode
-        // merges over the user's own files (`OPENCODE_CONFIG_CONTENT`, read in its config loader on
-        // 1.18.31). In the environment, never on the command line, as `claude.rs` does with its
-        // `${VAR}`s. Verified on 1.18.31: `opencode mcp list` connects to it, and a run without
-        // `--dangerously-skip-permissions` calls its tools (`codeflow_map_find_symbol`) unasked.
-        if let Some(config) = run_config(inv) {
-            cmd.env("OPENCODE_CONFIG_CONTENT", config);
-        }
-        // Multi-turn chat: resume *this conversation's* session by id, not whichever session the
-        // CLI happens to consider most recent (see the module docs on `--continue`).
-        if let Some(id) = inv.resume_session_id {
-            cmd.arg("--session").arg(id);
-        }
-        // `--file` last so the message positional above can't be mistaken for another attachment.
-        if let Some(path) = write_payload_file(inv, &brief) {
-            cmd.arg("--file").arg(path);
-        }
-        cmd
+        build_for(binary, inv, cli_major(binary))
     }
 
     /// opencode spells reasoning effort as a model *variant* — `--variant minimal|high|max`, in its
@@ -189,12 +126,15 @@ impl AiEngine for OpenCodeEngine {
     /// to a guess, which leaves the model on whatever its own default is. That is the honest answer
     /// for a CLI that does not have a middle step.
     fn effort_args(&self, effort: &str) -> Vec<String> {
-        let variant = match effort {
-            crate::ai::effort::LOW => "minimal",
-            crate::ai::effort::HIGH => "high",
-            crate::ai::effort::MAX => "max",
-            _ => return Vec::new(),
-        };
+        // 2.x has no `--variant` (an unknown flag there). It takes one on the model instead —
+        // `provider/model#variant` — but only a variant that model offers: `glm-5.3#minimal` ends
+        // the run with «Variant unavailable» (2.4.3, 2026-11-30), and `run` has no way to ask which
+        // ones there are. So a `run` on 2.x goes at the model's own level; turns go over ACP, where
+        // the session lists its levels and the nearest one is chosen (`acp::configure`).
+        if LAST_MAJOR.load(std::sync::atomic::Ordering::Relaxed) >= 2 {
+            return Vec::new();
+        }
+        let Some(variant) = variant_of(effort) else { return Vec::new() };
         vec!["--variant".into(), variant.into()]
     }
 
@@ -224,6 +164,12 @@ impl AiEngine for OpenCodeEngine {
         Some(vec!["models".to_string()])
     }
 
+    /// Only the `provider/model` lines: an update notice, a colour code or a first-run message on
+    /// the same stdout would otherwise be offered as a model.
+    fn parse_models(&self, stdout: &str) -> Vec<String> {
+        parse_model_list(stdout)
+    }
+
     /// opencode is the one engine here that accounts for a run **only after the fact**.
     ///
     /// Its `--format json` stream carries `step_start`, `text` and `error` and nothing else — no
@@ -243,6 +189,23 @@ impl AiEngine for OpenCodeEngine {
     fn parse_usage_probe(&self, stdout: &str) -> Option<AiUsage> {
         parse_export(stdout)
     }
+}
+
+/// `opencode models` stdout as model ids: each line that is one `provider/model` token.
+fn parse_model_list(stdout: &str) -> Vec<String> {
+    crate::ai::strip_ansi(stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            let mut parts = line.splitn(2, '/');
+            let (Some(provider), Some(model)) = (parts.next(), parts.next()) else { return false };
+            !provider.is_empty()
+                && !model.is_empty()
+                && !line.contains(char::is_whitespace)
+                && provider.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        })
+        .map(str::to_string)
+        .collect()
 }
 
 /// The **last** assistant message of an exported session, as usage.
@@ -416,6 +379,166 @@ fn run_config(inv: &AiInvocation) -> Option<String> {
         config["agent"][READ_ONLY_AGENT]["permission"][format!("{}_*", crate::codemap::mcp::SERVER_NAME)] = "allow".into();
     }
     Some(config.to_string())
+}
+
+/// The reasoning level as opencode's variant; `medium` is the absence of one.
+fn variant_of(effort: &str) -> Option<&'static str> {
+    match effort {
+        crate::ai::effort::LOW => Some("minimal"),
+        crate::ai::effort::HIGH => Some("high"),
+        crate::ai::effort::MAX => Some("max"),
+        _ => None,
+    }
+}
+
+/// Runs the command in `dir`. 1.x takes `--dir`; 2.x has no such flag (it answers with its help
+/// text and exit code 1) and works in the folder it is started in.
+fn in_folder(cmd: &mut Command, dir: impl AsRef<std::ffi::OsStr>, major: u32) {
+    if major >= 2 {
+        cmd.current_dir(std::path::Path::new(dir.as_ref()));
+    } else {
+        cmd.arg("--dir").arg(dir);
+    }
+}
+
+/// The major version of the CLI at `binary`, asked once and remembered for ten minutes (an update
+/// in the meantime is then noticed). `1` when it will not say — the line the flags were first
+/// written for — and always `1` under test, where there is no CLI to ask.
+///
+/// 2.x rewrote `run`'s flags (verified on 2.4.3, 2026-11-30: `--dir`, `--variant` and
+/// `--dangerously-skip-permissions` are gone; `--auto` is what it takes). Turns go over ACP, which did not change — but every call that needs a JSON
+/// schema still uses `run`, and on 2.x each one failed with the CLI's help text as its error.
+fn cli_major(binary: &str) -> u32 {
+    if cfg!(test) {
+        return 1;
+    }
+    static KNOWN: std::sync::Mutex<Option<(String, u32, std::time::Instant)>> = std::sync::Mutex::new(None);
+    let mut known = KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((path, major, at)) = known.as_ref() {
+        if path == binary && at.elapsed() < std::time::Duration::from_secs(600) {
+            return *major;
+        }
+    }
+    let mut ask = std::process::Command::new(binary);
+    ask.arg("--version").stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        ask.creation_flags(0x0800_0000);
+    }
+    let major = ask.output().ok().map(|out| major_of(&String::from_utf8_lossy(&out.stdout))).unwrap_or(1);
+    LAST_MAJOR.store(major, std::sync::atomic::Ordering::Relaxed);
+    *known = Some((binary.to_string(), major, std::time::Instant::now()));
+    major
+}
+
+/// The major version the last command was built for — what [`AiEngine::effort_args`], which is
+/// told no binary, goes by.
+static LAST_MAJOR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+
+/// `2` out of `opencode v2.4.3`, `1` out of `1.18.35`, and `1` out of anything else.
+fn major_of(version: &str) -> u32 {
+    version
+        .split(|c: char| !c.is_ascii_digit() && c != '.')
+        .find(|part| part.contains('.') && part.starts_with(|c: char| c.is_ascii_digit()))
+        .and_then(|part| part.split('.').next())
+        .and_then(|major| major.parse().ok())
+        .filter(|major| *major >= 1)
+        .unwrap_or(1)
+}
+
+/// The `run` command for `inv`, in the flags the CLI of that `major` takes.
+fn build_for(binary: &str, inv: &AiInvocation, major: u32) -> Command {
+    let mut cmd = crate::proc::command(binary);
+    cmd.arg("run");
+
+    // Everything textual — system instructions, the ask, and the data payload — goes into one
+    // attached file (see the module docs for why: no stdin, no `--system-prompt`, and Windows
+    // `.cmd` shims reject newline args). Order: system → ask → data, so the ask reads as the
+    // primary instruction and the data as its input.
+    let mut brief = String::new();
+    // A text-only run's system prompt is its agent's prompt instead (see [`run_config`]).
+    if let Some(sp) = inv.system_prompt.filter(|_| !inv.text_only) {
+        if !sp.trim().is_empty() {
+            brief.push_str(sp);
+            brief.push_str("\n\n");
+        }
+    }
+    brief.push_str(inv.prompt);
+    // The skills this CLI would not find by itself. It reads no stdin, so the default
+    // `stdin_payload` that carries the note for other engines never reaches it — without this
+    // line every skill synced for it was a folder nobody mentioned.
+    if !inv.skills_note.is_empty() {
+        brief.push_str("\n\n");
+        brief.push_str(inv.skills_note.trim_end());
+    }
+    if !inv.stdin_content.trim().is_empty() {
+        brief.push_str("\n\n----- INPUT -----\n\n");
+        brief.push_str(inv.stdin_content);
+    }
+
+    // Short, single-line, ASCII pointer message — safe through the `.cmd`/cmd.exe layer. MUST
+    // come before `--file` (a variadic array flag that would otherwise swallow it as a path).
+    cmd.arg(
+        "The attached file contains your full instructions and the input to work on. \
+         Follow them exactly and reply with only the requested output.",
+    );
+
+    // Structured events on stdout instead of formatted text. Needed for the session id — it is
+    // reported nowhere else — and the reply is reassembled from the `text` events, which carry
+    // exactly what the default formatter would have printed.
+    cmd.arg("--format").arg("json");
+
+    // Model as `provider/model`; empty means "use opencode's configured default".
+    if !inv.model.trim().is_empty() {
+        cmd.arg("--model").arg(inv.model);
+    }
+    // Auto-approve edits (Claude's `--permission-mode acceptEdits`). Headless runs can't answer
+    // an interactive permission prompt, so the write flows (chat, "fix with AI") set this.
+    //
+    // **`--dangerously-skip-permissions`, not `--auto`.** opencode renamed it; on 1.15.7 the old
+    // spelling is not merely ignored — yargs is strict here, so the CLI printed its own help to
+    // stdout and exited 1, and *every* write flow surfaced that help text as the engine's error.
+    // Verified against 1.15.7: with this flag the run reaches the model.
+    if inv.auto_approve_edits && !inv.read_only && !inv.text_only {
+        // …and 2.x renamed it back: `--auto` there, where the long spelling is the unknown flag.
+        cmd.arg(if major >= 2 { "--auto" } else { "--dangerously-skip-permissions" });
+    }
+    if inv.text_only {
+        // Nothing to read, so nothing to be in: an empty folder of its own, as `cline.rs` does.
+        if let Some(dir) = inv.prompt_files.dir("opencode-scratch") {
+            in_folder(&mut cmd, dir, major);
+        }
+        cmd.arg("--agent").arg(TEXT_AGENT);
+        // Skill scans of `~/.claude` and `~/.agents`: a listing a run with no tools cannot use.
+        cmd.env("OPENCODE_DISABLE_EXTERNAL_SKILLS", "1");
+        cmd.env("OPENCODE_DISABLE_CLAUDE_CODE_SKILLS", "1");
+    } else {
+        if let Some(dir) = inv.cwd {
+            in_folder(&mut cmd, dir, major);
+        }
+        if inv.read_only {
+            cmd.arg("--agent").arg(READ_ONLY_AGENT);
+        }
+    }
+    // The app's servers for this run — the repository map — as inline config, which opencode
+    // merges over the user's own files (`OPENCODE_CONFIG_CONTENT`, read in its config loader on
+    // 1.18.31). In the environment, never on the command line, as `claude.rs` does with its
+    // `${VAR}`s. Verified on 1.18.31: `opencode mcp list` connects to it, and a run without
+    // `--dangerously-skip-permissions` calls its tools (`codeflow_map_find_symbol`) unasked.
+    if let Some(config) = run_config(inv) {
+        cmd.env("OPENCODE_CONFIG_CONTENT", config);
+    }
+    // Multi-turn chat: resume *this conversation's* session by id, not whichever session the
+    // CLI happens to consider most recent (see the module docs on `--continue`).
+    if let Some(id) = inv.resume_session_id {
+        cmd.arg("--session").arg(id);
+    }
+    // `--file` last so the message positional above can't be mistaken for another attachment.
+    if let Some(path) = write_payload_file(inv, &brief) {
+        cmd.arg("--file").arg(path);
+    }
+    cmd
 }
 
 /// The app's own opencode agents — see [`run_config`].
@@ -693,6 +816,55 @@ fn stale_session_hint(detail: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+
+    /// 2.x's `run`: no `--dir` (the folder is where it starts) and `--auto` for the long flag it
+    /// dropped. 1.x keeps the flags it was written for.
+    #[test]
+    fn the_run_command_follows_the_major_version_of_the_cli() {
+        assert_eq!(major_of("opencode v2.4.3\n"), 2);
+        assert_eq!(major_of("1.18.35"), 1);
+        assert_eq!(major_of("something else"), 1);
+
+        let folder = std::env::temp_dir();
+        let folder = folder.to_string_lossy();
+        let mut inv = AiInvocation::new("arregla esto", "");
+        inv.cwd = Some(&folder);
+        inv.model = "opencode-go/glm-5.3";
+        inv.effort = Some(crate::ai::effort::HIGH);
+        inv.auto_approve_edits = true;
+        let args = |cmd: &Command| cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
+
+        let old = build_for("opencode", &inv, 1);
+        assert!(args(&old).windows(2).any(|pair| pair[0] == "--dir" && pair[1] == folder), "{:?}", args(&old));
+        assert!(args(&old).iter().any(|a| a == "--dangerously-skip-permissions"));
+        assert!(args(&old).windows(2).any(|pair| pair == ["--model", "opencode-go/glm-5.3"]));
+
+        let new = build_for("opencode", &inv, 2);
+        assert!(!args(&new).iter().any(|a| a == "--dir" || a == "--dangerously-skip-permissions"), "{:?}", args(&new));
+        assert_eq!(new.as_std().get_current_dir(), Some(std::path::Path::new(&*folder)));
+        assert!(args(&new).iter().any(|a| a == "--auto"));
+        assert!(args(&new).windows(2).any(|pair| pair == ["--model", "opencode-go/glm-5.3"]), "{:?}", args(&new));
+    }
+
+    /// A request refused as pay-as-you-go names the model that was asked for and what Go covers;
+    /// any other refusal is left as the provider said it.
+    #[test]
+    fn a_pay_as_you_go_refusal_says_which_model_and_what_the_plan_covers() {
+        let refused = "Internal error: Insufficient balance. This request is pay-as-you-go, billed to OpenCode Models credits. OpenCode Go covers only requests to the OpenCode Go provider.";
+        let hint = pay_as_you_go_hint(refused, Some("opencode/glm-5.3")).unwrap();
+        assert!(hint.contains("«opencode/glm-5.3» no es de OpenCode Go") && hint.contains("«opencode-go/»"), "{hint}");
+        assert!(pay_as_you_go_hint(refused, None).unwrap().contains("por defecto"));
+        assert!(pay_as_you_go_hint(refused, Some("opencode-go/glm-5.3")).unwrap().contains("small_model"));
+        assert!(pay_as_you_go_hint("You've hit your weekly limit", Some("opencode/glm-5.3")).is_none());
+    }
+
+    /// A notice, a colour code or a blank line beside the list is not offered as a model.
+    #[test]
+    fn the_model_list_keeps_only_provider_slash_model_lines() {
+        let stdout = "\u{1b}[33mA new version of opencode is available\u{1b}[0m\n\nopencode/beam-free\nopencode-go/kimi-k3\nanthropic/claude-sonnet-5\nRun opencode auth login to add more\n";
+        assert_eq!(parse_model_list(stdout), vec!["opencode/beam-free", "opencode-go/kimi-k3", "anthropic/claude-sonnet-5"]);
+    }
+
     use super::*;
 
     /// Trimmed from a real `opencode export` on 1.15.7 — banner line included, because stripping it
@@ -975,3 +1147,4 @@ mod tests {
         assert!(!path.exists());
     }
 }
+

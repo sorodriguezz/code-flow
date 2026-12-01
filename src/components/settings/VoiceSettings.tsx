@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { isIntelMac } from "../../lib/platform";
 import { Select } from "../common/Select";
 import { Skeleton } from "../common/Skeleton";
 import { Button } from "../common/Button";
@@ -176,7 +177,8 @@ export function VoiceModelsSettings() {
       </div>
 
       <SpeechVoicesBlock />
-      <VoiceCloneBlock />
+      {/* Cloning runs on PyTorch builds Intel Macs no longer get: not offered there. */}
+      {!isIntelMac() && <VoiceCloneBlock />}
     </div>
   );
 }

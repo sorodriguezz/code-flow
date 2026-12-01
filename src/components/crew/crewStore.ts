@@ -10,6 +10,7 @@ export type Overlay =
   | { kind: "launch"; goal?: string; assignee?: { kind: "agent" | "team"; id: string }; cardId?: string; projectId?: string; attachments?: import("../../lib/tauri/chatCommands").ChatAttachment[] }
   | { kind: "wizard"; templateId?: string; agentId?: string }
   | { kind: "card"; id: string }
+  | { kind: "ticket"; uid: string }
   | { kind: "chat"; runId: string; memberId: string; taskId?: string }
   | { kind: "task"; id: string }
   | { kind: "chain"; id: string }

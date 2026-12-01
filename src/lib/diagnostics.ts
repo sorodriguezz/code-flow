@@ -1,4 +1,4 @@
-import { invoke, pendingInvokes } from "./tauri/invoke";
+import { invoke, pendingInvokes, setInvokeFailureReporter } from "./tauri/invoke";
 
 /**
  * What the app knows about itself when something went wrong — and the way a webview's own errors
@@ -28,6 +28,16 @@ export const appDiagnostics = () => invoke<AppDiagnostics>("app_diagnostics");
 /** The text "Copy diagnostics" puts on the clipboard: build, system, and the log's last lines —
  *  scrubbed of secrets, with the home directory written as `~`. */
 export const diagnosticsReport = () => invoke<string>("diagnostics_report");
+
+/** Mirrors `LoggedProblem` in `applog.rs`: one error or warning the log recorded. */
+export interface LoggedProblem {
+  at: string;
+  level: "error" | "warn";
+  message: string;
+}
+
+/** The log's last errors and warnings, newest first — what Settings › About lists. */
+export const diagnosticsProblems = () => invoke<LoggedProblem[]>("diagnostics_list_problems");
 
 /** `THIRD-PARTY-NOTICES.md` as compiled into this build — the copy the licences require to travel
  *  with the app, not with the source. */
@@ -81,16 +91,85 @@ export function monacoNoise(reason: unknown): boolean {
   return reason.message === "Model not found" && /monaco|_acquire|inMemoryTextModelService/.test(reason.stack ?? "");
 }
 
+/**
+ * The browser's notice that a `ResizeObserver` callback resized something it observes, so one
+ * round of notifications waits for the next frame. Nothing is lost and nothing is wrong; it is
+ * raised as an `error` event with no error object, and was two in five of the «errors» of a real
+ * log (2026-11-30), burying the ones that were.
+ */
+export function resizeObserverNoise(message: unknown): boolean {
+  return typeof message === "string" && message.startsWith("ResizeObserver loop");
+}
+
 let installed = false;
 
+/** The same traced problem again within this long is not written twice: a command that fails on
+ *  every poll would otherwise fill the log with one line. */
+const TRACE_REPEAT_MS = 5 * 60_000;
+const TRACE_REMEMBERED = 200;
+const traced = new Map<string, number>();
+
 /**
- * Routes this window's uncaught errors and unhandled promise rejections to the app log. Called once
- * from each entry (`main.tsx`, `satellite.tsx`); the console still gets them as before.
+ * Writes down a problem the app already handled — an error the user was shown, a command that
+ * failed and was caught. Until 2.9.18 only *uncaught* errors reached the log, so the errors users
+ * actually reported («it said it could not download») left nothing in the file they were asked for.
+ *
+ * Does nothing until [`installErrorReporting`] ran: a unit test that pushes an error toast must not
+ * start calling the backend.
+ */
+export function traceProblem(kind: string, message: string, detail?: string | null): void {
+  if (!installed || !message.trim()) return;
+  const key = `${kind}:${message}`;
+  const now = Date.now();
+  const before = traced.get(key);
+  if (before !== undefined && now - before < TRACE_REPEAT_MS) return;
+  traced.delete(key);
+  traced.set(key, now);
+  if (traced.size > TRACE_REMEMBERED) traced.delete(traced.keys().next().value as string);
+  void invoke<void>("log_frontend_error", { kind, message, detail: detail ?? null }).catch(() => {});
+}
+
+/** Commands whose failure is the log's own, or says nothing went wrong. */
+const UNTRACED_COMMANDS = new Set(["log_frontend_error"]);
+
+/** A failed command, written down with its name — never its arguments, which carry the user's data. */
+function traceFailedCommand(command: string, error: unknown): void {
+  if (UNTRACED_COMMANDS.has(command)) return;
+  traceProblem("command", `${command}: ${describeThrown(error)}`);
+}
+
+/** `console.error` also reaches the log: libraries and our own `catch` blocks say there what they
+ *  say nowhere else. Not in development, where React's warnings arrive the same way. */
+function traceConsoleErrors(): void {
+  if (import.meta.env?.DEV) return;
+  const original = console.error.bind(console);
+  let inside = false;
+  console.error = (...parts: unknown[]) => {
+    original(...parts);
+    if (inside) return;
+    inside = true;
+    try {
+      const stack = parts.find((part): part is Error => part instanceof Error)?.stack ?? null;
+      traceProblem("console", parts.map(describeThrown).join(" "), stack);
+    } catch {
+      // Nothing to write with.
+    } finally {
+      inside = false;
+    }
+  };
+}
+
+/**
+ * Routes this window's errors to the app log: the uncaught ones and unhandled promise rejections,
+ * and the handled ones too — every command that fails, every error toast (`toastStore`), every
+ * `console.error`. Called once from each entry (`main.tsx`, `satellite.tsx`); the console still
+ * gets them as before.
  */
 export function installErrorReporting(): void {
   if (installed || typeof window === "undefined") return;
   installed = true;
   window.addEventListener("error", (event) => {
+    if (!event.error && resizeObserverNoise(event.message)) return;
     const where = event.filename ? `${event.filename}:${event.lineno}:${event.colno}` : null;
     reportError("error", event.error ?? event.message, (event.error as Error | undefined)?.stack ?? where);
   });
@@ -101,6 +180,8 @@ export function installErrorReporting(): void {
     }
     reportError("unhandledrejection", event.reason);
   });
+  setInvokeFailureReporter(traceFailedCommand);
+  traceConsoleErrors();
   watchLongTasks();
 }
 

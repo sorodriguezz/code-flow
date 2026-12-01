@@ -124,3 +124,29 @@ describe("a data tab's foreign keys", () => {
     expect(tab("t1").error).toBeNull();
   });
 });
+
+/** The strip's tabs move by drag, as the editor's do (user request, 2026-11-30). */
+describe("moveTab", () => {
+  const order = () => useDbStore.getState().tabs.map((tab) => tab.id);
+
+  beforeEach(() => {
+    useDbStore.setState({ tabs: ["a", "b", "c", "d"].map(restoredTab), activeTabId: "a" });
+  });
+
+  it("drops a tab into the gap it was let go over, in either direction", () => {
+    useDbStore.getState().moveTab("a", 3); // between c and d
+    expect(order()).toEqual(["b", "c", "a", "d"]);
+    useDbStore.getState().moveTab("d", 0); // before the first
+    expect(order()).toEqual(["d", "b", "c", "a"]);
+    useDbStore.getState().moveTab("b", 4); // after the last
+    expect(order()).toEqual(["d", "c", "a", "b"]);
+  });
+
+  it("leaves the strip alone for the gaps either side of the tab, or an unknown tab", () => {
+    useDbStore.getState().moveTab("b", 1);
+    useDbStore.getState().moveTab("b", 2);
+    useDbStore.getState().moveTab("zz", 0);
+    expect(order()).toEqual(["a", "b", "c", "d"]);
+    expect(useDbStore.getState().activeTabId).toBe("a");
+  });
+});

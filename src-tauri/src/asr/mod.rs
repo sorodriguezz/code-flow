@@ -59,6 +59,10 @@ pub struct AsrModel {
 }
 
 /// Sizes and digests from sherpa-onnx's `asr-models` release (GitHub's `digest` field).
+///
+/// Upstream re-uploads an archive under the same name now and then — Parakeet's on 2026-11-07, same
+/// folder and files, re-exported weights — and every download then fails its pin until this list
+/// follows it. `reviewer::download::fetch` now says so plainly instead of downloading it all first.
 pub const MODELS: &[AsrModel] = &[
     AsrModel {
         id: "parakeet",
@@ -66,8 +70,8 @@ pub const MODELS: &[AsrModel] = &[
         family: Family::Transducer,
         url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2",
         archive: "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2",
-        size: 487_170_055,
-        sha256: "5793d0fd397c5778d2cf2126994d58e9d56b1be7c04d13c7a15bb1b4eafb16bf",
+        size: 487_211_443,
+        sha256: "1495e91b59d7fc53ddca91f3431758ec99f8fa253fdb0e1e851be0f72b14b0f9",
         folder: "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
         files: &["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"],
         languages: &[

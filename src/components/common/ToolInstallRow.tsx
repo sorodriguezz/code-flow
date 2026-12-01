@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { CircleAlert, CircleCheck, Download, ExternalLink, Loader2 } from "lucide-react";
+import { CircleAlert, CircleCheck, Download, ExternalLink, FolderSearch, Loader2, X } from "lucide-react";
 import { openExternalUrl } from "../../lib/tauri/commands";
 import { useT } from "../../state/languageStore";
 import { useToolSetupStore } from "../../state/toolSetupStore";
@@ -30,6 +30,8 @@ export function ToolInstallRow({ tool, highlighted }: { tool: ToolStatus; highli
   const lastLine = useToolSetupStore((s) => s.lastLine[tool.id]);
   const result = useToolSetupStore((s) => s.results[tool.id]);
   const install = useToolSetupStore((s) => s.install);
+  const choosePath = useToolSetupStore((s) => s.choosePath);
+  const clearPath = useToolSetupStore((s) => s.clearPath);
   const prerequisite = tool.missingPrerequisite;
   const prerequisiteId = prerequisite === "npm" ? "node" : prerequisite;
   const canOpenPrerequisite = useToolSetupStore((s) => s.tools?.some((entry) => entry.id === prerequisiteId));
@@ -58,6 +60,12 @@ export function ToolInstallRow({ tool, highlighted }: { tool: ToolStatus; highli
               <ExternalLink size={12} />{t("toolSetup.page")}
             </Button>
           )}
+          {/* Installed somewhere CodeFlow does not look: say where, by hand. */}
+          {(!tool.installed || tool.manualPath) && (
+            <Button size="sm" variant="ghost" title={t("toolSetup.choosePathHint")} disabled={running} onClick={() => void choosePath(tool.id)}>
+              <FolderSearch size={12} />{t(tool.manualPath ? "toolSetup.changePath" : "toolSetup.choosePath")}
+            </Button>
+          )}
           {!tool.installed && tool.command && (
             <Button
               size="sm"
@@ -73,6 +81,15 @@ export function ToolInstallRow({ tool, highlighted }: { tool: ToolStatus; highli
           )}
         </div>
       </div>
+      {tool.manualPath && (
+        <p className="flex min-w-0 items-center gap-1.5 text-[11px] text-[var(--cf-text-muted)]">
+          <span className="shrink-0">{t("toolSetup.manualPath")}</span>
+          <code className="min-w-0 select-text truncate font-mono" title={tool.manualPath}>{tool.manualPath}</code>
+          <button type="button" onClick={() => void clearPath(tool.id)} title={t("toolSetup.clearPath")} aria-label={t("toolSetup.clearPath")} className="shrink-0 rounded p-0.5 hover:bg-[var(--cf-hover)]">
+            <X size={11} />
+          </button>
+        </p>
+      )}
       {tool.installed && tool.detail && (
         <p className="select-text break-all font-mono text-[11px] text-[var(--cf-text-muted)]">{tool.detail}</p>
       )}

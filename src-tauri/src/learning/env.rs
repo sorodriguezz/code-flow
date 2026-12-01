@@ -91,7 +91,9 @@ pub struct Standalone {
 /// The `astral-sh/python-build-standalone` release the builds below come from.
 pub const STANDALONE_RELEASE: &str = "20261013";
 
-/// CPython 3.12 for every platform that can train: Apple Silicon (MLX) and the NVIDIA hosts (PEFT).
+/// CPython 3.12 for every platform that can train — Apple Silicon (MLX) and the NVIDIA hosts (PEFT) —
+/// and for Intel Macs, whose voice engines need a Python of their own where the system has none
+/// (2026-11-30: «This machine has no Python 3.10 or newer…» on an Intel Mac).
 /// `install_only_stripped`: the interpreter and the standard library, no debug symbols.
 pub const STANDALONE: &[Standalone] = &[
     Standalone {
@@ -99,6 +101,12 @@ pub const STANDALONE: &[Standalone] = &[
         file: "cpython-3.12.15+20261013-aarch64-apple-darwin-install_only_stripped.tar.gz",
         size: 25_052_618,
         sha256: "9866e11cf2ae9caa1e671383786f248859a52dd8bfb702fb4c0dc2c65f1d36de",
+    },
+    Standalone {
+        target: "x86_64-apple-darwin",
+        file: "cpython-3.12.15+20261013-x86_64-apple-darwin-install_only_stripped.tar.gz",
+        size: 24_774_808,
+        sha256: "d09998f85752b646873a8a6bc7eea442a0d251b1c8d2413aa8ea06ef131c3335",
     },
     Standalone {
         target: "x86_64-pc-windows-msvc",
@@ -124,6 +132,7 @@ pub const STANDALONE: &[Standalone] = &[
 pub fn standalone_here() -> Option<&'static Standalone> {
     let target = match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => "aarch64-apple-darwin",
+        ("macos", "x86_64") => "x86_64-apple-darwin",
         ("windows", "x86_64") => "x86_64-pc-windows-msvc",
         ("linux", "x86_64") => "x86_64-unknown-linux-gnu",
         ("linux", "aarch64") => "aarch64-unknown-linux-gnu",
@@ -238,6 +247,10 @@ async fn candidates() -> Vec<PathBuf> {
     // The one this app downloaded, when it did.
     let mut found: Vec<PathBuf> = vec![standalone_python(&root())];
     let names: &[&str] = if cfg!(windows) { &["python.exe", "python3.exe"] } else { &["python3"] };
+    // One chosen by hand in Instalaciones (`tool_paths`), before anything found by searching.
+    for dir in crate::tool_paths::dirs() {
+        found.extend(names.iter().map(|name| dir.join(name)));
+    }
     if let Some(path) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path) {
             found.extend(names.iter().map(|name| dir.join(name)));

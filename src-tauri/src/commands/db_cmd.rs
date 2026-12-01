@@ -166,9 +166,14 @@ pub fn db_set_connection_group(
 /// Like [`db_set_connection_group`], and for the same reason, this deliberately does not touch the
 /// registry: a live session and its SSH tunnel survive being re-scoped.
 #[tauri::command]
-pub fn db_set_connection_scope(db: State<Db>, id: String, global: bool) -> Result<(), String> {
+pub fn db_set_connection_scope(
+    db: State<Db>,
+    id: String,
+    global: bool,
+    workspaces: Option<Vec<String>>,
+) -> Result<(), String> {
     let conn = db.0.lock().map_err(|e| e.to_string())?;
-    queries::set_connection_scope(&conn, &id, global).map_err(|e| e.to_string())
+    queries::set_connection_scope_with(&conn, &id, global, workspaces.as_deref()).map_err(|e| e.to_string())
 }
 
 /// Moves a connection to another workspace and files it there.
@@ -189,9 +194,11 @@ pub fn db_set_group_scope(
     workspace_id: String,
     name: String,
     global: bool,
+    workspaces: Option<Vec<String>>,
 ) -> Result<(), String> {
     let conn = db.0.lock().map_err(|e| e.to_string())?;
-    queries::set_group_scope(&conn, &workspace_id, name.trim(), global).map_err(|e| e.to_string())
+    queries::set_group_scope_with(&conn, &workspace_id, name.trim(), global, workspaces.as_deref())
+        .map_err(|e| e.to_string())
 }
 
 /// Moves a group and its members to another workspace.
