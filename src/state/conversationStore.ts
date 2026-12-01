@@ -63,6 +63,7 @@ import { newLaneReader, readRunLine, type LaneMark } from "../lib/subagentLanes"
 import { leavesContextAsIs, passesCompactThreshold } from "../lib/contextWindow";
 import { usePreferencesStore } from "./preferencesStore";
 import { translate } from "./languageStore";
+import { appendSteer, flattenSteers } from "../lib/chatSteer";
 import { pushErrorToast, pushSuccessToast } from "./toastStore";
 import { notify } from "./notificationStore";
 import { useWorkspaceStore } from "./workspaceStore";
@@ -71,6 +72,11 @@ import {
   chatQueueKey,
   dropChatQueue,
   enqueueChatMessage,
+  ensureSteerListener,
+  offerQueueToTurn,
+  registerSteerSurface,
+  retractQueued,
+  settleSteers,
   holdChatQueue,
   queuedAttachmentIds,
   queuedMessages,
@@ -977,6 +983,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     // Set before the listener resolves so a second call in the same tick — React StrictMode mounts
     // effects twice — cannot register a duplicate subscription.
     subscribed = true;
+    ensureSteerListener();
     void onAiChatDelta((event) => {
       applyStream(event);
     }).then((off) => {
@@ -1510,6 +1517,9 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       over?.skill ?? null,
     )
       .then((reply) => {
+        // What it read mid-turn leaves the queue before anything advances it; what it did not
+        // read waits for the next turn like any queued message.
+        addSteersToQuestion(conversationId, settleSteers(queueOf(conversationId), runId, reply.steered));
         const trace = snapshotTrace(runId);
         const messageId = reply.message_id;
         // Read before the adoption below, and under either key: a turn that streamed adopted the
@@ -1631,6 +1641,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
         get().drainQueue(conversationId);
       })
       .catch((e) => {
+        settleSteers(queueOf(conversationId), runId, undefined);
         // Whichever id the answer is filed under by now: a turn that streamed before it failed
         // adopted the backend's id on its first chunk, and clearing the stale placeholder would
         // leave the accumulated fragments in the buffers for the rest of the session.
@@ -1757,6 +1768,8 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       attachments: files.length > 0 ? files : undefined,
       command,
     });
+    // The turn that is running may read it in its next step (`chatQueueStore`'s offers).
+    if (session.sending && session.runId) void offerQueueToTurn(key, session.runId, { filesIn: "chat", conversationId });
     // A no-op while a turn runs, which is the ordinary case. It matters when the conversation is
     // idle behind a held queue: queuing released it, so the oldest message goes now.
     get().drainQueue(conversationId);
@@ -1784,6 +1797,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
   },
 
   discardQueued: (conversationId, itemId) => {
+    retractOffered(conversationId, itemId);
     const taken = takeQueuedChatMessage(queueOf(conversationId), itemId);
     for (const file of taken?.attachments ?? []) {
       // Best-effort, like the chip's own ✕: a copy that could not be deleted is swept with the
@@ -1793,6 +1807,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
   },
 
   editQueued: (conversationId, itemId) => {
+    retractOffered(conversationId, itemId);
     const taken = takeQueuedChatMessage(queueOf(conversationId), itemId);
     const files = taken?.attachments ?? [];
     if (files.length > 0) {
@@ -1817,7 +1832,8 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     if (!session || session.sending) return;
     const question = questionBehind(session.messages, turn);
     if (!question) return;
-    get().send(conversationId, question.content);
+    // What the model read mid-turn was part of the question: asked again as one message.
+    get().send(conversationId, flattenSteers(question.content));
   },
 
   stop: (conversationId) => {
@@ -2476,3 +2492,50 @@ registerIslandApp(["chat"], {
     await state.open(id);
   },
 });
+
+// --- Mid-turn messages (`steer.rs`) -----------------------------------------------------------
+
+/** The conversation whose running turn `runId` is. */
+function conversationOfRun(runId: string): string | null {
+  const found = Object.entries(useConversationStore.getState().byConversation).find(([, session]) => session.sending && session.runId === runId);
+  return found ? found[0] : null;
+}
+
+/** Adds what the model read mid-turn to the question of the turn it is answering — the last one. */
+function addSteersToQuestion(conversationId: string, texts: readonly string[]): void {
+  if (texts.length === 0) return;
+  useConversationStore.setState((s) => {
+    const session = s.byConversation[conversationId];
+    if (!session) return s;
+    const at = session.messages.map((m) => m.role).lastIndexOf("user");
+    if (at === -1) return s;
+    const messages = session.messages.slice();
+    messages[at] = { ...messages[at], content: texts.reduce(appendSteer, messages[at].content) };
+    return { byConversation: { ...s.byConversation, [conversationId]: { ...session, messages } } };
+  });
+}
+
+/** A queued message offered to the running turn is taken back from it too — unless it already
+ *  reached the model, which then reads it and the question shows it. */
+function retractOffered(conversationId: string, itemId: string): void {
+  const item = queuedMessages(queueOf(conversationId)).find((queued) => queued.id === itemId) ?? null;
+  void retractQueued(item).then((retracted) => {
+    if (!retracted) pushSuccessToast(translate("chat.queueSteerTooLate"));
+  });
+}
+
+registerSteerSurface({
+  keyOfRun: (runId) => {
+    const conversationId = conversationOfRun(runId);
+    return conversationId ? queueOf(conversationId) : null;
+  },
+  onAbsorbed: (runId, text) => {
+    const conversationId = conversationOfRun(runId);
+    if (conversationId) addSteersToQuestion(conversationId, [text]);
+  },
+  filesOfRun: (runId) => {
+    const conversationId = conversationOfRun(runId);
+    return conversationId ? { filesIn: "chat", conversationId } : undefined;
+  },
+})
+

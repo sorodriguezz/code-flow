@@ -1814,6 +1814,7 @@ mod tests_support {
             disabled_plugins: Vec::new(),
             asks_tool_permissions: false,
             full_access: false,
+            steer: false,
         }
     }
 }

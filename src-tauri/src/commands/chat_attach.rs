@@ -489,6 +489,12 @@ pub fn repo_chat_remove_attachment(conversation_id: String, attachment_id: Strin
     remove_from(&safe_repo_conversation_dir(&conversation_id)?, &attachment_id)
 }
 
+/// Every file a chat-workspace (or workspace chat) conversation has — what a message offered to a
+/// running turn resolves its ids against (`steer::chat_steer`).
+pub fn chat_conversation_attachments(conversation_id: &str) -> Vec<ChatAttachment> {
+    safe_conversation_dir(conversation_id).map(|dir| list_dir(&dir)).unwrap_or_default()
+}
+
 /// Every file a repository conversation has — what `send_chat_message` resolves a turn's ids
 /// against, so the frontend never names a path itself.
 pub fn repo_conversation_attachments(conversation_id: &str) -> Vec<ChatAttachment> {

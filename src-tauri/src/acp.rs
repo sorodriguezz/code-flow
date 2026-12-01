@@ -172,7 +172,12 @@ impl Connection {
         self.pid
     }
 
-    fn stderr_tail(&self) -> String {
+    /// What the server sends unasked — held by whoever drives a turn on it.
+    pub(crate) async fn events(&self) -> tokio::sync::MutexGuard<'_, mpsc::UnboundedReceiver<Incoming>> {
+        self.events.lock().await
+    }
+
+    pub(crate) fn stderr_tail(&self) -> String {
         self.stderr_tail.lock().map(|t| t.trim().to_string()).unwrap_or_default()
     }
 
@@ -553,12 +558,25 @@ async fn turn(
         brief.push_str(note);
     }
     let policy = Policy::of(engine, inv, read_only, connection_servers(servers));
-    let prompt = connection.request(
-        "session/prompt",
-        json!({"sessionId": session, "prompt": [{"type": "text", "text": brief}]}),
-        PROMPT_CEILING,
-    );
-    tokio::pin!(prompt);
+    type Prompt<'c> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, String>> + Send + 'c>>;
+    let ask = |text: &str| -> Prompt<'_> {
+        Box::pin(connection.request("session/prompt", json!({"sessionId": session, "prompt": [{"type": "text", "text": text}]}), PROMPT_CEILING))
+    };
+    let mut prompt = ask(&brief);
+
+    // Messages the user writes while the turn runs (`crate::steer`). agy (1.5.21, 2026-12-01) takes
+    // a second `session/prompt` on a session that is answering by ending the first one (`end_turn`,
+    // no text) and carrying on the same work in the second, with both messages in view: so a
+    // message is sent as a prompt of its own, the earlier prompt is kept until it ends — that is
+    // the moment it was taken — and the newest prompt is the turn's answer. One at a time: the next
+    // waits until the one before it was taken. A newer prompt refused outright (an agent that keeps
+    // one prompt per session) gives the turn back to the one it replaced, and the message stays in
+    // the app's queue.
+    let mut steering = if inv.steer { crate::steer::open_for(ctx, engine) } else { None };
+    let mut listening = steering.is_some();
+    let mut superseded: Option<(Prompt<'_>, crate::steer::Steer)> = None;
+    let mut waiting: std::collections::VecDeque<crate::steer::Steer> = std::collections::VecDeque::new();
+    let mut earlier_usage: Vec<AiUsage> = Vec::new();
 
     let activity = ai_runs::Activity::new();
     let idle_limit = crate::ai::idle_limit_for(engine);
@@ -572,7 +590,50 @@ async fn turn(
             }
         };
         tokio::select! {
-            answer = &mut prompt => break Some(answer),
+            answer = &mut prompt => match superseded.take() {
+                Some((older, _refused)) if answer.is_err() => {
+                    prompt = older;
+                    listening = false;
+                }
+                Some((_older, steer)) => {
+                    if let Some(inbox) = &steering {
+                        inbox.absorbed(steer);
+                    }
+                    break Some(answer);
+                }
+                None => break Some(answer),
+            },
+            older = async { superseded.as_mut().expect("guarded by the precondition").0.as_mut().await }, if superseded.is_some() => {
+                let (_, steer) = superseded.take().expect("guarded by the precondition");
+                if let Some(usage) = older.as_ref().ok().and_then(usage_of) {
+                    earlier_usage.push(usage);
+                }
+                if let Some(inbox) = &steering {
+                    inbox.absorbed(steer);
+                }
+                while let Some(next) = waiting.pop_front() {
+                    if steering.as_ref().is_some_and(|inbox| inbox.claim(&next)) {
+                        translator.new_paragraph();
+                        let older = std::mem::replace(&mut prompt, ask(next.for_engine()));
+                        superseded = Some((older, next));
+                        break;
+                    }
+                }
+            }
+            steer = async { steering.as_mut().expect("guarded by the precondition").rx.recv().await }, if listening && cancelled_at.is_none() => {
+                match steer {
+                    Some(steer) if superseded.is_none() => {
+                        if steering.as_ref().is_some_and(|inbox| inbox.claim(&steer)) {
+                            activity.touch();
+                            translator.new_paragraph();
+                            let older = std::mem::replace(&mut prompt, ask(steer.for_engine()));
+                            superseded = Some((older, steer));
+                        }
+                    }
+                    Some(steer) => waiting.push_back(steer),
+                    None => listening = false,
+                }
+            }
             event = events.recv() => {
                 let Some(event) = event else { break None };
                 activity.touch();
@@ -651,8 +712,23 @@ async fn turn(
                 None => failure(&error),
             })
         }
-        Some(Ok(result)) => finish(engine, &result, translator, session, model, cancelled_at.is_some()),
+        Some(Ok(result)) => finish(engine, &result, translator, session, model, cancelled_at.is_some()).map(|mut run| {
+            // What the prompts it replaced spent is this turn's too.
+            for earlier in earlier_usage {
+                let usage = run.usage.get_or_insert_with(AiUsage::default);
+                usage.input_tokens += earlier.input_tokens;
+                usage.output_tokens += earlier.output_tokens;
+                usage.cache_read_tokens += earlier.cache_read_tokens;
+                usage.cache_write_tokens += earlier.cache_write_tokens;
+                usage.cost_usd = match (usage.cost_usd, earlier.cost_usd) {
+                    (Some(a), Some(b)) => Some(a + b),
+                    (a, b) => a.or(b),
+                };
+            }
+            run
+        }),
     };
+    drop(steering);
     Turn::Done(result, healthy)
 }
 
@@ -1107,6 +1183,12 @@ struct Translator {
 impl Translator {
     fn new(servers: Vec<String>) -> Translator {
         Translator { servers, answer: String::new(), block: String::new(), seen_tools: Default::default(), context_used: None, refused: Vec::new(), after_tool: false, live: Vec::new(), guard: LoopGuard::default(), awaiting: HashMap::new(), looped: None }
+    }
+
+    /// What the agent writes next starts a paragraph of its own — after a message the user sent
+    /// mid-turn (`crate::steer`) cut the earlier prompt off, maybe mid-sentence.
+    fn new_paragraph(&mut self) {
+        self.after_tool = true;
     }
 
     fn notification(&mut self, method: &str, params: &Value, session: &str) -> Vec<String> {

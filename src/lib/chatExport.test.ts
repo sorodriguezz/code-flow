@@ -100,3 +100,22 @@ describe("exportFileName", () => {
     expect(exportFileName("x".repeat(200), "markdown")).toHaveLength(83);
   });
 });
+
+describe("a question that took messages mid-turn", () => {
+  it("exports them under the question, without the joining comment", async () => {
+    const { STEER_MARK } = await import("./chatSteer");
+    const conversation = {
+      title: "t",
+      exportedAt: "2026-12-01T00:00:00Z",
+      attachments: [],
+      turns: [{ role: "user" as const, content: `fix it${STEER_MARK}also the tests` }],
+    };
+    const markdown = conversationToMarkdown(conversation, { ...labels, steered: "Añadido" });
+    expect(markdown).toContain("fix it");
+    expect(markdown).toContain("> ↳ Añadido: also the tests");
+    expect(markdown).not.toContain("cf:steer");
+    const json = JSON.parse(conversationToJson(conversation));
+    expect(json.turns[0].content).toBe("fix it");
+    expect(json.turns[0].steered).toEqual(["also the tests"]);
+  });
+});

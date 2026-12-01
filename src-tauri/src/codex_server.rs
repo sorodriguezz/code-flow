@@ -1,0 +1,522 @@
+//! A Codex chat turn over `codex app-server` — the transport that can take a message mid-turn.
+//!
+//! # Why a second transport for one engine
+//!
+//! Every other Codex flow runs `codex exec`, which reads its brief once and nothing after it. The
+//! app-server answers the same turn over JSON-RPC and has `turn/steer`: a message for the turn in
+//! flight, which the model reads at its next step (measured on 0.172.0, 2026-12-01 — the echo comes
+//! back as a `userMessage` item carrying our `clientUserMessageId`, and a turn that already ended
+//! answers "no active turn to steer"). So a chat turn somebody is watching runs here, and the
+//! messages the user writes while it works go into it (`crate::steer`).
+//!
+//! # The same turn, not a new one
+//!
+//! Nothing the chat relies on is re-decided here. The command `codex exec` would have been started
+//! with is built as always (`CodexEngine::build_command` — the app's MCP servers and their secrets,
+//! the servers this conversation keeps out, the approval policy, the reasoning level) and its `-c`
+//! overrides and environment start the server instead; what `exec` takes as flags (the sandbox, the
+//! model, the folder) goes in `thread/start`. What the server reports is written back as the lines
+//! `codex exec --json` prints, so the run log, the answer, the usage and the session id are read by
+//! the code that reads `exec` (`CodexEngine::interpret`). A server that will not start or answer
+//! leaves the turn to `codex exec`, without steering.
+
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+use crate::acp::{Connection, Incoming};
+use crate::ai::{AiEngine, AiInvocation, AiRun};
+use crate::ai_runs::{self, RunCtx};
+
+pub(crate) enum Outcome {
+    Ran(Result<AiRun, String>),
+    Unavailable(String),
+}
+
+/// What `codex exec` would have been told, sorted into what the server takes where.
+#[derive(Debug, Default, PartialEq)]
+struct ExecShape {
+    /// `-c key=value` overrides, for the server's command line.
+    config: Vec<String>,
+    model: Option<String>,
+    sandbox: Option<String>,
+    cwd: Option<String>,
+    add_dirs: Vec<String>,
+}
+
+/// Reads the arguments of a `codex exec` command. `None` for one carrying anything this transport
+/// does not know how to pass on — the turn then stays on `exec`, where it is understood.
+fn exec_shape(args: &[String]) -> Option<ExecShape> {
+    let mut shape = ExecShape::default();
+    let mut rest = args.iter();
+    if rest.next().map(String::as_str) != Some("exec") {
+        return None;
+    }
+    let mut prompt_seen = false;
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "resume" => {
+                rest.next()?;
+            }
+            "-c" => shape.config.push(rest.next()?.clone()),
+            "--model" => shape.model = Some(rest.next()?.clone()),
+            "--sandbox" => shape.sandbox = Some(rest.next()?.clone()),
+            "--cd" => shape.cwd = Some(rest.next()?.clone()),
+            "--add-dir" => shape.add_dirs.push(rest.next()?.clone()),
+            "--json" | "--skip-git-repo-check" => {}
+            flag if flag.starts_with('-') => return None,
+            _ if !prompt_seen => prompt_seen = true,
+            _ => return None,
+        }
+    }
+    Some(shape)
+}
+
+/// One app-server item as the `codex exec --json` item it is. `None` for what `exec` does not print.
+fn exec_item(item: &Value) -> Option<Value> {
+    let id = item.get("id").cloned().unwrap_or(Value::Null);
+    let status = |value: &Value| {
+        match value.get("status").and_then(Value::as_str).unwrap_or("completed") {
+            "inProgress" => "in_progress",
+            "declined" => "failed",
+            other => other,
+        }
+        .to_string()
+    };
+    Some(match item.get("type").and_then(Value::as_str)? {
+        "agentMessage" => json!({"id": id, "type": "agent_message", "text": item.get("text").cloned().unwrap_or_default()}),
+        "reasoning" => {
+            let text = item.get("summary").and_then(Value::as_array).map(|parts| {
+                parts.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n")
+            });
+            json!({"id": id, "type": "reasoning", "text": text.unwrap_or_default()})
+        }
+        "commandExecution" => json!({
+            "id": id,
+            "type": "command_execution",
+            "command": item.get("command").cloned().unwrap_or_default(),
+            "aggregated_output": item.get("aggregatedOutput").cloned().unwrap_or(json!("")),
+            "exit_code": item.get("exitCode").cloned().unwrap_or(Value::Null),
+            "status": status(item),
+        }),
+        "fileChange" => {
+            let changes: Vec<Value> = item
+                .get("changes")
+                .and_then(Value::as_array)
+                .map(|changes| {
+                    changes
+                        .iter()
+                        .map(|change| {
+                            json!({
+                                "path": change.get("path").cloned().unwrap_or_default(),
+                                "kind": change.pointer("/kind/type").cloned().unwrap_or(json!("update")),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            json!({"id": id, "type": "file_change", "changes": changes, "status": status(item)})
+        }
+        "mcpToolCall" => json!({
+            "id": id,
+            "type": "mcp_tool_call",
+            "server": item.get("server").cloned().unwrap_or_default(),
+            "tool": item.get("tool").cloned().unwrap_or_default(),
+            "arguments": item.get("arguments").cloned().unwrap_or(Value::Null),
+            "status": status(item),
+        }),
+        "webSearch" => json!({"id": id, "type": "web_search", "query": item.get("query").cloned().unwrap_or_default()}),
+        _ => return None,
+    })
+}
+
+/// A turn's spending as `codex exec`'s `turn.completed` reports it: the sum of each request's own
+/// (`tokenUsage.last`), which is what one turn cost — `total` is the thread's.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+struct Spent {
+    input: i64,
+    cached: i64,
+    cache_write: i64,
+    output: i64,
+    reasoning: i64,
+    /// The prompt of the last request: what the model held when it answered — the context meter.
+    last_input: i64,
+}
+
+impl Spent {
+    fn add(&mut self, last: &Value) {
+        let n = |key: &str| last.get(key).and_then(Value::as_i64).unwrap_or(0);
+        self.input += n("inputTokens");
+        self.cached += n("cachedInputTokens");
+        self.cache_write += n("cacheWriteInputTokens");
+        self.output += n("outputTokens");
+        self.reasoning += n("reasoningOutputTokens");
+        self.last_input = n("inputTokens");
+    }
+
+    fn line(&self) -> Value {
+        json!({"type": "turn.completed", "usage": {
+            "input_tokens": self.input,
+            "cached_input_tokens": self.cached,
+            "cache_write_input_tokens": self.cache_write,
+            "output_tokens": self.output,
+            "reasoning_output_tokens": self.reasoning,
+        }})
+    }
+}
+
+/// Approvals are answered no: the turn runs with `approval_policy = "never"`, so one arriving is
+/// the server asking for something this run did not allow.
+async fn answer_request(connection: &Connection, id: Value, method: &str) {
+    let decline = json!({"decision": "decline"});
+    let result = match method {
+        "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" | "execCommandApproval" | "applyPatchApproval" => Ok(decline),
+        _ => Err((-32601, format!("CodeFlow does not answer {method}"))),
+    };
+    connection.respond(id, result).await;
+}
+
+pub(crate) async fn run(
+    engine: &dyn AiEngine,
+    binary: &str,
+    inv: &AiInvocation<'_>,
+    ctx: &Option<RunCtx>,
+    cancel: &mut Option<tokio::sync::watch::Receiver<bool>>,
+) -> Outcome {
+    // The command `exec` would have run, and the reasoning level `spawn_once` would add to it.
+    let exec = engine.build_command(binary, inv);
+    let mut args: Vec<String> = exec.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+    if let Some(level) = inv.effort.filter(|level| crate::ai::effort::valid(level)) {
+        if engine.model_supports_effort(inv.model) {
+            args.extend(engine.effort_args_for(level, inv.model));
+        }
+    }
+    let Some(shape) = exec_shape(&args) else {
+        return Outcome::Unavailable("a flag the app-server does not take".into());
+    };
+    let mut server_args = vec!["app-server".to_string()];
+    for value in &shape.config {
+        server_args.push("-c".into());
+        server_args.push(value.clone());
+    }
+    let team_cf = inv.cwd.map(crate::team::cf_env_for).unwrap_or_default();
+    let mut cmd = crate::ai::acp_command(engine, binary, &server_args, &team_cf);
+    for (name, value) in exec.as_std().get_envs() {
+        match value {
+            Some(value) => cmd.env(name, value),
+            None => cmd.env_remove(name),
+        };
+    }
+    if let Some(dir) = shape.cwd.as_deref().or(inv.cwd) {
+        cmd.current_dir(dir);
+    }
+    crate::proc::hide_console(&mut cmd);
+    let connection = match Connection::start(cmd) {
+        Ok(connection) => connection,
+        Err(error) => return Outcome::Unavailable(error),
+    };
+    if let (Some(ctx), Some(pid)) = (ctx, connection.pid()) {
+        ai_runs::tag_process(pid, Some(&ctx.run_id));
+    }
+    let initialized = connection
+        .request("initialize", json!({"clientInfo": {"name": "CodeFlow", "version": env!("CODEFLOW_VERSION")}}), Duration::from_secs(60))
+        .await;
+    if let Err(error) = initialized {
+        let tail = connection.stderr_tail();
+        connection.kill();
+        return Outcome::Unavailable(if tail.is_empty() { error } else { format!("{error}: {tail}") });
+    }
+    let _ = connection.notify("initialized", json!({})).await;
+    let result = turn(engine, &connection, inv, &shape, ctx, cancel).await;
+    connection.kill();
+    result
+}
+
+async fn turn(
+    engine: &dyn AiEngine,
+    connection: &Connection,
+    inv: &AiInvocation<'_>,
+    shape: &ExecShape,
+    ctx: &Option<RunCtx>,
+    cancel: &mut Option<tokio::sync::watch::Receiver<bool>>,
+) -> Outcome {
+    let cwd = shape.cwd.as_deref().or(inv.cwd);
+    let mut thread_params = json!({"approvalPolicy": "never"});
+    if let Some(cwd) = cwd {
+        thread_params["cwd"] = json!(cwd);
+    }
+    if let Some(model) = shape.model.as_deref().filter(|m| !m.trim().is_empty()) {
+        thread_params["model"] = json!(model);
+    }
+    if let Some(sandbox) = &shape.sandbox {
+        thread_params["sandbox"] = json!(sandbox);
+    }
+    // The conversation's thread when there is one — and a fresh one when it is gone, as a turn on
+    // `exec` would fail to resume it: the chat goes on, without the history it cannot get back.
+    let opened = match inv.resume_session_id {
+        Some(id) => {
+            let mut params = thread_params.clone();
+            params["threadId"] = json!(id);
+            match connection.request("thread/resume", params, Duration::from_secs(120)).await {
+                Ok(opened) => Ok(opened),
+                Err(_) => connection.request("thread/start", thread_params, Duration::from_secs(120)).await,
+            }
+        }
+        None => connection.request("thread/start", thread_params, Duration::from_secs(120)).await,
+    };
+    let opened = match opened {
+        Ok(opened) => opened,
+        Err(error) => return Outcome::Unavailable(error),
+    };
+    let Some(thread) = opened.pointer("/thread/id").and_then(Value::as_str).map(str::to_string) else {
+        return Outcome::Unavailable("thread/start answered no thread id".into());
+    };
+    let model = opened.get("model").and_then(Value::as_str).map(str::to_string);
+
+    let mut events = connection.events().await;
+    while events.try_recv().is_ok() {}
+
+    let mut input = vec![json!({"type": "text", "text": engine.stdin_payload(inv)})];
+    for image in inv.attachments.iter().filter(|a| a.is_image) {
+        input.push(json!({"type": "localImage", "path": image.path}));
+    }
+    let mut turn_params = json!({"threadId": thread, "input": input});
+    // More working copies a turn that writes may write in, as `--add-dir` did for `exec`.
+    if shape.sandbox.as_deref() == Some("workspace-write") && !shape.add_dirs.is_empty() {
+        let mut roots: Vec<String> = cwd.map(str::to_string).into_iter().collect();
+        roots.extend(shape.add_dirs.iter().cloned());
+        turn_params["sandboxPolicy"] = json!({"type": "workspaceWrite", "writableRoots": roots});
+    }
+    let started = match connection.request("turn/start", turn_params, Duration::from_secs(120)).await {
+        Ok(started) => started,
+        Err(error) => return Outcome::Ran(Err(format!("codex exited with an error (turn/start): {error}"))),
+    };
+    let Some(turn_id) = started.pointer("/turn/id").and_then(Value::as_str).map(str::to_string) else {
+        return Outcome::Ran(Err("codex exited with an error (turn/start): no turn id".into()));
+    };
+
+    let mut steering = if inv.steer { crate::steer::open_for(ctx, engine) } else { None };
+    let mut listening = steering.is_some();
+
+    let emit = |line: &Value, stdout: &mut String| {
+        let text = line.to_string();
+        if let Some(ctx) = ctx {
+            ai_runs::emit_line(ctx, "stdout", &text);
+        }
+        stdout.push_str(&text);
+        stdout.push('\n');
+    };
+    let mut stdout = String::new();
+    emit(&json!({"type": "thread.started", "thread_id": thread}), &mut stdout);
+    emit(&json!({"type": "turn.started"}), &mut stdout);
+
+    let activity = ai_runs::Activity::new();
+    let idle_limit = crate::ai::idle_limit_for(engine);
+    let mut spent = Spent::default();
+    let mut failure: Option<String> = None;
+    let mut interrupted_at: Option<std::time::Instant> = None;
+    let status = loop {
+        let grace = async {
+            match interrupted_at {
+                Some(at) => tokio::time::sleep(Duration::from_secs(10).saturating_sub(at.elapsed())).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            event = events.recv() => {
+                let Some(event) = event else { break "closed".to_string() };
+                activity.touch();
+                match event {
+                    Incoming::Notification { method, params } => {
+                        if params.get("turnId").and_then(Value::as_str).is_some_and(|id| id != turn_id) {
+                            continue;
+                        }
+                        match method.as_str() {
+                            "item/started" | "item/completed" => {
+                                let Some(item) = params.get("item") else { continue };
+                                if let Some(exec) = exec_item(item) {
+                                    let kind = if method == "item/started" { "item.started" } else { "item.completed" };
+                                    // `exec` prints a message once, whole.
+                                    if !(kind == "item.started" && exec["type"] == "agent_message") {
+                                        emit(&json!({"type": kind, "item": exec}), &mut stdout);
+                                    }
+                                }
+                            }
+                            "item/agentMessage/delta" => {
+                                if let (Some(ctx), Some(sink), Some(delta)) = (ctx, inv.stream_deltas.as_ref(), params.get("delta").and_then(Value::as_str)) {
+                                    ai_runs::emit_delta(ctx, &sink.conversation_id, &sink.message_id, "text", delta);
+                                }
+                            }
+                            "thread/tokenUsage/updated" => {
+                                if let Some(last) = params.pointer("/tokenUsage/last") {
+                                    spent.add(last);
+                                }
+                            }
+                            "error" => {
+                                if params.get("willRetry").and_then(Value::as_bool) != Some(true) {
+                                    failure = params.pointer("/error/message").and_then(Value::as_str).map(str::to_string);
+                                }
+                            }
+                            "turn/completed" => {
+                                if params.pointer("/turn/id").and_then(Value::as_str).is_some_and(|id| id != turn_id) {
+                                    continue;
+                                }
+                                if let Some(message) = params.pointer("/turn/error/message").and_then(Value::as_str) {
+                                    failure = Some(message.to_string());
+                                }
+                                break params.pointer("/turn/status").and_then(Value::as_str).unwrap_or("completed").to_string();
+                            }
+                            _ => {}
+                        }
+                    }
+                    Incoming::Request { id, method, .. } => {
+                        answer_request(connection, id, &method).await;
+                        activity.touch();
+                    }
+                }
+            }
+            steer = async { steering.as_mut().expect("guarded by the precondition").rx.recv().await }, if listening && interrupted_at.is_none() => {
+                let Some(steer) = steer else {
+                    listening = false;
+                    continue;
+                };
+                let Some(inbox) = steering.as_ref() else { continue };
+                if !inbox.claim(&steer) {
+                    continue;
+                }
+                let steered = connection
+                    .request(
+                        "turn/steer",
+                        json!({
+                            "threadId": thread,
+                            "expectedTurnId": turn_id,
+                            "clientUserMessageId": steer.id,
+                            "input": [{"type": "text", "text": steer.for_engine()}],
+                        }),
+                        Duration::from_secs(30),
+                    )
+                    .await;
+                // Taken, or refused because the turn just ended — then it is still in the queue.
+                if steered.is_ok() {
+                    inbox.absorbed(steer);
+                }
+            }
+            _ = ai_runs::cancelled(cancel), if interrupted_at.is_none() => {
+                interrupted_at = Some(std::time::Instant::now());
+                let _ = connection.request("turn/interrupt", json!({"threadId": thread, "turnId": turn_id}), Duration::from_secs(10)).await;
+            }
+            _ = grace => {
+                connection.kill();
+                return Outcome::Ran(Err(ai_runs::CANCELLED_MARKER.to_string()));
+            }
+            limit = ai_runs::gone_quiet(&activity, idle_limit), if interrupted_at.is_none() => {
+                connection.kill();
+                return Outcome::Ran(Err(ai_runs::idle_error(engine.label(), limit)));
+            }
+        }
+    };
+    drop(steering);
+    if interrupted_at.is_some() {
+        return Outcome::Ran(Err(ai_runs::CANCELLED_MARKER.to_string()));
+    }
+    let success = status == "completed";
+    if let (false, Some(message)) = (success, failure.as_deref()) {
+        emit(&json!({"type": "turn.failed", "error": {"message": message}}), &mut stdout);
+    } else {
+        emit(&spent.line(), &mut stdout);
+    }
+    // What `exec`'s banner says, which is where its reader looks for the session and the model.
+    let stderr = format!("session id: {thread}\n{}", model.as_deref().map(|m| format!("model: {m}\n")).unwrap_or_default());
+    let outcome = engine.interpret(success, &format!("turn {status}"), &stdout, &stderr).map(|mut run| {
+        run.context_tokens = (spent.last_input > 0).then_some(spent.last_input);
+        run
+    });
+    Outcome::Ran(outcome)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn strings(args: &[&str]) -> Vec<String> {
+        args.iter().map(|a| a.to_string()).collect()
+    }
+
+    #[test]
+    fn reads_what_exec_would_have_been_told() {
+        let args = strings(&[
+            "exec", "resume", "th_1", "Follow the instructions", "--model", "gpt-6.2", "--sandbox", "workspace-write", "-c",
+            "approval_policy=\"never\"", "-c", "mcp_servers.cf_map.command=\"x\"", "--json", "--add-dir", "/b", "--cd", "/a",
+            "--skip-git-repo-check", "-c", "model_reasoning_effort=\"high\"",
+        ]);
+        let shape = exec_shape(&args).unwrap();
+        assert_eq!(shape.model.as_deref(), Some("gpt-6.2"));
+        assert_eq!(shape.sandbox.as_deref(), Some("workspace-write"));
+        assert_eq!(shape.cwd.as_deref(), Some("/a"));
+        assert_eq!(shape.add_dirs, vec!["/b"]);
+        assert_eq!(shape.config, vec!["approval_policy=\"never\"", "mcp_servers.cf_map.command=\"x\"", "model_reasoning_effort=\"high\""]);
+    }
+
+    #[test]
+    fn a_flag_it_does_not_know_keeps_the_turn_on_exec() {
+        assert!(exec_shape(&strings(&["exec", "p", "--output-schema", "/s.json"])).is_none());
+        assert!(exec_shape(&strings(&["exec", "p", "-i", "/img.png"])).is_none());
+        assert!(exec_shape(&strings(&["review", "p"])).is_none());
+    }
+
+    /// Items as 0.172.0's app-server sends them (2026-12-01), read back by `codex exec`'s reader.
+    #[test]
+    fn items_come_back_as_exec_prints_them() {
+        let cmd = exec_item(&json!({"type": "commandExecution", "id": "i1", "command": "ls", "aggregatedOutput": "a\n", "exitCode": 0, "status": "completed"})).unwrap();
+        assert_eq!(cmd, json!({"id": "i1", "type": "command_execution", "command": "ls", "aggregated_output": "a\n", "exit_code": 0, "status": "completed"}));
+        let file = exec_item(&json!({"type": "fileChange", "id": "i2", "changes": [{"path": "b.txt", "kind": {"type": "add"}, "diff": ""}], "status": "inProgress"})).unwrap();
+        assert_eq!(file["changes"][0], json!({"path": "b.txt", "kind": "add"}));
+        assert_eq!(file["status"], "in_progress");
+        assert!(exec_item(&json!({"type": "userMessage", "id": "u"})).is_none());
+
+        let mut spent = Spent::default();
+        spent.add(&json!({"inputTokens": 100, "cachedInputTokens": 80, "outputTokens": 5, "reasoningOutputTokens": 1, "totalTokens": 105}));
+        spent.add(&json!({"inputTokens": 120, "cachedInputTokens": 100, "outputTokens": 7, "reasoningOutputTokens": 0, "totalTokens": 127}));
+        let message = exec_item(&json!({"type": "agentMessage", "id": "m", "text": "done"})).unwrap();
+        let stdout = [
+            json!({"type": "thread.started", "thread_id": "th_9"}).to_string(),
+            json!({"type": "item.completed", "item": message}).to_string(),
+            spent.line().to_string(),
+        ]
+        .join("\n");
+        let run = crate::codex::CodexEngine.interpret(true, "turn completed", &stdout, "session id: th_9\nmodel: gpt-6.2\n").unwrap();
+        assert_eq!(run.text, "done");
+        assert_eq!(run.session_id.as_deref(), Some("th_9"));
+        assert_eq!(run.model.as_deref(), Some("gpt-6.2"));
+        let usage = run.usage.unwrap();
+        assert_eq!((usage.input_tokens, usage.cache_read_tokens, usage.output_tokens), (40, 180, 12));
+        assert_eq!(spent.last_input, 120);
+    }
+
+    /// A real turn and its resumption on the installed CLI: `cargo test --lib codex_server_live -- --ignored --nocapture`
+    /// with `CODEFLOW_CODEX_LIVE_DIR` set to a scratch Git folder.
+    #[tokio::test]
+    #[ignore]
+    async fn codex_server_live() {
+        let Ok(dir) = std::env::var("CODEFLOW_CODEX_LIVE_DIR") else { return };
+        let engine = crate::codex::CodexEngine;
+        let mut inv = AiInvocation::new("Run `ls` in the working folder, then reply with the word MANGO and nothing else.", "");
+        inv.cwd = Some(&dir);
+        inv.auto_approve_edits = true;
+        inv.task = crate::ai::task::CHAT;
+        let mut cancel = None;
+        let Outcome::Ran(first) = run(&engine, "codex", &inv, &None, &mut cancel).await else { panic!("app-server unavailable") };
+        let first = first.unwrap();
+        eprintln!("first: {:?} session {:?} usage {:?} ctx {:?}", first.text, first.session_id, first.usage, first.context_tokens);
+        assert!(first.text.contains("MANGO"));
+        let session = first.session_id.clone().expect("a thread id");
+        let mut again = AiInvocation::new("What single word did you reply with last time? Reply with just that word.", "");
+        again.cwd = Some(&dir);
+        again.resume_session_id = Some(&session);
+        again.task = crate::ai::task::CHAT;
+        let Outcome::Ran(second) = run(&engine, "codex", &again, &None, &mut cancel).await else { panic!("app-server unavailable") };
+        let second = second.unwrap();
+        eprintln!("second: {:?} session {:?}", second.text, second.session_id);
+        assert!(second.text.to_uppercase().contains("MANGO"), "the thread was resumed");
+    }
+}

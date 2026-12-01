@@ -557,14 +557,19 @@ const TreeNode = memo(function TreeNode({
             />
           </>
         )}
-        <span className="min-w-0 truncate" style={!isSelected && color ? { color } : undefined}>
+        {/* The name gives way, never the status: a long name ends in "…" and keeps the full text
+            as its tooltip, so the M / U letter always has its own slot at the right edge. */}
+        <span
+          className="min-w-0 flex-1 truncate"
+          title={entry.name}
+          style={!isSelected && color ? { color } : undefined}
+        >
           {entry.name}
         </span>
-        {/* Keep the status by the visible right edge while long names scroll beneath it. */}
         {ownStatus && (
           <span
             title={t(fileStatusLabelKey(ownStatus))}
-            className="sticky right-2 z-[1] ml-auto w-4 shrink-0 text-center font-mono text-[10.5px] font-bold uppercase"
+            className="w-4 shrink-0 text-center font-mono text-[10.5px] font-bold uppercase"
             style={{ color }}
           >
             {ownStatus[0]}
@@ -2374,18 +2379,18 @@ export function FileTree({
         // Inset from the column's edges, so a row's rounded selection reads as a row rather than
         // as a band the width of the panel. The padding is still this element — a click or a drop
         // there is a click or a drop on the root, like the space below the last row.
-        className={`min-h-0 flex-1 overflow-auto px-2 pb-2.5 pt-1 outline-none [scrollbar-gutter:stable] ${
+        className={`min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-2 pb-2.5 pt-1 outline-none [scrollbar-gutter:stable] ${
           rootIsDropTarget ? "ring-1 ring-inset ring-[var(--cf-accent)]" : ""
         }`}
       >
         {!rootEntries ? (
           <SkeletonRows count={10} className="cf-fade-in" />
         ) : (
-          // As wide as the widest row and never narrower than the column: a name deep in the tree
-          // that doesn't fit makes the tree scroll sideways instead of being cut to "mantenedor.co…"
-          // (user report). Every row is `w-full` of this, so the selection and hover tints span the
-          // whole scrolled width rather than stopping at the column's edge.
-          <div className="w-max min-w-full">
+          // Exactly the column's width. The tree used to grow to its widest row and scroll sideways,
+          // but the status letter then had to float over the names that slid beneath it, and the
+          // two overlapped (user report). Now a name that doesn't fit is cut with "…" (its row's
+          // tooltip has it whole) and the M / U letter keeps a slot of its own.
+          <div className="min-w-0">
             {draft?.parent === "" && (
               <DraftRow kind={draft.kind} depth={0} onSubmit={submitDraft} onCancel={cancelDraft} />
             )}

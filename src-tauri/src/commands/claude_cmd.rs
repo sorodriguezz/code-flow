@@ -59,6 +59,9 @@ pub struct ChatReply {
     /// What this turn spent, as the engine itself reported it — `None` when it reported nothing
     /// (which is not "free"). One turn's figure; also kept for agent tasks (`add_agent_task_usage`).
     usage: Option<ai::AiUsage>,
+    /// What the user wrote while this turn ran and the model read in it — already filed with the
+    /// question; returned so the queue lets those messages go (`crate::steer`).
+    steered: Vec<crate::steer::Steer>,
 }
 
 /// How much of a turn's message the approved memories may take.
@@ -1715,6 +1718,8 @@ pub async fn send_chat_message(
         .map(|(run, conversation)| crate::chat_refs::delegate::mark_run(run, conversation, &workspace_id));
     // The engine's future is boxed: three wrappers move what they are handed by value, and in a debug
     // build each move is a copy on the stack — the unboxed turn overflowed a tokio worker's 2 MB.
+    // Kept: what the turn took mid-run is looked up by it afterwards (`crate::steer`).
+    let steer_key = run_id.clone();
     let (result, trace) = ai_runs::scoped_with_trace(app, run_id, crate::context::with_unsaved(unsaved, crate::context::need::within(turn, async {
         Box::pin(ai::chat_with_repo(
             &*config.engine,
@@ -1762,6 +1767,10 @@ pub async fn send_chat_message(
     // Kept with the turn so the answer can still show *how* it was reached — which files were
     // read, which commands ran — long after the live log is gone.
     let trace_json = (!trace.is_empty()).then(|| serde_json::to_string(&trace).unwrap_or_default());
+    // What the user wrote while the turn ran and the model read in it (`crate::steer`): part of
+    // what was asked this turn, so it is filed with the question — answered or failed alike.
+    let steered = steer_key.as_deref().map(crate::steer::take_absorbed).unwrap_or_default();
+    let message = crate::steer::with_steers(&message, &steered);
 
     // Every turn files under the conversation the frontend named. The fallback only matters for
     // a caller that didn't supply one (an older frontend): it mints a throwaway id so the turn is
@@ -1955,6 +1964,7 @@ pub async fn send_chat_message(
         learned_memory,
         learned_outcome,
         usage: run.usage.filter(|usage| !usage.is_empty()),
+        steered,
     })
 }
 
@@ -2067,6 +2077,7 @@ async fn run_hybrid_execute(
                 learned_memory: None,
                 learned_outcome: None,
                 usage: None,
+                steered: Vec::new(),
             })
         }
     }

@@ -12,6 +12,9 @@ import { focusEditorOn } from "../../lib/editorIslands";
 import { recordExperience } from "../../lib/tauri/experiencesCommands";
 import { useT } from "../../state/languageStore";
 
+/** What a restore point that is gone answers with (`git/checkpoint.rs`'s `CHECKPOINT_GONE`). */
+const CHECKPOINT_GONE = "CHECKPOINT_GONE:";
+
 /**
  * What a chat turn changed, inside its answer, hunk by hunk — keep it or put it back.
  *
@@ -330,7 +333,7 @@ function TurnRepoSection({
       await restoreAiCheckpointPaths(repoPath, changes.checkpointId, edits);
       setVersion((v) => v + 1);
     } catch (error) {
-      if (String(error).includes("no longer exists")) setGone(true);
+      if (String(error).startsWith(CHECKPOINT_GONE)) setGone(true);
       else if (String(error).startsWith("CHECKPOINT_CONFLICT:")) {
         setError(t("turnReview.conflict", { path: String(error).slice("CHECKPOINT_CONFLICT:".length) }));
       } else setError(String(error));
@@ -521,7 +524,9 @@ function TurnFileRow({
       })
       .catch((error: unknown) => {
         if (cancelled) return;
-        if (String(error).includes("no longer exists")) onGone();
+        // Only the restore point being gone hides the turn's files; any other error is this file's,
+        // and stays on its row — one unreadable file used to blank all 32 (2026-12-01).
+        if (String(error).startsWith(CHECKPOINT_GONE)) onGone();
         else setError(String(error));
       });
     return () => {

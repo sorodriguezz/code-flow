@@ -319,6 +319,18 @@ export const onAiEngine = (handler: (event: AiEngineEvent) => void) =>
 export const onAiDone = (handler: (event: { run_id: string }) => void) =>
   listen<{ run_id: string }>("ai:done", (e) => handler(e.payload));
 
+/** A chat turn that takes messages while it runs (`steer.rs`): it opened its mailbox, read one
+ *  (`absorbed`, with its queue id and text), or stopped listening. */
+export interface AiSteerEvent {
+  run_id: string;
+  status: "open" | "absorbed" | "closed";
+  id?: string;
+  text?: string;
+}
+
+export const onAiSteer = (handler: (event: AiSteerEvent) => void) =>
+  listen<AiSteerEvent>("ai:steer", (e) => handler(e.payload));
+
 export interface DebugPausedEvent {
   /** `breakpoint`, `step`, `exception`… */
   reason: string;

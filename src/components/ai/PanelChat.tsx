@@ -1,4 +1,5 @@
 import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { flattenSteers } from "../../lib/chatSteer";
 import { ArrowDown, ArrowUp, Clock, Download, Eraser, FilePen, FolderX, ListChecks, ListPlus, Pencil, Play, Search, Square, Users, UsersRound } from "lucide-react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { CommandMenu, appCommandFor, type ChatAppCommand } from "../chat/CommandMenu";
@@ -576,7 +577,8 @@ export function PanelChat({
               canAct && asked?.role === "user"
                 ? () => {
                     // The question again with the files it was asked with — not whatever is staged now.
-                    useChatStore.getState().submit(projectId, conversationId, asked.content, { files: asked.attachments ?? [] });
+                    // What the model read mid-turn was part of the question: asked again as one message.
+                    useChatStore.getState().submit(projectId, conversationId, flattenSteers(asked.content), { files: asked.attachments ?? [] });
                     useAiPanelStore.getState().markChatStarted(tabKey);
                     toBottom();
                   }
@@ -587,7 +589,7 @@ export function PanelChat({
           return canAct
             ? {
                 onEdit: () => {
-                  handlers.current.setDraft(message.content);
+                  handlers.current.setDraft(flattenSteers(message.content));
                   useChatStore.getState().beginEdit(conversationId, index);
                   requestAnimationFrame(() => boxRef.current?.focus());
                 },
@@ -601,7 +603,7 @@ export function PanelChat({
           onRegenerate:
             canAct && question?.role === "user"
               ? () => {
-                  useChatStore.getState().submit(projectId, conversationId, question.content, { files: question.attachments ?? [] });
+                  useChatStore.getState().submit(projectId, conversationId, flattenSteers(question.content), { files: question.attachments ?? [] });
                   useAiPanelStore.getState().markChatStarted(tabKey);
                   toBottom();
                 }
@@ -762,19 +764,17 @@ export function PanelChat({
         />
       </div>
       <SubchatRow scope={lineage} />
-      {/* Select a passage of an answer: quote it here, take it to a new chat, or ask to explain,
-          improve or shorten it — the chat workspace's bar, the same rules (user request, 2026-11-18).
-          The quote goes into the composer; nothing is sent. */}
+      {/* Select a passage of an answer: quote it here or take it to a subchat — the chat workspace's
+          bar, the same rules (user request, 2026-11-18). The quote goes into the composer; nothing
+          is sent. */}
       <SelectionActions
         scope={scrollRef}
         onQuoteReply={(passage) => {
           setDraft(appendQuote(draft, passage));
           focusComposerSoon();
         }}
-        onTransform={(kind, passage) => {
-          setDraft(`${appendQuote(draft, passage)}\n\n${t(`chat.selection.${kind}Ask` as const)}`);
-          focusComposerSoon();
-        }}
+        // No «Explicar / Mejorar / Acortar» here: the chat app keeps them, the panel's chats do not
+        // (user ask, 2026-12-01) — quoting and the subchat are what a passage is for beside the code.
         // A subchat of this one, not a stranger: the passage came from here, and the subchat row
         // keeps the way back (user ask, 2026-11-23). Without a workspace to file the link under,
         // a plain new chat.

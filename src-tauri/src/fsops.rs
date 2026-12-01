@@ -293,7 +293,14 @@ pub fn read_file_text(repo_path: &str, rel_path: &str) -> Result<String, String>
 /// A file's bytes, or `None` when nothing is there — for a reader that compares it with another
 /// copy (the chat's per-turn review) and has to tell "deleted" from "unreadable".
 pub fn read_bytes_in_repo(repo_path: &str, rel_path: &str) -> Result<Option<Vec<u8>>, String> {
-    let full = resolve_within_repo(repo_path, rel_path)?;
+    let full = match resolve_within_repo(repo_path, rel_path) {
+        Ok(full) => full,
+        // Its folder is gone too — a turn that deleted a whole directory. Nothing is there, which is
+        // the same answer as for a deleted file: the turn's review read it as "the checkpoint is
+        // gone" and hid every file of the turn (2026-12-01). Only when the path is one a new file
+        // could take (`resolve_new_path`: inside the repository, no link on the way).
+        Err(error) => return if resolve_new_path(repo_path, rel_path).is_ok() { Ok(None) } else { Err(error) },
+    };
     match std::fs::read(&full) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -320,7 +327,12 @@ pub fn write_file_text(repo_path: &str, rel_path: &str, content: &str) -> Result
 }
 
 pub(crate) fn write_bytes_in_repo(repo_path: &str, rel_path: &str, content: &[u8]) -> Result<(), String> {
-    let full = resolve_within_repo(repo_path, rel_path)?;
+    // A file whose folder is gone is written as a new one, its folders created: what a turn's review
+    // puts back after the turn deleted the whole directory.
+    let full = match resolve_within_repo(repo_path, rel_path) {
+        Ok(full) => full,
+        Err(error) => resolve_new_path(repo_path, rel_path).map_err(|_| error)?,
+    };
     if let Some(parent) = full.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }

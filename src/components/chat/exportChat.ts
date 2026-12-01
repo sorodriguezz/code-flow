@@ -53,6 +53,7 @@ export async function saveConversationExport(conversation: ExportConversation, f
           error: translate("chat.exportError"),
           stopped: translate("chat.exportStopped"),
           outputs: translate("chat.exportOutputs"),
+          steered: translate("chat.steeredLabel"),
           process: (steps) => translate("ai.traceSteps", { n: steps }),
         })
       : conversationToJson(conversation);

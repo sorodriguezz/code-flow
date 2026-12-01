@@ -50,10 +50,16 @@ import {
   type SkillPick,
 } from "../lib/tauri/chatCommands";
 import type { ActivityLogEntry, TurnUsage } from "../types/domain";
+import { appendSteer } from "../lib/chatSteer";
 import {
   chatQueueKey,
   dropChatQueue,
+  ensureSteerListener,
   enqueueChatMessage,
+  offerQueueToTurn,
+  registerSteerSurface,
+  retractQueued,
+  settleSteers,
   holdChatQueue,
   queuedMessages,
   queuedAttachmentIds,
@@ -487,6 +493,36 @@ const truncationEpoch = new Map<string, number>();
 /** Conversations whose history `ensureLoaded` is reading for the first time, until it lands. */
 const historyLoads = new Map<string, Promise<void>>();
 const runToConversation = new Map<string, string>();
+
+/** Adds what the model read mid-turn (`steer.rs`) to the question of the turn it is answering —
+ *  the last one asked, since only a running turn reads anything. */
+function addSteersToQuestion(conversationId: string, texts: readonly string[]): void {
+  if (texts.length === 0) return;
+  useChatStore.setState((s) => {
+    const session = s.byConversation[conversationId];
+    if (!session) return s;
+    const at = session.messages.map((m) => m.role).lastIndexOf("user");
+    if (at === -1) return s;
+    const messages = session.messages.slice();
+    messages[at] = { ...messages[at], content: texts.reduce(appendSteer, messages[at].content) };
+    return { byConversation: { ...s.byConversation, [conversationId]: { ...session, messages } } };
+  });
+}
+
+registerSteerSurface({
+  keyOfRun: (runId) => {
+    const conversationId = runToConversation.get(runId);
+    return conversationId ? queueOf(conversationId) : null;
+  },
+  onAbsorbed: (runId, text) => {
+    const conversationId = runToConversation.get(runId);
+    if (conversationId && useChatStore.getState().byConversation[conversationId]?.runId === runId) addSteersToQuestion(conversationId, [text]);
+  },
+  filesOfRun: (runId) => {
+    const conversationId = runToConversation.get(runId);
+    return conversationId ? { filesIn: "repo", conversationId } : undefined;
+  },
+});
 let deltaListener: Promise<unknown> | null = null;
 
 /**
@@ -1008,6 +1044,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }));
     runToConversation.set(runId, conversationId);
     ensureDeltaListener();
+    ensureSteerListener();
 
     /** Writes the outcome into *this* conversation, wherever the user happens to be looking. The
      * active pointer is never touched here — moving the panel out from under someone because a
@@ -1044,6 +1081,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
       ),
     )
       .then((reply) => {
+        // What it read mid-turn leaves the queue before anything advances it, and what it did not
+        // read waits for the next turn like any queued message.
+        addSteersToQuestion(conversationId, settleSteers(queueOf(conversationId), runId, reply.steered));
         // The live log is already in memory and formatted; attaching it to the message is what
         // keeps "what did it do?" answerable after the run ends, without a second round trip.
         // A copy, never the store's own array — see `snapshotTrace`.
@@ -1127,6 +1167,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         get().drainQueue(conversationId);
       })
       .catch((e) => {
+        settleSteers(queueOf(conversationId), runId, undefined);
         // Nothing queued behind this turn is sent on a failure or a Stop — whichever branch below
         // this is, it is not an answer to build the next question on. The queue is held and says
         // so; a question that never ran goes back to the box as before.
@@ -1291,6 +1332,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
       command,
       attachments: files.length > 0 ? files : undefined,
     });
+    // The turn that is running may read it in its next step (`chatQueueStore`'s offers).
+    const running = get().byConversation[conversationId]?.runId;
+    if (busy && running) void offerQueueToTurn(key, running, { filesIn: "repo", conversationId });
     // A no-op while the turn runs. When the conversation is idle behind a held queue, queuing
     // released it, and the oldest message goes now.
     get().drainQueue(conversationId, projectId);
@@ -1419,7 +1463,15 @@ export const useChatStore = create<ChatState>((set, get) => ({
     get().drainQueue(conversationId, projectId);
   },
 
-  takeQueued: (conversationId, itemId) => takeQueuedChatMessage(queueOf(conversationId), itemId),
+  takeQueued: (conversationId, itemId) => {
+    const key = queueOf(conversationId);
+    // One offered to the running turn is taken back from it too — unless it already reached the
+    // model, which then reads it and the question shows it.
+    void retractQueued(queuedMessages(key).find((item) => item.id === itemId) ?? null).then((retracted) => {
+      if (!retracted) pushSuccessToast(translate("chat.queueSteerTooLate"));
+    });
+    return takeQueuedChatMessage(key, itemId);
+  },
 
   ensureLoaded: async (projectId, conversationId) => {
     touchConversation(conversationId);

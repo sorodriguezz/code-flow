@@ -1,4 +1,5 @@
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flattenSteers } from "../../lib/chatSteer";
 import { ArrowDown, ArrowUpRight, ChevronDown, Eraser, Forward, MessageSquarePlus, MessageSquareShare, Quote, UsersRound } from "lucide-react";
 import { AiSparkles } from "../common/AiGlyph";
 import { AiRunLog } from "../ai/AiRunLog";
@@ -510,7 +511,7 @@ const TranscriptTurn = memo(function TranscriptTurn({
   const actions = useMemo<ChatBubbleActions>(
     () => ({
       onRegenerate: canAct && message.role === "assistant" ? () => regenerate(message.turn) : undefined,
-      onEdit: canAct && message.role === "user" ? () => onEditRequest(message.turn, message.content) : undefined,
+      onEdit: canAct && message.role === "user" ? () => onEditRequest(message.turn, flattenSteers(message.content)) : undefined,
       onBranch: canAct ? () => void branch(conversationId, message.turn) : undefined,
       // Every one of these replays the prefix up to and including this turn — see `CostChip`.
       replayTurns: message.turn,

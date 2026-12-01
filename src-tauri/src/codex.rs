@@ -627,7 +627,7 @@ fn interpret_output(success: bool, status_label: &str, stdout: &str, stderr: &st
     }
     Ok(AiRun {
         text,
-        session_id: session_id_from_preamble(stderr),
+        session_id: session_id_from_preamble(stderr).or_else(|| events.as_ref().and_then(|events| events.thread.clone())),
         model: model_from_preamble(stderr),
         // Tokens, never a price: a ChatGPT plan is a flat fee, so the run genuinely has no dollar
         // figure to report and the meter shows it as "no price" rather than as free.
@@ -646,6 +646,8 @@ struct CodexEvents {
     /// The last `turn.failed` reason, else the last `error` event's — already unwrapped from the
     /// API's JSON envelope when it arrived in one.
     error: Option<String>,
+    /// `thread.started`'s id — the session the next turn resumes.
+    thread: Option<String>,
 }
 
 /// `stderr` without the line `codex exec` prints whenever its stdin is piped, which is every run
@@ -691,6 +693,7 @@ fn parse_events(stdout: &str) -> Option<CodexEvents> {
     let mut usage = None;
     let mut failed: Option<String> = None;
     let mut error: Option<String> = None;
+    let mut thread: Option<String> = None;
 
     for line in stdout.lines() {
         let line = line.trim();
@@ -702,6 +705,13 @@ fn parse_events(stdout: &str) -> Option<CodexEvents> {
         saw_event = true;
 
         match kind {
+            // The session to resume: `codex exec --json` prints no banner with it on stderr any
+            // more (0.172), so this is the only place it is said.
+            "thread.started" => {
+                if let Some(id) = event.get("thread_id").and_then(|t| t.as_str()).filter(|id| !id.is_empty()) {
+                    thread = Some(id.to_string());
+                }
+            }
             "item.completed" => {
                 let item = event.get("item");
                 let is_message =
@@ -738,7 +748,7 @@ fn parse_events(stdout: &str) -> Option<CodexEvents> {
         }
     }
 
-    saw_event.then_some(CodexEvents { message, usage, error: failed.or(error) })
+    saw_event.then_some(CodexEvents { message, usage, error: failed.or(error), thread })
 }
 
 /// One `turn.completed` usage object in this app's terms.
@@ -805,6 +815,8 @@ mod tests {
     fn reads_the_reply_and_the_tokens_from_the_event_stream() {
         let run = interpret_output(true, "exit status: 0", EVENTS, "").unwrap();
         assert_eq!(run.text, "PONG");
+        // The session comes from `thread.started`: with `--json` there is no banner to read it from.
+        assert_eq!(run.session_id.as_deref(), Some("th_1"));
 
         let usage = run.usage.expect("codex now reports usage");
         // The cached prompt is counted once, not twice: 12975 reported input includes the 12672

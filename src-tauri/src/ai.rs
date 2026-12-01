@@ -1020,6 +1020,10 @@ pub struct AiInvocation<'a> {
     /// app's MCP grant and own agent answer every approval yes (`agentcli::FULL_ACCESS`). Ignored on
     /// a read-only run: plan mode stays plan mode. Only the chats set it, from the composer.
     pub full_access: bool,
+    /// This turn can be handed messages while it runs (`crate::steer`). Never set by a caller:
+    /// [`run_engine`] decides it, from the engine and the transport, before the command is built —
+    /// Claude is then started reading its messages from stdin (`--input-format stream-json`).
+    pub steer: bool,
 }
 
 /// The feature labels recorded against a run's usage.
@@ -1503,6 +1507,7 @@ impl<'a> AiInvocation<'a> {
             disabled_plugins: Vec::new(),
             asks_tool_permissions: false,
             full_access: false,
+            steer: false,
         }
     }
 }
@@ -3040,6 +3045,8 @@ async fn pump<R: tokio::io::AsyncRead + Unpin>(
     ctx: Option<RunCtx>,
     deltas: Option<DeltaPump>,
     activity: ai_runs::Activity,
+    // Every whole line, copied to a steered turn's driver (`claude::drive_steering`).
+    lines: Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>,
 ) -> Vec<u8> {
     let mut collected = Collected::default();
     let Some(mut pipe) = pipe else { return collected.finish() };
@@ -3059,13 +3066,22 @@ async fn pump<R: tokio::io::AsyncRead + Unpin>(
         // much as an event line. See the watchdog in `spawn_once`.
         activity.touch();
         collected.push(&buf[..read]);
-        let Some(ctx) = &ctx else { continue };
+        // Lines are cut for whoever reads them: the run's log, and a steered turn's driver — which
+        // a live test runs with no log around it.
+        if ctx.is_none() && lines.is_none() {
+            continue;
+        }
 
         pending.extend_from_slice(&buf[..read]);
         while let Some(idx) = pending.iter().position(|b| *b == b'\n') {
             let line: Vec<u8> = pending.drain(..=idx).collect();
+            if let Some(lines) = &lines {
+                let _ = lines.send(line.clone());
+            }
             track_subagent(&line, &activity);
-            emit_pumped(ctx, stream, &line, deltas.as_ref(), delta_engine.as_deref(), &mut join);
+            if let Some(ctx) = &ctx {
+                emit_pumped(ctx, stream, &line, deltas.as_ref(), delta_engine.as_deref(), &mut join);
+            }
         }
         // A CLI drawing a progress bar rewrites one line forever with `\r` and never sends a
         // newline; without this the buffer would grow unbounded and the user would see nothing.
@@ -3074,12 +3090,20 @@ async fn pump<R: tokio::io::AsyncRead + Unpin>(
         // JSON, so it gets room to finish.
         let limit = if pending.first() == Some(&b'{') { JSON_LINE_LIMIT } else { 8192 };
         if pending.len() > limit {
-            emit_pumped(ctx, stream, &pending, deltas.as_ref(), delta_engine.as_deref(), &mut join);
+            if let Some(lines) = &lines {
+                let _ = lines.send(pending.clone());
+            }
+            if let Some(ctx) = &ctx {
+                emit_pumped(ctx, stream, &pending, deltas.as_ref(), delta_engine.as_deref(), &mut join);
+            }
             pending.clear();
         }
     }
-    if let Some(ctx) = &ctx {
-        if !pending.is_empty() {
+    if !pending.is_empty() {
+        if let Some(lines) = &lines {
+            let _ = lines.send(pending.clone());
+        }
+        if let Some(ctx) = &ctx {
             emit_pumped(ctx, stream, &pending, deltas.as_ref(), delta_engine.as_deref(), &mut join);
         }
     }
@@ -3218,6 +3242,9 @@ async fn run_engine(engine: &dyn AiEngine, binary: &str, inv: AiInvocation<'_>) 
     // Over ACP or as a `-p` process — decided before the MCP grants below, which differ: an agent
     // server takes the app's servers per session, a CLI needs agy's and Grok's written into files.
     let over_acp = crate::acp::eligible(engine, &inv);
+    // Whether it can take messages mid-turn — decided here, with the transport known, because it
+    // changes how Claude is started. Only with a run somebody is watching: the mailbox is keyed by it.
+    inv.steer = (ai_runs::current().is_some() || crate::steer::live_run_id().is_some()) && crate::steer::eligible(engine, &inv, over_acp);
     if let Some(cwd) = inv.cwd.filter(|_| !resumes && !inv.text_only) {
         inv.skills_note = skills_note(cwd, engine.native_skills_dir());
     }
@@ -3309,6 +3336,25 @@ async fn run_engine(engine: &dyn AiEngine, binary: &str, inv: AiInvocation<'_>) 
                     },
                     _ => None,
                 };
+            }
+        }
+    }
+
+    // A Codex chat turn that can take messages while it runs goes over the app-server
+    // (`crate::codex_server`); `codex exec` when that server will not start, without them.
+    if inv.steer && engine.id() == "codex" {
+        match crate::codex_server::run(engine, binary, &inv, &ctx, &mut cancel).await {
+            crate::codex_server::Outcome::Ran(outcome) => {
+                record_usage(engine, &inv, &outcome, "", None);
+                crate::provider_state::note_outcome(engine.id(), &outcome);
+                return outcome;
+            }
+            crate::codex_server::Outcome::Unavailable(reason) => {
+                if let Some(ctx) = &ctx {
+                    let note = serde_json::json!({"type": "codeflow", "event": "note", "text": format!("El app-server de Codex no está disponible ({reason}); se usa codex exec.")});
+                    ai_runs::emit_line(ctx, "stdout", &note.to_string());
+                }
+                inv.steer = false;
             }
         }
     }
@@ -3434,9 +3480,24 @@ async fn spawn_once(
     //     handle at the end of the task sends it. Doing both concurrently is correct either way.
     let stdin_content = engine.stdin_payload(inv);
     let mut stdin_handle = child.stdin.take();
+    // A turn that takes messages while it runs (`crate::steer`) keeps stdin open until it answers:
+    // the driver writes what the user sends, paced by the stdout lines the pump copies to it. Only
+    // Claude is steered through its process; agy is steered over ACP (`crate::acp`).
+    let steering = if inv.steer && engine.id() == "claude" { crate::steer::open_for(ctx, engine) } else { None };
+    let (steer_lines, steer_lines_rx) = match steering {
+        Some(_) => {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+            (Some(tx), Some(rx))
+        }
+        None => (None, None),
+    };
     let writer = tokio::spawn(async move {
         if let Some(mut stdin) = stdin_handle.take() {
             let _ = stdin.write_all(stdin_content.as_bytes()).await;
+            if let (Some(mut inbox), Some(mut lines)) = (steering, steer_lines_rx) {
+                let _ = stdin.flush().await;
+                crate::claude::drive_steering(&mut stdin, &mut inbox, &mut lines).await;
+            }
             // `stdin` drops here → EOF.
         }
     });
@@ -3455,8 +3516,8 @@ async fn spawn_once(
         .filter(|_| engine.streams_partial())
         .map(|sink| DeltaPump { engine: engine.id(), sink: sink.clone() });
     let activity = ai_runs::Activity::new();
-    let stdout_task = tokio::spawn(pump(child.stdout.take(), "stdout", ctx.clone(), deltas, activity.clone()));
-    let stderr_task = tokio::spawn(pump(child.stderr.take(), "stderr", ctx.clone(), None, activity.clone()));
+    let stdout_task = tokio::spawn(pump(child.stdout.take(), "stdout", ctx.clone(), deltas, activity.clone(), steer_lines));
+    let stderr_task = tokio::spawn(pump(child.stderr.take(), "stderr", ctx.clone(), None, activity.clone(), None));
 
     // The watchdog's limit, read per run so a change in Settings applies to the next one — the same
     // figure the run's banner announced. See [`run_idle_limit`].
@@ -9690,5 +9751,73 @@ mod db_filter_tests {
         assert_eq!(clean_filter("{\"edad\": {\"$gt\": 30}}", "javascript").unwrap(), "{\"edad\": {\"$gt\": 30}}");
         assert!(clean_filter("NO_SE_PUEDE: no hay columna de fecha", "sql").unwrap_err().contains("no hay columna de fecha"));
         assert!(clean_filter("  \n ", "sql").is_err());
+    }
+}
+
+/// Messages written mid-turn, through the chat's real path on the installed CLIs (`crate::steer`).
+/// `cargo test --lib steer_live -- --ignored --nocapture --test-threads=1` with
+/// `CODEFLOW_STEER_LIVE_DIR` set to a scratch Git folder; `CODEFLOW_STEER_LIVE_ONLY` picks one of
+/// `claude`, `codex`, `gemini`.
+#[cfg(test)]
+mod steer_live {
+    use super::*;
+
+    async fn steered_turn(engine: &dyn AiEngine, binary: &str, model: &str, dir: &str) {
+        let run_id = format!("steer-live-{}", engine.id());
+        std::env::set_var("CODEFLOW_STEER_LIVE", &run_id);
+        let mut inv = AiInvocation::new("Run the shell command `sleep 8; echo step1`, then reply with a one-line summary.", "");
+        inv.model = model;
+        inv.cwd = Some(dir);
+        inv.auto_approve_edits = true;
+        inv.task = task::CHAT;
+        inv.stream_deltas = Some(DeltaSink { conversation_id: "c".into(), message_id: "m".into() });
+        let steering = {
+            let run_id = run_id.clone();
+            tokio::spawn(async move {
+                // Offered once the turn opens its mailbox, a few seconds in — while the tool runs.
+                let started = std::time::Instant::now();
+                tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+                while started.elapsed() < std::time::Duration::from_secs(60) {
+                    if crate::steer::send(&run_id, crate::steer::Steer::new("s1", "Also: end your reply with the word PINEAPPLE.")) {
+                        return true;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                }
+                false
+            })
+        };
+        let started = std::time::Instant::now();
+        let outcome = run(engine, binary, inv).await;
+        let offered = steering.await.unwrap();
+        let absorbed = crate::steer::take_absorbed(&run_id);
+        std::env::remove_var("CODEFLOW_STEER_LIVE");
+        eprintln!(
+            "[{}] {:.1}s offered={offered} absorbed={:?} outcome={:?}",
+            engine.id(),
+            started.elapsed().as_secs_f32(),
+            absorbed.iter().map(|s| &s.id).collect::<Vec<_>>(),
+            outcome.as_ref().map(|run| (&run.text, &run.session_id)),
+        );
+        let run = outcome.expect("the turn answered");
+        assert!(offered, "the turn opened its mailbox");
+        assert_eq!(absorbed.len(), 1, "the model read the message in the turn");
+        assert!(run.text.to_uppercase().contains("PINEAPPLE"), "and acted on it: {}", run.text);
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn steer_live() {
+        let Ok(dir) = std::env::var("CODEFLOW_STEER_LIVE_DIR") else { return };
+        let only = std::env::var("CODEFLOW_STEER_LIVE_ONLY").ok();
+        let wants = |id: &str| only.as_deref().map_or(true, |only| only == id);
+        if wants("claude") {
+            steered_turn(&crate::claude::ClaudeEngine, "claude", "haiku", &dir).await;
+        }
+        if wants("codex") {
+            steered_turn(&crate::codex::CodexEngine, "codex", "", &dir).await;
+        }
+        if wants("gemini") {
+            steered_turn(&crate::gemini::GeminiEngine, "agy", "", &dir).await;
+        }
     }
 }

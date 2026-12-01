@@ -1867,6 +1867,9 @@ export interface ChatReply {
   /** What this turn spent, as the engine reported it. Absent/`null` when it reported nothing (not
    *  "free"). One turn's figure, not the conversation's. */
   usage?: TurnUsage | null;
+  /** What the user wrote while this turn ran and the model read in it (`steer.rs`) — already filed
+   *  with the question. Absent from an older backend. */
+  steered?: { id: string; text: string }[];
 }
 
 /** `sessionId` is the engine's resume token; `conversationId` is *our* identity for the chat and
@@ -1881,6 +1884,33 @@ export interface ChatAgentOverride {
   /** The agent's account preference: `null`/absent automatic, `"system"`, or an account id. */
   account?: string | null;
 }
+
+/** Offers a queued message to the turn `runId` is running (`steer.rs`). `false`: it cannot take it
+ *  (another engine, or the turn is over) and the message stays queued for the next turn. */
+export const chatSteer = (
+  runId: string,
+  id: string,
+  text: string,
+  extra?: {
+    /** Staged attachment ids the message carries, resolved in `filesIn`'s folder for `conversationId`. */
+    files?: string[];
+    filesIn?: "repo" | "chat";
+    conversationId?: string;
+    skill?: { name: string; source: string; path?: string | null } | null;
+  },
+) =>
+  invoke<boolean>("chat_steer", {
+    runId,
+    id,
+    text,
+    files: extra?.files && extra.files.length > 0 ? extra.files : null,
+    filesIn: extra?.filesIn ?? null,
+    conversationId: extra?.conversationId ?? null,
+    skill: extra?.skill ?? null,
+  });
+
+/** Takes back a message offered with {@link chatSteer}. `false`: it already reached the model. */
+export const chatUnsteer = (runId: string, id: string) => invoke<boolean>("chat_unsteer", { runId, id });
 
 /** `stream` asks a streaming engine (Claude) to write the reply to `ai:chat-delta` as it goes, keyed
  *  by `runId`. The phone never sets it: deltas are not forwarded to it, and the reply still arrives

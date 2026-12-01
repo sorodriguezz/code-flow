@@ -7,6 +7,7 @@ import { useBusy, useMobileStore } from "../store";
 import { onInvalidate } from "../invalidate";
 import { clearDraft, readDraft, writeDraft } from "../drafts";
 import { sinceIso } from "../time";
+import { splitSteers } from "../../lib/chatSteer";
 import { useNav } from "../nav";
 import { lastEngine, modelLabel, PHONE_PROVIDERS, providerLabel, useChatEngine, type ChatEngine } from "../chatEngine";
 import { RootBar } from "../ui/RootBar";
@@ -376,9 +377,23 @@ export function ChatScreen() {
                 reading a single word. */}
             <div className="flex justify-end">
               <p className="cf-selectable max-w-[85%] rounded-2xl rounded-br-sm bg-[var(--cf-accent-strong)] px-3 py-2 text-base text-[var(--cf-accent-contrast)]">
-                {entry.question}
+                {splitSteers(entry.question).question}
               </p>
             </div>
+            {/* What the desktop's model read while it answered (`lib/chatSteer`), as on the desk. */}
+            {splitSteers(entry.question).steers.length > 0 && (
+              <div className="mt-1 flex flex-col items-end gap-1">
+                <span className="text-xs text-[var(--cf-text-muted)]">{t("chat.steered")}</span>
+                {splitSteers(entry.question).steers.map((text, index) => (
+                  <p
+                    key={index}
+                    className="cf-selectable max-w-[80%] rounded-2xl rounded-br-sm border border-dashed border-[var(--cf-border)] bg-[var(--cf-surface)] px-3 py-1.5 text-sm text-[var(--cf-text)]"
+                  >
+                    {text}
+                  </p>
+                ))}
+              </div>
+            )}
             <div className="mt-1.5 flex justify-start">
               {/* `cf-prose`, not `cf-log`. An answer is paragraphs, and rendering paragraphs at
                   11px monospace — which is what this did — makes the one screen whose whole content

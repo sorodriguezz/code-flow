@@ -16,6 +16,29 @@ Cómo usarlo:
   y el workflow deja un aviso.
 -->
 
+## 2.9.20
+
+### ✨ Nuevo
+
+- **El modelo puede leer lo que escribes mientras trabaja.** En el chat del repositorio, en el del espacio de trabajo y en la app de chat, un mensaje que mandas mientras el modelo responde se encola como siempre, pero ahora también se le ofrece al turno en curso: con Claude, Codex y Antigravity el modelo lo lee al terminar su paso actual y lo tiene en cuenta en esa misma respuesta, sin esperar a que termine.
+  - Los mensajes ofrecidos llevan un rayo en la cola; los que el modelo leyó pasan a tu pregunta como «Añadido mientras respondía», también en el teléfono y al exportar la conversación.
+  - Pueden llevar archivos adjuntos y una skill, como cualquier mensaje. Los comandos (`/compact`, `/clear`) siguen esperando a que termine el turno.
+  - Si el modelo termina antes de dar otro paso, el mensaje sale como el siguiente, igual que antes. Con Claude, un mensaje que llega justo cuando termina se responde a continuación en la misma respuesta.
+  - Quitar o editar un mensaje ofrecido lo retira del turno si el modelo todavía no lo recibió.
+  - Con OpenCode y los demás proveedores la cola funciona como siempre.
+
+### 🚀 Mejorado
+
+- **Codex en el chat escribe la respuesta mientras la genera** y muestra cuánto contexto ocupa la conversación, en vez de aparecer entera al final.
+- **Los nombres largos del explorador ya no se montan sobre la M o la U.** Un nombre que no cabe se corta con «…» (el nombre completo aparece al pasar el mouse) y la letra del estado de git queda siempre visible a la derecha, en vez de que el explorador se desplace hacia el lado y la letra flote encima del texto.
+- **Al seleccionar texto en el chat del panel ya no aparecen «Explicar», «Mejorar» y «Acortar».** Quedan «Responder esto» y «Enviar a un subchat»; la app de chat mantiene las cinco acciones.
+
+### 🐛 Corregido
+
+- **Codex vuelve a recordar la conversación entre mensajes.** Con las versiones recientes de Codex cada mensaje del chat empezaba una sesión nueva, sin lo que se había hablado antes.
+- **La revisión de un turno ya no dice «su punto de restauración se descartó» cuando el turno borró una carpeta entera.** Bastaba con que uno de los archivos del turno estuviera en una carpeta eliminada para que se ocultaran todos los demás. Ahora ese archivo aparece como eliminado y los otros se revisan normalmente; si un archivo no se puede leer, el error queda en su fila.
+- **«Deshacer todo» y «Descartar» devuelven los archivos de una carpeta que el turno eliminó,** creando la carpeta de nuevo. Antes fallaban con un error y no restauraban nada.
+
 ## 2.9.19
 
 ### 🚀 Mejorado

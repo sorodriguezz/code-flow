@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import type { ChatAttachment, SkillPick } from "../lib/tauri/chatCommands";
-import { getSetting, setSetting } from "../lib/tauri/commands";
+import { chatSteer, chatUnsteer, getSetting, setSetting } from "../lib/tauri/commands";
+import { onAiSteer } from "../lib/tauri/events";
 
 /**
  * Messages written while a conversation was still answering, waiting their turn.
@@ -70,6 +71,9 @@ export interface QueuedChatMessage {
   attachments?: ChatAttachment[];
   command?: QueuedCommand;
   queuedAt: number;
+  /** The run this message was offered to mid-turn (`steer.rs`) — the model may read it in that
+   *  turn. Window-lived: never persisted, and cleared when that turn stops listening. */
+  steeredTo?: string;
 }
 
 /** Why a queue has stopped moving: the turn ahead of it failed, the user stopped it, or the app
@@ -216,6 +220,158 @@ export function discardChatQueue(key: string): void {
   dropChatQueue(key);
 }
 
+// --- Mid-turn messages (`steer.rs`) -----------------------------------------------------------
+//
+// A message queued while a turn runs is also *offered* to that turn. An engine that can read a
+// message mid-turn (Claude, Antigravity) takes it at its next step, and it leaves the queue for the
+// question bubble («añadido mientras respondía»); one that cannot refuses the offer, and nothing
+// changes — the message goes out as the next turn, as it always did. The queue's order holds: only
+// its head is offered, then the next once the head was accepted, and a message that is not plain
+// text (a command, files, a skill) stops the offers there, since what follows it was written after it.
+
+/** What a running turn can be handed: a message, with its files and its skill — not a command,
+ *  which acts on the conversation itself (`/compact`, `/clear`) and must wait for the turn to end. */
+export function canSteer(item: QueuedChatMessage): boolean {
+  return !item.command;
+}
+
+/** Where a surface's messages keep their files, for the backend to resolve their ids. */
+export interface SteerFiles {
+  filesIn: "repo" | "chat";
+  conversationId: string;
+}
+
+function patchItem(key: string, id: string, patch: Partial<QueuedChatMessage>): void {
+  useChatQueueStore.setState((s) => {
+    const list = s.items[key];
+    if (!list?.some((item) => item.id === id)) return s;
+    return { items: { ...s.items, [key]: list.map((item) => (item.id === id ? { ...item, ...patch } : item)) } };
+  });
+}
+
+const offering = new Set<string>();
+const offerAgain = new Set<string>();
+
+const filesOf = new Map<string, SteerFiles>();
+
+/** Offers `key`'s queue, in order, to the turn `runId` is running — see the section above. `files`
+ *  says where its messages' attachments are; remembered for the offers the mailbox events make. */
+export async function offerQueueToTurn(key: string, runId: string, files?: SteerFiles): Promise<void> {
+  if (files) filesOf.set(key, files);
+  if (offering.has(key)) {
+    offerAgain.add(key);
+    return;
+  }
+  offering.add(key);
+  try {
+    for (;;) {
+      if (queueHold(key)) return;
+      const next = queuedMessages(key).find((item) => item.steeredTo !== runId);
+      if (!next || !canSteer(next)) return;
+      const where = filesOf.get(key);
+      const attached = (next.attachments ?? []).map((file) => file.id);
+      // Files with nowhere to look them up stay for the next turn, which knows its conversation.
+      if (attached.length > 0 && !where) return;
+      const accepted = await Promise.resolve(
+        chatSteer(runId, next.id, next.text, {
+          files: attached,
+          filesIn: where?.filesIn,
+          conversationId: where?.conversationId,
+          skill: next.skill ?? null,
+        }),
+      ).catch(() => false);
+      if (!accepted) return;
+      patchItem(key, next.id, { steeredTo: runId });
+    }
+  } finally {
+    offering.delete(key);
+    if (offerAgain.delete(key)) void offerQueueToTurn(key, runId);
+  }
+}
+
+/** The run stopped listening: what it never read goes back to waiting for the next turn. */
+function forgetOffers(key: string, runId: string): void {
+  useChatQueueStore.setState((s) => {
+    const list = s.items[key];
+    if (!list?.some((item) => item.steeredTo === runId)) return s;
+    return { items: { ...s.items, [key]: list.map((item) => (item.steeredTo === runId ? { ...item, steeredTo: undefined } : item)) } };
+  });
+}
+
+/**
+ * A turn's reply landed: the messages it read leave the queue (the event may have been missed),
+ * and the ones it did not are plain queued messages again — the next turn takes them. Returns the
+ * read ones that were still queued, for the surface to add to the question. Before the queue
+ * advances, or a message the model already read would be sent again.
+ */
+export function settleSteers(key: string, runId: string | null, steered: readonly { id: string; text: string }[] | undefined): string[] {
+  const ids = new Set((steered ?? []).map((steer) => steer.id));
+  const list = queuedMessages(key);
+  const late = (steered ?? []).filter((steer) => list.some((item) => item.id === steer.id)).map((steer) => steer.text);
+  if (ids.size > 0) {
+    const rest = list.filter((item) => !ids.has(item.id));
+    useChatQueueStore.setState((s) => ({ items: rest.length > 0 ? { ...s.items, [key]: rest } : omit(s.items, key) }));
+  }
+  if (runId) forgetOffers(key, runId);
+  return late;
+}
+
+/**
+ * Before a queued message is removed or taken back to edit: one offered to a running turn is
+ * taken back from it too. Resolves `false` when it had already reached the model — it will read
+ * it, and the transcript will show it.
+ */
+export async function retractQueued(item: QueuedChatMessage | null): Promise<boolean> {
+  if (!item?.steeredTo) return true;
+  return Promise.resolve(chatUnsteer(item.steeredTo, item.id)).catch(() => true);
+}
+
+/** A chat surface the mailbox events are routed to. */
+export interface SteerSurface {
+  /** The queue of the conversation `runId` is a turn of, when it is one of this surface's. */
+  keyOfRun: (runId: string) => string | null;
+  /** The model read `text` in the turn `runId` is running: add it to that turn's question. */
+  onAbsorbed: (runId: string, text: string) => void;
+  /** Where the conversation of `runId` keeps its files. */
+  filesOfRun?: (runId: string) => SteerFiles | undefined;
+}
+
+const surfaces: SteerSurface[] = [];
+let steerListener: Promise<unknown> | null = null;
+
+export function registerSteerSurface(surface: SteerSurface): void {
+  surfaces.push(surface);
+}
+
+/** Starts listening for `ai:steer` — once, lazily, from the first send (a test DOM has no bridge). */
+export function ensureSteerListener(): void {
+  if (steerListener) return;
+  steerListener = Promise.resolve()
+    .then(() =>
+      onAiSteer((event) => {
+        for (const surface of surfaces) {
+          const key = surface.keyOfRun(event.run_id);
+          if (!key) continue;
+          if (event.status === "open") {
+            void offerQueueToTurn(key, event.run_id, surface.filesOfRun?.(event.run_id));
+          } else if (event.status === "absorbed" && event.id) {
+            const list = queuedMessages(key);
+            const rest = list.filter((item) => item.id !== event.id);
+            if (rest.length !== list.length) {
+              useChatQueueStore.setState((s) => ({ items: rest.length > 0 ? { ...s.items, [key]: rest } : omit(s.items, key) }));
+            }
+            if (event.text) surface.onAbsorbed(event.run_id, event.text);
+          } else if (event.status === "closed") {
+            forgetOffers(key, event.run_id);
+          }
+        }
+      }),
+    )
+    .catch(() => {
+      steerListener = null;
+    });
+}
+
 // --- Persistence ------------------------------------------------------------------------------
 
 const QUEUES_KEY = "chat_queues";
@@ -249,7 +405,7 @@ export function serializeChatQueues(items: Record<string, QueuedChatMessage[]>):
     .filter(([key, list]) => key.startsWith(PERSISTED_PREFIX) && list.length > 0)
     .sort((a, b) => (a[1][a[1].length - 1]?.queuedAt ?? 0) - (b[1][b[1].length - 1]?.queuedAt ?? 0))
     .slice(-MAX_QUEUED_CHATS)
-    .map(([key, list]) => [key, list.slice(0, MAX_QUEUED_PER_CHAT)] as const);
+    .map(([key, list]) => [key, list.slice(0, MAX_QUEUED_PER_CHAT).map(({ steeredTo: _run, ...item }) => item)] as const);
   return JSON.stringify(Object.fromEntries(entries));
 }
 
@@ -263,7 +419,7 @@ function parseChatQueues(raw: string | null): Record<string, QueuedChatMessage[]
       const kept = list
         .filter(isQueued)
         .slice(0, MAX_QUEUED_PER_CHAT)
-        .map((item) => ({
+        .map(({ steeredTo: _run, ...item }) => ({
           ...item,
           attachments: Array.isArray(item.attachments) ? item.attachments.filter(isAttachment) : undefined,
         }));

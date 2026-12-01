@@ -1,4 +1,5 @@
 import type { AiRunLine } from "../state/aiRunStore";
+import { splitSteers } from "./chatSteer";
 
 /**
  * A conversation written out as a file — Markdown to read or paste somewhere, JSON to keep or feed
@@ -58,6 +59,8 @@ export interface ExportLabels {
   error: string;
   stopped: string;
   outputs: string;
+  /** What heads a message the model read mid-turn — «Añadido mientras respondía». */
+  steered?: string;
   /** Already carrying the step count, e.g. "Process · 12 steps". */
   process: (steps: number) => string;
 }
@@ -108,7 +111,11 @@ export function conversationToMarkdown(conversation: ExportConversation, labels:
       const text = withoutMarker(turn.content).trim();
       lines.push(`> **${labels.error}:** ${text.replace(/\n/g, "\n> ")}`, "");
     } else if (turn.content.trim()) {
-      lines.push(turn.content.trim(), "");
+      // A question that took messages mid-turn (`lib/chatSteer`): each one under it, marked as such —
+      // the joining comment means nothing outside the app.
+      const { question, steers } = turn.role === "user" ? splitSteers(turn.content) : { question: turn.content, steers: [] };
+      lines.push(question.trim(), "");
+      for (const steer of steers) lines.push(`> ↳ ${labels.steered ? `${labels.steered}: ` : ""}${steer.replace(/\n/g, "\n> ")}`, "");
     }
     if (turn.outputs && turn.outputs.length > 0) {
       lines.push(`${labels.outputs}:`);
@@ -144,7 +151,9 @@ export function conversationToJson(conversation: ExportConversation): string {
       attachments: conversation.attachments,
       turns: conversation.turns.map((turn) => ({
         role: turn.role,
-        content: turn.isError ? withoutMarker(turn.content) : turn.content,
+        content: turn.isError ? withoutMarker(turn.content) : turn.role === "user" ? splitSteers(turn.content).question : turn.content,
+        // What the model read while it answered, apart from the question (`lib/chatSteer`).
+        ...(turn.role === "user" && splitSteers(turn.content).steers.length > 0 ? { steered: splitSteers(turn.content).steers } : {}),
         createdAt: turn.createdAt ?? null,
         provider: turn.provider ?? null,
         model: turn.model ?? null,

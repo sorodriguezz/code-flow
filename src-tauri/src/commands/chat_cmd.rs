@@ -101,6 +101,9 @@ use crate::db::{chat_queries, queries, Db};
 /// way for exactly this reason.
 #[derive(Serialize)]
 pub struct ChatReply {
+    /// What the user wrote while this turn ran and the model read in it — already filed with the
+    /// question; returned so the queue lets those messages go (`crate::steer`).
+    steered: Vec<crate::steer::Steer>,
     text: String,
     session_id: Option<String>,
     model: Option<String>,
@@ -1766,7 +1769,7 @@ pub async fn chat_send(
 
     // Both ids exist before anything can await, for the two different reasons in the doc above.
     let assistant_message_id = uuid::Uuid::new_v4().to_string();
-    let turn = {
+    let (turn, question_id) = {
         let conn = db.0.lock().map_err(|e| e.to_string())?;
         let turn = chat_queries::next_turn(&conn, &conversation_id).map_err(|e| e.to_string())?;
         let question_id = uuid::Uuid::new_v4().to_string();
@@ -1815,7 +1818,7 @@ pub async fn chat_send(
         // turn is both safe and intended. It does not bump `updated_at` — the append above already
         // did.
         let _ = chat_queries::autotitle_from_first_message(&conn, &conversation_id);
-        turn
+        (turn, question_id)
     };
 
     // Asked for whenever the caller asked, without checking the provider: the engine's own
@@ -2337,6 +2340,17 @@ pub async fn chat_send(
     // pays for the probe and it never sits between send and the engine starting.
     let engine_version = ai::engine_version(&config.binary).await;
     let trace_json = (!trace.is_empty()).then(|| serde_json::to_string(&trace).unwrap_or_default());
+    // What the user wrote while the turn ran and the model read in it (`crate::steer`): filed with
+    // the question it joined, answered or failed alike — the row was written before the run.
+    let steered = run_key.as_deref().map(crate::steer::take_absorbed).unwrap_or_default();
+    if !steered.is_empty() {
+        if let Ok(conn) = db.0.lock() {
+            let _ = conn.execute(
+                "UPDATE chat_messages SET content = ?1 WHERE id = ?2",
+                rusqlite::params![crate::steer::with_steers(&message, &steered), question_id],
+            );
+        }
+    }
 
     // The files this turn produced, as a JSON array of relative paths — or `None`, which is what
     // the overwhelming majority of turns write, so the column stays empty rather than holding two
@@ -2552,6 +2566,7 @@ pub async fn chat_send(
     }
 
     Ok(ChatReply {
+        steered,
         account_id: config.account_id().map(str::to_string),
         text: run.text,
         session_id: run.session_id,
@@ -2698,6 +2713,7 @@ async fn flow_turn(
         .and_then(|rows| rows.into_iter().find(|m| m.id == assistant_message_id).map(|m| m.created_at))
         .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
     Ok(ChatReply {
+        steered: Vec::new(),
         account_id: None,
         text,
         session_id: None,

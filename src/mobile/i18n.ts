@@ -114,6 +114,7 @@ const es = {
   // ── Chat ────────────────────────────────────────────────────────────────────
   "chat.empty": "Todavía no hay conversación en este proyecto.",
   "chat.emptyHint": "Escribe abajo y el modelo del escritorio responde con el repositorio a mano.",
+  "chat.steered": "Añadido mientras respondía",
   "chat.placeholder": "Escribe tu mensaje",
   "chat.send": "Enviar",
   "chat.new": "Conversación nueva",
@@ -756,6 +757,7 @@ const en: Record<MobileKey, string> = {
 
   "chat.empty": "No conversation in this project yet.",
   "chat.emptyHint": "Type below and the desktop's model answers with the repository at hand.",
+  "chat.steered": "Added while it answered",
   "chat.placeholder": "Type your message",
   "chat.send": "Send",
   "chat.new": "New conversation",

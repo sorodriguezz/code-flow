@@ -49,6 +49,7 @@ mod chat_exec;
 mod chat_refs;
 mod archify_suggest;
 mod codemap;
+mod codex_server;
 mod context;
 mod chat_title;
 mod chat_lineage;
@@ -153,6 +154,7 @@ mod shell_rules;
 /// The one cleanup every way out of the app runs — the `Exit` event and a Windows update alike.
 mod shutdown;
 mod slow;
+mod steer;
 mod sourcemap;
 /// AWS request signing, shared by the API client and the Remote workspace's S3 transport.
 mod sigv4;
@@ -1856,6 +1858,8 @@ sharded_invoke_handler! {
         commands::claude_cmd::resolve_finding_with_ai,
         commands::fix_verify::fix_verify_command,
         commands::claude_cmd::send_chat_message,
+        steer::chat_steer,
+        steer::chat_unsteer,
         commands::claude_cmd::cancel_ai_run,
         commands::claude_cmd::ai_read_only_engines,
         commands::claude_cmd::ai_classify_failure,

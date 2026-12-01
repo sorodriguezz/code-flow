@@ -1,10 +1,11 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { Check, ChevronDown, Copy, FileText, GitBranch, ImageIcon, Pencil, Puzzle, RefreshCw, Square, Volume2, type LucideIcon } from "lucide-react";
+import { Check, ChevronDown, Copy, CornerDownRight, FileText, GitBranch, ImageIcon, Pencil, Puzzle, RefreshCw, Square, Volume2, type LucideIcon } from "lucide-react";
 import { speakNow } from "../../lib/speech/speakAnswer";
 import { useSpeechStore } from "../../state/speechStore";
 import { speakable } from "../../lib/speech/speakable";
 import { splitAttachmentNote } from "../../lib/attachmentNote";
+import { splitSteers } from "../../lib/chatSteer";
 import { renderChatMarkdown } from "../../lib/chatMarkdown";
 import { useChatLocalFiles } from "./useChatLocalFiles";
 import { useRichChatBlocks } from "./richBlocks";
@@ -259,12 +260,19 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
   const streaming = streamText !== undefined;
   // A question's files: carried by a live turn, read back out of the note a stored one ends with —
   // shown as chips over the words rather than as a paragraph of absolute paths under them.
-  const noted = useMemo(
-    () => (message.role === "user" ? splitAttachmentNote(message.content) : null),
+  // And what the model read while it answered (`lib/chatSteer`): after the note, which is the
+  // question's own, and drawn under it as messages of their own.
+  const steered = useMemo(
+    () => (message.role === "user" ? splitSteers(message.content) : null),
     [message.role, message.content],
+  );
+  const noted = useMemo(
+    () => (steered ? splitAttachmentNote(steered.question) : null),
+    [steered],
   );
   const sentFiles = message.role === "user" ? (message.attachments ?? noted?.files ?? []) : [];
   const copyText = noted?.text ?? message.content;
+  const steers = steered?.steers ?? [];
   // The questions a finished answer ends with, drawn as a card under it instead of as code.
   // Its artifacts first (`lib/chatArtifacts`): drawn as cards, and out of the text before the
   // questions are looked for, so a block inside one stays the artifact's.
@@ -505,7 +513,7 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
         speakingHere ? "opacity-100" : "opacity-0 focus-within:opacity-100 group-hover:opacity-100 hover:opacity-100"
       } ${reading ? "" : "-my-1"}`}
     >
-      <BubbleAction icon={copied ? Check : Copy} label={t("chat.copyMessage")} onClick={() => copy(copyText)} done={copied} dense={!reading} />
+      <BubbleAction icon={copied ? Check : Copy} label={t("chat.copyMessage")} onClick={() => copy(isUser && steers.length > 0 ? [copyText, ...steers.map((steer) => splitAttachmentNote(steer).text)].join("\n\n") : copyText)} done={copied} dense={!reading} />
       {!isUser &&
         (speakingHere ? (
           <BubbleAction
@@ -590,6 +598,42 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
           )}
           {body}
         </div>
+        {/* Written while the answer was being made, and read by the model in that same turn. Each
+            its own small bubble under the question, dashed-edged like the queue it came from. */}
+        {steers.length > 0 && (
+          <div className="flex flex-col items-end gap-1">
+            <span className="flex items-center gap-1 text-[10.5px] font-medium text-[var(--cf-text-muted)]">
+              <CornerDownRight size={10} className="shrink-0" />
+              {t("chat.steeredLabel")}
+            </span>
+            {steers.map((steer, index) => {
+              // A message offered with files carries their note, as a question does.
+              const { text, files } = splitAttachmentNote(steer);
+              return (
+                <div
+                  key={index}
+                  className={`min-w-0 select-text wrap-anywhere border border-dashed border-[var(--cf-border-strong)] bg-[color-mix(in_oklab,var(--cf-text)_4%,var(--cf-surface))] text-[var(--cf-text)] ${userShell}`}
+                >
+                  {files.length > 0 && (
+                    <span className="mb-1 flex flex-wrap gap-1 whitespace-normal">
+                      {files.map((file) => (
+                        <span
+                          key={file.path}
+                          title={file.path}
+                          className="flex min-w-0 max-w-full items-center gap-1 rounded border border-[var(--cf-border)] bg-[var(--cf-surface)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--cf-text-muted)]"
+                        >
+                          {file.isImage ? <ImageIcon size={11} className="shrink-0" /> : <FileText size={11} className="shrink-0" />}
+                          <span className="truncate">{file.name}</span>
+                        </span>
+                      ))}
+                    </span>
+                  )}
+                  {text}
+                </div>
+              );
+            })}
+          </div>
+        )}
         {/* The time under your own question shows with its controls, on hover: you know what you
             asked, and a stamp under every bubble was one more line between an answer and the next
             question (user ask, 2026-11-23). */}

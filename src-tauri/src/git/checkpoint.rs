@@ -320,10 +320,15 @@ fn prune(repo: &Repository) {
     }
 }
 
+/// The start of the error a restore point that is gone answers with — pruned, or deleted by hand.
+pub const CHECKPOINT_GONE: &str = "CHECKPOINT_GONE:";
+
 fn read_checkpoint<'r>(repo: &'r Repository, id: &str) -> Result<git2::Commit<'r>, String> {
     let reference = repo
         .find_reference(&checkpoint_ref(repo, id))
-        .map_err(|_| format!("checkpoint '{id}' no longer exists"))?;
+        // A code of its own: "no longer exists" is also what a missing file's folder says, and the
+        // turn's review took that for this (`TurnReview.tsx`).
+        .map_err(|_| format!("{CHECKPOINT_GONE}{id}: checkpoint '{id}' no longer exists"))?;
     reference.peel_to_commit().map_err(|e| e.message().to_string())
 }
 
@@ -502,7 +507,12 @@ pub fn restore_reviewed(path: &str, id: &str, edits: &[ReviewedEdit]) -> Result<
         match next {
             Some(bytes) => crate::fsops::write_bytes_in_repo(path, rel, bytes)?,
             None => {
-                let target = crate::fsops::resolve_existing_for_write(path, rel)?;
+                let target = match crate::fsops::resolve_existing_for_write(path, rel) {
+                    Ok(target) => target,
+                    // Its folder is gone: already deleted.
+                    Err(_) if matches!(crate::fsops::read_bytes_in_repo(path, rel), Ok(None)) => continue,
+                    Err(error) => return Err(error),
+                };
                 match std::fs::remove_file(target) {
                     Ok(()) => {},
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
@@ -946,6 +956,35 @@ mod tests {
         assert!(!dir.join("new.txt").exists());
         assert_eq!(fs::read_to_string(dir.join("tracked.txt")).unwrap(), "original\n");
         assert_ne!(file_revision(None), file_revision(Some(b"")));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The turn deleted a whole folder (2026-12-01: a migration's directory). Its file reads as
+    /// deleted — not as "the checkpoint is gone" — and the review puts the folder back.
+    #[test]
+    fn a_file_whose_folder_the_turn_deleted_reads_as_deleted_and_comes_back() {
+        let (dir, _repo) = fixture();
+        let path = dir.to_str().unwrap();
+        fs::create_dir_all(dir.join("migrations/0001")).unwrap();
+        fs::write(dir.join("migrations/0001/up.sql"), "create table t;\n").unwrap();
+        let id = create(path, "chat").unwrap();
+        fs::remove_dir_all(dir.join("migrations")).unwrap();
+        assert_eq!(crate::fsops::read_bytes_in_repo(path, "migrations/0001/up.sql").unwrap(), None);
+        assert!(changed_paths(path, &id).unwrap().contains(&"migrations/0001/up.sql".to_string()));
+        let edits = vec![reviewed(path, "migrations/0001/up.sql", None)];
+        restore_reviewed(path, &id, &edits).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("migrations/0001/up.sql")).unwrap(), "create table t;\n");
+        // A path that escapes is still refused, folder or not.
+        assert!(crate::fsops::read_bytes_in_repo(path, "../outside/x.txt").is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_gone_checkpoint_says_so_with_its_own_code() {
+        let (dir, _repo) = fixture();
+        let path = dir.to_str().unwrap();
+        let error = file_at(path, "1-deadbeef", "tracked.txt").unwrap_err();
+        assert!(error.starts_with(CHECKPOINT_GONE), "{error}");
         fs::remove_dir_all(dir).unwrap();
     }
 

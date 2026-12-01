@@ -1,4 +1,5 @@
 import { Fragment, Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { flattenSteers } from "../../lib/chatSteer";
 import { AlertCircle, ArrowDown, ArrowUp, Download, Eraser, FolderGit2, History, Link2, ListChecks, ListPlus, Loader2, Pencil, Play, RotateCcw, Search, Square, Trash2, UsersRound } from "lucide-react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { AiRunLog } from "./AiRunLog";
@@ -517,7 +518,7 @@ export function WorkspaceChat({
           canAct && message.role === "assistant" && question?.role === "user"
             ? () => {
                 // The question with the files it was asked with — not whatever is staged now.
-                useWorkspaceChatStore.getState().submit(conversationId, question.content, {
+                useWorkspaceChatStore.getState().submit(conversationId, flattenSteers(question.content), {
                   // Live chips are the staged copies themselves (with an id); a reloaded one names a
                   // file only, and is not resent.
                   files: (question.attachments ?? []).filter((file): file is ChatAttachment => "id" in file),
@@ -533,7 +534,7 @@ export function WorkspaceChat({
           return canAct
             ? {
                 onEdit: () => {
-                  handlers.current.setDraft(message.content);
+                  handlers.current.setDraft(flattenSteers(message.content));
                   useWorkspaceChatStore.getState().beginEdit(conversationId, index);
                   requestAnimationFrame(() => boxRef.current?.focus());
                 },
@@ -691,19 +692,17 @@ export function WorkspaceChat({
       </div>
       <SharedChatBar chatId={conversationId} />
       <SubchatRow scope={lineage} />
-      {/* Select a passage of an answer: quote it here, take it to a new chat, or ask to explain,
-          improve or shorten it — the chat workspace's bar, the same rules (user request, 2026-11-18).
-          The quote goes into the composer; nothing is sent. */}
+      {/* Select a passage of an answer: quote it here or take it to a subchat — the chat workspace's
+          bar, the same rules (user request, 2026-11-18). The quote goes into the composer; nothing
+          is sent. */}
       <SelectionActions
         scope={scrollRef}
         onQuoteReply={(passage) => {
           setDraft(appendQuote(draft, passage));
           focusComposerSoon();
         }}
-        onTransform={(kind, passage) => {
-          setDraft(`${appendQuote(draft, passage)}\n\n${t(`chat.selection.${kind}Ask` as const)}`);
-          focusComposerSoon();
-        }}
+        // No «Explicar / Mejorar / Acortar» here: the chat app keeps them, the panel's chats do not
+        // (user ask, 2026-12-01) — quoting and the subchat are what a passage is for beside the code.
         // A subchat of this one, not a stranger: the passage came from here, and the subchat row
         // keeps the way back (user ask, 2026-11-23). Without a workspace to file the link under,
         // a plain new chat.

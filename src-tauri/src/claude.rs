@@ -56,6 +56,178 @@ fn needs_stdin_prompt(prompt: &str) -> bool {
     prompt.contains('\n')
 }
 
+/// A turn that takes messages while it runs (`crate::steer`) opens with its ask as the first of
+/// them: one `stream-json` user line, the data first and the ask after it — the order `-p` with a
+/// piped stdin reads them in.
+fn steer_opening(inv: &AiInvocation) -> String {
+    let mut data = String::new();
+    data.push_str(&inv.skills_note);
+    data.push_str(inv.stdin_content);
+    let mut content = Vec::new();
+    if !data.trim().is_empty() {
+        content.push(serde_json::json!({"type": "text", "text": data}));
+    }
+    content.push(serde_json::json!({"type": "text", "text": inv.prompt}));
+    let line = serde_json::json!({"type": "user", "message": {"role": "user", "content": content}});
+    format!("{line}\n")
+}
+
+/// How a steered Claude turn ended, for `ai::spawn_once`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SteerEnd {
+    /// The turn answered and every message written to it was read: stdin closes, the CLI exits.
+    ///
+    /// A message written in the instant a tool returned can miss that step: the CLI then answers,
+    /// and takes it as a second turn in the same process — it is in the session already. So an
+    /// answer with a message still unread is not the end: the driver keeps stdin open until that
+    /// turn has read it and answered too, and the run's reply is both answers joined
+    /// (`result_payload`), the message filed with the question like any other it read. Stopping
+    /// the process instead, and sending the message again as the next turn, showed it to the
+    /// model twice.
+    Finished,
+}
+
+/// What [`SteerDriver::line`] made of one line of the CLI's output.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct SteerStep {
+    /// Messages to write now, as `stream-json` lines.
+    pub write: Vec<String>,
+    /// Messages the model just read.
+    pub absorbed: Vec<crate::steer::Steer>,
+    pub ended: Option<SteerEnd>,
+}
+
+/// When a message may go to a running turn. Claude Code reads a message that arrived while a tool
+/// ran when that tool returns; one that arrives while the model writes its last step waits for a
+/// turn of its own (measured on 2.1.333 — see `crate::steer`). So messages are written only while
+/// one of the turn's own tools (not a subagent's) is running, and the rest wait here.
+#[derive(Debug, Default)]
+pub(crate) struct SteerDriver {
+    open_tools: std::collections::HashSet<String>,
+    held: std::collections::VecDeque<crate::steer::Steer>,
+    /// Written and not yet echoed back, by the uuid they were sent with.
+    written: Vec<(String, crate::steer::Steer)>,
+}
+
+impl SteerDriver {
+    /// A message for the turn: written now if a tool is running, held until one is otherwise.
+    /// `claim` is asked right before it is written (`steer::Inbox::claim`) — `false`, taken back.
+    pub fn offer(&mut self, steer: crate::steer::Steer, claim: impl Fn(&crate::steer::Steer) -> bool) -> Option<String> {
+        if self.open_tools.is_empty() {
+            self.held.push_back(steer);
+            None
+        } else if claim(&steer) {
+            Some(self.write(steer))
+        } else {
+            None
+        }
+    }
+
+    fn write(&mut self, steer: crate::steer::Steer) -> String {
+        let uuid = uuid::Uuid::new_v4().to_string();
+        let line = serde_json::json!({
+            "type": "user",
+            "uuid": uuid,
+            "parent_tool_use_id": null,
+            "message": {"role": "user", "content": [{"type": "text", "text": steer.for_engine()}]},
+        });
+        self.written.push((uuid, steer));
+        format!("{line}\n")
+    }
+
+    /// One line of the CLI's `stream-json` output. `claim` as in [`SteerDriver::offer`].
+    pub fn line(&mut self, raw: &[u8], claim: impl Fn(&crate::steer::Steer) -> bool) -> SteerStep {
+        let mut step = SteerStep::default();
+        let Ok(event) = serde_json::from_slice::<serde_json::Value>(raw.trim_ascii()) else { return step };
+        let top_level = event.get("parent_tool_use_id").map_or(true, serde_json::Value::is_null);
+        let blocks = || event.pointer("/message/content").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
+        match event.get("type").and_then(serde_json::Value::as_str) {
+            Some("assistant") if top_level => {
+                let before = self.open_tools.len();
+                for block in blocks() {
+                    if block.get("type").and_then(serde_json::Value::as_str) == Some("tool_use") {
+                        if let Some(id) = block.get("id").and_then(serde_json::Value::as_str) {
+                            self.open_tools.insert(id.to_string());
+                        }
+                    }
+                }
+                if self.open_tools.len() > before {
+                    while let Some(steer) = self.held.pop_front() {
+                        if claim(&steer) {
+                            let line = self.write(steer);
+                            step.write.push(line);
+                        }
+                    }
+                }
+            }
+            Some("user") if event.get("isReplay").and_then(serde_json::Value::as_bool) == Some(true) => {
+                if let Some(uuid) = event.get("uuid").and_then(serde_json::Value::as_str) {
+                    if let Some(at) = self.written.iter().position(|(sent, _)| sent == uuid) {
+                        step.absorbed.push(self.written.remove(at).1);
+                    }
+                }
+            }
+            Some("user") if top_level => {
+                for block in blocks() {
+                    if block.get("type").and_then(serde_json::Value::as_str) == Some("tool_result") {
+                        if let Some(id) = block.get("tool_use_id").and_then(serde_json::Value::as_str) {
+                            self.open_tools.remove(id);
+                        }
+                    }
+                }
+            }
+            Some("result") if self.written.is_empty() => step.ended = Some(SteerEnd::Finished),
+            _ => {}
+        }
+        step
+    }
+}
+
+/// Feeds a steered turn's stdin until it answers: the messages the user writes (`inbox`), paced by
+/// what the CLI prints (`lines`, every stdout line). Returns when the turn ended — or when its
+/// output did, a CLI that died before answering.
+pub(crate) async fn drive_steering<W: tokio::io::AsyncWrite + Unpin>(
+    stdin: &mut W,
+    inbox: &mut crate::steer::Inbox,
+    lines: &mut tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
+) -> SteerEnd {
+    use tokio::io::AsyncWriteExt;
+    let mut driver = SteerDriver::default();
+    let mut listening = true;
+    loop {
+        tokio::select! {
+            biased;
+            line = lines.recv() => {
+                let Some(line) = line else { return SteerEnd::Finished };
+                let step = driver.line(&line, |steer| inbox.claim(steer));
+                for steer in step.absorbed {
+                    inbox.absorbed(steer);
+                }
+                for line in step.write {
+                    if stdin.write_all(line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
+                        return SteerEnd::Finished;
+                    }
+                }
+                if let Some(end) = step.ended {
+                    return end;
+                }
+            }
+            steer = inbox.rx.recv(), if listening => {
+                match steer {
+                    Some(steer) => {
+                        if let Some(line) = driver.offer(steer, |steer| inbox.claim(steer)) {
+                            if stdin.write_all(line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
+                                return SteerEnd::Finished;
+                            }
+                        }
+                    }
+                    None => listening = false,
+                }
+            }
+        }
+    }
+}
+
 /// Writes the system prompt to a private file for `--append-system-prompt-file`, so a
 /// multi-paragraph prompt never has to survive the `.cmd` shim as a single argument. `None` on a
 /// failed write, so the caller can fall back to passing it inline rather than losing the system
@@ -137,6 +309,9 @@ impl AiEngine for ClaudeEngine {
     }
 
     fn stdin_payload(&self, inv: &AiInvocation) -> String {
+        if inv.steer {
+            return steer_opening(inv);
+        }
         let mut payload = String::new();
         if needs_stdin_prompt(inv.prompt) {
             payload.push_str(inv.prompt);
@@ -149,7 +324,12 @@ impl AiEngine for ClaudeEngine {
 
     fn build_command(&self, binary: &str, inv: &AiInvocation) -> Command {
         let mut cmd = crate::proc::command(binary);
-        if needs_stdin_prompt(inv.prompt) {
+        if inv.steer {
+            // The turn's messages come on stdin, one JSON line each: the first is the ask itself
+            // ([`steer_opening`]), the rest what the user writes while it runs (`crate::steer`).
+            // The echo is how the app learns the model read one, and when.
+            cmd.arg("-p").arg("--input-format").arg("stream-json").arg("--replay-user-messages");
+        } else if needs_stdin_prompt(inv.prompt) {
             cmd.arg("-p").arg(PROMPT_POINTER);
         } else {
             cmd.arg("-p").arg(inv.prompt);
@@ -1222,6 +1402,86 @@ fn readable_stdout(stdout: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn steer(id: &str) -> crate::steer::Steer {
+        crate::steer::Steer::new(id, format!("msg {id}"))
+    }
+
+    fn uuid_of(line: &str) -> String {
+        serde_json::from_str::<serde_json::Value>(line).unwrap()["uuid"].as_str().unwrap().to_string()
+    }
+
+    /// The shape of 2.1.333's lines, trimmed (measured 2026-12-01 with `--replay-user-messages`).
+    #[test]
+    fn a_message_waits_for_a_tool_and_is_read_when_echoed() {
+        let mut d = SteerDriver::default();
+        // Nothing running: held.
+        assert!(d.offer(steer("a"), |_| true).is_none());
+        let started = d.line(br#"{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{}}]}}"#, |_| true);
+        assert_eq!(started.write.len(), 1, "the held message goes once a tool runs");
+        let uuid = uuid_of(&started.write[0]);
+        // A second one while the tool still runs goes straight away.
+        let now = d.offer(steer("b"), |_| true).expect("written while a tool runs");
+        let uuid_b = uuid_of(&now);
+        d.line(br#"{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}"#, |_| true);
+        let echo = format!(r#"{{"type":"user","uuid":"{uuid}","isReplay":true,"parent_tool_use_id":null,"message":{{"content":[{{"type":"text","text":"msg a"}}]}}}}"#);
+        assert_eq!(d.line(echo.as_bytes(), |_| true).absorbed, vec![steer("a")]);
+        let echo_b = format!(r#"{{"type":"user","uuid":"{uuid_b}","isReplay":true,"message":{{"content":[]}}}}"#);
+        assert_eq!(d.line(echo_b.as_bytes(), |_| true).absorbed, vec![steer("b")]);
+        assert_eq!(d.line(br#"{"type":"result","result":"done"}"#, |_| true).ended, Some(SteerEnd::Finished));
+    }
+
+    #[test]
+    fn a_message_taken_back_is_never_written() {
+        let mut d = SteerDriver::default();
+        assert!(d.offer(steer("a"), |_| true).is_none());
+        let started = d.line(br#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1"}]}}"#, |s| s.id != "a");
+        assert!(started.write.is_empty());
+        assert!(d.offer(steer("b"), |_| false).is_none());
+        assert_eq!(d.line(br#"{"type":"result"}"#, |_| true).ended, Some(SteerEnd::Finished));
+    }
+
+    #[test]
+    fn a_message_unread_at_the_answer_is_answered_in_the_same_process() {
+        let mut d = SteerDriver::default();
+        d.line(br#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1"}]}}"#, |_| true);
+        let line = d.offer(steer("a"), |_| true).expect("written");
+        let uuid = uuid_of(&line);
+        d.line(br#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1"}]}}"#, |_| true);
+        assert_eq!(d.line(br#"{"type":"result","result":"one"}"#, |_| true).ended, None, "still unread: not over");
+        let echo = format!(r#"{{"type":"user","uuid":"{uuid}","isReplay":true,"message":{{"content":[]}}}}"#);
+        assert_eq!(d.line(echo.as_bytes(), |_| true).absorbed, vec![steer("a")]);
+        assert_eq!(d.line(br#"{"type":"result","result":"two"}"#, |_| true).ended, Some(SteerEnd::Finished));
+    }
+
+    #[test]
+    fn a_subagents_tools_and_the_opening_echo_do_not_count() {
+        let mut d = SteerDriver::default();
+        let sub = d.line(br#"{"type":"assistant","parent_tool_use_id":"task1","message":{"content":[{"type":"tool_use","id":"s1"}]}}"#, |_| true);
+        assert!(sub.write.is_empty());
+        assert!(d.offer(steer("a"), |_| true).is_none(), "a subagent's tool is not the turn's");
+        // The ask's own echo has a uuid nobody wrote: nothing absorbed, and a held message stays held.
+        let opening = d.line(br#"{"type":"user","uuid":"x","isReplay":true,"message":{"content":[]}}"#, |_| true);
+        assert!(opening.absorbed.is_empty());
+        assert_eq!(d.line(br#"{"type":"result"}"#, |_| true).ended, Some(SteerEnd::Finished), "held, never written: nothing to wait for");
+    }
+
+    #[test]
+    fn the_opening_line_carries_the_data_then_the_ask() {
+        let mut inv = AiInvocation::new("fix it", "PROJECT CONTEXT");
+        inv.steer = true;
+        let line = ClaudeEngine.stdin_payload(&inv);
+        assert!(line.ends_with('\n'));
+        let v: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(v["type"], "user");
+        assert_eq!(v["message"]["content"][0]["text"], "PROJECT CONTEXT");
+        assert_eq!(v["message"]["content"][1]["text"], "fix it");
+        let cmd = ClaudeEngine.build_command("claude", &inv);
+        let args: Vec<String> = cmd.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(args.windows(2).any(|w| w == ["--input-format", "stream-json"]));
+        assert!(args.contains(&"--replay-user-messages".to_string()));
+        assert!(!args.contains(&"fix it".to_string()), "the ask is not on the command line");
+    }
 
     /// 2.1.312 with a `run_in_background` shell, trimmed: the turn answers, the process waits for
     /// the shell, then a follow-up turn reports. `usage` is per turn; cost and `modelUsage` are the

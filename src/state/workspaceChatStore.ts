@@ -50,10 +50,16 @@ import {
   snapshotTrace,
   useAiRunStore,
 } from "./aiRunStore";
+import { appendSteer } from "../lib/chatSteer";
 import {
   chatQueueKey,
   dropChatQueue,
+  ensureSteerListener,
   enqueueChatMessage,
+  offerQueueToTurn,
+  registerSteerSurface,
+  retractQueued,
+  settleSteers,
   holdChatQueue,
   queuedMessages,
   releaseChatQueue,
@@ -458,6 +464,44 @@ const WRITER_RETRY_MS = 4000;
 const UNKNOWN_REPO_MARKER = "unknown repository for this workspace";
 
 const runToConversation = new Map<string, string>();
+
+/** Adds what the model read mid-turn (`steer.rs`) to the question of the turn it is answering —
+ *  the last one asked, since only a running turn reads anything. */
+function addSteersToQuestion(conversationId: string, texts: readonly string[]): void {
+  if (texts.length === 0) return;
+  useWorkspaceChatStore.setState((s) => {
+    const session = s.byConversation[conversationId];
+    if (!session) return s;
+    const at = session.messages.map((m) => m.role).lastIndexOf("user");
+    if (at === -1) return s;
+    const messages = session.messages.slice();
+    messages[at] = { ...messages[at], content: texts.reduce(appendSteer, messages[at].content) };
+    return { byConversation: { ...s.byConversation, [conversationId]: { ...session, messages } } };
+  });
+}
+
+/** A queued message offered to the running turn is taken back from it too — unless it already
+ *  reached the model, which then reads it and the question shows it. */
+function retractOffered(key: string, itemId: string): void {
+  void retractQueued(queuedMessages(key).find((item) => item.id === itemId) ?? null).then((retracted) => {
+    if (!retracted) pushSuccessToast(translate("chat.queueSteerTooLate"));
+  });
+}
+
+registerSteerSurface({
+  keyOfRun: (runId) => {
+    const conversationId = runToConversation.get(runId);
+    return conversationId ? wsChatQueueKey(conversationId) : null;
+  },
+  onAbsorbed: (runId, text) => {
+    const conversationId = runToConversation.get(runId);
+    if (conversationId && useWorkspaceChatStore.getState().byConversation[conversationId]?.runId === runId) addSteersToQuestion(conversationId, [text]);
+  },
+  filesOfRun: (runId) => {
+    const conversationId = runToConversation.get(runId);
+    return conversationId ? { filesIn: "chat", conversationId } : undefined;
+  },
+});
 /** Conversations whose running turn was stopped to be asked again — see `retryTurn`. */
 const retryAfterStop = new Set<string>();
 let listening = false;
@@ -525,6 +569,7 @@ export function pruneSessions(max = MAX_LIVE_SESSIONS): void {
 function listen(): void {
   if (listening) return;
   listening = true;
+  ensureSteerListener();
   void onAiChatDelta((event) => {
     if (event.kind !== "text") return;
     const conversationId = runToConversation.get(event.runId);
@@ -1187,6 +1232,8 @@ export const useWorkspaceChatStore = create<WsChatState>((set, get) => {
       const files = opts?.files ?? get().attachments[conversationId] ?? [];
       if (!opts?.files && files.length > 0) set((s) => ({ attachments: { ...s.attachments, [conversationId]: [] } }));
       enqueueChatMessage(key, { text: trimmed, attachments: files.length > 0 ? files : undefined, skill: skill ?? undefined });
+      // The turn that is running may read it in its next step (`chatQueueStore`'s offers).
+      if (session.sending && session.runId) void offerQueueToTurn(key, session.runId, { filesIn: "chat", conversationId });
       get().drainQueue(conversationId);
     },
 
@@ -1209,6 +1256,7 @@ export const useWorkspaceChatStore = create<WsChatState>((set, get) => {
     },
 
     discardQueued: (conversationId, itemId) => {
+      retractOffered(wsChatQueueKey(conversationId), itemId);
       const taken = takeQueuedChatMessage(wsChatQueueKey(conversationId), itemId);
       // Its staged copies go with it, as the repository chat's do.
       for (const file of taken?.attachments ?? []) void chatRemoveAttachment(conversationId, file.id).catch(() => {});
@@ -1219,7 +1267,10 @@ export const useWorkspaceChatStore = create<WsChatState>((set, get) => {
         for (const file of item.attachments ?? []) void chatRemoveAttachment(conversationId, file.id).catch(() => {});
     },
 
-    editQueued: (conversationId, itemId) => takeQueuedChatMessage(wsChatQueueKey(conversationId), itemId),
+    editQueued: (conversationId, itemId) => {
+      retractOffered(wsChatQueueKey(conversationId), itemId);
+      return takeQueuedChatMessage(wsChatQueueKey(conversationId), itemId);
+    },
 
     stop: (conversationId) => {
       const runId = get().byConversation[conversationId]?.runId;
@@ -1383,6 +1434,9 @@ export const useWorkspaceChatStore = create<WsChatState>((set, get) => {
 
       void run()
         .then((reply) => {
+          // What it read mid-turn leaves the queue before anything advances it; what it did not
+          // read waits for the next turn like any queued message.
+          addSteersToQuestion(conversationId, settleSteers(wsChatQueueKey(conversationId), runId, reply.steered));
           const trace = snapshotTrace(runId);
           const answer: WsChatMessage = {
             id: reply.message_id,
@@ -1454,6 +1508,7 @@ export const useWorkspaceChatStore = create<WsChatState>((set, get) => {
           get().drainQueue(conversationId);
         })
         .catch((e: unknown) => {
+          settleSteers(wsChatQueueKey(conversationId), runId, undefined);
           // Refused before any engine ran (another window holds this conversation's turn): nothing
           // was recorded, so the question goes back to the head of the queue, held.
           if (isRepoBusy(e)) {

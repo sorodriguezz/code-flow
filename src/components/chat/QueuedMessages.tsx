@@ -1,4 +1,4 @@
-import { Clock, Paperclip, Pause, Pencil, Play, Puzzle, X } from "lucide-react";
+import { Clock, Paperclip, Pause, Pencil, Play, Puzzle, X, Zap } from "lucide-react";
 import { Tooltip } from "../common/Tooltip";
 import type { QueueHold, QueuedChatMessage } from "../../state/chatQueueStore";
 import { useT } from "../../state/languageStore";
@@ -58,6 +58,7 @@ export function QueuedMessages({ queue }: { queue: ComposerQueue }) {
 
   const waiting = held !== null || !busy;
   const heading = held || hasAutoResume ? t("chat.queueHeld") : t("chat.queueTitle");
+  const steering = items.some((item) => item.steeredTo);
   const why =
     held === "error"
       ? t("chat.queueHeldError")
@@ -65,7 +66,9 @@ export function QueuedMessages({ queue }: { queue: ComposerQueue }) {
         ? t("chat.queueHeldStopped")
         : held === "restored"
           ? t("chat.queueHeldRestored")
-          : t("chat.queueHint");
+          : steering
+            ? t("chat.queueSteeringHint")
+            : t("chat.queueHint");
 
   return (
     <div className="cf-fade-in mb-1.5" role="region" aria-label={heading}>
@@ -124,6 +127,13 @@ export function QueuedMessages({ queue }: { queue: ComposerQueue }) {
             // difference between "written" and "sent" is the one this strip exists to show.
             className="flex min-w-0 items-center gap-2 rounded-lg border border-dashed border-[var(--cf-border-strong)] bg-[var(--cf-surface-2)] py-1 pl-2.5 pr-1 text-[12.5px] text-[var(--cf-text)]"
           >
+            {item.steeredTo && (
+              <Tooltip label={t("chat.queueSteering")}>
+                <span className="flex shrink-0 items-center text-[var(--cf-accent)]" aria-label={t("chat.queueSteering")}>
+                  <Zap size={11} className="fill-current" />
+                </span>
+              </Tooltip>
+            )}
             <span
               title={item.text}
               className={`min-w-0 flex-1 truncate ${item.command ? "font-mono text-[12px]" : ""}`}
