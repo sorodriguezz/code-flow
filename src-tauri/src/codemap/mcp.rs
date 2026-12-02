@@ -1355,7 +1355,7 @@ pub(crate) fn infra_tools_of(all: bool) -> Vec<Value> {
     if all || ["docker", "podman", "nerdctl"].iter().any(|cli| crate::containers::cli::find(cli).is_some()) {
         out.push(json!({
             "name": "containers",
-            "description": "Read-only look at the local Docker/Podman/nerdctl engines (default: the one on screen in CodeFlow). Env values masked.",
+            "description": "Read-only look at the local Docker/Podman/nerdctl engines (default: the one on screen in CodeFlow). Env values masked. An engine that is not running: container_engine_start switches it on, in a turn that may act.",
             "inputSchema": {"type": "object", "properties": {
                 "action": {"type": "string", "enum": ["engines", "ps", "images", "volumes", "networks", "compose", "inspect", "logs", "stats"]},
                 "name": {"type": "string", "description": "inspect/logs: the container (or image/volume/network); ps/stats: filter"},
@@ -1607,7 +1607,7 @@ fn db_saved_here(root: &str) -> bool {
 }
 
 const WORKSPACE_APP_READ_TOOLS: &[&str] = &["service_logs", "service_wait", "terminal_output", "api_requests", "api_request_curl", "azure_devops", "local_llm"];
-const WORKSPACE_APP_ACTION_TOOLS: &[&str] = &["service_restart", "notify", "write_note", "http_request", "azure_devops_write"];
+const WORKSPACE_APP_ACTION_TOOLS: &[&str] = &["service_restart", "container_engine_start", "notify", "write_note", "http_request", "azure_devops_write"];
 
 fn workspace_app_tools(acts: bool) -> Vec<Value> {
     let is_workspace_read_tool = |tool: &Value| tool["name"].as_str().is_some_and(|name| WORKSPACE_APP_READ_TOOLS.contains(&name));
@@ -1631,7 +1631,7 @@ fn app_action_tools() -> Vec<Value> {
         tool["annotations"] = json!({ "readOnlyHint": false, "destructiveHint": destructive, "idempotentHint": false, "openWorldHint": open_world });
         tool
     };
-    vec![
+    let mut tools = vec![
         acts(json!({
             "name": "service_restart",
             "description": "Restarts a service CodeFlow runs (its dependents first, as the Services dock does). Follow it with service_wait.",
@@ -1734,7 +1734,18 @@ fn app_action_tools() -> Vec<Value> {
                 "env": {"type": "string", "description": "Another variable name. Optional."}
             }, "required": ["entry", "command"]},
         }), true, true),
-    ]
+    ];
+    // Only where there is an engine to start: a definition no call can use is context every turn pays for.
+    if ["docker", "podman", "nerdctl"].iter().any(|cli| crate::containers::cli::find(cli).is_some()) {
+        tools.push(acts(json!({
+            "name": "container_engine_start",
+            "description": "Switches on the local container engine when it is off — Docker Desktop, OrbStack, Colima, a Podman machine, Rancher Desktop — and waits until it answers (up to ~100 s), as «Iniciar» in CodeFlow's Contenedores panel does. Use it when the user asks to start Docker, or before docker/compose work they asked for finds the engine not running. Only starts the engine: run containers afterwards as usual.",
+            "inputSchema": {"type": "object", "properties": {
+                "engine": {"type": "string", "enum": ["docker", "podman", "nerdctl"], "description": "Optional: the one on screen in CodeFlow, else the first that can be started"}
+            }},
+        }), false, false));
+    }
+    tools
 }
 
 /// A tool that reaches the app rather than the map: the `cf` verb behind it, run as this run
@@ -1829,6 +1840,13 @@ async fn app_tool(access: &Access, name: &str, args: &Value) -> Option<Result<St
         "service_restart" => {
             list.push(match need("service") { Ok(v) => v, Err(e) => return Some(Err(e)) });
             ("restart", true)
+        }
+        "container_engine_start" => {
+            list.push("start".to_string());
+            if !text("engine").is_empty() {
+                list.extend(["--engine".to_string(), text("engine")]);
+            }
+            ("containers", true)
         }
         "open_in_editor" => {
             let path = match need("path") { Ok(v) => v, Err(e) => return Some(Err(e)) };
@@ -2268,7 +2286,7 @@ mod tests {
         for query in ["find_symbol", "search_knowledge", "service_logs", "service_wait", "terminal_output", "local_llm"] {
             assert!(names.contains(&query.to_string()), "{query} missing from {names:?}");
         }
-        for action in ["service_restart", "open_in_editor", "notify", "propose_memory", "flag_memory", "add_task", "db_write", "http_request", "run_with_secret", "azure_devops_write"] {
+        for action in ["service_restart", "container_engine_start", "open_in_editor", "notify", "propose_memory", "flag_memory", "add_task", "db_write", "http_request", "run_with_secret", "azure_devops_write"] {
             assert!(!names.contains(&action.to_string()), "{action} offered to a read-only run");
         }
         let (actor, _a) = with_access("/tmp/repo", true);

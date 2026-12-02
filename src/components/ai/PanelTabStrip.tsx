@@ -589,32 +589,52 @@ function NewMenu({ workspaceId, onOpenCheckpoints }: { workspaceId: string; onOp
 }
 
 /**
- * «Nuevo ▾» at the head of the Inbox: the «+» menu's own items behind a worded button. It replaced
- * the row of «Chat ▾», «Revisar PR ▾» and «Analizar cambios» buttons, which took a line of its own
- * above the history (user ask, 2026-11-23). The analysis keeps its engine chevron beside this
- * button, in the Inbox's header — see `AssistantInbox`.
+ * «Nuevo chat ▾» at the head of the Inbox: a split button. The button itself opens a chat at once
+ * where the Inbox is looking — the repository on screen under «Este repo», the whole workspace under
+ * «Workspace» — and the chevron opens the «+» menu's items (another repository, an analysis, a
+ * review). Getting a chat used to take the menu, then «Nuevo chat», then a list with the workspace
+ * at its very bottom (user ask, 2026-12-02: "un acceso más rápido").
  */
-export function InboxNewMenu({ workspaceId }: { workspaceId: string }) {
+export function InboxNewMenu({ workspaceId, scope }: { workspaceId: string; scope: "repo" | "workspace" }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useDismiss(ref, open, () => setOpen(false));
+  const project = useWorkspaceStore((s) => s.activeProject());
+  const inWorkspace = useWorkspaceStore((s) => (project ? s.workspaceOfProject(project.id) === workspaceId : false));
+  const repo = scope === "repo" && project && inWorkspace ? project : null;
+  const canWorkspace = workspaceId !== NO_WORKSPACE;
+  const quick = repo
+    ? { label: t("assistant.newChatIn", { name: repo.name }), run: () => openNewChat(repo.id) }
+    : canWorkspace
+      ? { label: t("assistant.newWorkspaceChat"), run: () => openWorkspaceChat(workspaceId) }
+      : project && inWorkspace
+        ? { label: t("assistant.newChatIn", { name: project.name }), run: () => openNewChat(project.id) }
+        : null;
   return (
     <div ref={ref} className="relative flex shrink-0">
+      <button
+        onClick={() => (quick ? quick.run() : setOpen(true))}
+        title={quick?.label ?? t("assistant.openNew")}
+        aria-label={quick?.label ?? t("assistant.openNew")}
+        className={`${buttonClass({ variant: "primary", size: "sm" })} rounded-r-none`}
+      >
+        <Plus size={13} />
+        <span className="hidden @[26rem]:inline">{t("assistant.newChat")}</span>
+      </button>
       <button
         onClick={() => setOpen((v) => !v)}
         aria-haspopup="menu"
         aria-expanded={open}
         title={t("assistant.openNew")}
-        className={buttonClass({ variant: "primary", size: "sm" })}
+        aria-label={t("assistant.openNew")}
+        className={`${buttonClass({ variant: "primary", size: "sm" })} rounded-l-none border-l border-l-[color-mix(in_srgb,white_25%,transparent)] px-1.5`}
       >
-        <Plus size={13} />
-        <span className="hidden @[26rem]:inline">{t("assistant.new")}</span>
         <ChevronDown size={12} />
       </button>
       {open && (
         <div role="menu" className={`absolute right-0 top-full z-40 mt-1 w-72 ${popoverClass}`}>
-          <NewMenuItems workspaceId={workspaceId} onClose={() => setOpen(false)} onOpenCheckpoints={null} />
+          <NewMenuItems workspaceId={workspaceId} onClose={() => setOpen(false)} onOpenCheckpoints={null} preferWorkspace={scope === "workspace"} />
         </div>
       )}
     </div>
@@ -627,10 +647,13 @@ function NewMenuItems({
   workspaceId,
   onClose,
   onOpenCheckpoints,
+  preferWorkspace = false,
 }: {
   workspaceId: string;
   onClose: () => void;
   onOpenCheckpoints: (() => void) | null;
+  /** Lists the workspace's chat first — the Inbox looking at the whole workspace. */
+  preferWorkspace?: boolean;
 }) {
   const t = useT();
   const project = useWorkspaceStore((s) => s.activeProject());
@@ -638,17 +661,49 @@ function NewMenuItems({
   const projectId = project && inWorkspace ? project.id : null;
   const changes = useChangesToAnalyze(projectId);
   const [chatScope, setChatScope] = useState(false);
+  const repoCount = useWorkspaceStore((s) => (s.projectsByWorkspace[workspaceId] ?? EMPTY_PROJECTS).length);
+  /** Whether «Chat en otro repositorio…» would list anything beyond the row above it. */
+  const otherRepos = repoCount > (projectId ? 1 : 0);
+  const repoRow =
+    projectId && project ? (
+      <MenuItem
+        key="repo"
+        icon={FolderGit2}
+        label={t("assistant.newChatIn", { name: project.name })}
+        onClick={() => {
+          onClose();
+          openNewChat(projectId);
+        }}
+      />
+    ) : null;
+  const workspaceRow =
+    workspaceId !== NO_WORKSPACE ? (
+      <MenuItem
+        key="workspace"
+        icon={Layers}
+        label={t("assistant.newWorkspaceChat")}
+        detail={t("assistant.wsChatDetail")}
+        onClick={() => {
+          onClose();
+          openWorkspaceChat(workspaceId);
+        }}
+      />
+    ) : null;
   return (
     <>
-      {/* One "new chat" that asks where it goes — this repository or the whole workspace (user,
-          2026-10-15: "mezcla el botón de chat y el de workspace"). */}
-      <MenuItem
-        icon={MessageSquare}
-        label={t("assistant.newChat")}
-        onClick={() => setChatScope((v) => !v)}
-        trailing={<ChevronDown size={12} className={`text-[var(--cf-text-muted)] ${chatScope ? "rotate-180" : ""}`} />}
-      />
-      {chatScope && (
+      {/* The two chats asked for most, one click each — the repository on screen and the whole
+          workspace — and every other repository behind «Chat en otro repositorio…». The workspace
+          used to sit at the bottom of a list the menu first had to unfold (user, 2026-12-02). */}
+      {(preferWorkspace ? [workspaceRow, repoRow] : [repoRow, workspaceRow])}
+      {otherRepos && (
+        <MenuItem
+          icon={MessageSquare}
+          label={t(projectId ? "assistant.chatOtherRepo" : "assistant.chatInRepo")}
+          onClick={() => setChatScope((v) => !v)}
+          trailing={<ChevronDown size={12} className={`text-[var(--cf-text-muted)] ${chatScope ? "rotate-180" : ""}`} />}
+        />
+      )}
+      {otherRepos && chatScope && (
         <div className="pl-4">
           <ChatScopeOptions workspaceId={workspaceId} project={projectId ? project : null} onPicked={onClose} />
         </div>
@@ -735,10 +790,8 @@ function ChatScopeOptions({
 }) {
   const t = useT();
   const projects = useWorkspaceStore((s) => s.projectsByWorkspace[workspaceId] ?? EMPTY_PROJECTS);
-  const repos = useMemo(() => {
-    if (!project) return projects;
-    return [project, ...projects.filter((p) => p.id !== project.id)];
-  }, [project, projects]);
+  // The repository on screen and the workspace have rows of their own above — see `NewMenuItems`.
+  const repos = useMemo(() => (project ? projects.filter((p) => p.id !== project.id) : projects), [project, projects]);
   /**
    * A search over the repositories, once there are enough of them to scroll: a workspace of a dozen
    * `Dev.Agenda.Node.*` names was a list to read top to bottom, all starting with the same words
@@ -816,16 +869,6 @@ function ChatScopeOptions({
           ))
         )}
       </div>
-      <MenuItem
-        icon={Layers}
-        label={t("assistant.chatForWorkspace")}
-        detail={t("assistant.wsChatDetail")}
-        disabled={workspaceId === NO_WORKSPACE}
-        onClick={() => {
-          onPicked();
-          openWorkspaceChat(workspaceId);
-        }}
-      />
     </>
   );
 }

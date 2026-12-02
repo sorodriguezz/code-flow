@@ -9,6 +9,7 @@ import { DictationOverlay } from "./components/dictation/DictationOverlay";
 import { TitleTooltips } from "./components/common/TitleTooltips";
 import { ConfirmModal } from "./components/common/ConfirmModal";
 import { PromptModal } from "./components/common/PromptModal";
+import { ScopeShareModal } from "./components/common/ScopeShareModal";
 import { ViewSkeleton } from "./components/common/ViewSkeleton";
 import { DockSlot } from "./components/services/DockSlot";
 import { useAccentStore } from "./state/accentStore";
@@ -34,13 +35,14 @@ import { useAiProviderStore } from "./state/aiProviderStore";
 import { getProject, startWatching, stopWatching } from "./lib/tauri/commands";
 import { followRepoChanges } from "./lib/repoRefresh";
 import { pipelinesAvailable, useVcsConnectionsStore } from "./state/vcsConnectionsStore";
-import { WINDOW } from "./lib/windowIdentity";
+import { MAIN_LABEL, WINDOW } from "./lib/windowIdentity";
 import { startSatelliteUsageTracking } from "./lib/usageTracker";
 import { startCodiBus } from "./lib/codi/bus";
 import { startWindowBoundsTracking } from "./lib/windowControls";
 import { useFloatingEditorShortcuts, useRemoteActionShortcuts } from "./lib/useGlobalShortcuts";
 import { parseFileIslandRef } from "./lib/editorIslands";
-import { onWindowMessage } from "./lib/windowBus";
+import { onWindowMessage, sendTo } from "./lib/windowBus";
+import { showMainWindow } from "./lib/tauri/windows";
 import { showDiagramHere } from "./lib/dbmlBridge";
 import { showNoteHere } from "./lib/notesBridge";
 import { showChatHere } from "./lib/chatBridge";
@@ -147,10 +149,36 @@ const REPO_TABS: { id: MainView; labelKey: "tabbar.graph" | "tabbar.changes" | "
   { id: "pipelines", labelKey: "tabbar.pipelines", render: () => <PipelinesView /> },
 ];
 
+/**
+ * Settings, asked for from an island, opened where Settings is: the main window.
+ *
+ * Only the main window draws the settings panel, so a view that opened it here — «Compartir esta
+ * colección» in a floating API client, «Configuración» of a tree, any «abrir ajustes» link — set a
+ * flag nothing read, and the click did nothing. The flag is put back and the request goes to the
+ * main window, brought forward, on the same section and tab.
+ */
+function useSettingsInMainWindow(): void {
+  useEffect(
+    () =>
+      useUiStore.subscribe((state, previous) => {
+        if (!state.settingsOpen || previous.settingsOpen) return;
+        const section = state.settingsSection;
+        const tab = (section === "api" ? state.apiSettingsTab : state.settingsTab) ?? "";
+        useUiStore.setState({ settingsOpen: false });
+        void showMainWindow()
+          .catch(() => {})
+          .then(() => sendTo(MAIN_LABEL, { kind: "open-settings", to: MAIN_LABEL, section, tab }))
+          .catch((e: unknown) => pushErrorToast(String(e)));
+      }),
+    [],
+  );
+}
+
 /** Everything a view needs to be able to read, and nothing the shell needed. */
 function useSatelliteBoot(): boolean {
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<Error | null>(null);
+  useSettingsInMainWindow();
 
   useEffect(() => {
     void (async () => {
@@ -795,7 +823,9 @@ export default function SatelliteApp() {
           <RepoWindow projectId={spec.refId} />
         )}
       </div>
-      {/* The three the views actually reach for. Everything else the main window mounts at its root
+      {/* What the views actually reach for — the share picker too: «Compartir con espacios de
+          trabajo…» is in every tree's menu (API, notas, bases de datos), and an island without it
+          opened nothing. Everything else the main window mounts at its root
           — the palette, the settings panel, the tour, the notification cards — belongs to the shell
           this window does not have. */}
       <ToastContainer />
@@ -803,6 +833,7 @@ export default function SatelliteApp() {
       <ConfirmModal />
       <DictationOverlay shortcut />
       <PromptModal />
+      <ScopeShareModal />
       <TitleTooltips />
       {/* An app island switches its own workspace with the lock; a repository window holds one
           repository and gets none (see `SwitcherLock`). */}

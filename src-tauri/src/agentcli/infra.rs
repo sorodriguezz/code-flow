@@ -1,8 +1,9 @@
 //! `cf k8s …`, `cf azure …` and `cf containers …` — the clusters, the Azure resources and the local
 //! engines (Docker, Podman, nerdctl) the Contenedores panel shows,
-//! for an agent to look at. **Looking only**: every subcommand is a read (`get`, `describe`, `logs`,
-//! `show`, a query); there is no verb here that scales, restarts, deletes or starts anything, and
-//! none takes a command from its caller. Outputs go through `secret_scan::redact`; a Secret's values
+//! for an agent to look at. **Looking only**, with one exception: every subcommand is a read (`get`,
+//! `describe`, `logs`, `show`, a query) except `cf containers start`, which switches on a local engine
+//! that is off — the same «Iniciar» the Contenedores panel has, and no more (see [`start_engine`]).
+//! Nothing here scales, restarts, deletes or runs a container, and none takes a command from its caller. Outputs go through `secret_scan::redact`; a Secret's values
 //! are masked as the panel masks them.
 //!
 //! The defaults are the panel's: the cluster and namespace picked in Contenedores, the Azure
@@ -21,7 +22,7 @@ const MAX_OUT: usize = 16_000;
 const MAX_ROWS: usize = 150;
 
 pub const K8S_USAGE: &str = "usage: cf k8s contexts | get <kind> | describe <kind> <name> | yaml <kind> <name> | logs <pod|deployment|part of a name> [-c container] [--tail N] [--previous] | events | top [pods|nodes] [name] | topology   [--context C] [-n namespace | -A]";
-pub const CONTAINERS_USAGE: &str = "usage: cf containers engines | ps | images | volumes | networks | compose | inspect <name> [--object image|volume|network] | logs <name> [--tail N] | stats [name]   [--engine docker|podman|nerdctl] [--context C]";
+pub const CONTAINERS_USAGE: &str = "usage: cf containers engines | start | ps | images | volumes | networks | compose | inspect <name> [--object image|volume|network] | logs <name> [--tail N] | stats [name]   [--engine docker|podman|nerdctl] [--context C]";
 pub const AZURE_USAGE: &str = "usage: cf azure subscriptions | groups | resources | show <name|id> | health | activity [name|id] [--hours H] | logs <name|id> [--tail N] | metrics <name|id> [--metric a,b] [--hours H] | workspaces | query <workspace> <KQL> [--hours H] | topology   [--sub S] [-g group]";
 
 /// Flags with a value, flags without, and the rest in order.
@@ -152,7 +153,86 @@ pub async fn azure(args: &[String]) -> Reply {
 }
 
 pub async fn containers(args: &[String]) -> Reply {
+    // Never an answer from a moment ago: it acts. And every answer held from before it — «not
+    // running», «no engine» — stops being true, so they go.
+    if args.iter().find(|a| !a.starts_with('-')).map(String::as_str) == Some("start") {
+        let reply = start_engine(args).await;
+        if let Ok(mut held) = ANSWERS.lock() {
+            held.retain(|key, _| !key.starts_with("containers|"));
+        }
+        return reply;
+    }
     reused("containers", args, || containers_now(args)).await
+}
+
+/// How long `cf containers start` waits for the engine to answer: inside the two minutes a model's
+/// shell tool gives a command, with room to read the answer. Docker Desktop and OrbStack are up well
+/// before; a Colima or Podman VM booting for the first time may not be, and is told so.
+const START_WAIT: std::time::Duration = std::time::Duration::from_secs(100);
+
+/// `cf containers start [--engine docker|podman]`: switches on what provides the engine — Docker
+/// Desktop, OrbStack, Colima, a Podman machine, Rancher Desktop, Kiri — and waits until it answers,
+/// so "enciende Docker y levanta X" can go on to X in the same turn.
+///
+/// The engine is the one asked for, else the one the Contenedores panel has on screen, else the
+/// first that can be started. Starting is all it does: what runs in the engine afterwards goes
+/// through the shell and its permissions as before. An engine the user hid from AI is not started.
+async fn start_engine(args: &[String]) -> Reply {
+    let args = match parse(args) {
+        Ok(args) => args,
+        Err(error) => return Reply::no(format!("{error}\n{CONTAINERS_USAGE}")),
+    };
+    let runtimes: Vec<containers::RuntimeInfo> = containers::detect().await.into_iter().filter(|r| r.id != "kubernetes").collect();
+    if runtimes.is_empty() {
+        return Reply::no("No container engine is installed on this computer (Docker, Podman, nerdctl). Tell the user; installing one is theirs to do.");
+    }
+    let wanted = args.values.get("engine").cloned();
+    let on_screen = crate::ai_usage::setting("containers_prefs")
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|prefs| prefs.pointer("/nav/runtime").and_then(Value::as_str).map(str::to_string));
+    let chosen = match &wanted {
+        Some(id) => match runtimes.iter().find(|r| r.id == *id) {
+            Some(found) => found,
+            None => return Reply::no(format!("no {id} on this computer — cf containers engines lists them")),
+        },
+        None => match runtimes
+            .iter()
+            .find(|r| r.running)
+            .or_else(|| runtimes.iter().find(|r| r.start.is_some() && Some(&r.id) == on_screen.as_ref()))
+            .or_else(|| runtimes.iter().find(|r| r.start.is_some()))
+        {
+            Some(found) => found,
+            None => return Reply::no("No engine here can be started from CodeFlow (its provider is not one it knows how to start). Ask the user to start it."),
+        },
+    };
+    if is_hidden("engines", &chosen.id) {
+        return hidden_reply(&format!("The {} engine", chosen.id));
+    }
+    let name = chosen.provider.clone().unwrap_or_else(|| chosen.id.clone());
+    if chosen.running {
+        return Reply::ok(format!("{name} ({}) is already running.", chosen.id));
+    }
+    let Some(how) = chosen.start.clone() else {
+        return Reply::no(format!("{name} ({}) is not running, and CodeFlow does not know how to start what provides it. Ask the user to start it.", chosen.id));
+    };
+    if let Err(error) = containers::start_runtime(&how).await {
+        return Reply::no(format!("Could not start {name}: {error}"));
+    }
+    let id = chosen.id.clone();
+    let until = std::time::Instant::now() + START_WAIT;
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        let up = containers::detect().await.into_iter().any(|r| r.id == id && r.running);
+        if up {
+            return Reply::ok(format!("{name} ({id}) started and is answering. Go on with what was asked."));
+        }
+        if std::time::Instant::now() >= until {
+            return Reply::ok(format!(
+                "{name} ({id}) was asked to start but is not answering yet after {}s — a VM booting for the first time can take longer. Check again with `cf containers engines` in a moment before using it.",
+                START_WAIT.as_secs()
+            ));
+        }
+    }
 }
 
 /// `kube::list`, reused for a moment — the list a name is looked up in, then often asked for itself.
@@ -680,7 +760,7 @@ async fn engine_of(args: &Args) -> Result<(engine::Target, Vec<containers::Runti
             .iter()
             .find(|r| r.running && Some(&r.id) == on_screen.as_ref())
             .or_else(|| runtimes.iter().find(|r| r.running))
-            .ok_or("no container engine is running on this computer")?,
+            .ok_or("no container engine is running on this computer — `cf containers start` switches it on")?,
     };
     let context = args.values.get("context").cloned().or_else(|| prefs.pointer(&format!("/context/{}", chosen.id)).and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_string));
     Ok((engine::Target { runtime: chosen.id.clone(), context }, runtimes))
@@ -723,7 +803,7 @@ async fn containers_now(args: &[String]) -> Reply {
     let result = match verb.as_str() {
         "engines" => Ok(runtimes
             .iter()
-            .map(|r| format!("- {}{}{} {} — {}{}", r.id, if is_hidden("engines", &r.id) { " [hidden from AI by the user — not readable]" } else { "" }, r.provider.as_deref().map(|p| format!(" ({p})")).unwrap_or_default(), r.version.clone().unwrap_or_default(), if r.running { "running" } else { "not running" }, if r.contexts.len() > 1 { format!(" · contexts: {}", r.contexts.iter().map(|c| c.name.clone()).collect::<Vec<_>>().join(", ")) } else { String::new() }))
+            .map(|r| format!("- {}{}{} {} — {}{}", r.id, if is_hidden("engines", &r.id) { " [hidden from AI by the user — not readable]" } else { "" }, r.provider.as_deref().map(|p| format!(" ({p})")).unwrap_or_default(), r.version.clone().unwrap_or_default(), if r.running { "running".to_string() } else if r.start.is_some() { format!("not running (cf containers start --engine {} starts it)", r.id) } else { "not running".to_string() }, if r.contexts.len() > 1 { format!(" · contexts: {}", r.contexts.iter().map(|c| c.name.clone()).collect::<Vec<_>>().join(", ")) } else { String::new() }))
             .collect::<Vec<_>>()
             .join("\n")),
         "ps" | "list" | "containers" => engine::list_containers(&target).await.map(|rows| {

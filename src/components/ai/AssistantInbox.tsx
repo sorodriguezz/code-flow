@@ -375,7 +375,7 @@ export function AssistantInbox({ workspaceId }: { workspaceId: string }) {
             onClick: () => activeProject && openAnalysis(activeProject.id, { run: true }),
           }}
         />
-        <InboxNewMenu workspaceId={workspaceId} />
+        <InboxNewMenu workspaceId={workspaceId} scope={scope} />
       </div>
 
       {(needs.length > 0 || running.length > 0) && (

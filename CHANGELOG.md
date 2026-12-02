@@ -16,6 +16,22 @@ Cómo usarlo:
   y el workflow deja un aviso.
 -->
 
+## 2.9.22
+
+### ✨ Nuevo
+
+- **El chat enciende Docker.** Si le pides «enciende Docker y levanta X», o si para algo que le pediste necesita el motor y lo encuentra apagado, el chat del repositorio o del workspace lo enciende. Funciona con Docker Desktop, OrbStack, Colima, una máquina de Podman o Rancher Desktop, igual que «Iniciar» en Contenedores. Después espera a que responda y sigue con lo pedido. Solo en turnos que pueden actuar: en modo plan no lo hace. Un motor que ocultaste a la IA en Contenedores no se enciende.
+
+### 🚀 Mejorado
+
+- **Abrir una terminal nueva ya no se traba cuando hay agentes trabajando en otras.** Las terminales que no estás mirando reciben lo que imprime su programa en lotes, unas veces por segundo, en vez de procesar cada redibujo de un agente al instante. Así no compiten con el clic. Al volver a una de ellas aparece al día, y el aviso de «comando largo terminado» sigue llegando. La terminal nueva se muestra de inmediato y su dibujo acelerado por GPU se prepara justo después.
+- **Un chat nuevo de un clic.** En la Bandeja, el botón «Nuevo chat» abre directamente un chat donde estás mirando: el repositorio abierto en «Este repo» o todo el workspace en «Workspace». La flecha de al lado tiene el resto de las opciones. En el menú «+», «Nuevo chat en (repositorio)» y «Nuevo chat del workspace» quedan arriba y a un clic; los demás repositorios están en «Chat en otro repositorio…».
+
+### 🐛 Corregido
+
+- **«Compartir con espacios de trabajo…» funciona en una isla.** En una app abierta en ventana flotante (cliente de API, notas, bases de datos), la opción no abría nada. Ahora muestra el selector igual que en la ventana principal.
+- **Los enlaces a Ajustes funcionan desde una isla.** «Compartir esta colección» y los demás accesos a Ajustes desde una ventana flotante traen al frente la ventana principal y abren ahí la sección correspondiente.
+
 ## 2.9.21
 
 ### 🚀 Mejorado

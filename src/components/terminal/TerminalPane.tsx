@@ -103,6 +103,21 @@ function markWebglSlow(ms: number): void {
   reportError("slow", `terminal WebGL took ${Math.round(ms)} ms to build — terminals use the DOM renderer for a day`);
 }
 
+/**
+ * How often a pane nobody can see takes in what its shell printed.
+ *
+ * An agent CLI redraws its whole screen many times a second (spinner, status line), and each chunk
+ * written to a hidden pane is parsed on the window's one thread — in competition with the click that
+ * opens a new terminal, the tab switch, the typing in the pane on screen. Several agents in hidden
+ * tabs made a `+` feel stuck (user reports, 2026-12-02 — worst on Windows). A hidden pane therefore
+ * collects its output and writes it in one go a few times a second; the moment it is shown, whatever
+ * it holds is written first. Nothing is dropped — the buffer, the marks and the "long command
+ * finished" notification all still see every byte, at most this much later.
+ */
+const HIDDEN_FLUSH_MS = 200;
+/** Written right away past this much, so a flood in a hidden pane never piles up unbounded. */
+const HIDDEN_FLUSH_BYTES = 256 * 1024;
+
 /** Where a file reference's look-ups are cached, so hovering the same build log again asks nothing. */
 const pathKindCache = new Map<string, number>();
 let home: string | null = null;
@@ -395,6 +410,10 @@ export function TerminalPane({
   const [dropOver, setDropOver] = useState(false);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
+  /** Writes out what a hidden pane has been holding — see `HIDDEN_FLUSH_MS`. */
+  const flushHiddenRef = useRef<(() => void) | null>(null);
+  /** Whether the GPU renderer has been built once — the first build waits for a painted frame. */
+  const webglOnceRef = useRef(false);
   /** The size the pty was last told about, so an unchanged fit costs nothing. See `fitAndReport`. */
   const reportedRef = useRef<{ cols: number; rows: number }>({ cols: 0, rows: 0 });
   // Read by the terminal-construction effect, which deliberately does not depend on `visible` —
@@ -760,9 +779,32 @@ export function TerminalPane({
     let holding = !!backlogRef.current;
     let floor = 0;
     const held: Array<{ data: string; seq?: number }> = [];
+    // Live output, batched while the pane is hidden — see `HIDDEN_FLUSH_MS`. Everything live goes
+    // through `out`, so what was held is always written before what arrives after it.
+    let hiddenOut = "";
+    let hiddenTimer: ReturnType<typeof setTimeout> | null = null;
+    const flushHidden = () => {
+      if (hiddenTimer) clearTimeout(hiddenTimer);
+      hiddenTimer = null;
+      if (!hiddenOut || disposed) return;
+      const data = hiddenOut;
+      hiddenOut = "";
+      term.write(data);
+    };
+    flushHiddenRef.current = flushHidden;
+    const out = (data: string) => {
+      if (visibleRef.current) {
+        if (hiddenOut) flushHidden();
+        term.write(data);
+        return;
+      }
+      hiddenOut += data;
+      if (hiddenOut.length >= HIDDEN_FLUSH_BYTES) flushHidden();
+      else if (!hiddenTimer) hiddenTimer = setTimeout(flushHidden, HIDDEN_FLUSH_MS);
+    };
     const deliver = (data: string, seq?: number) => {
       if (seq !== undefined && seq <= floor) return;
-      term.write(data);
+      out(data);
     };
     const unregister = readOnlyRef.current
       ? () => {}
@@ -779,7 +821,7 @@ export function TerminalPane({
               : "\r\n[process exited]\r\n";
             // Held like output, so an exit that lands mid-fetch is not printed above the history.
             if (holding) held.push({ data: line });
-            else term.write(line);
+            else out(line);
           },
         });
     if (backlogRef.current) {
@@ -852,6 +894,8 @@ export function TerminalPane({
 
     return () => {
       disposed = true;
+      if (hiddenTimer) clearTimeout(hiddenTimer);
+      if (flushHiddenRef.current === flushHidden) flushHiddenRef.current = null;
       cancelAnimationFrame(fitFrame);
       box.removeEventListener("mousedown", onMouseDown, true);
       document.removeEventListener("mouseup", onMouseUp, true);
@@ -1084,6 +1128,8 @@ export function TerminalPane({
    * the zero-cell measurement `revive` describes, and the pane comes back blank.
    */
   useEffect(() => {
+    // What the pane held while hidden goes in first, so it comes back showing where the shell is.
+    if (visible) flushHiddenRef.current?.();
     if (visible) revive();
     if (!containerRef.current) return;
     const observer = new ResizeObserver(refit);
@@ -1197,9 +1243,23 @@ export function TerminalPane({
       }
     };
 
-    attach(0);
+    // A pane just opened (the `+`) is shown at once on the renderer `term.open` gave it, and the GPU
+    // one — shaders, glyph atlas, a context of its own, the slow part — is built after that frame is
+    // painted, so the click is answered first. Once per pane: coming back from hidden there is a
+    // frame's worth of rows to draw either way, and building right away saves drawing them twice.
+    let firstFrame = 0;
+    let firstTimer: ReturnType<typeof setTimeout> | undefined;
+    if (webglOnceRef.current) attach(0);
+    else {
+      webglOnceRef.current = true;
+      firstFrame = requestAnimationFrame(() => {
+        firstTimer = setTimeout(() => attach(0), 0);
+      });
+    }
     return () => {
       disposed = true;
+      cancelAnimationFrame(firstFrame);
+      if (firstTimer !== undefined) clearTimeout(firstTimer);
       if (retry !== undefined) window.clearTimeout(retry);
       webgl?.dispose();
     };

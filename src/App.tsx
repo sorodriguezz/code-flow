@@ -1,4 +1,5 @@
 import { Suspense, lazy, memo, useEffect, useRef, useState, type ReactElement } from "react";
+import type { ApiSettingsTab } from "./state/apiModalStore";
 import { isRemoteActionKey } from "./lib/remoteActions";
 import { SharedChatJoinHost } from "./components/ai/SharedChat";
 import { FolderGit2, GitBranchPlus, Loader2, Trash2, Unlink } from "lucide-react";
@@ -939,7 +940,10 @@ export default function App() {
             // Codi's window asking for one of its panes («IA › Codi», from its mode chip).
             // It has already brought this window forward (`showMainWindow`); this opens the pane.
             if (message.to !== WINDOW.label) break;
-            useUiStore.getState().openSettingsAt(message.section, message.tab);
+            // The API section keeps its sub-tab apart (`apiSettingsTab`) — an island's
+            // «Compartir esta colección» lands on «Colaboración».
+            if (message.section === "api") useUiStore.getState().openApiSettings((message.tab || undefined) as ApiSettingsTab | undefined);
+            else useUiStore.getState().openSettingsAt(message.section, message.tab);
             break;
           case "open-chain":
             // The «Te necesitan» window pointing at a plan that is waiting.

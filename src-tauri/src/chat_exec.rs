@@ -421,7 +421,10 @@ fn changes(words: &[String]) -> Option<String> {
         // `cf`'s verbs that act, in a terminal of the app.
         "cf" => {
             const READS: &[&str] = &["help", "status", "logs", "wait", "term", "symbol", "usages", "outline", "map", "search", "recall", "llm", "curl", "k8s", "azure", "containers", "ask", "choose"];
-            if first.is_empty() || READS.contains(&first) || (first == "ui" && verbs.get(1).is_none_or(|v| matches!(*v, "state" | "actions" | "list"))) {
+            // `cf containers start` switches an engine on: an act, so not in a plan turn.
+            if first == "containers" && verbs.get(1) == Some(&"start") {
+                refuse("cf containers start")
+            } else if first.is_empty() || READS.contains(&first) || (first == "ui" && verbs.get(1).is_none_or(|v| matches!(*v, "state" | "actions" | "list"))) {
                 None
             } else {
                 refuse(&format!("cf {first}"))
@@ -762,6 +765,8 @@ mod tests {
             "terraform plan",
             "ls -la | grep x",
             "cf logs api",
+            "cf containers engines",
+            "cf containers ps --engine docker",
         ] {
             assert!(!refused(line), "{line}: {:?}", plan_refusal(line));
         }
@@ -797,6 +802,8 @@ mod tests {
             "FOO=1 git push",
             "echo $(git commit -m x)",
             "cf restart api",
+            "cf containers start",
+            "cf containers start --engine docker",
         ] {
             assert!(refused(line), "{line}");
         }

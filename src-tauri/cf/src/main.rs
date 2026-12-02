@@ -302,6 +302,7 @@ Clusters and Azure, looked at (never changed; defaults: what the Contenedores pa
   cf azure topology                 how the resources connect (ids, hosts, settings by name)
   cf azure subscriptions|groups
   cf containers ps|images|volumes|networks|compose   the local engines' (Docker, Podman, nerdctl) [--engine E]
+  cf containers engines | start [--engine E]   which engines there are; start one that is off and wait until it answers
   cf containers inspect <name> | logs <name> [--tail N] | stats [name]   env values masked
 
 The code, and what the app knows about it
