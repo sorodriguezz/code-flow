@@ -108,6 +108,9 @@ function UnreadDot({ burst }: { burst: number }) {
  * The panel opens *upward*: this lives in a footer pinned to the bottom of the window, so there is
  * never room below it.
  */
+/** The tallest the panel grows, however much room the window has. */
+const PANEL_MAX_HEIGHT = 520;
+
 export function NotificationBell() {
   const t = useT();
   const locale = useLanguageStore((s) => (s.language === "es" ? "es-ES" : "en-US"));
@@ -193,7 +196,9 @@ export function NotificationBell() {
     setPos({
       bottom: window.innerHeight - rect.top + 6,
       right: Math.max(8, window.innerWidth - rect.right),
-      maxHeight: Math.max(200, rect.top - 24),
+      // The room above the bell, up to a cap: filling a tall window from the status bar to the title
+      // bar was a wall of notifications, not a panel. About six rows show; the rest scroll.
+      maxHeight: Math.max(200, Math.min(PANEL_MAX_HEIGHT, rect.top - 24)),
     });
   }, []);
 

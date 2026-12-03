@@ -94,6 +94,7 @@ import {
 import { MAIN_LABEL, WINDOW } from "../../lib/windowIdentity";
 import { onWindowMessage } from "../../lib/windowBus";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { onWindowClosing } from "../../lib/windowClose";
 import { useWindowStore } from "../../state/windowStore";
 import {
   describePath,
@@ -1316,29 +1317,18 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
 
   /**
    * Every way this window closes — its ✕, the OS's, the desk going to the tray — sends the file home
-   * first. Listening for the close request is what makes Tauri hold the close until the page lets it
-   * go, which it does only once the main window has the tab: no answer, no close, and the window
+   * first. Its close guard is what holds the close until the page lets it go, which it does only once the main window has the tab: no answer, no close, and the window
    * stays with the buffer in it.
    */
   useEffect(() => {
     if (islandPath === null) return;
-    let unlisten: (() => void) | null = null;
-    let disposed = false;
-    void getCurrentWindow()
-      .onCloseRequested(async (event) => {
-        if (await giveBackRef.current(false)) return;
-        event.preventDefault();
-        pushErrorToast(tRef.current("editor.island.returnFailed"));
-      })
-      .then((fn) => {
-        if (disposed) fn();
-        else unlisten = fn;
-      })
-      .catch(() => {});
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
+    // A guard of the window's one close (`lib/windowClose`): `false` keeps the window, with the
+    // buffer still in it.
+    return onWindowClosing(async () => {
+      if (await giveBackRef.current(false)) return;
+      pushErrorToast(tRef.current("editor.island.returnFailed"));
+      return false;
+    });
   }, [islandPath]);
 
   /** The file closed in here — its tab's ✕, ⌘W, deleted from the explorer — takes the window with

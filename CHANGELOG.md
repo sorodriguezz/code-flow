@@ -16,6 +16,39 @@ Cómo usarlo:
   y el workflow deja un aviso.
 -->
 
+## 2.9.24
+
+### ✨ Nuevo
+
+- **El asistente usa el Navegador de CodeFlow como lo usarías tú.** Ya no solo abre una página y lee su texto. En la pestaña que tienes abierta, con tu sesión iniciada, ahora puede ver qué controles hay, hacer clic, escribir en campos (también en formularios de React), elegir opciones, pulsar teclas, desplazarse y medir cuánto se desplaza la página o un panel interno, esperar a que algo aparezca, tomar capturas y ejecutar JavaScript. Lo ves trabajar: la pestaña pasa al frente, el elemento que toca se resalta un instante y la barra dice qué hizo. Para actuar necesita un turno que pueda hacer cambios; en modo plan o restringido solo mira.
+- **El chat trabaja en el Navegador como un desarrollador con DevTools.** Además de lo anterior, el chat de repositorios y workspaces ahora puede:
+  - abrir, cambiar y cerrar pestañas;
+  - hacer clic derecho, doble clic o clic en un punto exacto (un canvas, un mapa), pasar el puntero por encima y arrastrar (listas ordenables, tableros, deslizadores);
+  - subir archivos del repositorio a un formulario o soltarlos en una zona de carga;
+  - inspeccionar un elemento: su caja, estilos calculados, atributos, qué lo tapa y su HTML;
+  - leer y cambiar cookies (también las HttpOnly), localStorage, sessionStorage, IndexedDB, Cache Storage y service workers;
+  - simular respuestas de la API, hacerlas fallar o retrasarlas para probar estados de error, listas vacías o redes lentas;
+  - ver la página con tamaño de teléfono, tablet o escritorio. La barra muestra el tamaño y con un clic vuelve a ocupar la ventana;
+  - medir el rendimiento: tiempos de carga, LCP, CLS, tareas largas, cuadros por segundo y los recursos más lentos;
+  - decidir qué responder a los avisos (alert, confirm, prompt). Mientras actúa, los acepta solo para que la página no se quede detenida;
+  - esperar a que algo desaparezca, a que cambie la dirección o a que la red quede quieta;
+  - capturar la página completa o un solo elemento.
+
+  Los valores que parecen credenciales le llegan ocultos. No sube archivos de fuera del repositorio ni secretos (.env, llaves). En modo plan o restringido solo puede mirar.
+- **Red y consola en el Navegador.** Un botón nuevo abre bajo la página la lista de peticiones (estado, método, tipo, tamaño y tiempo) y la consola (mensajes, errores con su traza, promesas rechazadas, archivos que no cargaron). Puedes filtrar y abrir cada llamada para ver sus cabeceras y cuerpos. El registro se mantiene al cambiar de página. El asistente lee lo mismo, con las credenciales ocultas.
+- **Inspeccionar.** Un botón (o ⌥⌘I) abre el inspector del sistema para la página, con elementos, consola, red y fuentes, como en Chrome. También aparece en el clic derecho de la página.
+
+### 🐛 Corregido
+
+- **Cerrar o devolver una ventana ya no cierra la app entera en macOS.** Si la página tenía un desplazamiento pendiente (una tabla que seguía deslizándose, un clic que movió algo), cerrar la ventana podía hacer caer toda la app. Afectaba a islas, chats y editores flotantes, Codi y las pestañas del navegador. Ahora la ventana desaparece al instante y se libera un momento después.
+- **Un archivo que cambia mientras se calculan los cambios ya no cierra la app.** Si un agente, un build o un formateador reescribía un archivo justo cuando la app calculaba su diff, la app podía caerse. Ahora ese cálculo falla sin más y la siguiente actualización lee el archivo como quedó.
+- **El panel de notificaciones tiene un tamaño razonable.** Antes ocupaba todo el alto de la ventana. Ahora muestra unas seis notificaciones y el resto se desplaza.
+- **Los menús contextuales largos ya no se salen por abajo de la ventana.** En una ventana baja, el menú de un repositorio dejaba sus últimas opciones fuera de alcance. Ahora nunca es más alto que la ventana y se desplaza.
+
+### 🚀 Mejorado
+
+- **«Copiar diagnóstico» incluye los últimos cierres inesperados.** Junto al registro van los informes de fallo que macOS guardó en las últimas dos semanas, resumidos: qué falló y dónde. Y al abrir la app después de un cierre inesperado, el registro anota qué pasó, o que macOS no guardó informe (salida forzada, cuelgue o corte de energía).
+
 ## 2.9.23
 
 ### 🚀 Mejorado

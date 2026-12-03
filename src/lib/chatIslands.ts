@@ -1,9 +1,9 @@
 import { useMemo } from "react";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { createLatestWriter } from "./latestWriter";
 import { chatQueueKey, queuedMessages } from "../state/chatQueueStore";
 import { getSetting, setSetting } from "./tauri/commands";
 import { MAIN_LABEL, WINDOW } from "./windowIdentity";
+import { onWindowClosing } from "./windowClose";
 import { onWindowMessage, sendTo } from "./windowBus";
 import { chatIslandRefId, parseChatIslandRef, registerChatIslandHandler, type ChatIslandRef } from "./chatIslandSync";
 import type { SatelliteInfo } from "./tauri/windows";
@@ -214,10 +214,8 @@ function installInIsland(): void {
     last = now;
     writer.push(now);
   });
-  // Listening is what makes Tauri hold the close until the handler resolves.
-  void getCurrentWindow()
-    .onCloseRequested(async () => {
-      await writer.flush();
-    })
-    .catch(() => {});
+  // A close guard holds the close until the last write is down (`lib/windowClose`).
+  onWindowClosing(async () => {
+    await writer.flush();
+  });
 }

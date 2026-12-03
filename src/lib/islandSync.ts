@@ -1,6 +1,6 @@
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listenWindowMessages, onWindowMessage, sendTo } from "./windowBus";
 import { MAIN_LABEL, WINDOW } from "./windowIdentity";
+import { onWindowClosing } from "./windowClose";
 
 /**
  * What the main window does with its own copy of an app while that app lives in an island.
@@ -168,8 +168,8 @@ async function claimFromMain(refId: string, handoff: IslandHandoff): Promise<voi
 }
 
 /**
- * The island's half of the way back. Listening to the close request is what makes Tauri hold the
- * close until the handler resolves — every way out (the return button, the red one, the tray's
+ * The island's half of the way back. A close guard (`lib/windowClose`) is what holds the close
+ * until it resolves — every way out (the return button, the red one, the tray's
  * «put the desk away») is one. Bounded by `RETURN_TIMEOUT_MS`: a main window that does not answer
  * costs the snapshot, never the close.
  */
@@ -177,8 +177,7 @@ let returnArmed = false;
 function armReturn(refId: string): void {
   if (returnArmed) return;
   returnArmed = true;
-  void getCurrentWindow()
-    .onCloseRequested(async () => {
+  onWindowClosing(async () => {
       const data = snapshotsOf(refId);
       if (Object.keys(data).length === 0) return;
       const requestId = crypto.randomUUID();
@@ -198,8 +197,7 @@ function armReturn(refId: string): void {
       } finally {
         stop?.();
       }
-    })
-    .catch(() => {});
+    });
 }
 
 export async function flushBeforeIsland(refId: string): Promise<void> {

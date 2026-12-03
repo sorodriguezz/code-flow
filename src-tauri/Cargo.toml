@@ -91,7 +91,10 @@ strip = "symbols"
 # See `glass.rs`.
 # `unstable` is Tauri's multiwebview (`Window::add_child`): the browser window draws the app's bar in
 # its own webview and the page in a second one under it — see `browser_window.rs`.
-tauri = { version = "2", features = ["tray-icon", "macos-private-api", "unstable"] }
+# `devtools`: the system's own inspector (Web Inspector on macOS, Edge DevTools on Windows) for the
+# pages of «Navegador» in release builds too. The app's own webviews keep it off outside debug builds
+# (`.devtools(cfg!(debug_assertions))` where each is built).
+tauri = { version = "2", features = ["tray-icon", "macos-private-api", "unstable", "devtools"] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-os = "2"
@@ -601,7 +604,11 @@ window-vibrancy = "0.6"
 # crates are already in the tree at these versions (tao and wry are built on them), so naming them
 # compiles nothing new.
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSObject", "NSProcessInfo", "NSString"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSObject", "NSProcessInfo", "NSString", "NSData", "NSDictionary", "NSError", "NSValue", "NSGeometry"] }
+# A «Navegador» tab captured for an agent (`browser_page::screenshot`): WebKit's snapshot of the view
+# and AppKit's PNG encoder. Both already in the tree at these versions (wry and tao are built on them).
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView", "WKSnapshotConfiguration"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSView", "NSResponder", "objc2-core-foundation"] }
 # The completion handler `AVCaptureDevice requestAccessForMediaType:` takes — the system's own
 # microphone question, asked by «Dictar» before it opens the input (`dictation::permission`).
 # Already in the tree at this version (wry is built on it), so this compiles nothing new.

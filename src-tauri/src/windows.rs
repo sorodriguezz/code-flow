@@ -409,6 +409,9 @@ pub async fn open_satellite(
         _ => (cascade_offset(&app), cascade_offset(&app) + 24.0),
     };
     let mut builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url.into()))
+        // The app's own pages: no inspector outside debug builds (Tauri's `devtools` feature is for
+        // «Navegador»'s pages, `browser_window::open_in`).
+        .devtools(cfg!(debug_assertions))
         // As the main window (see `lib.rs`): without it WebView2 refuses every clipboard read.
         .enable_clipboard_access()
         // Always, as the main window is (`tauri.conf.json`): the see-through setting can only be
@@ -609,6 +612,48 @@ pub fn set_window_unsaved(
         } else {
             set.remove(label);
         }
+    }
+}
+
+/// How long a closing satellite stays hidden before it is destroyed. See [`retire`].
+const RETIRE_DELAY: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// Closes a window the way WebKit survives: hidden first, destroyed a moment later.
+///
+/// Destroying a webview at once can crash the whole process on macOS: if the page still has a
+/// scroll update queued (a grid coasting under the trackpad, a click that scrolled something), the
+/// next display refresh hands it to a scrolling tree that is already gone — a null read on the main
+/// thread inside `WebCore::ScrollingTree::takePendingScrollUpdates` (crash report of 2026-12-03,
+/// macOS 27.2.1, «Devolver a la ventana principal» on the database island). Hidden, the window stops
+/// being drawn; by the time it is destroyed, whatever refresh was already scheduled for it has run.
+///
+/// The user sees no difference: the window leaves the screen at once either way.
+pub fn retire<R: Runtime>(window: tauri::Window<R>) {
+    let _ = window.hide();
+    std::thread::spawn(move || {
+        std::thread::sleep(RETIRE_DELAY);
+        let _ = window.destroy();
+    });
+}
+
+/// The same, for one webview inside a window that stays — a browser tab.
+pub fn retire_webview<R: Runtime>(webview: tauri::Webview<R>) {
+    let _ = webview.hide();
+    std::thread::spawn(move || {
+        std::thread::sleep(RETIRE_DELAY);
+        let _ = webview.close();
+    });
+}
+
+/// A satellite's last word once it has agreed to close (`lib/windowClose.ts`): every way out — its
+/// ✕, the red button, ⌘W, the desk going to the tray, «Devolver» — ends here, so every one of them
+/// goes through [`retire`]. The window is the caller's own, from its webview, never an argument.
+/// The main window is never destroyed this way: it hides to the tray.
+#[tauri::command]
+pub fn window_retire(webview: tauri::Webview) {
+    let window = webview.window();
+    if is_satellite(window.label()) {
+        retire(window);
     }
 }
 
@@ -844,6 +889,9 @@ pub async fn open_quick_ask(app: AppHandle) -> Result<String, String> {
 
     let look = crate::glass::stored(&app);
     let mut builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url.into()))
+        // The app's own pages: no inspector outside debug builds (Tauri's `devtools` feature is for
+        // «Navegador»'s pages, `browser_window::open_in`).
+        .devtools(cfg!(debug_assertions))
         // As the main window (see `lib.rs`): without it WebView2 refuses every clipboard read.
         .enable_clipboard_access()
         // As every other window — see `open_satellite`.
@@ -1033,6 +1081,9 @@ pub async fn open_codi(app: AppHandle) -> Result<String, String> {
     let url = format!("window.html?kind={}&ref={}", SatelliteKind::Codi.slug(), CODI_REF_ID);
     let look = crate::glass::stored(&app);
     let mut builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url.into()))
+        // The app's own pages: no inspector outside debug builds (Tauri's `devtools` feature is for
+        // «Navegador»'s pages, `browser_window::open_in`).
+        .devtools(cfg!(debug_assertions))
         .enable_clipboard_access()
         .transparent(true)
         .title("Codi")
@@ -1161,6 +1212,9 @@ pub async fn float_open(app: AppHandle, key: String, ref_id: String, title: Stri
         .filter(|frame| on_a_screen(&app, *frame));
     let look = crate::glass::stored(&app);
     let mut builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url.into()))
+        // The app's own pages: no inspector outside debug builds (Tauri's `devtools` feature is for
+        // «Navegador»'s pages, `browser_window::open_in`).
+        .devtools(cfg!(debug_assertions))
         .enable_clipboard_access()
         .transparent(true)
         .title(&title)
@@ -1537,6 +1591,9 @@ pub async fn open_browser_window(app: &AppHandle) -> Result<tauri::Window, Strin
     let window = builder.build().map_err(|e| forget_on_error(e.to_string()))?;
     let url = format!("window.html?kind={}&ref={}", SatelliteKind::Browser.slug(), BROWSER_REF_ID);
     let bar = tauri::WebviewBuilder::new(browser_bar_label(), WebviewUrl::App(url.into()))
+        // The app's own pages: no inspector outside debug builds (Tauri's `devtools` feature is for
+        // «Navegador»'s pages, `browser_window::open_in`).
+        .devtools(cfg!(debug_assertions))
         // As every window: without it WebView2 refuses every clipboard read — the address bar's paste.
         .enable_clipboard_access()
         .auto_resize();
@@ -1585,6 +1642,9 @@ pub async fn open_attention(app: AppHandle) -> Result<String, String> {
     let url = format!("window.html?kind={}&ref={}", SatelliteKind::Attention.slug(), ATTENTION_REF_ID);
     let look = crate::glass::stored(&app);
     let mut builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url.into()))
+        // The app's own pages: no inspector outside debug builds (Tauri's `devtools` feature is for
+        // «Navegador»'s pages, `browser_window::open_in`).
+        .devtools(cfg!(debug_assertions))
         .enable_clipboard_access()
         .transparent(true)
         .title("CodeFlow")

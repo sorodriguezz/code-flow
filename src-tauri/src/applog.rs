@@ -581,6 +581,8 @@ pub fn diagnostics_report(app: tauri::AppHandle) -> String {
         report.push_str(&private(&format!("{}  {:<5}  {}", problem.at, problem.level.to_uppercase(), problem.message)));
         report.push('\n');
     }
+    // Above the log: a native crash is the one thing the log itself cannot say.
+    report.push_str(&private(&crate::crash_reports::report_section()));
     report.push_str(&format!("\n--- last {REPORT_LINES} log lines ---\n"));
     for line in tail(REPORT_LINES) {
         report.push_str(&private(&line));

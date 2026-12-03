@@ -16,6 +16,8 @@ import { startContextMenuGuard } from "./lib/contextMenuGuard";
 import { startOverlayDragRegion } from "./lib/overlayDragRegion";
 import { startEscapeFullscreenGuard } from "./lib/escapeFullscreenGuard";
 import { startEnterAnimator } from "./lib/enterAnimator";
+// Every way out of this window goes through one close: hidden, then destroyed — see `lib/windowClose.ts`.
+import { startWindowClose } from "./lib/windowClose";
 // Uncaught errors and unhandled rejections into `codeflow.log` — until this they reached the
 // console and nowhere a user could send. See `lib/diagnostics.ts`.
 import { installErrorReporting } from "./lib/diagnostics";
@@ -36,6 +38,7 @@ startContextMenuGuard();
 startOverlayDragRegion();
 startEscapeFullscreenGuard();
 startEnterAnimator();
+startWindowClose();
 installErrorReporting();
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(

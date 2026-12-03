@@ -10,6 +10,8 @@
 //! - `browser_open`, for a run that may act: puts a page in front of the user — the window decides
 //!   where, by the same rule as a link (`lib/webPreview.ts`): their own pages in an editor tab, the
 //!   internet in the «Navegador» window.
+//! - The tabs of «Navegador» themselves — snapshot, screenshot, network, console, and for a run that
+//!   may act navigate, click, type, key, scroll, wait, eval — are `browser_page::tools`.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -24,7 +26,7 @@ pub const NAMES: &[&str] = &["browser_read", "browser_current", "browser_open"];
 const MAX_MARKDOWN: usize = 30_000;
 
 pub fn is_tool(name: &str) -> bool {
-    NAMES.contains(&name)
+    NAMES.contains(&name) || crate::browser_page::tools::is_tool(name)
 }
 
 /// The definitions: the two that look for every run, the one that acts for a run that may.
@@ -63,6 +65,8 @@ pub fn schemas(acts: bool) -> Vec<Value> {
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false},
         }));
     }
+    // The user's own tabs in «Navegador», to look at and — for a run that may — act on.
+    tools.extend(crate::browser_page::tools::schemas(acts));
     tools
 }
 
@@ -71,7 +75,7 @@ fn text(args: &Value, key: &str) -> String {
 }
 
 /// A file of the run's folder, by a path relative to it (or absolute inside it). Never outside it.
-fn file_in(root: &str, path: &str) -> Result<PathBuf, String> {
+pub(crate) fn file_in(root: &str, path: &str) -> Result<PathBuf, String> {
     let root = std::fs::canonicalize(root).map_err(|e| format!("{root}: {e}"))?;
     let candidate = if Path::new(path).is_absolute() { PathBuf::from(path) } else { root.join(path) };
     let real = std::fs::canonicalize(&candidate).map_err(|_| format!("no such file: {path}"))?;
@@ -171,6 +175,7 @@ pub async fn call(root: &str, acts: bool, name: &str, args: &Value) -> Result<Ve
             let _ = app.emit("browser:show", json!({"url": url}));
             Ok(vec![json!({"type": "text", "text": format!("Shown to the user: {url}")})])
         }
+        other if crate::browser_page::tools::is_tool(other) => crate::browser_page::tools::call(root, acts, other, args).await,
         other => Err(format!("unknown tool {other}")),
     }
 }
@@ -182,7 +187,8 @@ mod tests {
     #[test]
     fn the_action_is_only_offered_to_a_run_that_may_act() {
         let names = |acts| schemas(acts).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-        assert_eq!(names(false), vec!["browser_read", "browser_current"]);
+        assert_eq!(&names(false)[..2], &["browser_read".to_string(), "browser_current".to_string()]);
+        assert!(!names(false).contains(&"browser_open".to_string()) && !names(false).contains(&"browser_click".to_string()));
         assert!(names(true).contains(&"browser_open".to_string()));
         for tool in schemas(false) {
             assert_eq!(tool["annotations"]["readOnlyHint"], true);

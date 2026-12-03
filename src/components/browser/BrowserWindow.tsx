@@ -1,10 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { ArrowLeft, ArrowRight, CircleAlert, CircleCheck, ExternalLink, Globe, Info, LoaderCircle, Plus, RotateCw, X } from "lucide-react";
+import { Activity, ArrowLeft, ArrowRight, CircleAlert, CircleCheck, Code, ExternalLink, Globe, Info, LoaderCircle, Plus, RotateCw, Smartphone, X } from "lucide-react";
+import { DevPanel, clampHeight } from "./DevPanel";
 import { iconButtonClass } from "../common/Button";
 import { fieldClass } from "../common/recipes";
 import { KeepOnTop, WindowsControls } from "../layout/SatelliteTitleBar";
 import {
   browserGo,
+  browserDevtools,
+  browserViewportReset,
   browserFocusBar,
   browserLayout,
   browserOpen,
@@ -12,6 +15,7 @@ import {
   browserTabClose,
   browserTabNew,
   browserTabSelect,
+  onBrowserAgent,
   onBrowserNewTab,
   onBrowserState,
   type BrowserState,
@@ -27,6 +31,17 @@ import { pushErrorToast, useToastStore, type Toast } from "../../state/toastStor
  *  the ones worth reading to the end. */
 const NOTICE_MS = { error: 8000, success: 4000, info: 5000 } as const;
 
+/** Whether «Red y consola» is open, and how tall — kept between windows. */
+const PANEL_KEY = "cf.browser.devPanel";
+function storedPanel(): { open: boolean; height: number } {
+  try {
+    const value = JSON.parse(localStorage.getItem(PANEL_KEY) ?? "null") as { open?: boolean; height?: number } | null;
+    return { open: value?.open === true, height: typeof value?.height === "number" ? value.height : 260 };
+  } catch {
+    return { open: false, height: 260 };
+  }
+}
+
 /**
  * «Navegador»'s bar — the whole of what this window's own webview draws: the tabs, the address, and
  * whatever the app has to say. The pages are native webviews laid under the bar by
@@ -39,6 +54,10 @@ const NOTICE_MS = { error: 8000, success: 4000, info: 5000 } as const;
  *   a row, reports its new height (`browser_layout`), and the page moves down for as long as the
  *   notice is up — said where it can be seen rather than painted under a web page.
  * - No popovers and no menus.
+ *
+ * Below the page, «Red y consola» (`DevPanel`) when it is open: the page ends above it (the
+ * `bottom` that goes with `browser_layout`). «Inspeccionar» opens the system's own inspector for the
+ * page in a window of its own (⌥⌘I, Ctrl+Shift+I elsewhere).
  */
 export function BrowserWindow() {
   const t = useT();
@@ -49,10 +68,45 @@ export function BrowserWindow() {
   const [editing, setEditing] = useState(false);
   const barRef = useRef<HTMLDivElement | null>(null);
   const addressRef = useRef<HTMLInputElement | null>(null);
+  const [panel, setPanel] = useState(storedPanel);
 
   const page = browser.tabs.find((tab) => tab.id === browser.active) ?? null;
   /** The tab on screen is a new, empty one (the + button) — no page yet, its address to be written. */
   const blank = page !== null && page.url === "";
+  /** The panel shows under a page only: an empty tab has nothing to list. */
+  const panelShown = panel.open && page !== null && !blank;
+  const bottom = panelShown ? clampHeight(panel.height) : 0;
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(PANEL_KEY, JSON.stringify(panel));
+    } catch {
+      /* kept for this window only */
+    }
+  }, [panel]);
+
+  const inspect = () => void browserDevtools().catch((e: unknown) => pushErrorToast(String(e)));
+
+  // ⌥⌘I / Ctrl+Shift+I with the bar focused — on the page, the inspector's own right-click entry
+  // («Inspect Element») does it.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const mac = event.metaKey && event.altKey && event.code === "KeyI";
+      const other = event.ctrlKey && event.shiftKey && event.code === "KeyI";
+      if (mac || other) {
+        event.preventDefault();
+        inspect();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  // An agent acting in a tab says so here, a row of the bar like any notice.
+  useEffect(() => {
+    const unlisten = onBrowserAgent(({ text }) => useToastStore.getState().pushToast(t("browser.agentDid", { action: text }), "info"));
+    return () => void unlisten.then((stop) => stop());
+  }, [t]);
 
   useEffect(() => {
     let live = true;
@@ -86,12 +140,12 @@ export function BrowserWindow() {
   useLayoutEffect(() => {
     const bar = barRef.current;
     if (!bar) return;
-    const report = () => void browserLayout(bar.getBoundingClientRect().bottom).catch(() => undefined);
+    const report = () => void browserLayout(bar.getBoundingClientRect().bottom, bottom).catch(() => undefined);
     report();
     const observer = new ResizeObserver(report);
     observer.observe(bar);
     return () => observer.disconnect();
-  }, []);
+  }, [bottom]);
 
   /** The caret into the address bar — after taking the keyboard back from the page (see
    *  `browser_focus_bar`), or the keys typed go to the page under it. */
@@ -249,6 +303,31 @@ export function BrowserWindow() {
               className={fieldClass({ size: "sm", className: "w-full pl-7 font-mono text-[12px]" })}
             />
           </form>
+          {browser.viewport && (
+            <button
+              onClick={() => void browserViewportReset().catch((e: unknown) => pushErrorToast(String(e)))}
+              title={t("browser.viewport.reset")}
+              aria-label={t("browser.viewport.reset")}
+              className="flex h-7 shrink-0 items-center gap-1 rounded-md bg-[var(--cf-accent-soft)] px-2 font-mono text-[11px] text-[var(--cf-accent)] hover:brightness-110"
+            >
+              <Smartphone size={12} />
+              {t("browser.viewport.size", { width: browser.viewport[0], height: browser.viewport[1] })}
+              <X size={12} />
+            </button>
+          )}
+          <button
+            onClick={() => setPanel((held) => ({ ...held, open: !held.open }))}
+            title={t("browser.dev.toggle")}
+            aria-label={t("browser.dev.toggle")}
+            aria-pressed={panelShown}
+            disabled={!page || blank}
+            className={`${iconButtonClass({ size: "sm" })} ${panelShown ? "bg-[var(--cf-accent-soft)] text-[var(--cf-accent)]" : ""}`}
+          >
+            <Activity size={14} />
+          </button>
+          <button onClick={inspect} title={t("browser.dev.inspect")} aria-label={t("browser.dev.inspect")} disabled={!page || blank} className={iconButtonClass({ size: "sm" })}>
+            <Code size={14} />
+          </button>
           <button
             onClick={() => page?.url && void openExternalUrl(page.url).catch((e: unknown) => pushErrorToast(String(e)))}
             title={t("browser.openExternal")}
@@ -276,6 +355,14 @@ export function BrowserWindow() {
           </div>
         )}
       </div>
+      {panelShown && (
+        <DevPanel
+          tabId={page?.id ?? null}
+          height={bottom}
+          onResize={(height) => setPanel((held) => ({ ...held, height }))}
+          onClose={() => setPanel((held) => ({ ...held, open: false }))}
+        />
+      )}
     </div>
   );
 }

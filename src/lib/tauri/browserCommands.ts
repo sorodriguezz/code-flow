@@ -13,6 +13,8 @@ export interface BrowserPageState {
 export interface BrowserState {
   tabs: BrowserPageState[];
   active: number | null;
+  /** A screen size an agent gave the pages (width, height) — absent or null: they fill the window. */
+  viewport?: [number, number] | null;
 }
 
 /** Opens an address in the «Navegador» window, building it if it is not open: in a tab of its own,
@@ -38,8 +40,66 @@ export const browserTabClose = (id: number) => invoke<void>("browser_tab_close",
 
 export const browserGo = (action: "back" | "forward" | "reload" | "stop") => invoke<void>("browser_go", { action });
 
-/** Where the bar ends, in CSS pixels from the top of the window: the page is laid under it. */
-export const browserLayout = (top: number) => invoke<void>("browser_layout", { top });
+/** Where the bar ends, in CSS pixels from the top of the window, and how tall the panel at the
+ *  bottom is (0 when closed): the page is laid between them. */
+export const browserLayout = (top: number, bottom = 0) => invoke<void>("browser_layout", { top, bottom });
+
+/** The system's inspector (Web Inspector, Edge DevTools) for the tab on screen. */
+export const browserDevtools = () => invoke<void>("browser_devtools");
+
+/** The pages fill the window again, after an agent gave them a screen size (`browser_viewport`). */
+export const browserViewportReset = () => invoke<void>("browser_viewport_reset");
+
+/** One request as the panel's list shows it — `browser_page::snapshot_for_panel`. */
+export interface DevRequest {
+  key: string;
+  kind: string;
+  method: string;
+  url: string;
+  status: number;
+  statusText?: string;
+  state: "pending" | "done" | "failed";
+  type?: string;
+  size?: number;
+  duration?: number;
+  at?: number;
+  error?: string;
+}
+
+/** The same request in full, for the detail pane. */
+export interface DevRequestDetail extends DevRequest {
+  requestHeaders?: Record<string, string>;
+  responseHeaders?: Record<string, string>;
+  requestBody?: string;
+  responseBody?: string;
+}
+
+export interface DevConsoleEntry {
+  key: string;
+  level: "log" | "info" | "warn" | "error" | "debug" | "navigation";
+  text: string;
+  at: number;
+}
+
+/** What changed in a tab's log after `since` (a `version` it answered before). `reset`: the log was
+ *  cleared since — drop what is held and take this as the whole of it. */
+export interface DevLogChange {
+  version: number;
+  epoch: number;
+  reset: boolean;
+  requests: DevRequest[];
+  console: DevConsoleEntry[];
+}
+
+export const browserDevlog = (id: number, since: number, epoch: number) => invoke<DevLogChange>("browser_devlog", { id, since, epoch });
+
+export const browserDevlogDetail = (id: number, key: string) => invoke<DevRequestDetail | null>("browser_devlog_detail", { id, key });
+
+export const browserDevlogClear = (id: number) => invoke<void>("browser_devlog_clear", { id });
+
+/** An agent acted in a tab — what the bar says it did. */
+export const onBrowserAgent = (handler: (event: { text: string }) => void) =>
+  listen<{ text: string }>("browser:agent", (e) => handler(e.payload));
 
 export const browserState = () => invoke<BrowserState>("browser_state");
 

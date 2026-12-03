@@ -12,6 +12,7 @@ mod app_gateway;
 mod app_script;
 mod ai;
 mod applog;
+mod crash_reports;
 mod asr;
 mod autostart;
 mod background;
@@ -36,6 +37,7 @@ mod local_agent;
 mod backup;
 /// Opening the database at startup without a panic, and the watchdog for a frontend that never loads.
 mod boot_guard;
+mod browser_page;
 mod browser_tools;
 mod browser_window;
 mod caveman;
@@ -446,6 +448,9 @@ pub fn run() {
     tauri::async_runtime::set(runtime.handle().clone());
     // Lives as long as the process: Tauri only holds the handle.
     std::mem::forget(runtime);
+    // Before the first repository is opened: libgit2 reads working-tree files instead of mapping
+    // them, so a file rewritten under a diff is an error and not a crash. See `git::no_mmap`.
+    git::no_mmap::install();
 
     // First, before anything that can fail. Everything from here to the window appearing runs with
     // no way to report itself — no console on Windows, no window anywhere — and two of the steps
@@ -463,6 +468,8 @@ pub fn run() {
             "previous session did not shut down cleanly (crash, force-quit or power loss) — \
              unsaved editor buffers from it are offered back in the editor",
         );
+        // What macOS wrote about it, when it was a crash: a native one never reaches our own log.
+        crash_reports::log_last_crash_soon();
     }
 
     // Then the reset, if one was requested on the previous launch. Must happen before
@@ -752,6 +759,9 @@ pub fn run() {
                 if let Some(config) = app.config().app.windows.iter().find(|w| w.label == "main").cloned() {
                     let look = glass::stored(app.handle());
                     let mut builder = tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?
+                        // The app's own pages: no inspector outside debug builds (Tauri's `devtools` feature is for
+                        // «Navegador»'s pages, `browser_window::open_in`).
+                        .devtools(cfg!(debug_assertions))
                         .enable_clipboard_access();
                     if let Some(script) = glass::init_script(&look) {
                         builder = builder.initialization_script(script);
@@ -1232,6 +1242,7 @@ sharded_invoke_handler! {
         windows::float_open,
         windows::float_hide,
         windows::float_close,
+        windows::window_retire,
         windows::float_list,
         windows::float_resize,
         chat_lineage::chat_lineage_list,
@@ -1252,6 +1263,11 @@ sharded_invoke_handler! {
         browser_window::browser_layout,
         browser_window::browser_state,
         browser_window::browser_seen,
+        browser_window::browser_devtools,
+            browser_window::browser_viewport_reset,
+        browser_window::browser_devlog,
+        browser_window::browser_devlog_detail,
+        browser_window::browser_devlog_clear,
         preview_server::preview_file_url,
         windows::quick_ask_close,
         windows::show_main_window,

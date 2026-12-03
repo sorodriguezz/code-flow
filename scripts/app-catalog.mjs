@@ -37,14 +37,16 @@ const INVITATION = /^collab_(?:share|invite|join|join_preview|take_join_link|liv
  *  (`team_call_*`). */
 // `chat_steer`/`chat_unsteer` (`steer.rs`): the composer handing a running turn what the user just
 // wrote. Through `app_call` a model could put words in the user's mouth in a turn in flight.
-const SELF = /^(?:agentcli_|flows_bridge_|codi_act_result|codi_register|codi_ui_|mcp_trust|log_frontend_error|codi_confirm$|codi_act$|team_proposal_|team_call_|chat_steer$|chat_unsteer$)/;
+const SELF = /^(?:agentcli_|flows_bridge_|codi_act_result|codi_register|codi_ui_|mcp_trust|log_frontend_error|codi_confirm$|codi_act$|team_proposal_|team_call_|chat_steer$|chat_unsteer$|window_retire$)/;
 
 /** The browser's own plumbing (`browser_window.rs`, `preview_server.rs`): the bar reporting its
  *  height, its tabs, the editor reporting what it shows, and `preview_file_url`, which serves **any** folder
  *  it is handed over loopback — through `app_call` a model could have it serve `~/.ssh` and read it
  *  back with `browser_read`, outside every sandbox. Models have `browser_read`/`browser_open`, which
- *  serve files of their own repository only (`browser_tools.rs`). */
-const BROWSER_PLUMBING = /^(?:browser_layout|browser_seen|browser_state|browser_go|browser_tab_new|browser_tab_select|browser_tab_close|browser_show|browser_focus_bar|preview_file_url)$/;
+ *  serve files of their own repository only (`browser_tools.rs`). The panel of requests and console
+ *  (`browser_devlog*`) hands back headers and bodies unmasked: a model reads them through
+ *  `browser_network`, which masks credentials (`browser_page::mask_for_model`). */
+const BROWSER_PLUMBING = /^(?:browser_layout|browser_seen|browser_state|browser_go|browser_tab_new|browser_tab_select|browser_tab_close|browser_show|browser_focus_bar|browser_devtools|browser_viewport_reset|browser_devlog|browser_devlog_detail|browser_devlog_clear|preview_file_url)$/;
 
 /** Commands that run a program or a shell line the caller names — `reviewer_run`'s prepare/build/test,
  *  `codi_run_command`, a debugger, a language server, a container, a notebook's kernel, an expression

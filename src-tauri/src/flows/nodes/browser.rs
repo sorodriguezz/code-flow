@@ -655,6 +655,249 @@ mod tests {
         let _ = std::fs::remove_dir_all(&profile);
     }
 
+    /// «Navegador»'s page script (`browser_page/agent.js`) in a real Chromium — the engine WebView2
+    /// is — through the same wrapper the app evaluates it with: the snapshot numbers controls, typing
+    /// reaches a framework-style listener, clicks and Enter act, the page's inner panel scrolls when
+    /// the window does not, fetch and the console are recorded, and a promise is awaited.
+    /// `CODEFLOW_LIVE_BROWSER=1 cargo test --lib flows::nodes::browser -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore]
+    async fn live_page_agent() {
+        if std::env::var("CODEFLOW_LIVE_BROWSER").is_err() {
+            return;
+        }
+        let binary = find_browser("").expect("a browser");
+        let profile = std::env::temp_dir().join(format!("cf-browser-{}", uuid::Uuid::new_v4()));
+        let mut browser = launch(&binary, &profile, 800, 600).await.unwrap();
+        let cdp = Cdp::connect(&browser.ws).await.unwrap();
+        let t = Duration::from_secs(10);
+        let target = cdp.call(None, "Target.createTarget", json!({"url": "about:blank"}), t).await.unwrap();
+        let attached = cdp.call(None, "Target.attachToTarget", json!({"targetId": target["targetId"], "flatten": true}), t).await.unwrap();
+        let session = attached["sessionId"].as_str().unwrap().to_string();
+        cdp.call(Some(&session), "Page.enable", json!({}), t).await.unwrap();
+        cdp.call(Some(&session), "Page.addScriptToEvaluateOnNewDocument", json!({"source": crate::browser_page::AGENT_JS}), t).await.unwrap();
+        let html = r#"<style>html,body{height:100%;margin:0;overflow:hidden}#panel{height:300px;overflow:auto}</style>
+<form id=f><label>Nombre <input id=q name=q></label><button type=button id=save>Guardar</button></form>
+<p id=echo></p><p id=out></p><p id=sub></p><div id=panel><div style="height:3000px">largo</div></div>
+<script>
+document.getElementById('q').addEventListener('input', e => document.getElementById('echo').textContent = e.target.value);
+document.getElementById('save').addEventListener('click', () => document.getElementById('out').textContent = 'saved');
+document.getElementById('f').addEventListener('submit', e => { e.preventDefault(); document.getElementById('sub').textContent = 'submitted'; });
+console.error('boom');
+</script>"#;
+        navigate(&cdp, &session, &format!("data:text/html,{}", urlencoding_lite(html)), t).await.unwrap();
+        let run = |expr: String| {
+            let cdp = &cdp;
+            let session = session.clone();
+            async move {
+                let answer = cdp
+                    .call(Some(&session), "Runtime.evaluate", json!({"expression": crate::browser_page::wrap(&expr), "returnByValue": true}), Duration::from_secs(10))
+                    .await
+                    .unwrap();
+                let raw = serde_json::to_string(&answer["result"]["value"]).unwrap();
+                crate::browser_page::unwrap_answer(&raw)
+            }
+        };
+        let snap = run("window.__cfAgent.snapshot(5000, 50)".into()).await.unwrap()["ok"].clone();
+        let controls = snap["controls"].as_array().unwrap();
+        let input = controls.iter().find(|c| c["name"] == "Nombre").expect("the field, by its label");
+        assert!(controls.iter().any(|c| c["name"] == "Guardar" && c["role"] == "button"));
+        run(format!("window.__cfAgent.type({{\"ref\":{}}}, 'Ana', true, false)", input["ref"])).await.unwrap();
+        run("window.__cfAgent.click({\"text\":\"Guardar\"})".into()).await.unwrap();
+        run("window.__cfAgent.type({\"selector\":\"#q\"}, ' Pérez', false, true)".into()).await.unwrap();
+        let page = run("[document.getElementById('echo').textContent, document.getElementById('out').textContent, document.getElementById('sub').textContent]".into()).await.unwrap();
+        assert_eq!(page["ok"], json!(["Ana Pérez", "saved", "submitted"]));
+        let scrolled = run("window.__cfAgent.scroll({by: 500})".into()).await.unwrap()["ok"]["scroll"].clone();
+        assert_ne!(scrolled["container"], "window", "the inner panel, since the window does not scroll: {scrolled}");
+        assert_eq!(scrolled["y"], 500);
+        assert_eq!(scrolled["height"], 3000);
+        let parked = run("fetch('data:application/json,%7B%22a%22%3A1%7D').then(r => r.json())".into()).await.unwrap();
+        let id = parked["parked"].as_u64().expect("a promise is parked");
+        let mut settled = Value::Null;
+        for _ in 0..20 {
+            let slot = run(format!("window.__cfAgent.claim({id})")).await.unwrap()["ok"].clone();
+            if slot["done"] == true {
+                settled = slot;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(settled["result"]["a"], 1);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let log = run("window.__cfDev.take(0)".into()).await.unwrap()["ok"].clone();
+        let fetched = log["requests"].as_array().unwrap().iter().find(|r| r["kind"] == "fetch").expect("the fetch is recorded").clone();
+        assert_eq!(fetched["status"], 200);
+        assert!(fetched["responseBody"].as_str().unwrap_or("").contains("\"a\""), "{fetched}");
+        assert!(log["console"].as_array().unwrap().iter().any(|c| c["level"] == "error" && c["text"] == "boom"));
+        browser.stop().await;
+        let _ = std::fs::remove_dir_all(&profile);
+    }
+
+    /// The developer's tools of `agent.js` in a real Chromium, on a page served over http (storage
+    /// needs an origin): mocks, dialogs, drag, upload, inspect, storage, performance, waits.
+    /// `CODEFLOW_LIVE_BROWSER=1 cargo test --lib flows::nodes::browser::tests::live_page_devtools -- --ignored`.
+    #[tokio::test]
+    #[ignore]
+    async fn live_page_devtools() {
+        if std::env::var("CODEFLOW_LIVE_BROWSER").is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("cf-dev-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("index.html"), r#"<title>Dev</title>
+<style>#cover{position:fixed;left:0;top:0;width:200px;height:60px;background:#0003}#under{position:absolute;left:10px;top:10px}
+#box{position:absolute;left:300px;top:20px;width:40px;height:40px;background:red}#zone{position:absolute;left:300px;top:200px;width:120px;height:80px;border:1px solid}</style>
+<button id=under>Debajo</button><div id=cover></div>
+<div id=box draggable=true>box</div><div id=zone>zona</div>
+<input type=file id=file multiple><button id=ctx>menu</button><p id=log></p>
+<script>
+const log = (t) => document.getElementById('log').textContent += t + ';';
+let pos = null;
+const box = document.getElementById('box');
+box.addEventListener('pointerdown', e => pos = {x: e.clientX, y: e.clientY});
+addEventListener('pointerup', e => { if (pos) log('moved ' + Math.round(e.clientX - pos.x) + ',' + Math.round(e.clientY - pos.y)); pos = null; });
+box.addEventListener('dragstart', e => e.dataTransfer.setData('text/plain', 'box'));
+const zone = document.getElementById('zone');
+zone.addEventListener('dragover', e => e.preventDefault());
+zone.addEventListener('drop', e => { e.preventDefault(); log('drop ' + (e.dataTransfer.getData('text/plain') || e.dataTransfer.files.length)); });
+document.getElementById('file').addEventListener('change', e => log('files ' + Array.from(e.target.files, f => f.name + ':' + f.size).join(',')));
+document.getElementById('ctx').addEventListener('contextmenu', e => { e.preventDefault(); log('context'); });
+document.getElementById('ctx').addEventListener('dblclick', () => log('dbl'));
+document.getElementById('ctx').addEventListener('click', () => { if (confirm('¿Seguro?')) log('confirmed'); });
+</script>"#).unwrap();
+        let url = crate::preview_server::url_for(&dir, "index.html").await.unwrap();
+        let binary = find_browser("").expect("a browser");
+        let profile = std::env::temp_dir().join(format!("cf-browser-{}", uuid::Uuid::new_v4()));
+        let mut browser = launch(&binary, &profile, 800, 600).await.unwrap();
+        let cdp = Cdp::connect(&browser.ws).await.unwrap();
+        let t = Duration::from_secs(10);
+        let target = cdp.call(None, "Target.createTarget", json!({"url": "about:blank"}), t).await.unwrap();
+        let attached = cdp.call(None, "Target.attachToTarget", json!({"targetId": target["targetId"], "flatten": true}), t).await.unwrap();
+        let session = attached["sessionId"].as_str().unwrap().to_string();
+        cdp.call(Some(&session), "Page.enable", json!({}), t).await.unwrap();
+        cdp.call(Some(&session), "Page.addScriptToEvaluateOnNewDocument", json!({"source": crate::browser_page::AGENT_JS}), t).await.unwrap();
+        navigate(&cdp, &session, &url, t).await.unwrap();
+        // Runs an expression as `browser_page::evaluate` does: a promise parked and claimed.
+        let run = |expr: String| {
+            let cdp = &cdp;
+            let session = session.clone();
+            async move {
+                let eval = |e: String| {
+                    let session = session.clone();
+                    async move {
+                        let answer = cdp.call(Some(&session), "Runtime.evaluate", json!({"expression": crate::browser_page::wrap(&e), "returnByValue": true}), Duration::from_secs(10)).await.unwrap();
+                        crate::browser_page::unwrap_answer(&serde_json::to_string(&answer["result"]["value"]).unwrap())
+                    }
+                };
+                let first = eval(expr).await?;
+                let Some(id) = first["parked"].as_u64() else { return Ok(first["ok"].clone()) };
+                for _ in 0..100 {
+                    let slot = eval(format!("window.__cfAgent.claim({id})")).await?["ok"].clone();
+                    if slot["done"] == true {
+                        return match slot["error"].as_str() {
+                            Some(e) => Err(e.to_string()),
+                            None => Ok(slot["result"].clone()),
+                        };
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                Err("never settled".to_string())
+            }
+        };
+        let page_log = || run("document.getElementById('log').textContent".into());
+
+        // Mocks: fetch answered, XHR answered, a call made to fail.
+        run(r#"window.__cfAgent.mock('add', {match: '/api/rules', action: 'respond', status: 201, headers: {'content-type': 'application/json'}, body: '{"n":7}'})"#.into()).await.unwrap();
+        run(r#"window.__cfAgent.mock('add', {match: '/api/down', action: 'fail', times: 1})"#.into()).await.unwrap();
+        let fetched = run("fetch('/api/rules?x=1').then(async r => [r.status, (await r.json()).n])".into()).await.unwrap();
+        assert_eq!(fetched, json!([201, 7]));
+        let xhr = run("new Promise(ok => { const x = new XMLHttpRequest(); x.open('GET', '/api/rules'); x.responseType = 'json'; x.onload = () => ok([x.status, x.response.n, x.getResponseHeader('Content-Type')]); x.send(); })".into()).await.unwrap();
+        assert_eq!(xhr, json!([201, 7, "application/json"]));
+        let failed = run("fetch('/api/down').then(() => 'answered', e => 'failed: ' + e.message)".into()).await.unwrap();
+        assert!(failed.as_str().unwrap().starts_with("failed"), "{failed}");
+        let rules = run("window.__cfAgent.mock('list')".into()).await.unwrap();
+        assert_eq!(rules["rules"].as_array().unwrap().len(), 1, "a rule for one call is gone once used: {rules}");
+        let taken = run("window.__cfDev.take(0)".into()).await.unwrap();
+        assert!(taken["requests"].as_array().unwrap().iter().any(|r| r["mocked"] == "respond" && r["status"] == 201));
+        run("window.__cfAgent.mock('clear')".into()).await.unwrap();
+
+        // A confirm() the page opens while the agent clicks is accepted for it, and logged.
+        run(r#"window.__cfAgent.click({selector: '#ctx'})"#.into()).await.unwrap();
+        assert!(page_log().await.unwrap().as_str().unwrap().contains("confirmed"));
+        let dialogs = run("window.__cfAgent.dialogs()".into()).await.unwrap();
+        assert_eq!(dialogs["seen"][0]["kind"], "confirm");
+        run(r#"window.__cfAgent.dialogs({mode: 'dismiss'})"#.into()).await.unwrap();
+        run(r#"window.__cfAgent.click({selector: '#ctx'}, {button: 'right'})"#.into()).await.unwrap();
+        run(r#"window.__cfAgent.click({selector: '#ctx'}, {double: true})"#.into()).await.unwrap();
+        let log = page_log().await.unwrap().as_str().unwrap().to_string();
+        assert!(log.contains("context") && log.contains("dbl"), "{log}");
+        assert_eq!(log.matches("confirmed").count(), 1, "dismissed after the policy: {log}");
+
+        // Drag by pointer, and HTML5 drop onto the zone.
+        run(r#"window.__cfAgent.drag({selector: '#box'}, {dx: 50, dy: 30})"#.into()).await.unwrap();
+        assert!(page_log().await.unwrap().as_str().unwrap().contains("moved 50,30"));
+        let dragged = run(r#"window.__cfAgent.drag({selector: '#box'}, {selector: '#zone'})"#.into()).await.unwrap();
+        assert_eq!(dragged["html5"], true);
+        assert!(page_log().await.unwrap().as_str().unwrap().contains("drop box"));
+
+        // Upload into the field, and dropped on the zone.
+        run(r#"window.__cfAgent.upload({selector: '#file'}, [{name: 'a.txt', type: 'text/plain', data: btoa('hola')}, {name: 'b.txt', data: btoa('xy')}])"#.into()).await.unwrap();
+        assert!(page_log().await.unwrap().as_str().unwrap().contains("files a.txt:4,b.txt:2"));
+        run(r#"window.__cfAgent.upload({selector: '#zone'}, [{name: 'c.png', type: 'image/png', data: btoa('png')}])"#.into()).await.unwrap();
+        assert!(page_log().await.unwrap().as_str().unwrap().contains("drop 1"));
+
+        // Inspect: covered by the overlay, with a selector, box and styles.
+        let seen = run(r#"window.__cfAgent.inspect({selector: '#under'}, ['position'])"#.into()).await.unwrap();
+        assert_eq!(seen["computed"]["position"], "absolute");
+        assert_eq!(seen["selector"], "#under");
+        assert_eq!(seen["coveredBy"]["selector"], "#cover", "{seen}");
+        let found = run(r#"window.__cfAgent.query('button', '', 10)"#.into()).await.unwrap();
+        assert_eq!(found["total"], 2);
+
+        // Storage, IndexedDB and Cache Storage.
+        run(r#"window.__cfAgent.storage('set', 'local', 'theme', 'dark')"#.into()).await.unwrap();
+        let local = run(r#"window.__cfAgent.storage('list', 'local')"#.into()).await.unwrap();
+        assert!(local["items"].as_array().unwrap().iter().any(|i| i["key"] == "theme" && i["value"] == "dark"));
+        run(r#"new Promise(ok => { const r = indexedDB.open('app', 1); r.onupgradeneeded = () => r.result.createObjectStore('notes', {keyPath: 'id'}); r.onsuccess = () => { const tx = r.result.transaction('notes', 'readwrite'); tx.objectStore('notes').put({id: 1, token: 'abc', text: 'hola'}); tx.oncomplete = () => { r.result.close(); ok(true); }; }; })"#.into()).await.unwrap();
+        let stores = run(r#"window.__cfAgent.storage('list', 'indexeddb', 'app')"#.into()).await.unwrap();
+        assert_eq!(stores["stores"], json!([{"store": "notes", "count": 1}]));
+        let records = run(r#"window.__cfAgent.storage('list', 'indexeddb', 'app', 'notes', 5)"#.into()).await.unwrap();
+        let value = records["records"][0]["value"].as_str().unwrap().to_string();
+        let shown = crate::browser_page::mask_value("", &value);
+        assert!(!shown.contains("abc") && shown.contains("hola"), "{shown}");
+        let missing = run(r#"window.__cfAgent.storage('list', 'indexeddb', 'nope')"#.into()).await;
+        assert!(missing.is_err());
+        let left = run("indexedDB.databases().then(l => l.map(d => d.name))".into()).await.unwrap();
+        assert_eq!(left, json!(["app"]), "asking for a database that is not there does not make one");
+
+        // Performance, and a wait on a quiet network.
+        let perf = run("window.__cfAgent.performance(300)".into()).await.unwrap();
+        assert!(perf["navigation"]["loadMs"].as_i64().unwrap() > 0);
+        assert!(perf["sample"]["fps"].as_f64().unwrap() > 0.0, "{perf}");
+        assert_eq!(run(r#"window.__cfAgent.ready({network_idle_ms: 100})"#.into()).await.unwrap(), true);
+        assert_eq!(run(r#"window.__cfAgent.ready({target: {selector: '#nothing'}})"#.into()).await.unwrap(), false);
+        assert_eq!(run(r#"window.__cfAgent.ready({target: {selector: '#nothing'}, gone: true})"#.into()).await.unwrap(), true);
+
+        // The rules survive a reload of the tab.
+        run(r#"window.__cfAgent.mock('add', {match: '/api/after', body: 'kept'})"#.into()).await.unwrap();
+        navigate(&cdp, &session, &url, t).await.unwrap();
+        assert_eq!(run("fetch('/api/after').then(r => r.text())".into()).await.unwrap(), "kept");
+        let area = run("window.__cfAgent.pageArea()".into()).await.unwrap();
+        assert_eq!(area["container"], "window");
+        browser.stop().await;
+        let _ = std::fs::remove_dir_all(&profile);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn urlencoding_lite(text: &str) -> String {
+        text.bytes()
+            .map(|b| match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+                _ => format!("%{b:02X}"),
+            })
+            .collect()
+    }
+
     /// `read_page` end to end, against a built site served by the preview server: its absolute asset
     /// loads, what it logs as broken is reported, and a screenshot comes back.
     /// `CODEFLOW_LIVE_BROWSER=1 cargo test --lib flows::nodes::browser -- --ignored --nocapture`.

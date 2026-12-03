@@ -15,6 +15,7 @@ pub mod identity;
 pub mod lines;
 pub mod lock_rules;
 pub mod merge;
+pub mod no_mmap;
 pub mod rebase;
 pub mod reflog;
 pub mod remote_refs;

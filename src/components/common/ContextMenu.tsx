@@ -294,8 +294,12 @@ export function ContextMenu({
         event.preventDefault();
         event.stopPropagation();
       }}
-      style={{ position: "fixed", left: pos.left, top: pos.top }}
-      className="z-[9999] min-w-[172px] rounded-lg border border-[var(--cf-border)] bg-[var(--cf-surface-raised)] p-[5px] shadow-[var(--cf-shadow)]"
+      // Never taller than the window: a menu longer than a short window (a repository's, with its
+      // seventeen entries, in an island or a main window sized down) was clamped to the top and
+      // still ran off the bottom edge, its last entries out of reach. It scrolls instead; submenus
+      // are portals of their own, so the scroll clips none of them.
+      style={{ position: "fixed", left: pos.left, top: pos.top, maxHeight: "calc(100vh - 8px)" }}
+      className="z-[9999] min-w-[172px] overflow-y-auto overscroll-contain rounded-lg border border-[var(--cf-border)] bg-[var(--cf-surface-raised)] p-[5px] shadow-[var(--cf-shadow)]"
     >
       {heading && (
         <p className="px-2.5 pb-1 pt-1.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--cf-text-faint)]">

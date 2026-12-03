@@ -49,7 +49,7 @@ use url::Url;
 
 /// A tab's webview label. No `sat-` prefix: it is not a window, and nothing that walks the
 /// satellites should ever take it for one.
-fn page_label(id: u64) -> String {
+pub(crate) fn page_label(id: u64) -> String {
     format!("{PAGE_LABEL_PREFIX}{id}")
 }
 
@@ -77,12 +77,20 @@ pub struct PageState {
 pub struct BrowserState {
     pub tabs: Vec<PageState>,
     pub active: Option<u64>,
+    /// The screen size an agent asked the pages to have (`browser_viewport`), width × height —
+    /// `None`: they fill the window. The bar shows it, with a way back.
+    pub viewport: Option<(u32, u32)>,
 }
 
 #[derive(Default)]
 struct State {
     /// Where the pages start, in logical pixels from the top of the window.
     top: Option<f64>,
+    /// How much of the window's bottom the bar's webview keeps for its panel of requests and
+    /// console — the pages end above it. Zero with the panel closed.
+    bottom: f64,
+    /// See [`BrowserState::viewport`].
+    viewport: Option<(u32, u32)>,
     tabs: Vec<PageState>,
     active: Option<u64>,
     next_id: u64,
@@ -98,7 +106,7 @@ fn with_state<T>(f: impl FnOnce(&mut State) -> T) -> T {
 }
 
 fn snapshot() -> BrowserState {
-    with_state(|state| BrowserState { tabs: state.tabs.clone(), active: state.active })
+    with_state(|state| BrowserState { tabs: state.tabs.clone(), active: state.active, viewport: state.viewport })
 }
 
 /// What was typed into an address bar, or handed over by a link or an agent, as a URL to load.
@@ -212,13 +220,19 @@ fn open_in(app: &AppHandle, window: &tauri::Window, url: Url, new_tab: bool) -> 
     };
     emit_state(app);
 
-    let top = with_state(|state| state.top.unwrap_or(DEFAULT_TOP));
+    let (top, bottom, viewport) = with_state(|state| (state.top.unwrap_or(DEFAULT_TOP), state.bottom, state.viewport));
     let scale = window.scale_factor().map_err(|e| e.to_string())?;
     let size = window.inner_size().map_err(|e| e.to_string())?.to_logical::<f64>(scale);
+    let (x, y, width, height) = page_rect(size.width, size.height, top, bottom, viewport);
     let on_load = app.clone();
     let on_title = app.clone();
     let on_popup = app.clone();
     let builder = WebviewBuilder::new(page_label(id), WebviewUrl::External(url))
+        // The requests and console the panel lists, and the agents' hands — see `browser_page`.
+        .initialization_script(crate::browser_page::AGENT_JS)
+        // The system's inspector for the page (the bar's «Inspeccionar», or right-click › Inspect
+        // Element), in release builds too — the reason for Tauri's `devtools` feature.
+        .devtools(true)
         // A link to anything but a web page (`mailto:`, an app's own scheme) goes to the system, the
         // way a browser hands it to the OS; `file:` and the rest go nowhere.
         .on_navigation(move |url| match url.scheme() {
@@ -255,7 +269,7 @@ fn open_in(app: &AppHandle, window: &tauri::Window, url: Url, new_tab: bool) -> 
             }
             NewWindowResponse::Deny
         });
-    let added = window.add_child(builder, LogicalPosition::new(0.0, top), LogicalSize::new(size.width, (size.height - top).max(0.0)));
+    let added = window.add_child(builder, LogicalPosition::new(x, y), LogicalSize::new(width, height));
     if let Err(error) = added {
         forget_tab(id);
         emit_state(app);
@@ -294,6 +308,7 @@ fn new_blank_tab(app: &AppHandle) -> Result<(), String> {
 /// Takes a tab out of the list and picks the one to show instead — the one to its right, else the
 /// one to its left, as browsers do.
 fn forget_tab(id: u64) -> Option<u64> {
+    crate::browser_page::forget(id);
     with_state(|state| {
         let index = state.tabs.iter().position(|tab| tab.id == id)?;
         state.tabs.remove(index);
@@ -304,27 +319,66 @@ fn forget_tab(id: u64) -> Option<u64> {
     })
 }
 
-/// Puts every tab's page under the bar, full width, to the bottom of the window.
+/// Where a page goes in a window `width` × `height`: under the bar, down to the panel — full width,
+/// or at the size an agent emulates (`viewport`), centred, never larger than the room there is.
+fn page_rect(width: f64, height: f64, top: f64, bottom: f64, viewport: Option<(u32, u32)>) -> (f64, f64, f64, f64) {
+    let room = (height - top - bottom).max(0.0);
+    match viewport {
+        None => (0.0, top, width, room),
+        Some((w, h)) => {
+            let w = (w as f64).min(width);
+            ((width - w) / 2.0, top, w, (h as f64).min(room))
+        }
+    }
+}
+
+/// Puts every tab's page under the bar, full width, down to the panel — or the bottom of the window.
 pub fn relayout(app: &AppHandle) {
     let Some(window) = app.get_window(&crate::windows::browser_label()) else { return };
-    let (top, ids) = with_state(|state| (state.top.unwrap_or(DEFAULT_TOP), state.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>()));
+    let (top, bottom, viewport, ids) =
+        with_state(|state| (state.top.unwrap_or(DEFAULT_TOP), state.bottom, state.viewport, state.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>()));
     let Ok(scale) = window.scale_factor() else { return };
     let Ok(size) = window.inner_size() else { return };
     let size = size.to_logical::<f64>(scale);
+    let (x, y, width, height) = page_rect(size.width, size.height, top, bottom, viewport);
     for id in ids {
         if let Some(page) = app.get_webview(&page_label(id)) {
-            let _ = page.set_position(LogicalPosition::new(0.0, top));
-            let _ = page.set_size(LogicalSize::new(size.width, (size.height - top).max(0.0)));
+            let _ = page.set_position(LogicalPosition::new(x, y));
+            let _ = page.set_size(LogicalSize::new(width, height));
         }
     }
+}
+
+/// The screen size the pages emulate — `None` back to filling the window. Answers with the size the
+/// page really got: a window smaller than what was asked can hold only that much.
+pub fn set_viewport(app: &AppHandle, viewport: Option<(u32, u32)>) -> Option<(f64, f64)> {
+    with_state(|state| state.viewport = viewport);
+    relayout(app);
+    emit_state(app);
+    let window = app.get_window(&crate::windows::browser_label())?;
+    let scale = window.scale_factor().ok()?;
+    let size = window.inner_size().ok()?.to_logical::<f64>(scale);
+    let (top, bottom) = with_state(|state| (state.top.unwrap_or(DEFAULT_TOP), state.bottom));
+    let (_, _, width, height) = page_rect(size.width, size.height, top, bottom, viewport);
+    Some((width, height))
+}
+
+/// A new, empty tab on screen — the bar's +, for an agent.
+pub fn new_tab(app: &AppHandle) -> Result<(), String> {
+    new_blank_tab(app)
 }
 
 /// The window went away, and its pages with it.
 pub fn closed() {
     with_state(|state| {
+        for tab in &state.tabs {
+            crate::browser_page::forget(tab.id);
+        }
         state.tabs.clear();
         state.active = None;
         state.top = None;
+        state.bottom = 0.0;
+        state.viewport = None;
     });
 }
 
@@ -338,7 +392,7 @@ pub fn current() -> String {
     tabs.sort_by_key(|tab| Some(tab.id) != browser.active);
     for tab in tabs.iter().filter(|tab| !tab.url.is_empty()) {
         let on_screen = if Some(tab.id) == browser.active { " (on screen)" } else { "" };
-        lines.push(format!("Browser tab{on_screen}: {} — {}", tab.url, name(&tab.title)));
+        lines.push(format!("Browser tab {}{on_screen}: {} — {}", tab.id, tab.url, name(&tab.title)));
     }
     if let Some(seen) = seen.filter(|seen| !seen.url.is_empty()) {
         lines.push(format!("Editor preview: {} — {}", seen.url, name(&seen.title)));
@@ -346,7 +400,13 @@ pub fn current() -> String {
     if lines.is_empty() {
         "Nothing is open in CodeFlow's browser or in an editor preview.".to_string()
     } else {
-        lines.push("Read one with browser_read (the same URL).".to_string());
+        lines.push(
+            "These tabs are the user's own, with their sessions: act on one with browser_snapshot, browser_click, browser_type, \
+             browser_scroll, browser_screenshot, browser_network, browser_console, browser_inspect, browser_storage, browser_mock, \
+             browser_viewport, browser_performance, browser_eval and the rest of the browser_* tools (tab: its number; the one on \
+             screen by default). browser_read opens a URL in a separate, signed-out browser."
+                .to_string(),
+        );
         lines.join("\n")
     }
 }
@@ -402,8 +462,21 @@ pub async fn browser_tab_select(app: AppHandle, id: u64) {
 /// Closes a tab — and the window with its last one.
 #[tauri::command]
 pub async fn browser_tab_close(app: AppHandle, id: u64) {
+    close_tab(&app, id);
+}
+
+/// The bar's size chip ("390 × 844 ×"), clicked: the pages fill the window again.
+#[tauri::command]
+pub async fn browser_viewport_reset(app: AppHandle) {
+    set_viewport(&app, None);
+}
+
+/// Closes a tab — and the window with its last one.
+pub fn close_tab(app: &AppHandle, id: u64) {
+    // Hidden, then closed a moment later: a page destroyed with a scroll still queued takes the
+    // whole app with it on macOS (see `windows::retire`).
     if let Some(page) = app.get_webview(&page_label(id)) {
-        let _ = page.close();
+        crate::windows::retire_webview(page);
     }
     forget_tab(id);
     if with_state(|state| state.tabs.is_empty()) {
@@ -412,8 +485,8 @@ pub async fn browser_tab_close(app: AppHandle, id: u64) {
         }
         return;
     }
-    show_active(&app);
-    emit_state(&app);
+    show_active(app);
+    emit_state(app);
 }
 
 /// The bar's back, forward, reload and stop, on the tab on screen.
@@ -431,11 +504,16 @@ pub async fn browser_go(app: AppHandle, action: String) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
-/// Where the bar ends, measured by the bar — the pages start there.
+/// Where the bar ends, measured by the bar — the pages start there — and how tall the panel under
+/// them is (`bottom`, zero or absent with it closed).
 #[tauri::command]
-pub async fn browser_layout(app: AppHandle, top: f64) {
+pub async fn browser_layout(app: AppHandle, top: f64, bottom: Option<f64>) {
     if top.is_finite() && top >= 0.0 {
-        with_state(|state| state.top = Some(top));
+        let bottom = bottom.filter(|b| b.is_finite() && *b >= 0.0).unwrap_or(0.0);
+        with_state(|state| {
+            state.top = Some(top);
+            state.bottom = bottom;
+        });
         relayout(&app);
     }
 }
@@ -454,9 +532,118 @@ pub async fn browser_seen(url: String, title: String) {
     });
 }
 
+/// The tab an agent means: the one it names, when it is open with a page, else the one on screen.
+pub fn resolve_tab(app: &AppHandle, wanted: Option<u64>) -> Result<u64, String> {
+    let (ids, active) = with_state(|state| (state.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>(), state.active));
+    let id = match wanted {
+        Some(id) if ids.contains(&id) => id,
+        Some(id) => return Err(format!("there is no tab {id} — browser_current lists them")),
+        None => active.ok_or("nothing is open in CodeFlow's browser — open a page with browser_navigate")?,
+    };
+    if app.get_webview(&page_label(id)).is_none() {
+        return Err(format!("tab {id} is empty — give it an address with browser_navigate"));
+    }
+    Ok(id)
+}
+
+/// Puts a tab on screen, as clicking it in the strip does.
+pub fn select_tab(app: &AppHandle, id: u64) {
+    let changed = with_state(|state| {
+        let known = state.tabs.iter().any(|tab| tab.id == id);
+        let changed = known && state.active != Some(id);
+        if known {
+            state.active = Some(id);
+        }
+        changed
+    });
+    if changed {
+        show_active(app);
+        emit_state(app);
+    }
+}
+
+/// The address and title a tab shows now.
+pub fn tab_info(id: u64) -> Option<PageState> {
+    with_state(|state| state.tabs.iter().find(|tab| tab.id == id).cloned())
+}
+
+/// Navigates a tab that has a page, as its address bar does.
+pub fn navigate_tab(app: &AppHandle, id: u64, address: &str) -> Result<String, String> {
+    let url = parse_address(address)?;
+    let page = app.get_webview(&page_label(id)).ok_or_else(|| format!("tab {id} has no page"))?;
+    update_tab(id, |tab| {
+        tab.url = url.to_string();
+        tab.loading = true;
+    });
+    emit_state(app);
+    page.navigate(url.clone()).map_err(|e| e.to_string())?;
+    Ok(url.to_string())
+}
+
+/// Back, forward or reload in a tab, for an agent.
+pub fn go_tab(app: &AppHandle, id: u64, action: &str) -> Result<(), String> {
+    let page = app.get_webview(&page_label(id)).ok_or_else(|| format!("tab {id} has no page"))?;
+    match action {
+        "back" => page.eval("history.back()"),
+        "forward" => page.eval("history.forward()"),
+        "reload" => page.reload(),
+        other => return Err(format!("unknown action: {other} (back, forward or reload)")),
+    }
+    .map_err(|e| e.to_string())
+}
+
+/// Says in the bar what an agent just did in the window — the user sees it act, in words as well.
+pub fn announce_agent(app: &AppHandle, text: &str) {
+    let _ = app.emit_to(
+        tauri::EventTarget::webview(crate::windows::browser_bar_label()),
+        "browser:agent",
+        serde_json::json!({ "text": text }),
+    );
+}
+
+/// The bar's «Inspeccionar»: the system's inspector for the tab on screen.
+#[tauri::command]
+pub async fn browser_devtools(app: AppHandle) -> Result<(), String> {
+    let id = with_state(|state| state.active).ok_or("no page is open")?;
+    let page = app.get_webview(&page_label(id)).ok_or("no page is open")?;
+    page.open_devtools();
+    Ok(())
+}
+
+/// The panel's poll: what the tab on screen requested and logged since `since`.
+#[tauri::command]
+pub async fn browser_devlog(app: AppHandle, id: u64, since: u64, epoch: u64) -> Result<serde_json::Value, String> {
+    if app.get_webview(&page_label(id)).is_some() {
+        // A page that is loading does not answer: the log is still served as it stands.
+        let _ = crate::browser_page::collect(&app, id).await;
+    }
+    Ok(crate::browser_page::snapshot_for_panel(id, since, epoch))
+}
+
+/// One request in full — its headers and bodies — for the panel's detail pane.
+#[tauri::command]
+pub async fn browser_devlog_detail(id: u64, key: String) -> Option<serde_json::Value> {
+    crate::browser_page::request_detail(id, &key)
+}
+
+/// The panel's «Limpiar».
+#[tauri::command]
+pub async fn browser_devlog_clear(app: AppHandle, id: u64) {
+    if app.get_webview(&page_label(id)).is_some() {
+        crate::browser_page::clear(&app, id).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_emulated_screen_is_centred_and_never_larger_than_the_room() {
+        assert_eq!(page_rect(1200.0, 900.0, 84.0, 0.0, None), (0.0, 84.0, 1200.0, 816.0));
+        assert_eq!(page_rect(1200.0, 900.0, 84.0, 100.0, Some((390, 844))), (405.0, 84.0, 390.0, 716.0));
+        assert_eq!(page_rect(800.0, 900.0, 84.0, 0.0, Some((1440, 600))), (0.0, 84.0, 800.0, 600.0));
+    }
 
     #[test]
     fn an_address_gets_the_scheme_its_host_speaks() {
