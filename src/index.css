@@ -2359,19 +2359,8 @@ pre {
 .cf-run-label-out {
   animation: cf-run-label-out 0.26s ease both;
 }
-/* A live headline that is also swapping keeps both animations. One `animation` declaration replaces
-   the other, so with the swap alone every headline after the first (Pensando, Trabajando,
-   Escribiendo, Hablando…) arrived as a still gradient — only "Iniciando", which never swaps in, ran. */
-.cf-run-label-in.cf-text-shimmer {
-  animation:
-    cf-run-label-in 0.26s ease both,
-    cf-text-shimmer 2.1s linear infinite;
-}
-.cf-run-label-out.cf-text-shimmer {
-  animation:
-    cf-run-label-out 0.26s ease both,
-    cf-text-shimmer 2.1s linear infinite;
-}
+/* A live headline that is also swapping: the swap moves the outer span and the shimmer sweeps an
+   inner one (`SwapLabel`). Both on one element, the shimmer stopped once the swap had played. */
 /* The feed follows its tail under a fade at both edges, so a line arriving slides out of the
    bottom haze instead of appearing at a hard edge. */
 .cf-run-feed {
@@ -2466,8 +2455,6 @@ pre {
   }
   .cf-run-label-in,
   .cf-run-label-out,
-  .cf-run-label-in.cf-text-shimmer,
-  .cf-run-label-out.cf-text-shimmer,
   .cf-runstep-in,
   .cf-runstep-live,
   .cf-lane-progress,

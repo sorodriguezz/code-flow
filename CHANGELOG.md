@@ -16,6 +16,20 @@ Cómo usarlo:
   y el workflow deja un aviso.
 -->
 
+## 2.9.23
+
+### 🚀 Mejorado
+
+- **Sabes cuándo el modelo tomó tu mensaje.** Los mensajes que escribes mientras responde llevan ticks, como en una app de mensajería: uno mientras esperan en la cola y dos cuando ya se entregaron al turno en curso. Cuando el modelo lo lee, el mensaje pasa bajo tu pregunta con dos ticks de color y «Visto».
+
+- **Bajo cada respuesta, solo lo que cambió a la vista.** Ya no aparecen las filas «Archivos» y «Consultó». Los archivos modificados siguen en la tarjeta de cambios, y todo lo demás se junta en el desplegable de fuentes de la línea del modelo: el contexto que le dio la app, los archivos que leyó y lo que consultó (notas, referencias, web, comandos…). La cifra suma todo, y cada grupo conserva su detalle.
+
+### 🐛 Corregido
+
+- **Sacar una app a una isla ya no borra lo que tenías en pantalla.** En el cliente de API, la respuesta de la petición que acabas de hacer sigue ahí al abrirlo en ventana flotante, junto con los ejemplos abiertos, el panel en que estabas, los mensajes de WebSocket/MQTT, el esquema de GraphQL y la consola. En el cliente de bases de datos pasa lo mismo con los resultados, los planes, la conversación con el asistente y las ediciones sin guardar de cada pestaña. Al devolver la isla, todo eso vuelve también a la ventana principal. Lo que estaba en curso en ese momento (un envío, una consulta, una conexión abierta) no se traslada: hay que repetirlo o reconectar.
+- **Las imágenes de un mensaje añadido mientras respondía se ven.** Al pasar el mouse por una captura adjunta a ese mensaje aparece la imagen, como en una pregunta normal, en vez de la ruta del archivo.
+- **«Escribiendo», «Pensando» y los demás estados vuelven a tener su brillo animado.** Después de cambiar de un estado a otro, la palabra quedaba fija en vez de recorrerla el degradado.
+
 ## 2.9.22
 
 ### ✨ Nuevo

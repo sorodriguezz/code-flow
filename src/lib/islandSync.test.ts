@@ -93,4 +93,28 @@ describe("islandSync", () => {
     await settle();
     expect(api.calls).toEqual(["reload"]);
   });
+
+  it("takes what lives only in memory before it lets go of the copy", async () => {
+    const api = fakeStore(true);
+    const snapshot = vi.fn(() => {
+      api.calls.push("snapshot");
+      return { responses: { tab: { status: 200 } } };
+    });
+    registerIslandApp(["api:requests"], { ...api.app, handoff: { key: "api:runtime", snapshot, adopt: vi.fn() } });
+
+    islandOpened("api:requests");
+    await settle();
+    // After the flush, before the release: the release is what empties the runtime it reads.
+    expect(api.calls).toEqual(["flush", "snapshot", "release"]);
+  });
+
+  it("does not snapshot a store this window never loaded", async () => {
+    const db = fakeStore(false);
+    const snapshot = vi.fn(() => ({}));
+    registerIslandApp(["api:database"], { ...db.app, handoff: { key: "db:tabs", snapshot, adopt: vi.fn() } });
+
+    islandOpened("api:database");
+    await settle();
+    expect(snapshot).not.toHaveBeenCalled();
+  });
 });

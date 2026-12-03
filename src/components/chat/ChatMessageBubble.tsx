@@ -1,4 +1,5 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { SteerTicks } from "./SteerTicks";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { Check, ChevronDown, Copy, CornerDownRight, FileText, GitBranch, ImageIcon, Pencil, Puzzle, RefreshCw, Square, Volume2, type LucideIcon } from "lucide-react";
 import { speakNow } from "../../lib/speech/speakAnswer";
@@ -16,7 +17,8 @@ import type { AiRunLine } from "../../state/aiRunStore";
 import type { TurnUsage } from "../../types/domain";
 import { compactTokens, formatCost } from "../../lib/usageFormat";
 import { AiErrorBanner } from "../ai/AiErrorBanner";
-import { AiRunLog, RunActivityChips, RunFileChips } from "../ai/AiRunLog";
+import { AiRunLog, turnSourceCounts } from "../ai/AiRunLog";
+import { changedFileMatcher, TurnSources } from "./TurnSources";
 import { AiSparkles } from "../common/AiGlyph";
 import { ThinkingOrb } from "../common/ThinkingOrb";
 import { thinkingFinishMs } from "../../lib/thinkingDesigns";
@@ -43,7 +45,6 @@ import { pushErrorToast, useToastStore } from "../../state/toastStore";
 import { findTheme } from "../../lib/codeThemes";
 import { useThemeStore } from "../../state/themeStore";
 import { ImageChipHover } from "./ImageChipHover";
-import { ContextSources } from "../ai/ContextSources";
 import { TurnChangesCard, type TurnChangePart } from "../ai/TurnReview";
 import type { ContextSource } from "../../lib/editorContext";
 
@@ -390,16 +391,25 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
 
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const sources = context && context.length > 0 ? context : null;
+  // «N fuentes» counts everything the turn drew on but did not change: the context it was given,
+  // the files it read and what it consulted. What it changed is the card under the answer.
+  const excludeChanged = useMemo(() => changedFileMatcher(turnChanges), [turnChanges]);
+  const drewOn = useMemo(() => turnSourceCounts(streamText === undefined ? trace : undefined, excludeChanged), [trace, excludeChanged, streamText]);
+  const hasSources = !!sources || drewOn.files + drewOn.consulted > 0;
   const stampRow = (
     <ChatStamp
       message={message}
       detail={stamp}
       sources={sources}
+      drewOn={drewOn.files + drewOn.consulted}
       sourcesOpen={sourcesOpen}
-      onToggleSources={() => setSourcesOpen((open) => !open)}
+      onToggleSources={hasSources ? () => setSourcesOpen((open) => !open) : undefined}
     />
   );
-  const sourcesRow = sources && sourcesOpen ? <ContextSources sources={sources} /> : null;
+  const sourcesRow =
+    hasSources && sourcesOpen ? (
+      <TurnSources context={sources} trace={trace} exclude={excludeChanged} counts={drewOn} density={variant} />
+    ) : null;
   const isUser = message.role === "user";
 
   // An answer still being written: the bare words and a caret. It is drawn inside the run card's
@@ -616,19 +626,28 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
                 >
                   {files.length > 0 && (
                     <span className="mb-1 flex flex-wrap gap-1 whitespace-normal">
-                      {files.map((file) => (
-                        <span
-                          key={file.path}
-                          title={file.path}
-                          className="flex min-w-0 max-w-full items-center gap-1 rounded border border-[var(--cf-border)] bg-[var(--cf-surface)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--cf-text-muted)]"
-                        >
-                          {file.isImage ? <ImageIcon size={11} className="shrink-0" /> : <FileText size={11} className="shrink-0" />}
-                          <span className="truncate">{file.name}</span>
-                        </span>
-                      ))}
+                      {/* The same chips as the question's: an image previews on hover, not a path. */}
+                      {files.map((file) => {
+                        const chip = "flex min-w-0 max-w-full items-center gap-1 rounded border border-[var(--cf-border)] bg-[var(--cf-surface)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--cf-text-muted)]";
+                        return file.isImage ? (
+                          <ImageChipHover key={file.path} path={file.path} name={file.name} className={chip}>
+                            <ImageIcon size={11} className="shrink-0" />
+                            <span className="truncate">{file.name}</span>
+                          </ImageChipHover>
+                        ) : (
+                          <span key={file.path} title={file.path} className={chip}>
+                            <FileText size={11} className="shrink-0" />
+                            <span className="truncate">{file.name}</span>
+                          </span>
+                        );
+                      })}
                     </span>
                   )}
                   {text}
+                  {/* «Visto»: the model took it in this very turn — the reason it is here at all. */}
+                  <span className="mt-0.5 flex justify-end">
+                    <SteerTicks stage="read" showLabel />
+                  </span>
                 </div>
               );
             })}
@@ -673,11 +692,8 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
       {contextBreakdown && <ContextBars breakdown={contextBreakdown} />}
       {lifted && lifted.artifacts.length > 0 && <ArtifactCards artifacts={lifted.artifacts} projectId={codeTarget?.projectId ?? null} />}
       {asked && asked.questions.length > 0 && <QuestionCard questions={asked.questions} onAnswer={actions?.onAnswer} answeredWith={actions?.answeredWith} />}
-      {/* The files the turn read or changed — its sources — then the files it wrote. Both are part
-          of what this turn said; the row after them is what you *do* about it. */}
-      {trace && trace.length > 0 && <RunFileChips lines={trace} density={variant} />}
-      {/* Where else it went: memories, notes, references, the web, commands — see `RunActivityChips`. */}
-      {trace && trace.length > 0 && <RunActivityChips lines={trace} density={variant} />}
+      {/* What the turn read and consulted is behind «N fuentes» in the stamp line (`TurnSources`);
+          under the answer stay the files it wrote and the files it changed — what you act on. */}
       {outputs && outputs.files.length > 0 && (
         <div className="pt-0.5">
           <OutputBar conversationId={outputs.conversationId} files={outputs.files} label={false} />
@@ -1193,12 +1209,15 @@ function ChatStamp({
   message,
   detail,
   sources,
+  drewOn = 0,
   sourcesOpen,
   onToggleSources,
 }: {
   message: ChatBubbleMessage;
   detail: ChatStampDetail;
   sources?: ContextSource[] | null;
+  /** Files read and calls consulted, counted with the context into «N fuentes». */
+  drewOn?: number;
   sourcesOpen?: boolean;
   onToggleSources?: () => void;
 }) {
@@ -1261,8 +1280,8 @@ function ChatStamp({
   // What went in with the question, as one more fact of the turn and in the same voice as the rest
   // of the line — a bordered chip here stood apart from the plain text around it. A click opens
   // the sources themselves under the row.
-  if (sources && sources.length > 0 && onToggleSources) {
-    const attached = sources.filter((source) => source.kind !== "withheld").length;
+  if (onToggleSources && ((sources && sources.length > 0) || drewOn > 0)) {
+    const attached = (sources ?? []).filter((source) => source.kind !== "withheld").length + drewOn;
     const label =
       attached === 0 ? t("context.noneShort") : attached === 1 ? t("context.sourcesOne") : t("context.sourcesMany", { n: attached });
     parts.push({
@@ -1271,7 +1290,7 @@ function ChatStamp({
           type="button"
           onClick={onToggleSources}
           aria-expanded={sourcesOpen}
-          title={t("context.used")}
+          title={t("turnSources.title")}
           className="-mx-0.5 inline-flex items-center gap-0.5 rounded px-0.5 hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)]"
         >
           {label}

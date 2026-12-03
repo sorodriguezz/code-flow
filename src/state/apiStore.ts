@@ -46,11 +46,12 @@ import { watchSettings } from "../lib/settingsSync";
 import { translations, type TranslationKey } from "../lib/i18n/translations";
 import { pushErrorToast } from "./toastStore";
 import { useLanguageStore } from "./languageStore";
-import { useApiRuntimeStore } from "./apiRuntimeStore";
+import { DEFAULT_GRPC_CALL, useApiRuntimeStore, type GrpcCallState } from "./apiRuntimeStore";
 import { useApiModalStore } from "./apiModalStore";
 import { useWorkspaceStore } from "./workspaceStore";
 import { defaultApiSettings, defaultAuth, defaultRequestSpec } from "../types/api";
 import type {
+  ApiResponse,
   ApiCollection,
   ApiCookie,
   ApiEnvironment,
@@ -2151,7 +2152,105 @@ registerIslandApp(["api:requests"], {
     useApiStore.setState({ workspaceId: null, loading: false });
     return ensureApiStoreLoaded();
   },
+  handoff: {
+    key: "api:runtime",
+    snapshot: snapshotApiRuntime,
+    adopt: (data) => adoptApiRuntime(data as ApiRuntimeHandoff),
+  },
 });
+
+/**
+ * What the API client's tabs hold only in memory (`apiRuntimeStore`) — the response that just came
+ * back above all — carried across to the window that takes the client over. See `lib/islandSync`.
+ *
+ * Not carried: what is in flight. A send, a socket or a gRPC call belongs to the window that started
+ * it, and that window lets go of its tabs (`releaseTab`) as the client leaves — a live connection
+ * comes over as its transcript, closed, to be connected again here.
+ */
+interface ApiRuntimeHandoff {
+  workspaceId: string;
+  responses: Record<string, ApiResponse>;
+  exampleViews: ApiRuntimeSlice["exampleViews"];
+  tabView: ApiRuntimeSlice["tabView"];
+  messages: ApiRuntimeSlice["messages"];
+  grpcServices: ApiRuntimeSlice["grpcServices"];
+  graphqlSchemas: ApiRuntimeSlice["graphqlSchemas"];
+  grpcCalls: Record<string, { response: GrpcCallState["response"]; error: string | null }>;
+  consoleLines: ApiRuntimeSlice["consoleLines"];
+  runnerReport: ApiRuntimeSlice["runnerReport"];
+}
+type ApiRuntimeSlice = ReturnType<typeof useApiRuntimeStore.getState>;
+
+function pickTabs<T>(record: Record<string, T>, ids: Set<string>, keep: (value: T) => boolean = () => true): Record<string, T> {
+  const out: Record<string, T> = {};
+  for (const [id, value] of Object.entries(record)) if (ids.has(id) && keep(value)) out[id] = value;
+  return out;
+}
+
+function snapshotApiRuntime(): ApiRuntimeHandoff | null {
+  const { workspaceId, openTabs } = useApiStore.getState();
+  if (!workspaceId) return null;
+  const ids = new Set(openTabs.map((tab) => tab.id));
+  const rt = useApiRuntimeStore.getState();
+  const grpcCalls: ApiRuntimeHandoff["grpcCalls"] = {};
+  for (const [id, call] of Object.entries(rt.grpcCalls)) {
+    if (ids.has(id) && (call.response || call.error)) grpcCalls[id] = { response: call.response, error: call.error };
+  }
+  const snap: ApiRuntimeHandoff = {
+    workspaceId,
+    responses: pickTabs(rt.responses, ids, (r) => r !== null) as Record<string, ApiResponse>,
+    exampleViews: pickTabs(rt.exampleViews, ids),
+    tabView: pickTabs(rt.tabView, ids),
+    messages: pickTabs(rt.messages, ids, (list) => list.length > 0),
+    grpcServices: pickTabs(rt.grpcServices, ids),
+    graphqlSchemas: pickTabs(rt.graphqlSchemas, ids),
+    grpcCalls,
+    consoleLines: rt.consoleLines,
+    runnerReport: rt.runnerReport,
+  };
+  const empty =
+    [snap.responses, snap.exampleViews, snap.tabView, snap.messages, snap.grpcServices, snap.graphqlSchemas, grpcCalls].every(
+      (record) => Object.keys(record).length === 0,
+    ) &&
+    snap.consoleLines.length === 0 &&
+    snap.runnerReport === null;
+  return empty ? null : snap;
+}
+
+async function adoptApiRuntime(snap: ApiRuntimeHandoff | null): Promise<void> {
+  if (!snap || snap.workspaceId !== useWorkspaceStore.getState().activeWorkspaceId) return;
+  await ensureApiStoreLoaded();
+  const { workspaceId, openTabs } = useApiStore.getState();
+  // Switched elsewhere while loading: these answers belong to tabs that are not on screen.
+  if (workspaceId !== snap.workspaceId) return;
+  const ids = new Set(openTabs.map((tab) => tab.id));
+  useApiRuntimeStore.setState((rt) => {
+    const grpcCalls = { ...rt.grpcCalls };
+    for (const [id, call] of Object.entries(pickTabs(snap.grpcCalls, ids))) {
+      // A call this window has started since is newer than the one handed over.
+      if (!rt.grpcCalls[id]?.callId) grpcCalls[id] = { ...DEFAULT_GRPC_CALL, ...rt.grpcCalls[id], ...call };
+    }
+    return {
+      // This window's own wins wherever it has one: anything here is newer than the snapshot.
+      responses: { ...pickTabs(snap.responses, ids), ...pickTabs(rt.responses, ids, (r) => r !== null), ...omitIds(rt.responses, ids) },
+      exampleViews: { ...pickTabs(snap.exampleViews, ids), ...rt.exampleViews },
+      tabView: { ...pickTabs(snap.tabView, ids), ...rt.tabView },
+      messages: { ...pickTabs(snap.messages, ids), ...pickTabs(rt.messages, ids, (list) => list.length > 0), ...omitIds(rt.messages, ids) },
+      grpcServices: { ...pickTabs(snap.grpcServices, ids), ...rt.grpcServices },
+      graphqlSchemas: { ...pickTabs(snap.graphqlSchemas, ids), ...rt.graphqlSchemas },
+      grpcCalls,
+      consoleLines: rt.consoleLines.length > 0 ? rt.consoleLines : snap.consoleLines,
+      runnerReport: rt.runnerReport ?? snap.runnerReport,
+    };
+  });
+}
+
+/** The entries of `record` for ids outside `ids` — left exactly as they were. */
+function omitIds<T>(record: Record<string, T>, ids: Set<string>): Record<string, T> {
+  const out: Record<string, T> = {};
+  for (const [id, value] of Object.entries(record)) if (!ids.has(id)) out[id] = value;
+  return out;
+}
 
 /**
  * Network, proxy and certificates are edited in two places — the client's own settings, in

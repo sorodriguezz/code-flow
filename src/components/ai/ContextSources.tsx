@@ -48,12 +48,12 @@ function chipLabel(source: ContextSource, t: ReturnType<typeof useT>): string {
  * «Contexto usado»: what CodeFlow put in front of the engine for an answer besides the question —
  * one quiet line under the bubble, each source a chip that opens its file where it has one.
  */
-export const ContextSources = memo(function ContextSources({ sources }: { sources: ContextSource[] }) {
+export const ContextSources = memo(function ContextSources({ sources, bare = false }: { sources: ContextSource[]; bare?: boolean }) {
   const t = useT();
   if (sources.length === 0) return null;
   return (
-    <div className="mt-1 flex flex-wrap items-center gap-1 text-[11px] text-[var(--cf-text-muted)]">
-      <span>{t("context.used")}</span>
+    <div className={`${bare ? "" : "mt-1 "}flex flex-wrap items-center gap-1 text-[11px] text-[var(--cf-text-muted)]`}>
+      {!bare && <span>{t("context.used")}</span>}
       {sources.map((source, index) => {
         const Icon = ICON[source.kind] ?? FileCode2;
         const label = chipLabel(source, t);

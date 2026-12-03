@@ -3598,4 +3598,65 @@ registerIslandApp(["api:database"], {
     useDbStore.setState({ workspaceId: null, loading: false });
     return ensureDbStoreLoaded();
   },
+  handoff: {
+    key: "db:tabs",
+    snapshot: snapshotDbTabs,
+    adopt: (data) => adoptDbTabs(data as DbTabsHandoff),
+  },
 });
+
+/**
+ * The open tabs as they are on screen — results, plans, the assistant's conversation, staged
+ * edits — carried to the window that takes the database client over. The database only has what
+ * identifies each tab (`writeTabs`), so without this a grid came over empty. See `lib/islandSync`.
+ *
+ * What is in flight stays behind, as `releaseTab` would leave it in the API client: a statement
+ * running in the window the client left keeps running there, and its tab comes over idle.
+ */
+interface DbTabsHandoff {
+  workspaceId: string;
+  tabs: DbTab[];
+  activeTabId: string | null;
+}
+
+function snapshotDbTabs(): DbTabsHandoff | null {
+  const { workspaceId, tabs, activeTabId } = useDbStore.getState();
+  if (!workspaceId || tabs.length === 0) return null;
+  return { workspaceId, tabs, activeTabId };
+}
+
+/** A tab handed over, idle: nothing it was waiting on is waiting for this window. */
+function idleTab(tab: DbTab, id: string): DbTab {
+  switch (tab.kind) {
+    case "console":
+      return { ...tab, id, running: false, runId: null, ai: tab.ai ? { ...tab.ai, running: false } : null };
+    case "data":
+      return { ...tab, id, loading: false, runId: null, countRunId: null };
+    case "diagram":
+    case "schema":
+      return { ...tab, id, loading: false, runId: null };
+    default:
+      return { ...tab, id, loading: false };
+  }
+}
+
+async function adoptDbTabs(snap: DbTabsHandoff | null): Promise<void> {
+  if (!snap || snap.workspaceId !== useWorkspaceStore.getState().activeWorkspaceId) return;
+  await ensureDbStoreLoaded();
+  const state = useDbStore.getState();
+  if (state.workspaceId !== snap.workspaceId) return;
+  // The tabs were read back from the list the other window wrote, in its order, with fresh ids —
+  // so they pair up by position, and only where it is plainly the same tab.
+  const same = (a: DbTab, b: DbTab) => a.kind === b.kind && a.connectionId === b.connectionId && a.name === b.name;
+  let activeTabId = state.activeTabId;
+  const tabs = state.tabs.map((tab, index) => {
+    const handed = snap.tabs[index];
+    if (!handed || !same(tab, handed)) return tab;
+    // Touched here since it loaded — a run started, a result arrived: this window's is newer.
+    const busy = ("running" in tab && tab.running) || ("loading" in tab && tab.loading) || ("result" in tab && tab.result);
+    if (busy) return tab;
+    if (handed.id === snap.activeTabId) activeTabId = tab.id;
+    return idleTab(handed, tab.id);
+  });
+  useDbStore.setState({ tabs, activeTabId });
+}

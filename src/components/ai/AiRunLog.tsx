@@ -751,12 +751,14 @@ function SwapLabel({ id, text, tone, size }: { id: string; text: string; tone: "
   return (
     <span className={`relative inline-grid min-w-0 grid-cols-[minmax(0,1fr)] font-semibold ${size}`}>
       {leaving && (
-        <span key={`out-${leaving.n}`} aria-hidden className={`cf-run-label-out truncate [grid-area:1/1] ${toneClass(leaving.tone)}`}>
-          {leaving.text}
+        <span key={`out-${leaving.n}`} aria-hidden className="cf-run-label-out truncate [grid-area:1/1]">
+          <span className={toneClass(leaving.tone)}>{leaving.text}</span>
         </span>
       )}
-      <span key={`in-${shown.n}`} className={`truncate [grid-area:1/1] ${shown.n > 0 ? "cf-run-label-in" : ""} ${toneClass(shown.tone)}`}>
-        {shown.text}
+      {/* The swap moves the outer span and the shimmer sweeps the inner one: one animation per
+          element. Both on one element left the word a still gradient once the swap had played. */}
+      <span key={`in-${shown.n}`} className={`truncate [grid-area:1/1] ${shown.n > 0 ? "cf-run-label-in" : ""}`}>
+        <span className={toneClass(shown.tone)}>{shown.text}</span>
       </span>
     </span>
   );
@@ -766,9 +768,24 @@ function SwapLabel({ id, text, tone, size }: { id: string; text: string; tone: "
  * The files a finished turn read or changed, as numbered chips under its answer — its sources.
  * Clicking one copies its path: the chats have no single editor to open it in.
  */
-export function RunFileChips({ lines, density = "panel" }: { lines?: AiRunLine[]; density?: "reading" | "panel" }) {
+export function RunFileChips({
+  lines,
+  density = "panel",
+  exclude,
+  bare = false,
+}: {
+  lines?: AiRunLine[];
+  density?: "reading" | "panel";
+  /** Files drawn elsewhere — the turn's changes card — and so left out here. */
+  exclude?: (path: string) => boolean;
+  /** Inside the sources panel, which names the group itself: no «Archivos» label in the row. */
+  bare?: boolean;
+}) {
   const t = useT();
-  const files = useMemo(() => touchedFiles(parseRunSteps(lines)), [lines]);
+  const files = useMemo(
+    () => touchedFiles(parseRunSteps(lines), bare ? SOURCE_FILES_LIMIT : undefined).filter((file) => !exclude?.(file.path)),
+    [lines, bare, exclude],
+  );
   const [copied, setCopied] = useState<string | null>(null);
   useEffect(() => {
     if (!copied) return;
@@ -779,9 +796,11 @@ export function RunFileChips({ lines, density = "panel" }: { lines?: AiRunLine[]
   const reading = density === "reading";
   return (
     <div className="cf-fade-in flex flex-wrap items-center gap-1.5">
-      <span className="mr-0.5 font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--cf-text-faint)]">
-        {t("ai.touchedFiles")}
-      </span>
+      {!bare && (
+        <span className="mr-0.5 font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--cf-text-faint)]">
+          {t("ai.touchedFiles")}
+        </span>
+      )}
       {files.map((file, i) => (
         <button
           key={file.path}
@@ -805,6 +824,23 @@ export function RunFileChips({ lines, density = "panel" }: { lines?: AiRunLine[]
       ))}
     </div>
   );
+}
+
+/** How many files the sources panel lists: it is opened to be read, unlike the old row under every
+ *  answer, which stopped at eight. */
+const SOURCE_FILES_LIMIT = 60;
+
+/**
+ * What a finished turn drew on besides the context it was given, counted for the «N fuentes» line:
+ * the files it read (those the changes card shows left out) and every call of «Consultó».
+ */
+export function turnSourceCounts(lines: AiRunLine[] | undefined, exclude?: (path: string) => boolean): { files: number; consulted: number } {
+  if (!lines || lines.length === 0) return { files: 0, consulted: 0 };
+  const steps = parseRunSteps(lines);
+  return {
+    files: touchedFiles(steps, SOURCE_FILES_LIMIT).filter((file) => !exclude?.(file.path)).length,
+    consulted: turnActivity(steps).reduce((sum, group) => sum + group.count, 0),
+  };
 }
 
 const ACTIVITY_ICON: Record<ActivityKind, LucideIcon> = {
@@ -835,7 +871,16 @@ const ACTIVITY_LABEL: Record<ActivityKind, TranslationKey> = {
  * chip per kind with how many calls. A chip opens the list of what each call was about, selectable,
  * so «¿de dónde sacó eso?» is answered without opening the whole run log. See `lib/turnActivity`.
  */
-export function RunActivityChips({ lines, density = "panel" }: { lines?: AiRunLine[]; density?: "reading" | "panel" }) {
+export function RunActivityChips({
+  lines,
+  density = "panel",
+  bare = false,
+}: {
+  lines?: AiRunLine[];
+  density?: "reading" | "panel";
+  /** Inside the sources panel, which names the group itself: no «Consultó» label in the row. */
+  bare?: boolean;
+}) {
   const t = useT();
   const groups = useMemo(() => turnActivity(parseRunSteps(lines)), [lines]);
   const [open, setOpen] = useState<string | null>(null);
@@ -846,7 +891,9 @@ export function RunActivityChips({ lines, density = "panel" }: { lines?: AiRunLi
   return (
     <div className="cf-fade-in flex flex-col gap-1">
       <div className="flex flex-wrap items-center gap-1.5">
-        <span className="mr-0.5 font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--cf-text-faint)]">{t("ai.activity.title")}</span>
+        {!bare && (
+          <span className="mr-0.5 font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--cf-text-faint)]">{t("ai.activity.title")}</span>
+        )}
         {groups.map((group) => {
           const key = keyOf(group);
           const Icon = ACTIVITY_ICON[group.kind];

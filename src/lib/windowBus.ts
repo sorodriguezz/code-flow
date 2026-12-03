@@ -225,7 +225,20 @@ export type WindowMessage =
    * an agent's — which conversation it holds. `key` is whose window it is (`lib/floats`); every
    * other window drops it.
    */
-  | { kind: "float-state"; key: string; minimized: boolean; chatId: string | null };
+  | { kind: "float-state"; key: string; minimized: boolean; chatId: string | null }
+  /*
+   * An app island and the main window handing over what the app holds only in memory — the API
+   * client's responses, the database client's results — see `lib/islandSync`. Sent, never
+   * broadcast: a response body is megabytes that no other window should evaluate.
+   */
+  /** An app island that has just loaded asking the main window for what it held of `refId`. */
+  | { kind: "app-claim"; requestId: string; refId: string }
+  /** The answer: each store's snapshot by its handoff key, or `null` when there was none. */
+  | { kind: "app-handoff"; requestId: string; data: Record<string, unknown> | null }
+  /** An app island closing, giving its snapshots back before it goes. */
+  | { kind: "app-return"; requestId: string; refId: string; data: Record<string, unknown> }
+  /** The main window has them — only then may the island close. */
+  | { kind: "app-returned"; requestId: string };
 
 /** What a window that is not the main one asks about a floating conversation or the call. */
 export type FloatAction =
