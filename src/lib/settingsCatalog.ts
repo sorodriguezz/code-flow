@@ -635,6 +635,7 @@ export const SETTINGS_SECTIONS: SettingsSectionDef[] = [
     tabs: [
       { id: "skills", labelKey: "settings.skills", icon: PackagePlus, searchKey: "settings.searchTermsSkills" },
       { id: "mcp", labelKey: "settings.mcp", icon: Plug, searchKey: "settings.searchTermsMcp" },
+      { id: "hdp", labelKey: "settings.hdp", icon: ShieldCheck, searchKey: "settings.searchTermsHdp" },
     ],
   },
 

@@ -66,12 +66,10 @@ export function ChatLineageButtons({
   scope,
   title,
   busy,
-  persisted,
 }: {
   scope: LineageScope;
   title: string;
   busy: boolean;
-  persisted: boolean;
 }) {
   const t = useT();
   const inIsland = WINDOW.satellite?.kind === "chat";
@@ -91,8 +89,9 @@ export function ChatLineageButtons({
       >
         <MessageSquarePlus size={12} />
       </button>
-      {/* Only a conversation that exists on disk can be read by another window. */}
-      {!inIsland && persisted && (
+      {/* A new chat goes too, before its first question: the island opens it empty, with the
+          draft and the composer's picks, which are written down first (`openChatIsland`). */}
+      {!inIsland && (
         <button
           type="button"
           onClick={() => void openChatIsland(tab, title || t("assistant.newChat"))}

@@ -44,6 +44,10 @@ export type MainView =
    *  Workspace-scoped and rail-reached like Diagramas, whose table it shares; see
    *  `components/architecture`. */
   | "architecture"
+  /** Diseño — UI/UX design driven by AI: screens as real layout, tokens, components, flows and a
+   *  prototype, exported to React and attachable to a repository. Workspace-scoped and rail-reached
+   *  like Arquitectura; see `components/design`. */
+  | "design"
   /** Herramientas — the local developer toolbox (encoders, JWT, formatters, generators…). Not
    *  scoped to anything: rail-reached like the apps above, renders with no project open; see
    *  `components/toolbox`. */

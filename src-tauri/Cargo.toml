@@ -353,6 +353,11 @@ redis = { version = "1.6", default-features = false, features = [
     "acl",
     "script",
     "streams",
+    # Re-authenticates a live connection when a new Microsoft Entra ID token arrives, so an Azure
+    # Redis session outlives its hour-long token. Our own provider feeds it (`datasource::redis`);
+    # the crate's `entra-id` feature is not used, as it would pull in the whole Azure SDK for what
+    # `datasource::entra` already does.
+    "token-based-authentication",
 ] }
 # MySQL and MariaDB (`datasource/mysql.rs`) — one driver for both, since they share the wire
 # protocol. `default-rustls-ring` is rustls on the *ring* provider and pure-Rust compression: the

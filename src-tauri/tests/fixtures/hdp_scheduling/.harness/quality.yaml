@@ -1,0 +1,28 @@
+apiVersion: hdp.io/v1
+kind: QualityProfile
+profile: professional
+checks:
+  - id: unit
+    gate: G1
+    command: node --test "tests/**/*.spec.ts"
+    provides: [unit, boundary]
+    timeoutSeconds: 60
+  - id: architecture
+    gate: G2
+    command: node scripts/architecture.ts
+    provides: [architecture]
+    timeoutSeconds: 30
+  - id: lint-debt
+    gate: G2
+    command: node scripts/lint.ts
+    ratchet:
+      pattern: '(\d+) problems'
+    timeoutSeconds: 30
+  - id: mutation
+    kind: mutation
+    gate: G4
+    targets: [src/domain/**]
+    testCommand: node --test "tests/**/*.spec.ts"
+    requiredFrom: high
+    provides: [mutation]
+    timeoutSeconds: 60

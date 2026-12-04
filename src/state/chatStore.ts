@@ -710,32 +710,43 @@ function persistPrefs(): void {
   if (prefsTimer) clearTimeout(prefsTimer);
   prefsTimer = setTimeout(() => {
     prefsTimer = null;
-    void (async () => {
-      await loadConversationPrefs();
-      const s = useChatStore.getState();
-      const ids = new Set([
-        ...Object.keys(s.engineByConversation),
-        ...Object.keys(s.effortByConversation),
-        ...Object.keys(s.planByConversation),
-        ...Object.keys(s.permissionsByConversation),
-      ]);
-      const entries: [string, ConversationPrefs][] = [];
-      for (const id of ids) {
-        const prefs: ConversationPrefs = {};
-        if (s.engineByConversation[id])
-          prefs.engine = s.engineByConversation[id];
-        if (s.effortByConversation[id])
-          prefs.effort = s.effortByConversation[id];
-        if (s.planByConversation[id]) prefs.plan = true;
-        if (s.permissionsByConversation[id] === "full") prefs.permissions = "full";
-        if (Object.keys(prefs).length > 0) entries.push([id, prefs]);
-      }
-      await setSetting(
-        PREFS_KEY,
-        JSON.stringify(Object.fromEntries(entries.slice(-MAX_PREFS))),
-      ).catch(() => {});
-    })();
+    void writePrefs();
   }, PREFS_DEBOUNCE_MS);
+}
+
+/** Writes a pick still waiting out the debounce now — before another window reads them (a chat
+ *  island booting on a conversation picked a moment ago). Nothing pending, nothing written. */
+export async function flushConversationPrefs(): Promise<void> {
+  if (!prefsTimer) return;
+  clearTimeout(prefsTimer);
+  prefsTimer = null;
+  await writePrefs();
+}
+
+async function writePrefs(): Promise<void> {
+  await loadConversationPrefs();
+  const s = useChatStore.getState();
+  const ids = new Set([
+    ...Object.keys(s.engineByConversation),
+    ...Object.keys(s.effortByConversation),
+    ...Object.keys(s.planByConversation),
+    ...Object.keys(s.permissionsByConversation),
+  ]);
+  const entries: [string, ConversationPrefs][] = [];
+  for (const id of ids) {
+    const prefs: ConversationPrefs = {};
+    if (s.engineByConversation[id])
+      prefs.engine = s.engineByConversation[id];
+    if (s.effortByConversation[id])
+      prefs.effort = s.effortByConversation[id];
+    if (s.planByConversation[id]) prefs.plan = true;
+    if (s.permissionsByConversation[id] === "full") prefs.permissions = "full";
+    if (Object.keys(prefs).length > 0) entries.push([id, prefs]);
+  }
+  await setSetting(
+    PREFS_KEY,
+    JSON.stringify(Object.fromEntries(entries.slice(-MAX_PREFS))),
+  ).catch(() => {});
 }
 
 interface ChatState {

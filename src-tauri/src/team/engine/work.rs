@@ -44,10 +44,15 @@ pub(crate) async fn on_ok(db: &Db, run: &Run, mut item: Item, text: &str) -> Res
     }
     // Definition of done, first clause: every criterion the task carries is accounted for. A member
     // saying «listo» with no evidence for a criterion has not shown it is.
-    if matches!(item.kind.as_str(), "work" | "investigate") && run.policy.dod != "off" {
+    // With HDP on for the item's repository, the definition of done always blocks: a member's word is
+    // not the verdict there (`crate::harness`).
+    let project = with(db, |c| queries::get_project(c, &item.project_id).map_err(e2s)).ok().flatten();
+    let hdp_on = project.as_ref().is_some_and(|p| crate::ai_usage::with_conn(|c| crate::harness::enabled_for(c, p)).unwrap_or(false));
+    let dod = if hdp_on { "block" } else { run.policy.dod.as_str() };
+    if matches!(item.kind.as_str(), "work" | "investigate") && dod != "off" {
         let missing: Vec<String> = intelligence::unreported(&item.intelligence.evidence).iter().map(|label| format!("- {label}")).collect();
         if !missing.is_empty() {
-            if run.policy.dod == "block" {
+            if dod == "block" {
                 let reason = format!("No reportaste evidencia de estos criterios de aceptación:\n{}\nComprueba cada uno y decláralo en el bloque `verificacion`, o di por qué no se puede cumplir.", missing.join("\n"));
                 return on_failure(db, run, item, &reason, "criterios").await;
             }
@@ -113,6 +118,36 @@ pub(crate) async fn on_ok(db: &Db, run: &Run, mut item: Item, text: &str) -> Res
                     return on_failure(db, run, item, &reason, "check").await;
                 }
             }
+            // HDP's verdict on the worktree, where it is on and its profile is approved: the change
+            // passes only on the checks a person approved, run on exactly these files.
+            if let Some(project) = project.as_ref().filter(|_| hdp_on) {
+                let worktree = std::path::PathBuf::from(&item.worktree_path);
+                // Where the team's own checks run: in its container when they run isolated.
+                let runner = (run.policy.sandbox == "checks").then(|| container_runner(run, &item.project_id, &item.task_id));
+                match crate::harness::evidence::verify_worktree(project, &worktree, &item.intelligence.base_sha, runner).await {
+                    // The container could not run a check: not a verdict on the work — the team
+                    // stops for the user, as it does for its own checks.
+                    Some(report)
+                        if report.results.iter().any(|r| {
+                            r.isolation == "container" && r.status == "error" && r.findings.iter().any(|f| f.message.starts_with("the check could not run"))
+                        }) =>
+                    {
+                        let why = report.results.iter().flat_map(|r| &r.findings).find(|f| f.message.starts_with("the check could not run")).map(|f| f.message.clone()).unwrap_or_default();
+                        return hold_for_sandbox(db, run, &mut item, &why);
+                    }
+                    Some(report) if report.status != "passed" => {
+                        let reason = format!("HDP no da por buena la entrega ({}):\n{}", report.status, crate::harness::evidence::failures(&report));
+                        return on_failure(db, run, item, &reason, "hdp").await;
+                    }
+                    Some(_) => {}
+                    None => {
+                        with(db, |c| {
+                            team::post(c, &run.id, &item.id, ("system", "CodeFlow"), ("all", "Equipo"), "finding",
+                                "HDP está activo en este repositorio pero su perfil de calidad no está aprobado: deciden los checks del equipo. Apruébalo en Ajustes › Herramientas de IA › HDP.", &[]).map(|_| ()).map_err(e2s)
+                        })?;
+                    }
+                }
+            }
             if gate_tests(db, run, &mut item).await? {
                 return Ok(());
             }
@@ -154,10 +189,10 @@ pub(crate) async fn on_ok(db: &Db, run: &Run, mut item: Item, text: &str) -> Res
                 if declared == Some("unable") {
                     return on_failure(db, run, item, "Declaraste que no pudiste hacer la tarea. Di qué te lo impidió o resuélvelo.", "sin-cambios").await;
                 }
-                if declared.is_none() && run.policy.dod == "block" {
+                if declared.is_none() && dod == "block" {
                     return on_failure(db, run, item, "No cambiaste ningún archivo y no dijiste por qué. Haz el cambio, o declara `{\"sin_cambios\": \"ya_estaba\"}` o `{\"sin_cambios\": \"no_hacia_falta\"}` en un bloque equipo con la evidencia.", "sin-cambios").await;
                 }
-                if declared.is_none() && run.policy.dod == "warn" {
+                if declared.is_none() && dod == "warn" {
                     with(db, |c| {
                         team::post(c, &run.id, &item.id, ("system", "CodeFlow"), ("all", "Equipo"), "finding",
                             &format!("«{}» terminó sin cambiar ningún archivo y sin decir por qué.", item.title), &[]).map(|_| ()).map_err(e2s)
@@ -295,6 +330,19 @@ pub(crate) fn detected_only(run: &Run, project_id: &str) -> bool {
 /// (unit, lint); integration and e2e, which usually need a database, a browser or a service, are
 /// only told to the member.
 pub(crate) fn suites_for(run: &Run, project_id: &str, root: &str) -> Vec<team::Check> {
+    // HDP on and its profile approved: the approved checks are the repository's, told to the member
+    // (`agent`) and run once, by HDP's verdict in `on_ok` — not a second time by this list.
+    let approved = crate::ai_usage::with_conn(|c| {
+        let project = queries::get_project(c, project_id).ok().flatten()?;
+        crate::harness::profile::approved_commands(c, &project)
+    })
+    .flatten();
+    if let Some(approved) = approved {
+        return approved
+            .into_iter()
+            .map(|(id, command)| team::Check { repo: project_id.into(), command, when: "agent".into(), kind: if id == "lint" || id == "typecheck" { "lint".into() } else { "unit".into() }, label: format!("HDP · {id}"), write: false })
+            .collect();
+    }
     if !detected_only(run, project_id) {
         return run.policy.checks.iter().filter(|c| c.repo == "*" || c.repo == project_id).cloned().collect();
     }
@@ -306,6 +354,52 @@ pub(crate) fn suites_for(run: &Run, project_id: &str, root: &str) -> Vec<team::C
         }
     }
     suites
+}
+
+/// HDP's checks for a team whose checks run isolated: each in the team's container, on the copy HDP
+/// made (`team::sandbox::run`). A container that cannot run is said as such — HDP reads it as a
+/// check that could not run, an `ERROR`, never as a pass.
+pub(crate) fn container_runner(run: &Run, project_id: &str, slot: &str) -> crate::harness::verify::Runner {
+    let (workspace_id, run_id, project_id, slot, image) =
+        (run.workspace_id.clone(), run.id.clone(), project_id.to_string(), format!("hdp-{slot}"), run.policy.sandbox_image.clone());
+    std::sync::Arc::new(move |command: String, dir: std::path::PathBuf, _env, timeout| {
+        let job = team::sandbox::Job {
+            workspace_id: workspace_id.clone(),
+            run_id: run_id.clone(),
+            project_id: project_id.clone(),
+            tree: dir.to_string_lossy().into_owned(),
+            slot: slot.clone(),
+            command,
+            image: image.clone(),
+            timeout,
+        };
+        Box::pin(async move {
+            use tauri::Manager;
+            let started = std::time::Instant::now();
+            let ran = match crate::ai_usage::app().and_then(|app| app.try_state::<Db>()) {
+                Some(db) => team::sandbox::run(&db, job).await,
+                None => Err(team::sandbox::Unavailable("CodeFlow is not ready yet".into())),
+            };
+            match ran {
+                Ok(ran) => crate::harness::verify::Run {
+                    exit: Some(if ran.passed { 0 } else { 1 }),
+                    output: ran.output,
+                    timed_out: false,
+                    start_failure: None,
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    isolation: "container",
+                },
+                Err(unavailable) => crate::harness::verify::Run {
+                    exit: None,
+                    output: String::new(),
+                    timed_out: false,
+                    start_failure: Some(unavailable.0),
+                    duration_ms: started.elapsed().as_millis() as u64,
+                    isolation: "container",
+                },
+            }
+        })
+    })
 }
 
 /// Where one check runs: which run and repository it belongs to, and which copy of it — the same

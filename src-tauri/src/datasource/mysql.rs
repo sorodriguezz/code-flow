@@ -69,6 +69,15 @@ impl MysqlSession {
     pub async fn open(config: &DbConnectionConfig, database: Option<&str>) -> Result<Self, String> {
         let mut config = config.clone();
         config.resolve_password();
+        // Azure Database for MySQL signs in with a Microsoft Entra ID token *as the password*, the way
+        // Azure Database for PostgreSQL does — same audience, same login rule. The server checks it
+        // once, at login, so an open session outlives the token; only a new connection (the cancel's
+        // `KILL QUERY` one, an hour on) would need a fresh one, and reopening the session gets it.
+        if config.auth_method.is_entra() {
+            let token = super::entra::access_token(&config, super::entra::POSTGRES_RESOURCE).await?;
+            config.user = super::entra::database_login(&config, &token)?;
+            config.password = token;
+        }
         let opts = connection_opts(&config, database)?;
         let conn = tokio::time::timeout(config.connect_timeout(), Conn::new(opts.clone()))
             .await
@@ -1035,7 +1044,10 @@ fn connection_opts(config: &DbConnectionConfig, database: Option<&str>) -> Resul
         let url = config.url.trim().replacen("mariadb://", "mysql://", 1);
         let parsed = Opts::from_url(&url).map_err(|e| format!("The connection URL could not be read: {e}"))?;
         let mut builder = OptsBuilder::from_opts(parsed.clone());
-        if parsed.pass().is_none() && !config.password.is_empty() {
+        if config.auth_method.is_entra() {
+            // The token and its login win over whatever the URL carries.
+            builder = builder.user(Some(config.user.clone())).pass(Some(config.password.clone()));
+        } else if parsed.pass().is_none() && !config.password.is_empty() {
             builder = builder.pass(Some(config.password.clone()));
         }
         builder
@@ -1048,6 +1060,9 @@ fn connection_opts(config: &DbConnectionConfig, database: Option<&str>) -> Resul
         // JDBC reports too. Without it, re-saving a value that was already there reads as "matched
         // nothing", and the data editor's one-row check (`edit_expects_one_row`) would refuse it.
         .client_found_rows(true)
+        // The token travels through `mysql_clear_password` — the plugin Azure asks for — and only
+        // ever over TLS (see `ssl_opts`).
+        .enable_cleartext_plugin(config.auth_method.is_entra())
         .init(startup_statements(config));
     builder = builder.ssl_opts(ssl_opts(config)?);
     Ok(builder.into())
@@ -1061,6 +1076,9 @@ fn startup_statements(_config: &DbConnectionConfig) -> Vec<String> {
 
 fn ssl_opts(config: &DbConnectionConfig) -> Result<Option<SslOpts>, String> {
     let mut ssl = match config.ssl {
+        // A bearer token in cleartext is a credential anyone on the path can replay — the same
+        // refusal `mssql` makes. Azure's MySQL has a public certificate, so it is verified.
+        DbSslMode::Disable if config.auth_method.is_entra() => SslOpts::default(),
         DbSslMode::Disable => return Ok(None),
         // Encrypt, but accept whatever certificate the server shows — what `Require` means for every
         // engine here, and what a self-signed dev server needs.
@@ -1085,6 +1103,28 @@ fn ssl_opts(config: &DbConnectionConfig) -> Result<Option<SslOpts>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Under Entra ID the token goes through `mysql_clear_password`, only ever over verified TLS, and
+    /// the token's login wins over a URL's credentials.
+    #[test]
+    fn an_entra_sign_in_sends_the_token_in_clear_text_only_over_tls() {
+        let mut config = crate::datasource::tests_support::config(DbKind::Mysql);
+        config.auth_method = crate::datasource::DbAuthMethod::EntraCli;
+        config.user = "ana@contoso.example".into();
+        config.password = "token".into();
+        let opts = connection_opts(&config, None).unwrap();
+        assert!(opts.enable_cleartext_plugin());
+        assert!(opts.ssl_opts().is_some_and(|ssl| !ssl.accept_invalid_certs()), "upgraded to verified TLS");
+
+        config.url = "mysql://other:secret@db.mysql.database.azure.com:3306/shop".into();
+        let opts = connection_opts(&config, None).unwrap();
+        assert_eq!(opts.user(), Some("ana@contoso.example"));
+        assert_eq!(opts.pass(), Some("token"));
+
+        let plain = connection_opts(&crate::datasource::tests_support::config(DbKind::Mysql), None).unwrap();
+        assert!(!plain.enable_cleartext_plugin());
+        assert!(plain.ssl_opts().is_none());
+    }
 
     #[test]
     fn explain_analyze_needs_mysql_8_0_18() {

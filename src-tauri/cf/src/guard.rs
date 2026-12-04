@@ -34,10 +34,21 @@ pub fn run() -> ! {
     let _ = std::io::stdin().take(4 << 20).read_to_end(&mut payload);
     let payload = String::from_utf8_lossy(&payload);
     let tool = json_string(&payload, "tool_name", 200).unwrap_or_default();
+    // HDP, where it is on in the app: a file write the open task does not allow, a package that is
+    // not admitted. Asked of the app only for those — the writes, and a command that installs.
+    if let Some(key) = WRITE_TOOLS.iter().find(|(name, _)| *name == tool).map(|(_, key)| *key) {
+        if let Some(path) = json_string(&payload, key, 4096) {
+            hdp("write", &path);
+        }
+        std::process::exit(0);
+    }
     if tool != "Bash" {
         std::process::exit(0);
     }
     let Some(command) = json_string(&payload, "command", usize::MAX) else { std::process::exit(0) };
+    if installs(&command) {
+        hdp("install", &command);
+    }
     let Some(reason) = dangerous(&command) else { std::process::exit(0) };
     // Codex's payload, which has no `ask` to hand back.
     let codex = json_string(&payload, "turn_id", 200).is_some();
@@ -68,4 +79,34 @@ fn decide(decision: &str, reason: &str) -> ! {
         quote(reason)
     );
     std::process::exit(0);
+}
+
+/// The file tools that write, and the input key naming their file.
+const WRITE_TOOLS: [(&str, &str); 4] = [("Edit", "file_path"), ("MultiEdit", "file_path"), ("Write", "file_path"), ("NotebookEdit", "notebook_path")];
+
+/// Whether a command may add packages — a cheap look, so only those reach the app; the app reads
+/// it exactly (`harness::admission::install_targets`).
+pub(crate) fn installs(command: &str) -> bool {
+    let words: Vec<&str> = command.split_whitespace().collect();
+    words.windows(2).any(|w| {
+        matches!(w[0], "npm" | "pnpm" | "yarn" | "bun" | "cargo" | "pip" | "pip3" | "uv" | "poetry" | "pip3.12" | "pip3.11")
+            && matches!(w[1], "i" | "install" | "add")
+    }) || command.contains("-m pip install")
+}
+
+/// Asks the app's HDP about `subject` (`write` a path, `install` a command) and refuses it when the
+/// app says no. Nothing to ask (no app, HDP off, an app that does not answer): the hook lets it
+/// through, as it did before HDP — what HDP enforces is enforced where it is on.
+fn hdp(kind: &str, subject: &str) {
+    let Some(endpoint) = Endpoint::from_env() else { return };
+    let body = endpoint.body("hdp", subject, &[kind.to_string()], "");
+    if let Ok(reply) = call(&endpoint.port, &body) {
+        if reply.contains("\"ok\":false") {
+            let said = crate::field(&reply, "text");
+            // An app older than this `cf` does not know the verb: nothing was judged.
+            if !said.is_empty() && !said.starts_with("unknown verb") {
+                decide("deny", &said);
+            }
+        }
+    }
 }

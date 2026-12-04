@@ -695,6 +695,10 @@ async fn dispatch(request: Request, app: &AppHandle) -> Reply {
                 None => Reply::no("no answer"),
             }
         }
+        // HDP, asked by `cf guard` and `cf hook` (`crate::harness`): `write <path>` and
+        // `install <command>` answer no with the reason when the open task or the admission refuses
+        // them; `stop` answers with a reminder when the agent leaves its task unverified, once.
+        "hdp" => hdp(&request).await,
         "open" => work::open(&request, app),
         "logs" => work::logs(&request, app),
         "restart" => work::restart(&request, app).await,
@@ -710,6 +714,7 @@ async fn dispatch(request: Request, app: &AppHandle) -> Reply {
         "secret" => vault::secret(&request, app).await,
         "db" => vault::db(&request, app).await,
         "dbs" => vault::dbs(&request, app),
+        "dbnew" => vault::db_create(&request, app).await,
         "dbschema" => vault::dbschema(&request, app).await,
         "http" => vault::http(&request, app).await,
         "curl" => vault::curl(&request, app).await,
@@ -757,6 +762,35 @@ async fn dispatch(request: Request, app: &AppHandle) -> Reply {
             }
         }
         other => Reply::no(format!("unknown verb: {other}")),
+    }
+}
+
+/// The `hdp` verb — see its arm in the dispatcher.
+async fn hdp(request: &Request) -> Reply {
+    let cwd = request.cwd.trim().to_string();
+    if cwd.is_empty() {
+        return Reply::ok("");
+    }
+    match request.args.first().map(String::as_str) {
+        Some("write") => {
+            let path = std::path::Path::new(&cwd).join(request.text.trim());
+            let resolved = path
+                .canonicalize()
+                .ok()
+                .or_else(|| path.parent().and_then(|dir| dir.canonicalize().ok()).map(|dir| dir.join(path.file_name().unwrap_or_default())))
+                .unwrap_or(path);
+            let root = cwd.clone();
+            match tokio::task::spawn_blocking(move || crate::harness::tools::write_refusal(&root, None, &resolved)).await.ok().flatten() {
+                Some(refusal) => Reply::no(refusal),
+                None => Reply::ok(""),
+            }
+        }
+        Some("install") => match crate::harness::tools::install_refusal(&cwd, &request.text).await {
+            Some(refusal) => Reply::no(refusal),
+            None => Reply::ok(""),
+        },
+        Some("stop") => Reply::ok(tokio::task::spawn_blocking(move || crate::harness::tools::stop_reminder(&cwd)).await.ok().flatten().unwrap_or_default()),
+        _ => Reply::ok(""),
     }
 }
 

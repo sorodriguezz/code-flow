@@ -65,6 +65,7 @@ export type ShortcutId =
   | "view.chat"
   | "view.flows"
   | "view.architecture"
+  | "view.design"
   | "chat.focusComposer"
   | "view.remote"
   | "view.pipelines"
@@ -208,6 +209,8 @@ const VIEW_ORDER: { view: MainView; workspace?: ApiWorkspace }[] = [
   { view: "flows" },
   // Arquitectura, newer still, after it for the same reason.
   { view: "architecture" },
+  // Diseño, newer still.
+  { view: "design" },
   // Herramientas, newest of all.
   { view: "toolbox" },
   // The keyring is deliberately absent, for a sharper version of `remote`'s reason: cycling into it
@@ -566,6 +569,14 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
     labelKey: "tabbar.architecture",
     defaultChord: "Mod+Alt+U",
     run: () => useUiStore.getState().setActiveView("architecture"),
+  },
+  {
+    // Diseño. ⌘⌥D hides the Dock and the obvious letters are taken, so Z — free everywhere here.
+    id: "view.design",
+    group: "views",
+    labelKey: "tabbar.design",
+    defaultChord: "Mod+Alt+Z",
+    run: () => useUiStore.getState().setActiveView("design"),
   },
   {
     /**

@@ -363,6 +363,10 @@ pub enum AzureAuth {
     /// [`crate::datasource::entra`] does for Azure SQL — CodeFlow registers no application and
     /// stores no credential.
     Entra,
+    /// Microsoft Entra ID as an application: a service principal's client-credentials token, for an
+    /// account no person signs in to (a shared machine, an automation). The client secret lives in
+    /// the keychain slot an account key would; the tenant and client ids are in [`AzureSpec`].
+    EntraApp,
 }
 
 /// The Azure-only half of a host. Ignored unless `kind` [`RemoteKind::is_azure`].
@@ -380,6 +384,14 @@ pub struct AzureSpec {
     /// accounts behind a private endpoint with a name of their own.
     #[serde(default)]
     pub endpoint: String,
+    /// The Microsoft Entra ID directory to sign in against. Optional under [`AzureAuth::Entra`] (the
+    /// CLI's default tenant otherwise) — what a user with accounts in several tenants needs; required
+    /// under [`AzureAuth::EntraApp`].
+    #[serde(default)]
+    pub tenant_id: String,
+    /// The application (client) ID under [`AzureAuth::EntraApp`].
+    #[serde(default)]
+    pub client_id: String,
 }
 
 /// How to authenticate. Only ever a *hint* to `ssh`: `Agent` adds no flags at all and lets the

@@ -12,6 +12,7 @@
 //! - [`AzureAuth::Sas`] — a shared access signature. Not signed at all: the token *is* the
 //!   signature, already computed by whoever issued it, and it rides in the query string. This is
 //!   the one to hand somebody else, because it is scoped and it expires.
+//! - [`AzureAuth::EntraApp`] — the same bearer token, from a service principal's client secret.
 //! - [`AzureAuth::Entra`] — a bearer token from `az account get-access-token`, for the tenants
 //!   where account keys are disabled by policy and Shared Key therefore cannot work at all. Borrows
 //!   the session `az login` established, exactly as [`crate::datasource::entra`] does for Azure SQL
@@ -129,7 +130,15 @@ pub async fn credential(host_id: &str, spec: &RemoteHostSpec) -> Result<Credenti
             Ok(Credential::Sas(token.trim_start_matches('?').to_string()))
         }
         AzureAuth::Entra => {
-            let token = crate::datasource::entra::cli_token("", STORAGE_RESOURCE).await?;
+            let token = crate::datasource::entra::cli_token(spec.azure.tenant_id.trim(), STORAGE_RESOURCE).await?;
+            Ok(Credential::Bearer(token))
+        }
+        AzureAuth::EntraApp => {
+            let (tenant, client) = (spec.azure.tenant_id.trim(), spec.azure.client_id.trim());
+            if tenant.is_empty() || client.is_empty() {
+                return Err("A service principal needs its directory (tenant) ID and application (client) ID. Open the host and fill them in.".into());
+            }
+            let token = crate::datasource::entra::service_principal_token(tenant, client, &saved, STORAGE_RESOURCE).await?;
             Ok(Credential::Bearer(token))
         }
     }

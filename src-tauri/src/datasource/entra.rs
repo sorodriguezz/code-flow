@@ -35,9 +35,37 @@ use crate::proc::command;
 /// and the OAuth `scope` (as `{resource}/.default`) are built from it.
 pub const SQL_RESOURCE: &str = "https://database.windows.net";
 
-/// The audience for Azure Database for PostgreSQL. The token is sent as the *password*, over the
-/// ordinary Postgres login — the server validates it against the directory.
+/// The audience for Azure Database for PostgreSQL — and for Azure Database for MySQL, which shares
+/// it. The token is sent as the *password*, over the ordinary login — the server validates it
+/// against the directory.
 pub const POSTGRES_RESOURCE: &str = "https://ossrdbms-aad.database.windows.net";
+
+/// The audience for Azure Cache for Redis and Azure Managed Redis. Like Postgres, the token travels as
+/// the *password* — in `AUTH <object id> <token>` — and the server checks it against the directory.
+pub const REDIS_RESOURCE: &str = "https://redis.azure.com";
+
+/// A token's claims, read without verifying the signature — see [`token_login`] for why that is
+/// fine here: every use is a name or a time to act on, and the server checks the token itself.
+fn claims(token: &str) -> Option<serde_json::Value> {
+    use base64::Engine as _;
+    let payload = token.split('.').nth(1)?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload.trim_end_matches('='))
+        .ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// The directory object a token was issued to (`oid`) — a person's or a service principal's. Redis
+/// on Azure wants it as the user name next to the token, and it is the same id the resource's
+/// access policy assignment names.
+pub fn token_object_id(token: &str) -> Option<String> {
+    claims(token)?.get("oid")?.as_str().filter(|v| !v.is_empty()).map(str::to_string)
+}
+
+/// When a token stops being accepted, in Unix seconds (`exp`).
+pub fn token_expiry(token: &str) -> Option<i64> {
+    claims(token)?.get("exp")?.as_i64()
+}
 
 /// The account a token was issued to, from its claims — the login a Postgres server expects next to
 /// it, for a person signed in with `az login`.
@@ -46,16 +74,41 @@ pub const POSTGRES_RESOURCE: &str = "https://ossrdbms-aad.database.windows.net";
 /// to *send*, and the server checks the token itself. A service principal's token names no user
 /// (it carries an application id), which is why that path takes the role from the connection.
 pub fn token_login(token: &str) -> Option<String> {
-    use base64::Engine as _;
-    let payload = token.split('.').nth(1)?;
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(payload.trim_end_matches('='))
-        .ok()?;
-    let claims: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let claims = claims(token)?;
     ["upn", "unique_name", "preferred_username", "email"]
         .iter()
         .find_map(|claim| claims.get(*claim)?.as_str().filter(|value| !value.is_empty()))
         .map(str::to_string)
+}
+
+/// The login an Entra ID sign-in uses on the Azure servers that take the token *as the password* —
+/// Azure Database for PostgreSQL and for MySQL.
+///
+/// A person (`az login`) logs in as their own account: the user field when it is filled, otherwise
+/// the account the token was issued to. An application has no such name in its token, and its
+/// `user` field already holds the client id the token was requested with, so the login comes from
+/// the `entra_role` option — or is the client id itself, which is what a role created for it is
+/// often called.
+pub fn database_login(config: &DbConnectionConfig, token: &str) -> Result<String, String> {
+    match config.auth_method {
+        DbAuthMethod::EntraServicePrincipal => Ok(config
+            .option("entra_role")
+            .map(str::to_string)
+            .unwrap_or_else(|| config.user.trim().to_string())),
+        _ => {
+            let typed = config.user.trim();
+            if !typed.is_empty() {
+                return Ok(typed.to_string());
+            }
+            token_login(token).ok_or_else(|| {
+                format!(
+                    "The Azure CLI's token doesn't name an account to log in as. Enter the {} user \
+                     (usually your Entra ID user name) in the user field.",
+                    config.kind.label()
+                )
+            })
+        }
+    }
 }
 
 /// An access token for `resource`, however this connection is configured to get one.
@@ -142,7 +195,7 @@ fn azure_cli() -> &'static str {
 }
 
 /// The OAuth 2.0 client-credentials grant, straight to the tenant's token endpoint.
-async fn service_principal_token(
+pub(crate) async fn service_principal_token(
     tenant: &str,
     client_id: &str,
     secret: &str,
@@ -211,6 +264,16 @@ mod tests {
     fn token_with(claims: &str) -> String {
         let encode = |text: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(text);
         format!("{}.{}.signature", encode(r#"{"alg":"none"}"#), encode(claims))
+    }
+
+    /// Redis signs in as the token's object id, and the token is renewed ahead of its `exp`.
+    #[test]
+    fn the_object_id_and_expiry_come_from_the_token() {
+        let token = token_with(r#"{"oid":"11111111-2222-3333-4444-555555555555","exp":1767225600}"#);
+        assert_eq!(token_object_id(&token).as_deref(), Some("11111111-2222-3333-4444-555555555555"));
+        assert_eq!(token_expiry(&token), Some(1767225600));
+        assert_eq!(token_object_id(&token_with(r#"{"oid":""}"#)), None);
+        assert_eq!(token_expiry("opaque"), None);
     }
 
     /// The Postgres login is the signed-in account, read from whichever claim the token carries it in.

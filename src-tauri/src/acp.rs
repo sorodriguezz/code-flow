@@ -1077,7 +1077,12 @@ async fn answer_request(connection: &Connection, id: Value, method: &str, params
         .flatten()
         .map(|name| mcp_name(&policy.servers, name))
         .find(|name| name.starts_with("mcp__"));
-    let decision = decide(policy, kind, command.as_deref(), &title, named.as_deref());
+    // HDP, where it is on: the open task's protected and allowed paths, and the packages an install
+    // would add. Before the turn's own policy — «Completo» does not lift the task's contract.
+    let decision = match hdp_refusal(policy, kind, command.as_deref(), tool).await {
+        Some(_) => Decision::Deny,
+        None => decide(policy, kind, command.as_deref(), &title, named.as_deref()),
+    };
     let allowed = match decision {
         Decision::Allow => true,
         Decision::Deny => false,
@@ -1098,6 +1103,28 @@ async fn answer_request(connection: &Connection, id: Value, method: &str, params
     };
     connection.respond(id, Ok(outcome)).await;
     (!allowed).then(|| command.unwrap_or(title))
+}
+
+/// What HDP refuses of an ACP tool call — see `harness::tools::{write_refusal, install_refusal}`.
+async fn hdp_refusal(policy: &Policy, kind: &str, command: Option<&str>, tool: &Value) -> Option<String> {
+    if kind == "execute" {
+        return crate::harness::tools::install_refusal(&policy.root, command?).await;
+    }
+    if !matches!(kind, "edit" | "delete" | "move") {
+        return None;
+    }
+    let raw = tool["locations"][0]["path"]
+        .as_str()
+        .or_else(|| ["file_path", "path", "filePath", "absolute_path"].iter().find_map(|key| tool["rawInput"][*key].as_str()))?;
+    let path = std::path::Path::new(&policy.root).join(raw);
+    let resolved = path
+        .canonicalize()
+        .ok()
+        .or_else(|| path.parent().and_then(|dir| dir.canonicalize().ok()).map(|dir| dir.join(path.file_name().unwrap_or_default())))
+        .unwrap_or(path);
+    let conversation = crate::ai_runs::current().and_then(|ctx| crate::chat_refs::delegate::conversation_of_run(&ctx.run_id)).map(|(conv, _)| conv);
+    let root = policy.root.clone();
+    tokio::task::spawn_blocking(move || crate::harness::tools::write_refusal(&root, conversation.as_deref(), &resolved)).await.ok().flatten()
 }
 
 /// The shell line a tool call runs, by the names the three agents give it.

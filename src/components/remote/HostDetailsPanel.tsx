@@ -1331,6 +1331,7 @@ function AzureSettings({
     { value: "account_key", label: t("remote.azAuthKey"), hint: t("remote.azAuthKeyHint") },
     { value: "sas", label: t("remote.azAuthSas"), hint: t("remote.azAuthSasHint") },
     { value: "entra", label: t("remote.azAuthEntra"), hint: t("remote.azAuthEntraHint") },
+    { value: "entra_app", label: t("remote.azAuthEntraApp"), hint: t("remote.azAuthEntraAppHint") },
   ];
 
   return (
@@ -1380,6 +1381,42 @@ function AzureSettings({
           onPassword={onPassword}
           onToggleShowPassword={onToggleShowPassword}
         />
+      )}
+      {/* Entra ID: the directory, optional for the Azure CLI (its default tenant otherwise) and
+          required for a service principal, which also names its application and keeps its secret
+          in the same keychain slot an account key would. */}
+      {(spec.azure.auth === "entra" || spec.azure.auth === "entra_app") && (
+        <FormRow
+          label={t("remote.azTenant")}
+          hint={spec.azure.auth === "entra" ? t("remote.azTenantOptionalHint") : t("remote.azTenantAppHint")}
+        >
+          <Field
+            value={spec.azure.tenant_id ?? ""}
+            onChange={(tenant_id) => patchAzure({ tenant_id })}
+            mono
+            placeholder="00000000-0000-0000-0000-000000000000"
+          />
+        </FormRow>
+      )}
+      {spec.azure.auth === "entra_app" && (
+        <>
+          <FormRow label={t("remote.azClientId")}>
+            <Field
+              value={spec.azure.client_id ?? ""}
+              onChange={(client_id) => patchAzure({ client_id })}
+              mono
+              placeholder="00000000-0000-0000-0000-000000000000"
+            />
+          </FormRow>
+          <SecretField
+            label={t("remote.azClientSecret")}
+            hint={t("remote.azClientSecretHint")}
+            password={password}
+            showPassword={showPassword}
+            onPassword={onPassword}
+            onToggleShowPassword={onToggleShowPassword}
+          />
+        </>
       )}
 
       <FormRow label={t("remote.azSuffix")} hint={t("remote.azSuffixHint")}>

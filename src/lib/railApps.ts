@@ -8,6 +8,7 @@ import {
   MonitorSmartphone,
   Network,
   NotebookPen,
+  PenTool,
   Send,
   Waypoints,
   Workflow,
@@ -173,6 +174,15 @@ export const APPS: WorkspaceApp[] = [
     icon: Network,
     labelKey: "tabbar.architecture",
     descriptionKey: "tabbar.architectureDescription",
+  },
+  // Diseño: UI/UX screens, tokens, components, UX flows and a prototype, made with AI and exported
+  // to React or attached to a repository (2026-12-03). Beta while it is new.
+  {
+    id: "design",
+    icon: PenTool,
+    labelKey: "tabbar.design",
+    descriptionKey: "tabbar.designDescription",
+    stage: "beta",
   },
   // Docker, Podman, Kubernetes and Azure — machine-wide, so global like the toolbox: an engine
   // runs on this computer whichever workspace is open. It was a panel of the bottom dock until the

@@ -153,14 +153,24 @@ impl RedisSession {
             .map_err(|_| format!("\"{index}\" is not a Redis database number. Redis numbers its databases 0, 1, 2 …"))?;
 
         let client = build_client(&config, db)?;
-        let manager = client::aio::ConnectionManager::new(client)
+        let mut manager_config = client::aio::ConnectionManagerConfig::new();
+        let entra = config.auth_method.is_entra().then(|| EntraCredentials::new(&config));
+        if let Some(entra) = &entra {
+            manager_config = manager_config.set_credentials_provider(entra.clone());
+        }
+        let manager = client::aio::ConnectionManager::new_with_config(client, manager_config)
             .await
-            .map_err(|e| describe_db_error(&config, "Connecting", &redis_error(&e)))?;
+            .map_err(|e| describe_db_error(&config, "Connecting", &entra_hint(&config, redis_error(&e))))?;
 
+        let user = match &entra {
+            Some(entra) => entra.signed_in_as().await.map(|oid| format!("Entra ID {oid}")).unwrap_or_else(|| "Entra ID".to_string()),
+            None if config.user.is_empty() => "default".to_string(),
+            None => config.user.clone(),
+        };
         let mut session = Self {
             manager,
             database: index,
-            user: if config.user.is_empty() { "default".to_string() } else { config.user.clone() },
+            user,
             version: "Redis".to_string(),
             read_only: config.read_only,
             separator: config.option("namespace_separator").unwrap_or(":").to_string(),
@@ -175,7 +185,7 @@ impl RedisSession {
         let info = session
             .text_command(&["INFO", "server"])
             .await
-            .map_err(|e| describe_db_error(&config, "Connecting", &e))?;
+            .map_err(|e| describe_db_error(&config, "Connecting", &entra_hint(&config, e)))?;
         if let Some(version) = info_field(&info, "redis_version") {
             session.version = format!("Redis {version}");
         }
@@ -398,6 +408,16 @@ pub async fn subscribe(
     let mut config = config.clone();
     config.resolve_password();
     let db: i64 = default_database(&config).parse().unwrap_or(0);
+    // A subscription takes one token, up front: its connection has no re-authentication of its own,
+    // so Azure closes it when that token expires (about an hour) and the listener ends there — the
+    // explorer's session, which re-authenticates, is not affected.
+    if config.auth_method.is_entra() {
+        let auth = EntraCredentials::new(&config).fresh().await.map_err(|e| describe_db_error(&config, "Connecting", &e))?;
+        config.user = auth.username().to_string();
+        config.password = auth.password().to_string();
+        config.auth_method = super::DbAuthMethod::Password;
+        config.ssl = if config.ssl == DbSslMode::Disable { DbSslMode::VerifyFull } else { config.ssl };
+    }
     let client = build_client(&config, db)?;
     let mut pubsub = client.get_async_pubsub().await.map_err(|e| describe_db_error(&config, "Connecting", &redis_error(&e)))?;
     for channel in channels {
@@ -419,6 +439,118 @@ pub async fn subscribe(
             },
             _ = cancel.cancelled() => return Ok(()),
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Microsoft Entra ID
+// ---------------------------------------------------------------------------
+
+/// Credentials for Azure Cache for Redis / Azure Managed Redis signed in with Microsoft Entra ID:
+/// `AUTH <object id> <access token>`, from the same two sources Azure SQL uses (`datasource::entra`
+/// — the `az login` session, or a service principal).
+///
+/// What makes Redis different from SQL Server and Postgres: those check the token once, at login.
+/// Azure's Redis **closes the connection when the token expires** (about an hour) unless it is sent
+/// a fresh one with `AUTH`. So this is a `StreamingCredentialsProvider`: the connection takes the
+/// first item to log in, and a task the crate spawns re-authenticates the live connection with every
+/// later one — each fetched a few minutes before the previous expires. A reconnect by the
+/// `ConnectionManager` subscribes again and logs in with a current token, never a stale one.
+///
+/// One token is shared by every subscriber (a reconnect, the re-auth task) while it has time left,
+/// so a session costs one `az` call per hour, not one per reconnect.
+#[derive(Clone)]
+struct EntraCredentials {
+    config: std::sync::Arc<DbConnectionConfig>,
+    cached: std::sync::Arc<tokio::sync::Mutex<Option<(client::BasicAuth, i64)>>>,
+}
+
+/// How long before a token expires a new one is fetched and sent.
+const ENTRA_REFRESH_MARGIN_SECS: i64 = 5 * 60;
+/// How long to wait before trying again when fetching a token failed.
+const ENTRA_RETRY_SECS: u64 = 60;
+
+impl EntraCredentials {
+    fn new(config: &DbConnectionConfig) -> Self {
+        Self { config: std::sync::Arc::new(config.clone()), cached: Default::default() }
+    }
+
+    /// A token with time left — the cached one, or a new one.
+    async fn fresh(&self) -> Result<client::BasicAuth, String> {
+        Ok(self.fresh_with_expiry().await?.0)
+    }
+
+    async fn fresh_with_expiry(&self) -> Result<(client::BasicAuth, i64), String> {
+        let mut cached = self.cached.lock().await;
+        let now = chrono::Utc::now().timestamp();
+        if let Some((auth, expires)) = cached.as_ref() {
+            if expires - now > ENTRA_REFRESH_MARGIN_SECS {
+                return Ok((auth.clone(), *expires));
+            }
+        }
+        let token = super::entra::access_token(&self.config, super::entra::REDIS_RESOURCE).await?;
+        let user = entra_user(&self.config, &token)?;
+        // A token without `exp` is not one Entra issues; an hour is what it would have said.
+        let expires = super::entra::token_expiry(&token).unwrap_or(now + 3600);
+        let auth = client::BasicAuth::new(user, token);
+        *cached = Some((auth.clone(), expires));
+        Ok((auth, expires))
+    }
+
+    /// The object id the session signed in as, once it has.
+    async fn signed_in_as(&self) -> Option<String> {
+        self.cached.lock().await.as_ref().map(|(auth, _)| auth.username().to_string())
+    }
+}
+
+impl client::StreamingCredentialsProvider for EntraCredentials {
+    fn subscribe(&self) -> std::pin::Pin<Box<dyn futures_util::Stream<Item = client::RedisResult<client::BasicAuth>> + Send + 'static>> {
+        let this = self.clone();
+        // `None` before the first item (yield at once), then the expiry of the token last sent.
+        Box::pin(futures_util::stream::unfold((this, None::<i64>), |(this, last_expiry)| async move {
+            if let Some(expires) = last_expiry {
+                let wait = (expires - ENTRA_REFRESH_MARGIN_SECS - chrono::Utc::now().timestamp()).max(30);
+                tokio::time::sleep(std::time::Duration::from_secs(wait as u64)).await;
+            }
+            match this.fresh_with_expiry().await {
+                Ok((auth, expires)) => Some((Ok(auth), (this, Some(expires)))),
+                Err(error) => {
+                    // The first failure is the connect's own error, shown to the user. A later one
+                    // is retried shortly; the session keeps the token it has until that expires.
+                    let retry_at = chrono::Utc::now().timestamp() + ENTRA_REFRESH_MARGIN_SECS + ENTRA_RETRY_SECS as i64;
+                    let error = client::RedisError::from((client::ErrorKind::AuthenticationFailed, "Microsoft Entra ID", error));
+                    Some((Err(error), (this, Some(retry_at))))
+                }
+            }
+        }))
+    }
+}
+
+/// The user name sent with the token: the `entra_user` option when set, else the token's object
+/// id — which is what Azure's Redis expects, for a person and a service principal alike.
+fn entra_user(config: &DbConnectionConfig, token: &str) -> Result<String, String> {
+    if let Some(user) = config.option("entra_user").map(str::trim).filter(|u| !u.is_empty()) {
+        return Ok(user.to_string());
+    }
+    super::entra::token_object_id(token).ok_or_else(|| {
+        "The Microsoft Entra ID token names no object id (oid), which Redis needs as the user name. \
+         Set the entra_user option to the object id of the user or service principal."
+            .to_string()
+    })
+}
+
+/// A refused login, explained for Entra ID: the token was good but Redis has no access policy for
+/// that identity — the one step done in Azure, not here.
+fn entra_hint(config: &DbConnectionConfig, raw: String) -> String {
+    let lower = raw.to_ascii_lowercase();
+    if config.auth_method.is_entra() && ["wrongpass", "noauth", "invalid username-password", "authentication"].iter().any(|n| lower.contains(n)) {
+        format!(
+            "{raw}\n\nThis Redis did not accept the Microsoft Entra ID token. In the Azure portal, check that \
+             Microsoft Entra authentication is on for the cache and that your user (or service principal) has a \
+             data access policy assignment under Authentication."
+        )
+    } else {
+        raw
     }
 }
 
@@ -453,17 +585,23 @@ fn build_client(config: &DbConnectionConfig, db: i64) -> Result<client::Client, 
     };
 
     let mut settings = client::RedisConnectionInfo::default().set_db(db);
+    // Under Entra ID the credentials come from [`EntraCredentials`] at every (re)connect, and the
+    // form's user and password are a service principal's client id and secret — never to be sent to
+    // Redis as a login. Whatever a URL carries is overridden by the provider as well.
+    let entra = config.auth_method.is_entra();
     // Only override what the form actually filled in, so a URL carrying its own credentials keeps
     // them.
-    if !config.user.is_empty() {
-        settings = settings.set_username(&config.user);
-    } else if let Some(existing) = base.redis_settings().username() {
-        settings = settings.set_username(existing);
-    }
-    if !config.password.is_empty() {
-        settings = settings.set_password(&config.password);
-    } else if let Some(existing) = base.redis_settings().password() {
-        settings = settings.set_password(existing);
+    if !entra {
+        if !config.user.is_empty() {
+            settings = settings.set_username(&config.user);
+        } else if let Some(existing) = base.redis_settings().username() {
+            settings = settings.set_username(existing);
+        }
+        if !config.password.is_empty() {
+            settings = settings.set_password(&config.password);
+        } else if let Some(existing) = base.redis_settings().password() {
+            settings = settings.set_password(existing);
+        }
     }
     // RESP3 renders much better in the console — maps stay maps, doubles stay doubles — but it
     // needs Redis 6+ and some proxies refuse `HELLO`. Off unless asked for, by the same option
@@ -492,7 +630,11 @@ fn build_client(config: &DbConnectionConfig, db: i64) -> Result<client::Client, 
     // A `rediss://` URL means TLS whatever the form's dropdown says — the URL is the more specific
     // instruction, and silently downgrading it to plaintext would send the password in the clear.
     let url_is_tls = matches!(base.addr(), client::ConnectionAddr::TcpTls { .. });
-    let ssl = if url_is_tls && config.ssl == DbSslMode::Disable {
+    let ssl = if entra && config.ssl == DbSslMode::Disable {
+        // A bearer token in cleartext is a credential anyone on the path can replay — the same
+        // refusal `mssql` makes. Azure's Redis only listens on TLS anyway, with a public certificate.
+        DbSslMode::VerifyFull
+    } else if url_is_tls && config.ssl == DbSslMode::Disable {
         DbSslMode::Require
     } else {
         config.ssl
@@ -2378,6 +2520,73 @@ impl RedisSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn azure_config(extra: serde_json::Value) -> DbConnectionConfig {
+        let mut spec = serde_json::json!({
+            "id": "c", "kind": "redis", "host": "amr.eastus.redis.azure.net", "port": 10000, "database": "0",
+            "user": "app-client-id", "password": "app-secret", "auth_method": "entra_service_principal",
+            "tenant_id": "t", "ssl": "disable"
+        });
+        for (key, value) in extra.as_object().unwrap() {
+            spec[key] = value.clone();
+        }
+        serde_json::from_value(spec).unwrap()
+    }
+
+    fn token_with(claims: &str) -> String {
+        use base64::Engine as _;
+        let encode = |text: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(text);
+        format!("{}.{}.signature", encode(r#"{"alg":"none"}"#), encode(claims))
+    }
+
+    /// Under Entra ID the form's user and password are a service principal's client id and secret:
+    /// they must never reach Redis as a login, and the token never travels in the clear.
+    #[test]
+    fn an_entra_client_sends_no_stored_login_and_only_over_tls() {
+        let client = build_client(&azure_config(serde_json::json!({})), 0).unwrap();
+        let info = client.get_connection_info();
+        assert!(matches!(info.addr(), client::ConnectionAddr::TcpTls { insecure: false, .. }), "upgraded to verified TLS");
+        assert_eq!(info.redis_settings().username(), None);
+        assert_eq!(info.redis_settings().password(), None);
+
+        let password = build_client(&azure_config(serde_json::json!({"auth_method": "password", "user": "default", "password": "key"})), 0).unwrap();
+        assert_eq!(password.get_connection_info().redis_settings().username(), Some("default"));
+        assert!(matches!(password.get_connection_info().addr(), client::ConnectionAddr::Tcp(..)), "a password connection keeps its own TLS setting");
+    }
+
+    /// The user sent with the token is its object id, unless the `entra_user` option names one.
+    #[test]
+    fn an_entra_login_is_the_tokens_object_id() {
+        let token = token_with(r#"{"oid":"oid-1","exp":4102444800}"#);
+        assert_eq!(entra_user(&azure_config(serde_json::json!({})), &token).unwrap(), "oid-1");
+        let named = azure_config(serde_json::json!({"options": [["entra_user", "oid-2"]]}));
+        assert_eq!(entra_user(&named, &token).unwrap(), "oid-2");
+        assert!(entra_user(&azure_config(serde_json::json!({})), &token_with("{}")).is_err());
+    }
+
+    /// Every subscriber — the first login, a reconnect — gets the token already held while it has
+    /// time left, rather than one `az` call each.
+    #[tokio::test]
+    async fn entra_credentials_share_a_token_with_time_left() {
+        use client::StreamingCredentialsProvider as _;
+        use futures_util::StreamExt as _;
+        let provider = EntraCredentials::new(&azure_config(serde_json::json!({})));
+        let later = chrono::Utc::now().timestamp() + 3000;
+        *provider.cached.lock().await = Some((client::BasicAuth::new("oid-1".into(), "tok".into()), later));
+        for _ in 0..2 {
+            let auth = provider.subscribe().next().await.unwrap().unwrap();
+            assert_eq!((auth.username(), auth.password()), ("oid-1", "tok"));
+        }
+        assert_eq!(provider.signed_in_as().await.as_deref(), Some("oid-1"));
+    }
+
+    /// A refused Entra login points at the access policy, the step done in Azure.
+    #[test]
+    fn a_refused_entra_login_names_the_access_policy() {
+        let raw = "WRONGPASS invalid username-password pair or user is disabled.".to_string();
+        assert!(entra_hint(&azure_config(serde_json::json!({})), raw.clone()).contains("data access policy"));
+        assert_eq!(entra_hint(&azure_config(serde_json::json!({"auth_method": "password"})), raw.clone()), raw);
+    }
 
     fn argv(line: &str) -> Vec<String> {
         parse_argv(line)

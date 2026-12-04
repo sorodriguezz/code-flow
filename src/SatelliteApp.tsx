@@ -92,6 +92,11 @@ const FlowsView = lazy(() => import("./components/flows/FlowsView").then((m) => 
 const ArchitectureView = lazy(() =>
   import("./components/architecture/ArchitectureView").then((m) => ({ default: m.ArchitectureView })),
 );
+const DesignView = lazy(() => import("./components/design/DesignView").then((m) => ({ default: m.DesignView })));
+const PrototypeWindow = lazy(() => import("./components/design/PrototypeWindow").then((m) => ({ default: m.PrototypeWindow })));
+/** `design-prototype:<id>` — kept here rather than imported, so the window's bundle does not pull
+ *  Design in until the window is one. Same prefix as `components/design/PrototypeWindow`. */
+const prototypeDesignOf = (refId: string) => (refId.startsWith("design-prototype:") ? refId.slice("design-prototype:".length) || null : null);
 const ChatView = lazy(() => import("./components/chat/ChatView").then((m) => ({ default: m.ChatView })));
 const QuickAskWindow = lazy(() =>
   import("./components/chat/QuickAskWindow").then((m) => ({ default: m.QuickAskWindow })),
@@ -133,6 +138,7 @@ const APP_VIEWS: Record<string, { view: MainView; workspace?: ApiWorkspace; rend
   diagrams: { view: "diagrams", render: () => <DiagramsView /> },
   flows: { view: "flows", render: () => <FlowsView /> },
   architecture: { view: "architecture", render: () => <ArchitectureView /> },
+  design: { view: "design", render: () => <DesignView /> },
   toolbox: { view: "toolbox", render: () => <ToolboxView /> },
   containers: { view: "containers", render: () => <ContainersView /> },
   vault: { view: "vault", render: () => <VaultView /> },
@@ -335,6 +341,18 @@ function AppWindow({ refId }: { refId: string }) {
       void showChatHere(message.conversationId).catch((e: unknown) => pushErrorToast(String(e)));
     });
   }, [refId]);
+
+  // A design's prototype, in a window of its own — not an app of the rail, so not in `APP_VIEWS`.
+  const prototypeOf = prototypeDesignOf(refId);
+  if (prototypeOf) {
+    return (
+      <ErrorBoundary resetKey={refId}>
+        <Suspense fallback={<ViewSkeleton />}>
+          <PrototypeWindow designId={prototypeOf} />
+        </Suspense>
+      </ErrorBoundary>
+    );
+  }
 
   if (!entry) {
     return <EmptyState icon={Unlink} title={t("windows.unknownApp")} subtitle={refId} />;
@@ -837,7 +855,7 @@ export default function SatelliteApp() {
       <TitleTooltips />
       {/* An app island switches its own workspace with the lock; a repository window holds one
           repository and gets none (see `SwitcherLock`). */}
-      {kind === "app" && <SwitcherLock repos={false} />}
+      {kind === "app" && !prototypeDesignOf(spec?.refId ?? "") && <SwitcherLock repos={false} />}
     </div>
   );
 }

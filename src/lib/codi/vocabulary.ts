@@ -78,6 +78,7 @@ const APP_EXTRA: Record<string, Partial<Spoken>> = {
     en: ["flows", "flow", "automations", "automation", "workflows", "n8n"],
   },
   architecture: { es: ["arquitectura", "arquitecturas", "diseno del sistema"], en: ["architecture", "architectures", "system design"] },
+  design: { es: ["diseno", "disenos", "diseno ui", "pantallas", "prototipo", "maqueta"], en: ["design", "designs", "ui design", "screens", "prototype", "mockup"] },
   toolbox: {
     es: ["herramientas", "caja de herramientas", "utilidades", "herramientas de desarrollo"],
     en: ["toolbox", "tools", "developer tools", "dev tools", "utilities"],

@@ -1476,6 +1476,8 @@ pub mod task {
     pub const SKILL_WRITE: &str = "skill-write";
     /// A question to Arquitectura's assistant — see [`super::architecture_turn`].
     pub const ARCHITECTURE: &str = "architecture";
+    /// «Diseño»: screens, flows and the design system as operations on the design document.
+    pub const DESIGN: &str = "design";
 }
 
 impl<'a> AiInvocation<'a> {
@@ -7965,6 +7967,30 @@ pub async fn architecture_turn(
     inv.read_only = true;
     inv.task = task::ARCHITECTURE;
     Ok(run(engine, binary, inv).await?.text)
+}
+
+/// One turn of «Diseño» (`AiTask::Design`): the design document, the selection and the ask on stdin,
+/// a reference image as an attachment. Text-only and read-only, so it routes to any engine; the
+/// answer is a JSON object of operations that `design::ai` parses and the person reviews.
+pub async fn design_turn(
+    engine: &dyn AiEngine,
+    binary: &str,
+    model: &str,
+    system_prompt: &str,
+    ask: &str,
+    data: &str,
+    attachments: &[AiAttachment],
+) -> Result<String, String> {
+    let mut inv = AiInvocation::new(ask, data);
+    inv.system_prompt = Some(system_prompt);
+    inv.model = model;
+    inv.task = task::DESIGN;
+    inv.text_only = true;
+    inv.read_only = true;
+    inv.attachments = attachments;
+    let run = run(engine, binary, inv).await?;
+    let text = strip_code_fence(&run.text);
+    Ok(json_answer(&text).map(|json| json.into_owned()).unwrap_or(text).trim().to_string())
 }
 
 /// Writes one skill (`AiTask::Skills`) from `data` — the sources CodeFlow read and the user's focus,

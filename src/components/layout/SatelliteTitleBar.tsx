@@ -24,6 +24,8 @@ import {
   Square,
   Waypoints,
   Network,
+  PenTool,
+  Play,
   Workflow,
   Wrench,
   Container,
@@ -45,6 +47,7 @@ import { useRepoStore } from "../../state/repoStore";
 import { useUiStore } from "../../state/uiStore";
 import { useWorkspaceStore } from "../../state/workspaceStore";
 import { RemoteActions } from "../git/RemoteActions";
+import { useDesignStore } from "../../state/designStore";
 import { useT } from "../../state/languageStore";
 import { Tooltip } from "../common/Tooltip";
 import { StageChip } from "../common/StageChip";
@@ -197,6 +200,10 @@ export function SatelliteTitleBar() {
   const spec = WINDOW.satellite;
   const project = spec?.kind === "repo" ? (projects?.find((p) => p.id === spec.refId) ?? null) : null;
   const app = appMeta(spec?.refId ?? "");
+  /** A design's prototype in its own window: it shows one design, so it has no workspace to pick
+   *  and nothing to send back to the main window — closing it is the way back. */
+  const prototype = spec?.kind === "app" && spec.refId.startsWith("design-prototype:");
+  const designName = useDesignStore((s) => (prototype ? (s.current?.name ?? null) : null));
   /** What the bar says this window is. A repository's name is user data and is shown as-is; an
    *  app's is a translated label, looked up from the same key the rail uses. */
   const name =
@@ -260,7 +267,7 @@ export function SatelliteTitleBar() {
         // picker, since an app window holds its own workspace. Then the slot an app puts its own
         // mode controls in (Especificación's three modes), exactly as in the main window.
         <>
-          {spec && GLOBAL_APP_REFS.includes(spec.refId) ? (
+          {prototype ? null : spec && GLOBAL_APP_REFS.includes(spec.refId) ? (
             <>
               <GlobalCrumb />
               <ChevronRight size={14} className="shrink-0 text-[var(--cf-text-faint)]" />
@@ -276,6 +283,7 @@ export function SatelliteTitleBar() {
           <span className="flex h-7 min-w-0 items-center gap-2 px-1 font-semibold text-[var(--cf-text)]">
             <app.icon size={15} className="shrink-0 text-[var(--cf-accent)]" />
             <span className="min-w-0 truncate">{name}</span>
+            {designName && <span className="min-w-0 truncate font-normal text-[var(--cf-text-muted)]">{designName}</span>}
             {app.stage && (
               <StageChip stage={app.stage} title={app.stageHintKey ? t(app.stageHintKey) : undefined} />
             )}
@@ -303,6 +311,7 @@ export function SatelliteTitleBar() {
           request, 2026-11-18). */}
       <KeepOnTop />
 
+      {!prototype && (
       <Tooltip
         side="bottom"
         label={returnLabel}
@@ -316,6 +325,7 @@ export function SatelliteTitleBar() {
           <CornerUpLeft size={15} />
         </button>
       </Tooltip>
+      )}
 
       {!isMac && <WindowsControls />}
     </div>
@@ -634,11 +644,15 @@ function appMeta(refId: string): {
       return { labelKey: "tabbar.flows", icon: Waypoints };
     case "architecture":
       return { labelKey: "tabbar.architecture", icon: Network };
+    case "design":
+      return { labelKey: "tabbar.design", icon: PenTool };
     case "toolbox":
       return { labelKey: "tabbar.toolbox", icon: Wrench };
     case "containers":
       return { labelKey: "tabbar.containers", icon: Container };
     default:
+      // A design's prototype in its own window (`components/design/PrototypeWindow`).
+      if (refId.startsWith("design-prototype:")) return { labelKey: "design.prototypeWindow", icon: Play };
       return { labelKey: "windows.unknownApp", icon: Layers };
   }
 }

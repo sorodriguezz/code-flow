@@ -16,8 +16,8 @@ import {
   wsChatTabKey,
   type PanelTab,
 } from "../state/aiPanelStore";
-import { useChatStore } from "../state/chatStore";
-import { useWorkspaceChatStore, wsChatQueueKey } from "../state/workspaceChatStore";
+import { flushConversationPrefs, useChatStore } from "../state/chatStore";
+import { flushWsPrefs, useWorkspaceChatStore, wsChatQueueKey } from "../state/workspaceChatStore";
 import { useWindowStore } from "../state/windowStore";
 import { useWorkspaceStore } from "../state/workspaceStore";
 import { useUiStore } from "../state/uiStore";
@@ -94,19 +94,18 @@ export function chatTabBusy(tab: PanelTab): boolean {
 }
 
 /**
- * Whether `tab` may go to an island now — the button's rule and the tear-out's: a chat that exists
- * on disk (another window can only read what was written), with no turn running and nothing queued.
- * A tab whose conversation is not in memory came back from disk, so it exists.
+ * Whether `tab` may go to an island now — the button's rule and the tear-out's: any chat, a new one
+ * included, with no turn running and nothing queued.
+ *
+ * A new chat used to have to be asked something first, because another window can only read what
+ * was written. What a new chat has is its draft and the composer's picks (engine, effort, plan,
+ * permissions), and [`openChatIsland`] writes both down before the island boots; the island reads an
+ * id with nothing on disk as the empty conversation it is (`ensureLoaded`). The user did not want
+ * the wait (2026-12-03).
  */
 export function chatTabDetachable(tab: PanelTab): boolean {
   if (tab.kind !== "chat" && tab.kind !== "wsChat") return false;
-  if (chatTabBusy(tab)) return false;
-  const session =
-    tab.kind === "chat"
-      ? useChatStore.getState().byConversation[tab.conversationId]
-      : useWorkspaceChatStore.getState().byConversation[tab.conversationId];
-  if (session) return session.persisted && session.messages.length > 0;
-  return !tab.fresh;
+  return !chatTabBusy(tab);
 }
 
 /** «Abrir en una isla», or the tab dragged out of the strip: the conversation of `tab` in a window
@@ -114,8 +113,8 @@ export function chatTabDetachable(tab: PanelTab): boolean {
 export async function openChatIsland(tab: PanelTab, title: string, at?: { x: number; y: number }): Promise<boolean> {
   const ref = tabIslandRef(tab);
   if (!ref || !chatTabDetachable(tab)) return false;
-  // The island reads the draft from disk as it boots.
-  await flushDrafts();
+  // The island reads the draft and the composer's picks from disk as it boots.
+  await Promise.all([flushDrafts(), flushConversationPrefs(), flushWsPrefs()]);
   return useWindowStore.getState().detach("chat", chatIslandRefId(ref), title, at);
 }
 
@@ -169,10 +168,23 @@ export function installChatIslands(): void {
           void setSetting(islandDraftKey(key), "").catch(() => {});
         }
         if (ref.surface === "panel") {
-          await useChatStore.getState().reconcile(ref.projectId, ref.conversationId).catch(() => {});
+          // A chat that left empty has no copy here worth merging into (or none at all): read whole.
+          const chats = useChatStore.getState();
+          if (chats.byConversation[ref.conversationId]) {
+            await chats.reconcile(ref.projectId, ref.conversationId).catch(() => {});
+          } else {
+            await chats.ensureLoaded(ref.projectId, ref.conversationId).catch(() => {});
+          }
         } else if (useWorkspaceChatStore.getState().byConversation[ref.conversationId]) {
           await useWorkspaceChatStore.getState().ensureLoaded(ref.conversationId, ref.workspaceId).catch(() => {});
         }
+        // A new chat that was written in out there is no longer new here: its tab must read it from
+        // disk on the next start instead of being dropped as an unwritten blank.
+        const session =
+          ref.surface === "panel"
+            ? useChatStore.getState().byConversation[ref.conversationId]
+            : useWorkspaceChatStore.getState().byConversation[ref.conversationId];
+        if (session && session.messages.length > 0) useAiPanelStore.getState().markChatStarted(key);
       })();
       // Whatever landed while it was away was read in the island: the main window filed it as unread
       // (the held tab is never "on screen" here), and if the tab is no longer in the strip — a chat

@@ -207,6 +207,10 @@ pub(crate) enum AiTask {
     /// microphone open, this one runs in the background and is only as good as the model reading
     /// the code — so, unset, it runs on the default engine's base model, not its fast one.
     CodiResearch,
+    /// «Diseño»: screens, flows and design-system changes as operations on the design document
+    /// (`crate::design::ai`). Text-only — the document and the selection go on stdin, a reference
+    /// image as an attachment where the engine sees images — so it routes anywhere.
+    Design,
 }
 
 impl AiTask {
@@ -216,7 +220,7 @@ impl AiTask {
     /// variant without adding it here fails the build. That matters because the one reader —
     /// [`routed_providers`] — is deciding what *not* to do, and a task missing from this list would
     /// silently make its engine invisible to the quota panel rather than produce an obvious error.
-    pub(crate) const ALL: [AiTask; 29] = [
+    pub(crate) const ALL: [AiTask; 30] = [
         AiTask::Commit,
         AiTask::Analyze,
         AiTask::Review,
@@ -246,6 +250,7 @@ impl AiTask {
         AiTask::Architecture,
         AiTask::Codi,
         AiTask::CodiResearch,
+        AiTask::Design,
     ];
 
     /// The settings-key fragment for this task: `ai_provider_{key}` and `{provider}_{key}_model`.
@@ -282,6 +287,7 @@ impl AiTask {
             AiTask::Architecture => "architecture",
             AiTask::Codi => "codi",
             AiTask::CodiResearch => "codi_research",
+            AiTask::Design => "design",
         }
     }
 }
@@ -1525,6 +1531,10 @@ pub async fn send_chat_message(
             context_sources.push(crate::context::ContextSource::new(crate::context::SourceKind::Diff, "diff", None));
         }
         engine_message.push_str(&diffs);
+        // HDP: a verification of this conversation's task that did not pass, said once to the agent.
+        if let Some(note) = conversation_id.as_deref().and_then(|conv| db.0.lock().ok().and_then(|conn| crate::harness::evidence::turn_note(&conn, conv))) {
+            engine_message.push_str(&note);
+        }
         // Other chats and artifacts cited as `@chat:` / `@artefacto:` (`chat_refs::refs`).
         let cited = db
             .0
@@ -1697,6 +1707,13 @@ pub async fn send_chat_message(
     // it ends; a second one waits on the busy marker (`ai_locks::writers`). Before the checkpoint,
     // so a refused turn has nothing to settle.
     let _writer = ai_locks::writers(std::slice::from_ref(&project.local_path), !analysis)?;
+    // HDP's budget (`crate::harness::ledger`): a conversation working under an open task reserves
+    // this turn's share first, and a spent budget stops here, before any token is used.
+    let hdp_turn = match conversation_id.as_deref().and_then(|conv| db.0.lock().ok().map(|conn| crate::harness::ledger::begin_turn(&conn, conv, run_id.as_deref()))) {
+        Some(Err(spent)) => return Err(format!("HDP: {spent}")),
+        Some(Ok(turn)) => turn,
+        None => crate::harness::ledger::Turn::default(),
+    };
     let checkpoint = if plan && config.engine.enforces_read_only() {
         None
     } else {
@@ -1732,7 +1749,7 @@ pub async fn send_chat_message(
             &project.local_path,
             stream_deltas,
             analysis,
-            turn_mcp.block.clone(),
+            crate::harness::tools::without_standalone(turn_mcp.block.clone(), &project.local_path),
             turn_mcp.app.iter().cloned().chain(browser.clone()).collect(),
             &attachments,
             // A hybrid plan's answer must be the plan's JSON, and a round of the local fix loop the
@@ -1779,6 +1796,24 @@ pub async fn send_chat_message(
     let conversation_id =
         conversation_id.unwrap_or_else(|| format!("conv-{}", uuid::Uuid::new_v4()));
 
+    let used = result.as_ref().ok().and_then(|run| run.usage.as_ref()).filter(|u| !u.is_empty()).map(|u| {
+        u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens
+    });
+    let stopped_for_budget = db.0.lock().ok().and_then(|conn| hdp_turn.finish(&conn, used));
+    // Stopped by HDP's watcher, not by the user: said as what it is, not as a cancelled turn.
+    let result = match (result, stopped_for_budget) {
+        (Err(_), Some(task)) => {
+            if let Some(app) = crate::ai_usage::app() {
+                use tauri::Emitter;
+                let _ = app.emit("harness:changed", serde_json::json!({ "task": task }));
+            }
+            Err(format!("HDP: el presupuesto de tokens de {task} se agotó a mitad de este turno y se detuvo. Súbelo en la tarjeta de la tarea o en Ajustes › Herramientas de IA › HDP para seguir."))
+        }
+        (result, _) => result,
+    };
+    if result.is_ok() {
+        crate::harness::evidence::verify_after_turn(&conversation_id);
+    }
     let run = match result {
         Ok(run) => {
             said.settle_with(run.session_id.as_deref(), run.context_tokens);

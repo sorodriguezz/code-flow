@@ -30,6 +30,8 @@ pub mod codemap_cmd;
 pub mod collab_cmd;
 pub mod db_cmd;
 pub mod deps_cmd;
+pub mod harness_cmd;
+pub mod design_cmd;
 pub mod debug_cmd;
 pub mod diagrams_cmd;
 pub mod editor_cmd;

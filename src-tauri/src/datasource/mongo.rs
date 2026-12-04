@@ -2316,7 +2316,20 @@ async fn client_options(config: &DbConnectionConfig) -> Result<ClientOptions, St
         }
     }
 
+    // Azure DocumentDB (Cosmos DB for MongoDB vCore) with Microsoft Entra ID: MONGODB-OIDC, the token
+    // handed over by a callback. The driver calls it at login and again whenever the server says the
+    // token has expired, so a session outlives the hour without anything here watching the clock.
+    // Whatever credential a URL carried is replaced — the sign-in the dialog names is the one used.
+    if config.auth_method.is_entra() {
+        options.credential = Some(entra_credential(config));
+    }
+
     match config.ssl {
+        // A bearer token in cleartext is a credential anyone on the path can replay — the same
+        // refusal `mssql` makes. Azure's clusters only listen on TLS, with a public certificate.
+        DbSslMode::Disable if config.auth_method.is_entra() => {
+            options.tls = Some(Tls::Enabled(with_certificates(TlsOptions::default(), config)?));
+        }
         DbSslMode::Disable => {}
         DbSslMode::Require => {
             let mut tls = TlsOptions::default();
@@ -2335,6 +2348,32 @@ async fn client_options(config: &DbConnectionConfig) -> Result<ClientOptions, St
     // driver's 30-second default.
     options.server_selection_timeout = Some(config.connect_timeout());
     Ok(options)
+}
+
+/// The MONGODB-OIDC credential for an Entra ID sign-in. No user name: the cluster identifies the
+/// principal from the token itself, and under a service principal the user field is a client id
+/// that means nothing to Mongo. The `entra_user` option is sent when set, for a cluster that asks.
+fn entra_credential(config: &DbConnectionConfig) -> Credential {
+    use mongodb::options::oidc::{Callback, CallbackContext, IdpServerResponse};
+    let held = std::sync::Arc::new(config.clone());
+    let mut credential = Credential::default();
+    credential.mechanism = Some(mongodb::options::AuthMechanism::MongoDbOidc);
+    credential.username = config.option("entra_user").map(str::trim).filter(|u| !u.is_empty()).map(str::to_string);
+    credential.oidc_callback = Callback::machine(move |_: CallbackContext| {
+        let config = held.clone();
+        Box::pin(async move {
+            let token = super::entra::access_token(&config, super::entra::POSTGRES_RESOURCE)
+                .await
+                .map_err(|e| mongodb::error::Error::from(std::io::Error::other(format!("Microsoft Entra ID: {e}"))))?;
+            // `exp` in wall-clock seconds, turned into the monotonic instant the driver wants.
+            let expires = super::entra::token_expiry(&token).and_then(|exp| {
+                let left = exp - chrono::Utc::now().timestamp();
+                (left > 0).then(|| std::time::Instant::now() + std::time::Duration::from_secs(left as u64))
+            });
+            Ok(IdpServerResponse::builder().access_token(token).expires(expires).build())
+        })
+    });
+    credential
 }
 
 fn mongo_error(error: &mongodb::error::Error) -> String {
@@ -2429,6 +2468,23 @@ fn plural_forms(stem: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Under Entra ID the credential is MONGODB-OIDC — whatever user a URL or the form carried is
+    /// dropped — and the connection is always encrypted.
+    #[tokio::test]
+    async fn an_entra_sign_in_is_oidc_over_tls() {
+        let mut config = crate::datasource::tests_support::config(DbKind::Mongodb);
+        config.host = "c.global.mongocluster.cosmos.azure.com".into();
+        config.user = "client-id".into();
+        config.password = "secret".into();
+        config.auth_method = crate::datasource::DbAuthMethod::EntraServicePrincipal;
+        let options = client_options(&config).await.unwrap();
+        let credential = options.credential.unwrap();
+        assert_eq!(credential.mechanism, Some(mongodb::options::AuthMechanism::MongoDbOidc));
+        assert_eq!(credential.username, None);
+        assert_eq!(credential.password, None);
+        assert!(matches!(options.tls, Some(Tls::Enabled(_))));
+    }
 
     fn collection(name: &str, fields: &[&str]) -> DbDiagramTable {
         DbDiagramTable {

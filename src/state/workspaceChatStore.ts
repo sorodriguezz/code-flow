@@ -687,10 +687,22 @@ function rememberWsPrefs(conversationId: string): void {
   if (wsPrefsTimer) clearTimeout(wsPrefsTimer);
   wsPrefsTimer = setTimeout(() => {
     wsPrefsTimer = null;
-    void loadWsPrefs().then(() =>
-      setSetting(WS_PREFS_KEY, JSON.stringify(Object.fromEntries(Object.entries(wsPrefs).slice(-WS_MAX_PREFS)))).catch(() => {}),
-    );
+    void writeWsPrefs();
   }, 400);
+}
+
+function writeWsPrefs(): Promise<void> {
+  return loadWsPrefs().then(() =>
+    setSetting(WS_PREFS_KEY, JSON.stringify(Object.fromEntries(Object.entries(wsPrefs).slice(-WS_MAX_PREFS)))).catch(() => {}),
+  );
+}
+
+/** Writes the picks still waiting out the debounce now — before a chat island reads them. */
+export async function flushWsPrefs(): Promise<void> {
+  if (!wsPrefsTimer) return;
+  clearTimeout(wsPrefsTimer);
+  wsPrefsTimer = null;
+  await writeWsPrefs();
 }
 
 function forgetWsPrefs(conversationId: string): void {

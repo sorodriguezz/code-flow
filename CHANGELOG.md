@@ -16,6 +16,57 @@ Cómo usarlo:
   y el workflow deja un aviso.
 -->
 
+## 2.9.25
+
+### ✨ Nuevo
+
+- **Redis en Azure con Microsoft Entra ID.** Las conexiones a Azure Cache for Redis y Azure Managed Redis ahora pueden iniciar sesión como Azure SQL y PostgreSQL: con tu sesión de Azure CLI (`az login`), sin guardar ninguna clave, o con un service principal. Sirve para las cachés que tienen desactivadas las claves de acceso. El usuario se toma del token, el token se renueva solo antes de vencer y la sesión sigue abierta más allá de la hora. La conexión siempre va cifrada. Si Redis rechaza el token, el mensaje te dice que revises la política de acceso a datos de la caché en Azure.
+- **Más bases de datos de Azure con Microsoft Entra ID.** Azure Database for MySQL y Azure DocumentDB (Cosmos DB for MongoDB vCore) ahora también inician sesión con tu sesión de Azure CLI o con un service principal, sin claves guardadas. En MySQL el usuario es tu cuenta de Entra (o el que escribas). En DocumentDB la identidad se toma del token y el driver lo renueva cuando vence. Siempre por TLS.
+- **Azure Storage en Remoto: tenant y service principal.** Las cuentas de Azure Storage que usan Microsoft Entra ID permiten indicar el tenant, útil si tu cuenta está en varios, y pueden iniciar sesión como aplicación (service principal), con el secreto en el llavero del sistema.
+- **El chat puede crear conexiones de base de datos.** Pídele «crea la conexión a este Redis» o «agrega la base de datos de QA» y la arma con lo que ya sabe: servidor, puerto, base de datos, usuario, cifrado, ambiente y carpeta. Antes de guardarla te muestra la configuración exacta y espera tu aprobación, también en modo «Completo». También puede crear conexiones a Redis en Azure con Microsoft Entra ID. La contraseña nunca pasa por el chat: después la escribes tú en la conexión y queda en el llavero del sistema. Las conexiones de producción quedan en solo lectura salvo que digas otra cosa, y la nueva conexión aparece en la lista sin recargar.
+- **HDP integrado en CodeFlow (opcional).** Una forma gobernada de que los agentes cambien código. Se activa en Ajustes › Herramientas de IA › HDP, para todo un workspace o por repositorio; el ajuste del repositorio manda. Con HDP apagado nada cambia. Con HDP activo:
+  - **Perfil de calidad aprobado por una persona.** CodeFlow propone los checks del repositorio (pruebas, lint, tipos) en `.harness/quality.yaml` y tú lo apruebas. La aprobación queda ligada a ese archivo exacto: si alguien lo edita, hay que aprobarlo de nuevo.
+  - **Un veredicto que sale de checks reales.** El chat abre una tarea al empezar un cambio y al final la verifica. Los checks corren sobre una copia exacta de los archivos, aislados y sin red. El resultado (PASSED, FAILED o ERROR) queda guardado como evidencia, y deja de estar vigente apenas cambia un archivo. Una tarjeta encima del cuadro del chat avisa si la tarea quedó sin verificar y permite verificarla con un botón.
+  - **Las pruebas de aceptación no se tocan.** Una escritura en un archivo protegido por la tarea, o fuera de las rutas que puede cambiar, se rechaza antes de hacerse, también en modo «Completo».
+  - **Admisión de dependencias.** Antes de instalar un paquete (npm, pnpm, yarn, bun, cargo, pip, uv, poetry) se revisa que exista, que no sea un nombre parecido a uno popular, su antigüedad, su licencia y sus vulnerabilidades conocidas. Si no hay evidencia suficiente, no se instala.
+  - **Presupuesto por tarea.** Cada tarea se clasifica por complejidad, alcance y riesgo, y recibe un presupuesto de tokens. Cada turno reserva su parte antes de empezar. Con Claude, el turno se detiene en el momento en que se agota el presupuesto, no al terminar; con los demás motores, al terminar el turno. Un turno que falla sin informar su consumo queda «sin confirmar» hasta que lo liberes. Con el presupuesto agotado, el chat lo dice encima del cuadro de texto y te deja subirlo ahí mismo.
+  - **Verificación aunque el agente la olvide.** Si un turno termina con archivos cambiados y sin verificar, CodeFlow corre los checks por su cuenta, sin gastar tokens, y en el turno siguiente le dice al agente qué falló. Los agentes que corren en las terminales de CodeFlow reciben un recordatorio al terminar si dejaron la tarea sin verificar.
+  - **También en terminales y otros motores.** La protección de archivos y la admisión de dependencias también se aplican a los agentes que corren en las terminales de CodeFlow y a los chats con Antigravity, Grok y OpenCode. Con Codex, que no pide permisos antes de escribir, el cambio queda marcado como fallido en la verificación.
+  - **Equipos.** Un ítem de trabajo solo se da por terminado si pasa los checks aprobados del repositorio, y la definición de terminado siempre bloquea. Si el equipo corre sus checks en contenedores, los de HDP también; si el contenedor no puede correr, el equipo se detiene y te pregunta, sin culpar al miembro.
+  - **Sistema.** Muestra cómo se relacionan los repositorios del workspace (paquetes, contratos declarados, llamadas a APIs), el orden en que conviene cambiarlos y las versiones guardadas de cada contrato OpenAPI.
+
+  Aprobar, activar, subir presupuestos y entregar son decisiones tuyas: ningún agente puede hacerlas. Los archivos del repositorio son los mismos que usa HDP por su cuenta, así que un equipo puede seguir usando HDP sin CodeFlow. Si el repositorio ya trae el servidor de HDP, CodeFlow lo apaga en sus chats mientras HDP esté activo aquí, para que el agente no vea las herramientas dos veces.
+- **Diseño (beta): una app de UX/UI con IA.** Una nueva app en la barra lateral (⌘⌥Z) para diseñar pantallas, flujos y un design system. Lo que dibujas es layout real (flex, grid y tokens), así que el lienzo, el prototipo, la revisión de accesibilidad y el código exportado muestran lo mismo.
+  - **Generar con IA, con tus modelos.** Describe una pantalla, un flujo o un cambio a lo seleccionado. Funciona con cualquier motor que uses en CodeFlow, y el modelo se elige en Ajustes › Tareas de IA › Diseño. Puedes adjuntar una captura o un boceto como referencia. Lo que propone la IA llega como una lista de cambios: lo ves en el lienzo antes de decidir y aceptas todo, una parte o nada.
+  - **Editor como Figma.**
+    - **Dibujar:** herramientas para seleccionar (V), frame (F), rectángulo (R), elipse (O) y texto (T), más botón, campo, imagen e ícono. Arrastras en la pantalla para dibujar, o haces clic para el tamaño por defecto.
+    - **Dónde queda:** lo que dibujas queda donde lo pusiste. Dentro de un frame con auto layout, se suma a su flujo.
+    - **Mover:** arrastra un elemento para moverlo, con ⇧ para un solo eje, o usa las flechas (⇧ para 10 px). Sobre otro elemento se reordena, con una línea que muestra dónde queda. Si lo sueltas sobre el fondo, queda libre ahí. Un elemento libre que sueltas dentro de otro frame pasa a ese frame en el mismo lugar, o se suma a su flujo si tiene auto layout.
+    - **Seleccionar varios:** arrastra sobre el fondo para seleccionar con un recuadro (⇧ suma a la selección) y mueve todo lo seleccionado de una vez. La vista se desplaza con la rueda o el trackpad, con espacio + arrastrar o con el botón del medio.
+    - **Guías magnéticas:** al mover o cambiar el tamaño, el elemento se alinea con los bordes y centros de los demás y del frame, con guías rosadas a la vista. Con ⌘ lo pones libre, sin guías.
+    - **Cambiar el tamaño:** con 8 manijas, con la medida a la vista y ⇧ para mantener la proporción.
+    - **Texto:** doble clic (o Enter) en un texto o en la etiqueta de un botón para editarlo en el lienzo.
+    - **Clic derecho:** en el lienzo y en la lista de capas, un menú con copiar, cortar, pegar, duplicar, el orden de las capas (al frente, adelante, atrás, al fondo), agrupar en un frame y sacar del frame, seleccionar el frame que lo contiene o su contenido, renombrar, convertir en componente y borrar. Sobre el fondo de una pantalla o sobre su nombre en la lista: pegar, seleccionar todo, renombrar, duplicar y borrar la pantalla. También con teclas: ⌘C, ⌘X, ⌘V, ⌘D, ⌘A, ⌘] y ⌘[ (con ⇧, al frente o al fondo), ⌥⌘G para agrupar y ⇧⌘G para sacar del frame. Un clic en el fondo blanco de la pantalla quita la selección.
+    - **Inspector:** posición X/Y con «en el flujo» o «libre», auto layout y alineación con botones, colores con selector, y números que se cambian arrastrando su etiqueta o con ↑/↓. Un valor que viene de un token se muestra con su nombre y lo que vale (por ejemplo «md 16px»), y se edita con un clic.
+    - **El fondo de una pantalla la cubre entera,** en el lienzo, en el prototipo y en el código exportado.
+    - **Responsive y deshacer:** para el responsive, editas en otro ancho y eso queda como una variación de esa pantalla. Todo se deshace.
+  - **Imágenes con IA.** En una imagen, «Generar con IA» la dibuja con el modelo de imágenes de OpenAI o de Google Gemini, usando tu propia clave de API (queda en el almacén de secretos, nunca en el diseño). La imagen se achica antes de guardarse en el diseño, y al exportar sale como archivo aparte que el componente importa.
+  - **Design system.** Tokens de color, tipografía, espaciado, radios y sombras, con modo claro y oscuro. Se pueden extraer de un repositorio, desde sus variables CSS, el tema de Tailwind o su config. Incluye componentes con variantes e instancias que se actualizan al cambiar el original.
+  - **Flujos UX y prototipo.** Un mapa del flujo con las pantallas y sus pasos, una vista de wireframe y un prototipo navegable con clics. El prototipo también se abre en una ventana aparte, que se actualiza sola mientras sigues diseñando.
+  - **Accesibilidad y crítica UX.** Una revisión sin IA de contraste, tamaño de los objetivos táctiles, tamaño de texto, campos sin etiqueta e imágenes sin texto alternativo. Además, una crítica UX con IA cuyos arreglos también llegan como propuesta.
+  - **Importar desde Figma.** Pega el enlace de un archivo o de un frame y llega como una página nueva, con auto layout, textos, rellenos, componentes y estilos de color. Pide un token personal de Figma, que queda en el almacén de secretos.
+  - **Llevarlo a un proyecto.** Tienes tres formas:
+    - «Implementar» manda el diseño al chat del repositorio, que lo construye con los componentes y estilos propios del repositorio.
+    - «Exportar código» genera React con CSS Modules o Tailwind (según el repositorio) y tokens en CSS. Antes de escribir los archivos en la carpeta que elijas, puedes ver cada uno.
+    - «Adjuntar al repo» guarda el diseño como archivo del repositorio, y los cambios de un lado siguen al otro.
+
+    Nada se commitea.
+  - **Los chats también diseñan.** Los chats de repositorios y workspaces pueden listar, leer y exportar los diseños, y proponer cambios que llegan a la app para que los revises. Nunca se aplican solos. Escribe `@diseño:` en el chat para citar un diseño: viaja con la pregunta, así que «implementa @diseño:Login» funciona de inmediato.
+
+### 🚀 Mejorado
+
+- **Un chat nuevo se puede pasar a una ventana antes de preguntar nada.** En el chat de repositorios y en el de workspaces ya no aparece «Pregunta algo en este chat antes de pasarlo a una ventana». Puedes arrastrar la pestaña fuera de la ventana o usar «Abrir en una isla» apenas lo abres, y se llevan el borrador, el modelo, el nivel de razonamiento, el modo plan y los permisos. Si escribes ahí y luego cierras la ventana, la conversación vuelve completa a su pestaña.
+
 ## 2.9.24
 
 ### ✨ Nuevo

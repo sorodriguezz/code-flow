@@ -1079,13 +1079,17 @@ export function ConnectionModal({
                                     : t("db.user")
                                 }
                               >
-                                {/* Under the Azure CLI, SQL Server takes the account from the token
-                                    alone; Postgres still logs in as a named role, which defaults to
-                                    the token's account when the box is left empty. */}
+                                {/* Under the Azure CLI, SQL Server, Redis and MongoDB take the account
+                                    from the token alone; Postgres and MySQL still log in as a named
+                                    user, which defaults to the token's account when left empty. */}
                                 <input
                                   value={config.user}
                                   onChange={(e) => patch({ user: e.target.value })}
-                                  disabled={config.auth_method === "entra_cli" && config.kind !== "postgres"}
+                                  disabled={
+                                    config.auth_method === "entra_cli" &&
+                                    config.kind !== "postgres" &&
+                                    config.kind !== "mysql"
+                                  }
                                   placeholder={
                                     config.auth_method === "entra_cli" ? t("db.userFromAzureCli") : ""
                                   }
@@ -1099,18 +1103,24 @@ export function ConnectionModal({
                         )}
                       </div>
 
-                      {/* SQL Server and PostgreSQL: the two engines here that take a Microsoft Entra
-                          ID token — Azure SQL over TDS, Azure Database for PostgreSQL as the password.
-                          An Azure server set to Entra-only refuses other logins outright, so for those
-                          users this control is the difference between the engine working and being
-                          unreachable. */}
-                      {(config.kind === "sqlserver" || config.kind === "postgres") && (
+                      {/* SQL Server, PostgreSQL and Redis: the engines here that take a Microsoft Entra
+                          ID token — Azure SQL over TDS, Azure Database for PostgreSQL and Azure's Redis
+                          as the password. An Azure server set to Entra-only (or a cache with access
+                          keys disabled) refuses other logins outright, so for those users this control
+                          is the difference between the engine working and being unreachable. */}
+                      {ENTRA_KINDS.includes(config.kind) && (
                         <Row
                           label={t("db.authMethod")}
                           hint={
                             config.kind === "postgres" && config.auth_method === "entra_service_principal"
                               ? t("db.authEntraPgAppHint")
-                              : authHint(config.auth_method, t)
+                              : config.kind === "mysql" && config.auth_method === "entra_service_principal"
+                                ? t("db.authEntraMysqlAppHint")
+                                : config.kind === "redis" && config.auth_method !== "password"
+                                  ? t("db.authEntraRedisHint")
+                                  : config.kind === "mongodb" && config.auth_method !== "password"
+                                    ? t("db.authEntraMongoHint")
+                                    : authHint(config.auth_method, t)
                           }
                         >
                           <Select
@@ -2172,6 +2182,14 @@ function ModeSwitch({ mode, onChange }: { mode: Mode; onChange: (mode: Mode) => 
     </div>
   );
 }
+
+/**
+ * The engines whose driver signs in with a Microsoft Entra ID token — what workload identity is on
+ * this computer: Azure SQL, Azure Database for PostgreSQL and for MySQL, Azure's Redis and Azure
+ * DocumentDB (Cosmos DB for MongoDB vCore). The backend refuses nothing for the others; the choice
+ * just is not offered where no driver would use it.
+ */
+const ENTRA_KINDS: DbKind[] = ["sqlserver", "postgres", "mysql", "redis", "mongodb"];
 
 /**
  * What choosing each sign-in actually commits the user to — which is the part that isn't obvious

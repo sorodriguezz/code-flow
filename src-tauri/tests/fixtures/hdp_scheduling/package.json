@@ -1,0 +1,10 @@
+{
+  "name": "scheduling-fixture",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test \"tests/**/*.spec.ts\"",
+    "lint": "node scripts/lint.ts",
+    "architecture": "node scripts/architecture.ts"
+  }
+}

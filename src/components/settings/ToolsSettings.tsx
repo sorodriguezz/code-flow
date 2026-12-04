@@ -1,5 +1,6 @@
 import { SkillsSettings } from "./SkillsSettings";
 import { McpSettings } from "./McpSettings";
+import { HdpSettings } from "./HdpSettings";
 import { RailSection } from "./settingsNav";
 import { useT } from "../../state/languageStore";
 
@@ -16,6 +17,7 @@ export function ToolsSettings() {
         <>
           {tab === "skills" && <SkillsSettings bare />}
           {tab === "mcp" && <McpSettings bare />}
+          {tab === "hdp" && <HdpSettings />}
         </>
       )}
     </RailSection>

@@ -861,9 +861,314 @@ fn render_response(answer: &Value, saved_url: &str) -> (bool, String) {
     (ok, out.join("\n"))
 }
 
+/// The engines `db_connection_create` makes, and the TLS each starts with when the call does not say
+/// (the frontend's `DB_ENGINES[].defaultSsl`). JDBC is not here: it needs a driver picked in the
+/// app, which a model cannot see.
+const CREATABLE: &[(&str, &str)] = &[
+    ("postgres", "disable"),
+    ("supabase", "verify_full"),
+    ("sqlserver", "require"),
+    ("mysql", "disable"),
+    ("mariadb", "disable"),
+    ("mongodb", "disable"),
+    ("redis", "disable"),
+    ("iris", "disable"),
+    ("oracle", "disable"),
+    ("sqlite", "disable"),
+];
+
+/// A connection a model asked for, checked and ready to save: what goes in the row, and the lines
+/// the user approves.
+#[derive(Debug)]
+struct NewConnection {
+    name: String,
+    group: String,
+    kind: String,
+    spec: Value,
+    summary: Vec<String>,
+    needs_password: bool,
+}
+
+/// Reads a `db_connection_create` call. Never takes a credential: a password, a secret, a token or a
+/// URL (which can carry one) is refused outright, so the model has no way to put one in the spec —
+/// the password is typed by the user in the app and goes to the keychain, like every other.
+fn plan_connection(args: &Value) -> Result<NewConnection, String> {
+    let Some(fields) = args.as_object() else { return Err("the connection must be a JSON object".into()) };
+    for key in fields.keys() {
+        let lower = key.to_lowercase();
+        if ["password", "secret", "token", "pass", "pwd", "key", "url", "uri", "connection_string"].iter().any(|bad| lower == *bad || lower.ends_with(&format!("_{bad}"))) {
+            return Err(format!(
+                "{key} is not accepted: a connection is created without any credential. The user types the password in CodeFlow (Base de datos › the connection › Contraseña), where it goes to the keychain."
+            ));
+        }
+    }
+    let text = |key: &str| fields.get(key).and_then(Value::as_str).unwrap_or_default().trim().to_string();
+    let name = text("name");
+    if name.is_empty() {
+        return Err("name is required".into());
+    }
+    let kind = text("engine").to_lowercase();
+    let Some((_, default_ssl)) = CREATABLE.iter().find(|(k, _)| *k == kind) else {
+        let known: Vec<&str> = CREATABLE.iter().map(|(k, _)| *k).collect();
+        return Err(format!("engine must be one of {} (JDBC drivers are added in the app)", known.join(", ")));
+    };
+    let parsed_kind: crate::datasource::DbKind = serde_json::from_value(Value::String(kind.clone())).map_err(|_| format!("unknown engine {kind}"))?;
+    let file = kind == "sqlite";
+    let host = text("host");
+    if !file && host.is_empty() {
+        return Err("host is required".into());
+    }
+    if host.contains("://") || host.contains('@') {
+        return Err("host is the server's name or address only, without scheme or user".into());
+    }
+    let port = match fields.get("port") {
+        None | Some(Value::Null) => 0,
+        Some(Value::Number(n)) => n.as_u64().filter(|p| *p <= u16::MAX as u64).ok_or("port must be 1–65535")? as u16,
+        Some(Value::String(s)) if s.trim().is_empty() => 0,
+        Some(Value::String(s)) => s.trim().parse::<u16>().map_err(|_| "port must be 1–65535".to_string())?,
+        Some(_) => return Err("port must be a number".into()),
+    };
+    let mut database = text("database");
+    if database.is_empty() {
+        database = match kind.as_str() {
+            "redis" => "0".into(),
+            "iris" => "USER".into(),
+            "sqlite" => return Err("database is the SQLite file's path, and it is required".into()),
+            _ => String::new(),
+        };
+    }
+    let ssl = match text("ssl").to_lowercase().replace('-', "_").as_str() {
+        // A token is never sent in the clear (the drivers upgrade it anyway): say so in what the user approves.
+        "" | "disable" | "off" | "false" | "none" if text("auth").to_lowercase().starts_with("entra") || text("auth") == "az" => "verify_full".into(),
+        "" => default_ssl.to_string(),
+        "disable" | "off" | "false" | "none" => "disable".into(),
+        "require" | "on" | "true" | "tls" => "require".into(),
+        "verify_full" | "verify" => "verify_full".into(),
+        other => return Err(format!("ssl must be disable, require or verify_full, not {other}")),
+    };
+    let auth = match text("auth").to_lowercase().as_str() {
+        "" | "password" => "password",
+        "entra_cli" | "azure_cli" | "az" => "entra_cli",
+        "entra_service_principal" | "service_principal" => "entra_service_principal",
+        other => return Err(format!("auth must be password, entra_cli or entra_service_principal, not {other}")),
+    };
+    if auth != "password" && !matches!(kind.as_str(), "sqlserver" | "postgres" | "mysql" | "redis" | "mongodb") {
+        return Err(format!("Microsoft Entra ID sign-in is supported for sqlserver, postgres, mysql, redis and mongodb only, not {kind}"));
+    }
+    let tenant_id = text("tenant_id");
+    if auth == "entra_service_principal" && (tenant_id.is_empty() || text("user").is_empty()) {
+        return Err("a service principal needs tenant_id and user (its application/client ID)".into());
+    }
+    let environment = match text("environment").to_lowercase().as_str() {
+        "" => String::new(),
+        "dev" | "development" | "desa" | "desarrollo" => "dev".into(),
+        "test" | "qa" | "staging" | "uat" => "test".into(),
+        "prod" | "production" | "produccion" | "producción" => "prod".into(),
+        other => return Err(format!("environment must be dev, test or prod, not {other}")),
+    };
+    let ai_access = match text("ai_access").to_lowercase().as_str() {
+        "" | "read" => "read",
+        "write" => "write",
+        "none" | "closed" => "",
+        other => return Err(format!("ai_access must be none, read or write, not {other}")),
+    };
+    let read_only = match fields.get("read_only") {
+        None | Some(Value::Null) => environment == "prod",
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err("read_only must be true or false".into()),
+    };
+    let mut options: Vec<(String, String)> = Vec::new();
+    match fields.get("options") {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(map)) => {
+            for (key, value) in map {
+                let value = match value {
+                    Value::String(s) => s.clone(),
+                    Value::Number(_) | Value::Bool(_) => value.to_string(),
+                    _ => return Err(format!("option {key} must be text")),
+                };
+                options.push((key.clone(), value));
+            }
+        }
+        Some(_) => return Err("options must be an object of names to values".into()),
+    }
+    let user = match (text("user"), auth, kind.as_str()) {
+        (user, _, _) if !user.is_empty() => user,
+        (_, "password", "redis") => "default".into(),
+        _ => String::new(),
+    };
+    let spec = json!({
+        "driver_id": "",
+        "url_template": "",
+        "url_values": [],
+        "host": if file { String::new() } else { host.clone() },
+        "port": port,
+        "database": database,
+        "user": user,
+        "password": "",
+        "auth_method": auth,
+        "tenant_id": tenant_id,
+        "url": "",
+        "ssl": ssl,
+        "options": options,
+        "read_only": read_only,
+        "environment": environment,
+        "ai_access": ai_access,
+        "connect_timeout_ms": 15000,
+    });
+    // The backend has to be able to read what it saves: checked here, not on the first connect.
+    let mut check = spec.clone();
+    check["id"] = json!("");
+    check["kind"] = json!(kind);
+    serde_json::from_value::<crate::datasource::DbConnectionConfig>(check).map_err(|e| format!("the settings do not make a valid connection: {e}"))?;
+
+    let shown_port = if port == 0 { parsed_kind.default_port() } else { port };
+    let mut summary = vec![format!("Engine: {}", parsed_kind.label())];
+    summary.push(if file { format!("File: {database}") } else { format!("Server: {host}:{shown_port}") });
+    if !file {
+        summary.push(format!("Database: {}", if database.is_empty() { "(server default)" } else { &database }));
+        summary.push(format!("TLS: {ssl}"));
+        summary.push(format!(
+            "Sign-in: {}",
+            match auth {
+                "entra_cli" => "Microsoft Entra ID (Azure CLI session)".to_string(),
+                "entra_service_principal" => format!("Microsoft Entra ID service principal {user} (tenant {tenant_id})"),
+                _ if user.is_empty() => "no user".to_string(),
+                _ => format!("user {user}"),
+            }
+        ));
+    }
+    if !environment.is_empty() {
+        summary.push(format!("Environment: {environment}"));
+    }
+    if read_only {
+        summary.push("Read-only connection".into());
+    }
+    for (key, value) in &options {
+        summary.push(format!("Option {key} = {value}"));
+    }
+    summary.push(format!(
+        "AI access: {}",
+        match ai_access {
+            "read" => "read (chats and agents query it without asking)",
+            "write" => "read and write (each write approved by you)",
+            _ => "none",
+        }
+    ));
+    let needs_password = !file && auth != "entra_cli" && !(kind == "mongodb" && user.is_empty());
+    Ok(NewConnection { name, group: text("group"), kind, spec, summary, needs_password })
+}
+
+/// `cf dbnew <JSON>`: saves a new connection in the run's workspace from what the model knows —
+/// never a password (see [`plan_connection`]). Asked every time, «Completo» included: it chooses
+/// what models may reach from now on, which is the user's to decide.
+pub async fn db_create(request: &Request, app: &AppHandle) -> Reply {
+    let raw = if request.stdin.trim().is_empty() { request.text.trim() } else { request.stdin.trim() };
+    let args: Value = match serde_json::from_str(raw) {
+        Ok(args) => args,
+        Err(_) => return Reply::no("usage: cf dbnew <connection as JSON>"),
+    };
+    let planned = match plan_connection(&args) {
+        Ok(planned) => planned,
+        Err(error) => return Reply::no(error),
+    };
+    let place = place::of(app, &request.cwd, &request.session);
+    let Some(workspace) = place.workspace_id.filter(|w| !w.is_empty()) else {
+        return Reply::no("this run is not in a CodeFlow workspace, so there is nowhere to save a connection");
+    };
+    if connections_here(app, request).iter().any(|(row, _)| row.name.eq_ignore_ascii_case(&planned.name)) {
+        return Reply::no(format!("a connection named «{}» already exists here — pick another name", planned.name));
+    }
+    let mut event = AskEvent::new("db", format!("Create the database connection «{}»", planned.name), &request.cwd);
+    let group = if planned.group.is_empty() { String::new() } else { format!("Group: {}\n", planned.group) };
+    event.detail = format!("{group}{}\nNo password is saved: you type it in the app.", planned.summary.join("\n"));
+    event.always = false;
+    match super::ask_user(app, event).await {
+        Some(answer) if answer.yes => {}
+        Some(answer) => return super::reply_for(answer),
+        None => return Reply::no("no answer"),
+    }
+    let spec = planned.spec.to_string();
+    let saved = {
+        let db = app.state::<Db>();
+        let conn = match db.0.lock() {
+            Ok(conn) => conn,
+            Err(e) => return Reply::no(e.to_string()),
+        };
+        crate::db::datasource_queries::create_connection(&conn, &workspace, &planned.name, &planned.group, &planned.kind, &spec, "")
+    };
+    let row = match saved {
+        Ok(row) => row,
+        Err(e) => return Reply::no(format!("couldn't save the connection: {e}")),
+    };
+    let _ = app.emit("db:connections-changed", workspace.clone());
+    let next = if planned.needs_password {
+        "No password is stored. Ask the user to type it in CodeFlow's Base de datos › this connection › Contraseña (or fill it from the keyring); until then it cannot connect."
+    } else {
+        "It needs no stored password: db_schema and db_read can use it now if its AI access allows."
+    };
+    Reply::ok(format!("Created «{}» ({}).\n{next}", row.name, planned.summary.join(" · ")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A connection a model makes never carries a credential: there is no field for one, and a URL is
+    /// refused because it can hold one.
+    #[test]
+    fn a_new_connection_never_takes_a_credential() {
+        for key in ["password", "redis_password", "url", "token", "client_secret", "key"] {
+            let args = json!({"name": "x", "engine": "redis", "host": "h", key: "s3cret"});
+            assert!(plan_connection(&args).is_err(), "{key} must be refused");
+        }
+        let planned = plan_connection(&json!({"name": "x", "engine": "postgres", "host": "h"})).unwrap();
+        assert_eq!(planned.spec["password"], "");
+        assert_eq!(planned.spec["url"], "");
+        assert!(planned.needs_password);
+        assert!(plan_connection(&json!({"name": "x", "engine": "postgres", "host": "user:pw@h"})).is_err());
+    }
+
+    /// What the model leaves out gets the engine's own defaults, and the spec reads back as a config.
+    #[test]
+    fn a_new_connection_fills_the_engine_defaults() {
+        let planned = plan_connection(&json!({
+            "name": "AMR", "engine": "redis", "host": "amr.eastus.redis.azure.net", "port": 10000, "ssl": "require", "environment": "desa"
+        }))
+        .unwrap();
+        assert_eq!(planned.kind, "redis");
+        assert_eq!(planned.spec["database"], "0");
+        assert_eq!(planned.spec["user"], "default");
+        assert_eq!(planned.spec["ssl"], "require");
+        assert_eq!(planned.spec["environment"], "dev");
+        assert_eq!(planned.spec["ai_access"], "read");
+        assert_eq!(planned.spec["read_only"], false);
+        assert!(planned.summary.iter().any(|line| line == "Server: amr.eastus.redis.azure.net:10000"));
+
+        let prod = plan_connection(&json!({"name": "p", "engine": "sqlserver", "host": "h", "environment": "prod", "ai_access": "none"})).unwrap();
+        assert_eq!(prod.spec["ssl"], "require", "SQL Server starts encrypted");
+        assert_eq!(prod.spec["read_only"], true, "production starts read-only");
+        assert_eq!(prod.spec["ai_access"], "");
+    }
+
+    /// Entra ID only where a driver can use it; a service principal needs its directory and app.
+    #[test]
+    fn a_new_connection_signs_in_with_entra_only_where_the_driver_can() {
+        assert!(plan_connection(&json!({"name": "x", "engine": "mariadb", "host": "h", "auth": "entra_cli"})).is_err());
+        assert!(plan_connection(&json!({"name": "x", "engine": "mysql", "host": "h.mysql.database.azure.com", "auth": "entra_cli"})).is_ok());
+        assert!(plan_connection(&json!({"name": "x", "engine": "mongodb", "host": "c.global.mongocluster.cosmos.azure.com", "auth": "entra_cli"})).is_ok());
+        let redis = plan_connection(&json!({"name": "x", "engine": "redis", "host": "amr.eastus.redis.azure.net", "port": 10000, "auth": "entra_cli"})).unwrap();
+        assert_eq!(redis.spec["auth_method"], "entra_cli");
+        assert_eq!(redis.spec["user"], "", "the object id comes from the token, not a typed default");
+        assert_eq!(redis.spec["ssl"], "verify_full", "a token never travels in the clear");
+        assert!(!redis.needs_password);
+        let cli = plan_connection(&json!({"name": "x", "engine": "sqlserver", "host": "s.database.windows.net", "auth": "entra_cli"})).unwrap();
+        assert_eq!(cli.spec["auth_method"], "entra_cli");
+        assert!(!cli.needs_password, "the Azure CLI session is the credential");
+        assert!(plan_connection(&json!({"name": "x", "engine": "postgres", "host": "h", "auth": "entra_service_principal"})).is_err());
+        assert!(plan_connection(&json!({"name": "x", "engine": "jdbc", "host": "h"})).is_err());
+        assert!(plan_connection(&json!({"name": "x", "engine": "sqlite"})).is_err(), "a SQLite connection needs its file");
+    }
 
     #[test]
     fn the_schema_reads_as_one_line_per_table() {

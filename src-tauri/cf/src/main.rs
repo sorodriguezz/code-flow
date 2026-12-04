@@ -423,7 +423,8 @@ const HOOK_FIELD: usize = 2000;
 /// `cf hook <agent> <event>`: an agent's status hook, for its line on the «Worktrees» rail.
 ///
 /// **Silent, and always exit 0.** Whatever a hook prints on stdout Claude Code adds to the
-/// conversation, and exit code 2 blocks the agent: a status line must never do either. No app, no
+/// conversation, and exit code 2 blocks the agent: a status line must never do either. The one
+/// exception is HDP's reminder on `Stop`, below, which is meant to keep the agent going. No app, no
 /// session, an app that is slow to answer — it gives up quietly, in well under the hook's own timeout.
 ///
 /// The payload is read here and only the fields a card shows are sent on, so a long reply never has
@@ -455,7 +456,35 @@ fn hook(args: &[String]) -> ! {
         quote(&tool)
     );
     let _ = call_quick(&port, &body);
+    // HDP's one reminder (Claude Code's `Stop`): a task this agent opened and left unverified. The
+    // agent goes on (`decision: block`) and is told why; never when it is already going on because
+    // of a stop hook, so it cannot loop. The one place this hook prints.
+    if event == "Stop" && agent == "claude" && !payload.contains("\"stop_hook_active\":true") {
+        let ask = format!("{{\"token\":{},\"verb\":\"hdp\",\"text\":\"\",\"cwd\":{},\"session\":{},\"args\":[\"stop\"],\"stdin\":\"\"}}", quote(&token), quote(&cwd), quote(&session));
+        if let Ok(reply) = call_quick_reply(&port, &ask) {
+            let reason = field(&reply, "text");
+            if reply.contains("\"ok\":true") && !reason.is_empty() {
+                println!("{{\"decision\":\"block\",\"reason\":{}}}", quote(&reason));
+            }
+        }
+    }
     quiet()
+}
+
+/// [`call_quick`], keeping the answer.
+fn call_quick_reply(port: &str, body: &str) -> Result<String, String> {
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], port.parse::<u16>().map_err(|_| "bad port")?));
+    let mut stream = TcpStream::connect_timeout(&address, Duration::from_millis(500)).map_err(|e| e.to_string())?;
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(1500)));
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(3000)));
+    let request = format!(
+        "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(request.as_bytes()).map_err(|e| e.to_string())?;
+    let mut reply = Vec::new();
+    let _ = stream.read_to_end(&mut reply);
+    Ok(String::from_utf8_lossy(&reply).into_owned())
 }
 
 /// [`call`] with deadlines: a hook runs on every turn of the agent, and must never be what slows it.
@@ -538,6 +567,17 @@ fn unescape(rest: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_commands_that_install_reach_the_app() {
+        assert!(guard::installs("npm i left-pad"));
+        assert!(guard::installs("cd web && pnpm add zod@4"));
+        assert!(guard::installs("cargo add serde"));
+        assert!(guard::installs("python3 -m pip install requests"));
+        assert!(!guard::installs("npm test"));
+        assert!(!guard::installs("git add -A"));
+        assert!(!guard::installs("cargo build"));
+    }
 
     #[test]
     fn a_hook_field_is_read_with_its_escapes_and_never_from_inside_a_string() {

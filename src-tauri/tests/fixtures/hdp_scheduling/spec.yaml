@@ -1,0 +1,22 @@
+id: SCH-001
+objective: Prevent overlapping active reservations
+category: bugfix
+requirements: [REQ-SCH-001]
+invariants:
+  - Start must be strictly before end.
+  - Active reservations for the same resource cannot overlap.
+acceptance:
+  - id: AC-001
+    behavior: Reject overlapping reservations.
+    verification: [unit]
+  - id: AC-002
+    behavior: Allow adjacent half-open intervals.
+    verification: [boundary, mutation]
+scope:
+  write: [scheduling]
+  verify: [scheduling]
+  allowedPaths:
+    scheduling: [src/**, tests/unit/**]
+protectedPaths:
+  scheduling: [tests/acceptance/**]
+risk: high

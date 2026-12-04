@@ -28,6 +28,7 @@ import { useScrollFade } from "../chat/useScrollFade";
 import { ChatMessageBubble, dayDivider, type ChatBubbleActions, type CodeBlockTarget } from "../chat/ChatMessageBubble";
 import { insertCodeAtCaret, useApplyCodeStore } from "../../lib/codeToEditor";
 import { QueuedMessages, type ComposerQueue } from "../chat/QueuedMessages";
+import { HdpTaskBanner } from "./HdpTaskBanner";
 import { popoverClass } from "../common/recipes";
 import { useTextMenu } from "../common/TextMenu";
 import { DictationBar, DictationMic, useDictatingHere } from "../dictation/DictationControls";
@@ -692,7 +693,6 @@ export function WorkspaceChat({
           scope={lineage}
           title={session.title}
           busy={session.sending || queuedMessages.length > 0}
-          persisted={session.persisted && session.messages.length > 0}
         />
       </div>
       <SharedChatBar chatId={conversationId} />
@@ -874,6 +874,7 @@ export function WorkspaceChat({
         )}
         {mentions.open && !menuOpen && <MentionMenu items={mentions.items} index={mentions.index} onPick={mentions.pick} />}
         <QueuedMessages queue={queue} />
+        <HdpTaskBanner workspaceId={workspaceId} conversationId={conversationId} sending={session.sending} />
         {textMenu.menu}
         <div
           ref={composerRef}

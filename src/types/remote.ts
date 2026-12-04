@@ -200,7 +200,7 @@ export interface S3Spec {
 }
 
 /** How an Azure storage host authenticates. Mirrors `remotes::AzureAuth`. */
-export type AzureAuth = "account_key" | "sas" | "entra";
+export type AzureAuth = "account_key" | "sas" | "entra" | "entra_app";
 
 /** The Azure-only half of a host. Mirrors `remotes::AzureSpec`. */
 export interface AzureSpec {
@@ -210,6 +210,10 @@ export interface AzureSpec {
   endpoint_suffix: string;
   /** A whole endpoint, replacing the one built from the account. For Azurite. */
   endpoint: string;
+  /** Entra ID directory: optional for `entra`, required for `entra_app`. */
+  tenant_id: string;
+  /** Application (client) ID, for `entra_app`. */
+  client_id: string;
 }
 
 /** One queue in an account. Mirrors `remotes::cloud::queue::QueueSummary`. */
@@ -614,7 +618,7 @@ export function defaultHostSpec(): RemoteHostSpec {
       accept_invalid_certs: false,
     },
     s3: { auth: "profile", profile: "", access_key_id: "", region: "", endpoint: "", path_style: false },
-    azure: { auth: "account_key", account: "", endpoint_suffix: "", endpoint: "" },
+    azure: { auth: "account_key", account: "", endpoint_suffix: "", endpoint: "", tenant_id: "", client_id: "" },
     notes: "",
   };
 }

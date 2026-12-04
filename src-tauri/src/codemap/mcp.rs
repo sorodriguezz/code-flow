@@ -184,7 +184,11 @@ const GROUNDING_TOOLS: &[&str] = &["find_symbol", "find_usages", "file_outline",
 /// The saved database connections the user opened to AI ([`db_tools`]): listed for any run but a
 /// grounding one — the workspace chat's too — and only where a connection is open. `db_write` only
 /// for a run that may act.
-const DB_TOOLS: &[&str] = &["db_connections", "db_schema", "db_read", "db_write"];
+const DB_TOOLS: &[&str] = &["db_connections", "db_schema", "db_read", "db_write", DB_CREATE_TOOL];
+
+/// Saving a new connection from what the model knows ([`db_create_tool`]) — for a run that may act,
+/// whether or not the workspace has a connection yet: the first one is the one most worth making.
+const DB_CREATE_TOOL: &str = "db_connection_create";
 
 /// The map's queries — the ones a reference repository answers too, given its name in `repo`.
 const MAP_TOOLS: &[&str] = &["find_symbol", "find_usages", "file_outline", "project_map"];
@@ -323,6 +327,26 @@ fn writes_outside_scope(access: &Access, tool_name: &str, input: &Value) -> Opti
         resolved.display(),
         roots.join(", ")
     ))
+}
+
+/// What HDP refuses of a tool call, where it is on for the run's repository or workspace — see
+/// [`crate::harness::tools::write_refusal`] and [`crate::harness::tools::install_refusal`].
+async fn hdp_refusal(access: &Access, tool_name: &str, input: &Value) -> Option<String> {
+    if tool_name == SHELL_TOOL {
+        let command = input.get(PERMISSION_COMMAND_KEY).and_then(Value::as_str)?;
+        return crate::harness::tools::install_refusal(&access.root, command).await;
+    }
+    let key = WRITE_TOOLS.iter().find(|(name, _)| *name == tool_name).map(|(_, key)| *key)?;
+    let raw = input.get(key).and_then(Value::as_str)?;
+    let path = std::path::Path::new(&access.root).join(raw);
+    let resolved = path
+        .canonicalize()
+        .ok()
+        .or_else(|| path.parent().and_then(|dir| dir.canonicalize().ok()).map(|dir| dir.join(path.file_name().unwrap_or_default())))
+        .unwrap_or(path);
+    let conversation = access.run.as_deref().and_then(crate::chat_refs::delegate::conversation_of_run).map(|(conv, _)| conv);
+    let root = access.root.clone();
+    tokio::task::spawn_blocking(move || crate::harness::tools::write_refusal(&root, conversation.as_deref(), &resolved)).await.ok().flatten()
 }
 
 /// Places any run may write outside its repository: the temporary folders, and Claude Code's own
@@ -682,6 +706,11 @@ async fn answer_permission_prompt(access: &Access, args: &Value) -> String {
     // a choice about where the turn works, not about how much it asks.
     let tool_name_early = args.get(PERMISSION_TOOL_NAME_KEY).and_then(Value::as_str).unwrap_or_default();
     if let Some(refusal) = writes_outside_scope(access, tool_name_early, &input) {
+        return permission_decision(false, input, refusal);
+    }
+    // HDP (`crate::harness`), where it is on: the open task's protected and allowed paths, and the
+    // packages an install would add. Its contract, not the turn's permissions: «Completo» included.
+    if let Some(refusal) = hdp_refusal(access, tool_name_early, &input).await {
         return permission_decision(false, input, refusal);
     }
     // A run in one repository: its commands, «Completo» included, cannot write outside it. The
@@ -1491,6 +1520,7 @@ pub(crate) fn data_tool_call(name: &str, args: &Value) -> Option<Result<(&'stati
             list.extend((!text("table").is_empty()).then(|| text("table")));
             ("dbschema", list, false)
         }
+        DB_CREATE_TOOL => ("dbnew", vec![args.to_string()], true),
         "db_read" | "db_write" => {
             let write = name == "db_write";
             list.push(if write { "--write" } else { "--read" }.to_string());
@@ -1549,6 +1579,33 @@ pub(crate) fn db_tools(acts: bool) -> Vec<Value> {
         }));
     }
     tools
+}
+
+/// [`DB_CREATE_TOOL`]: a new saved connection in CodeFlow's database app, from what the model knows
+/// (an Azure resource it looked up, a compose file, the user's words). Never a credential: the user
+/// approves the exact settings and types the password in the app (`agentcli::vault::db_create`).
+pub(crate) fn db_create_tool() -> Value {
+    json!({
+        "name": DB_CREATE_TOOL,
+        "description": "Saves a new connection in CodeFlow's database app (Base de datos) with what you know — host, port, database, user, TLS — after the user approves the exact settings. Never send a password, key or token, nor a URL: there is no field for them; the user types the password in the app afterwards (say so). Use it when the user asks to create or add a connection; check db_connections first so you do not duplicate one.",
+        "inputSchema": {"type": "object", "properties": {
+            "name": {"type": "string", "description": "Shown in the connection list"},
+            "engine": {"type": "string", "enum": ["postgres", "supabase", "sqlserver", "mysql", "mariadb", "mongodb", "redis", "iris", "oracle", "sqlite"]},
+            "host": {"type": "string", "description": "Server name or address only"},
+            "port": {"type": "integer", "description": "Optional: the engine's default"},
+            "database": {"type": "string", "description": "Database name; Redis: its number (0); SQLite: the file's path"},
+            "user": {"type": "string", "description": "Login; for a service principal its application (client) ID"},
+            "ssl": {"type": "string", "enum": ["disable", "require", "verify_full"], "description": "Optional: the engine's default. Cloud servers (Azure, AWS) need require or verify_full"},
+            "auth": {"type": "string", "enum": ["password", "entra_cli", "entra_service_principal"], "description": "Microsoft Entra ID (what workload identity is on this computer): sqlserver, postgres, mysql, redis and mongodb — Azure SQL, Azure Database for PostgreSQL / MySQL, Azure Cache for Redis / Azure Managed Redis, Azure DocumentDB (Cosmos DB for MongoDB vCore). Default password"},
+            "tenant_id": {"type": "string", "description": "Entra directory (tenant) ID"},
+            "environment": {"type": "string", "enum": ["dev", "test", "prod"]},
+            "group": {"type": "string", "description": "Folder in the list. Optional"},
+            "read_only": {"type": "boolean", "description": "Default: true for prod, else false"},
+            "ai_access": {"type": "string", "enum": ["none", "read", "write"], "description": "What chats and agents may do on it. Default read"},
+            "options": {"type": "object", "description": "Driver extras as name → value (authSource, application_name…)"}
+        }, "required": ["name", "engine"]},
+        "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false},
+    })
 }
 
 /// Whether a run at `root` has a database connection **open to AI** — its project's workspace, or the
@@ -1960,7 +2017,20 @@ async fn answer(access: &Access, message: Value) -> Option<Value> {
                      round trips and the tokens; one or two calls are app_call's.",
                 );
             }
+            if !access.codi && !access.grounding && crate::harness::tools::offered(&access.root, &access.session) {
+                instructions.push(' ');
+                instructions.push_str(crate::harness::tools::INSTRUCTIONS);
+            }
+            if !access.codi && !access.grounding && crate::design::tools::has_designs(&access.root, &access.session) {
+                instructions.push_str(crate::design::tools::INSTRUCTIONS);
+            }
             let db_saved = db_saved_here(&access.root);
+            if !access.codi && !access.grounding && access.acts {
+                instructions.push_str(
+                    " When the user asks to create or add a database connection, db_connection_create saves it in CodeFlow's database app \
+                     with what you know (host, port, database, user, TLS) once they approve it — never a password: they type that in the app.",
+                );
+            }
             if !access.codi && !access.grounding && db_saved {
                 instructions.push_str(if access.acts {
                     " The database connections the user opened to AI in CodeFlow's database app are reachable too: db_connections lists \
@@ -2022,6 +2092,9 @@ async fn answer(access: &Access, message: Value) -> Option<Value> {
             if !access.grounding && db_saved {
                 own.extend(db_tools(access.acts));
             }
+            if !access.grounding && access.acts {
+                own.push(db_create_tool());
+            }
             // The reference tools only where the workspace has reference repositories — a definition
             // a run can never use is tokens it pays on every turn.
             let tools = if references_of(&access.root, true).await.is_empty() { own } else { with_references(own, access.workspace) };
@@ -2034,6 +2107,16 @@ async fn answer(access: &Access, message: Value) -> Option<Value> {
             if !access.grounding {
                 tools.extend(crate::chat_refs::tools(access.acts));
                 tools.push(permission_prompt_tool());
+            }
+            // HDP's tools (`crate::harness`), only where a person turned it on for this repository or
+            // workspace — with it off, a run sees nothing new.
+            if !access.grounding && crate::harness::tools::offered(&access.root, &access.session) {
+                tools.extend(crate::harness::tools::schemas(access.acts));
+            }
+            // The workspace's designs (`crate::design`): read them anywhere, propose changes on a
+            // turn that may act — never applied until a person accepts them.
+            if !access.grounding {
+                tools.extend(crate::design::tools::schemas(access.acts));
             }
             // A run whose working tree is a running sandbox's checkout gets that sandbox's tools
             // (`containers::agent_sandbox::tools`) — and no other sandbox's.
@@ -2061,6 +2144,31 @@ async fn answer(access: &Access, message: Value) -> Option<Value> {
                     Some(Ok(text)) => text_result(id, text, false),
                     Some(Err(error)) => text_result(id, error, true),
                     None => text_result(id, format!("unknown tool {name}"), true),
+                });
+            }
+            if crate::harness::tools::is_tool(name) {
+                if access.grounding {
+                    return Some(text_result(id, format!("{name} is not available to this run"), true));
+                }
+                let caller = crate::harness::tools::Caller {
+                    root: access.root.clone(),
+                    session: access.session.clone(),
+                    conversation: access.run.as_deref().and_then(crate::chat_refs::delegate::conversation_of_run).map(|(conv, _)| conv),
+                    acts: access.acts,
+                };
+                return Some(match crate::harness::tools::call(&caller, name, &args).await {
+                    Ok(text) => text_result(id, text, false),
+                    Err(error) => text_result(id, error, true),
+                });
+            }
+            if crate::design::tools::is_tool(name) {
+                if access.grounding {
+                    return Some(text_result(id, format!("{name} is not available to this run"), true));
+                }
+                let caller = crate::design::tools::Caller { root: access.root.clone(), session: access.session.clone(), acts: access.acts };
+                return Some(match crate::design::tools::call(&caller, name, &args).await {
+                    Ok(text) => text_result(id, text, false),
+                    Err(error) => text_result(id, error, true),
                 });
             }
             if crate::ai_memory::tools::is_tool(name) {
@@ -2327,7 +2435,7 @@ mod tests {
         // so does the whole app (`app_gateway`).
         let own: Vec<String> = tool_names(&reply)
             .into_iter()
-            .filter(|n| !INFRA_TOOLS.contains(&n.as_str()) && !crate::chat_refs::is_tool(n) && !crate::app_gateway::is_tool(n) && !crate::browser_tools::is_tool(n) && !crate::team::designer::is_tool(n) && !crate::crew::board_tools::is_tool(n) && n != PERMISSION_PROMPT_TOOL)
+            .filter(|n| !INFRA_TOOLS.contains(&n.as_str()) && !crate::chat_refs::is_tool(n) && !crate::app_gateway::is_tool(n) && !crate::browser_tools::is_tool(n) && !crate::team::designer::is_tool(n) && !crate::crew::board_tools::is_tool(n) && !crate::design::tools::is_tool(n) && n != PERMISSION_PROMPT_TOOL)
             .collect();
         let expected: Vec<&str> = ["search_knowledge", "recall", "read_note", "memory_list", "read_memory"].into_iter().chain(WORKSPACE_APP_READ_TOOLS.iter().copied()).collect();
         assert_eq!(own, expected);
@@ -2438,7 +2546,7 @@ mod tests {
         // as in the workspace chat's test. This counted them as they were added and went stale.
         let own: Vec<String> = tool_names(&reply)
             .into_iter()
-            .filter(|n| !INFRA_TOOLS.contains(&n.as_str()) && !crate::chat_refs::is_tool(n) && !crate::app_gateway::is_tool(n) && !crate::browser_tools::is_tool(n) && !crate::team::designer::is_tool(n) && !crate::crew::board_tools::is_tool(n) && n != PERMISSION_PROMPT_TOOL)
+            .filter(|n| !INFRA_TOOLS.contains(&n.as_str()) && !crate::chat_refs::is_tool(n) && !crate::app_gateway::is_tool(n) && !crate::browser_tools::is_tool(n) && !crate::team::designer::is_tool(n) && !crate::crew::board_tools::is_tool(n) && !crate::design::tools::is_tool(n) && n != PERMISSION_PROMPT_TOOL)
             .collect();
         let expected: Vec<&str> = MAP_TOOLS
             .iter()

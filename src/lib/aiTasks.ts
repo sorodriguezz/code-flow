@@ -126,6 +126,7 @@ export const AI_TASKS: AiTaskDef[] = [
   // and design from an idea. Read-only in the section's own folder with its bundled skills; the
   // document goes on stdin, so it routes anywhere, a local model included.
   { key: "architecture", labelKey: "task.architecture", hintKey: "task.architectureHint", area: "docs", modelForKey: "task.architectureModelFor" },
+  { key: "design", labelKey: "task.design", hintKey: "task.designHint", area: "docs", modelForKey: "task.designModelFor" },
   { key: "spoken_summary", labelKey: "task.spokenSummary", hintKey: "task.spokenSummaryHint", area: "other", modelForKey: "task.spokenSummaryModelFor" },
   // «Codi», the voice assistant (`AiTask::Codi`): what its own router and the local model cannot run
   // goes to this row's engine, with the app's UI actions as its only tools. Like `chat_title` it runs

@@ -160,6 +160,7 @@ const FlowsView = lazy(() => import("./components/flows/FlowsView").then((m) => 
 const ArchitectureView = lazy(() =>
   import("./components/architecture/ArchitectureView").then((m) => ({ default: m.ArchitectureView })),
 );
+const DesignView = lazy(() => import("./components/design/DesignView").then((m) => ({ default: m.DesignView })));
 const ChatView = lazy(() => import("./components/chat/ChatView").then((m) => ({ default: m.ChatView })));
 const FloatShelf = lazy(() => import("./components/crew/teams/TeamChatWindow").then((m) => ({ default: m.FloatShelf })));
 const ToolboxView = lazy(() => import("./components/toolbox/ToolboxView").then((m) => ({ default: m.ToolboxView })));
@@ -311,6 +312,8 @@ const WORKSPACE_VIEWS: { id: MainView; render: () => ReactElement }[] = [
   { id: "flows", render: () => <FlowsView /> },
   // Architecture documents, like diagrams: about the system, made before any one repository.
   { id: "architecture", render: () => <ArchitectureView /> },
+  // Designs, like architecture documents: about the product, made before any one repository.
+  { id: "design", render: () => <DesignView /> },
   // The toolbox needs no repository at all — a JWT is decoded the same with or without one.
   { id: "toolbox", render: () => <ToolboxView /> },
   // Machine-wide like the toolbox: an engine runs on this computer with or without a project.

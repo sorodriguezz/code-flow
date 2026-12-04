@@ -1,9 +1,10 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { Braces, Folder, FolderGit2, GitBranch, GitCompareArrows, Layers, MessagesSquare, StickyNote } from "lucide-react";
+import { Braces, Folder, FolderGit2, GitBranch, GitCompareArrows, Layers, MessagesSquare, PenTool, StickyNote } from "lucide-react";
 import { FileGlyph } from "../common/FileGlyph";
 import { listRepoFiles } from "../../lib/tauri/commands";
 import { notesLoadTree } from "../../lib/tauri/notesCommands";
 import { chatArtifactsList, chatRefsList } from "../../lib/tauri/chatRefsCommands";
+import { designList } from "../../lib/tauri/designCommands";
 import { codemapFind, type SymbolHit } from "../../lib/tauri/codemapCommands";
 import { rankPaths } from "../../lib/fuzzyPath";
 import { useLanguageStore, useT } from "../../state/languageStore";
@@ -22,7 +23,9 @@ import { useLanguageStore, useT } from "../../state/languageStore";
  *   `[[Título]]` — Notas' own link syntax — which `ai::note_mention_note` reads into the turn in
  *   full, under the knowledge rules (never a local-only book for a cloud engine). And the
  *   workspace's other chats and artifacts: `@chat:<título|id>` (`@chat:"dos palabras"`) and
- *   `@artefacto:<nombre>`, which `chat_refs::refs::mention_notes` reads into the turn.
+ *   `@artefacto:<nombre>`, which `chat_refs::refs::mention_notes` reads into the turn — and the
+ *   workspace's designs, `@diseño:<nombre>` (`design::mention`), so «implementa @diseño:Login» sends
+ *   the design with the question.
  */
 
 /** Rows offered. The list is narrowed by typing, not by scrolling. */
@@ -41,7 +44,7 @@ const cache = new Map<string, { at: number; paths: string[] }>();
 
 /** One row of the menu. `insert` is what goes after the `@`. */
 export interface MentionItem {
-  kind: "path" | "symbol" | "changes" | "branch" | "repo" | "note" | "chat" | "artifact";
+  kind: "path" | "symbol" | "changes" | "branch" | "repo" | "note" | "chat" | "artifact" | "design";
   insert: string;
   /** The bold part of the row and the muted part after it. */
   label: string;
@@ -149,6 +152,39 @@ function useChatRefs(workspaceId: string | null, enabled: boolean) {
   return refs;
 }
 
+/** The words `@diseño:` is typed with — the backend reads all three (`design::mention::PREFIXES`). */
+const DESIGN_WORDS = ["diseño:", "diseno:", "design:"];
+
+const designCache = new Map<string, { at: number; designs: { name: string; screens: number; components: number }[] }>();
+
+/** The workspace's designs («Diseño»), for `@diseño:` — read when the menu needs them. */
+function useDesignNames(workspaceId: string | null, enabled: boolean) {
+  const [designs, setDesigns] = useState(() => (workspaceId ? (designCache.get(workspaceId)?.designs ?? []) : []));
+  useEffect(() => {
+    if (!enabled || !workspaceId) return;
+    const hit = designCache.get(workspaceId);
+    if (hit) setDesigns(hit.designs);
+    if (hit && Date.now() - hit.at < FRESH_MS) return;
+    let live = true;
+    void designList(workspaceId)
+      .then((list) => {
+        const value = list.map((d) => ({ name: d.name, screens: d.screens, components: d.components }));
+        designCache.set(workspaceId, { at: Date.now(), designs: value });
+        if (live) setDesigns(value);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [workspaceId, enabled]);
+  return designs;
+}
+
+/** How a design is cited: `diseño:Login`, quoted when the name has spaces. */
+export function designCitation(word: string, name: string): string {
+  return /\s/.test(name) || name.includes('"') ? `${word}"${name.replace(/"/g, "")}"` : `${word}${name}`;
+}
+
 /** How a chat is cited: its title when one word and unique, quoted when it has spaces, its id when
  *  another chat has the same title. */
 export function chatCitation(title: string, id: string, all: { title: string }[]): string {
@@ -220,7 +256,7 @@ export function mentionAt(text: string, caret: number): { start: number; query: 
 /** `text` with the mention at `start` (as typed up to `caret`) replaced by `@insert` — and a space,
  *  unless it is a folder or a repository the user goes on typing into — and where the caret goes. */
 export function insertMention(text: string, start: number, caret: number, insert: string): { text: string; caret: number } {
-  // A folder, a repository or a bare `chat:` / `artefacto:` is typed on into; anything else ends there.
+  // A folder, a repository or a bare `chat:` / `artefacto:` / `diseño:` is typed on into; anything else ends there.
   const inserted = insert.endsWith("/") || insert.endsWith(":") ? `@${insert}` : `@${insert} `;
   const rest = text.slice(caret).replace(/^\S*/, "").replace(/^ /, "");
   return { text: text.slice(0, start) + inserted + rest, caret: start + inserted.length };
@@ -281,6 +317,8 @@ export function useMentions({
   const refQuery = query.toLowerCase();
   const wantsRefs = active && !noteMention && !!workspaceId && (refQuery.startsWith("chat:") || /^(artefacto|artifact):/.test(refQuery) || (refQuery.length >= 2 && ("chat:".startsWith(refQuery) || "artefacto:".startsWith(refQuery) || "artifact:".startsWith(refQuery))));
   const chatRefs = useChatRefs(workspaceId, wantsRefs);
+  const wantsDesigns = active && !noteMention && !!workspaceId && DESIGN_WORDS.some((w) => refQuery.startsWith(w) || (refQuery.length >= 2 && w.startsWith(refQuery)));
+  const designs = useDesignNames(workspaceId, wantsDesigns);
 
   const items = useMemo<MentionItem[]>(() => {
     if (!active) return [];
@@ -291,6 +329,15 @@ export function useMentions({
         .filter((note) => fold(note.title).includes(needle))
         .slice(0, MAX_ROWS)
         .map((note) => ({ kind: "note" as const, insert: note.title, label: note.title, detail: note.book || label }));
+    }
+    // `@diseño:` — the workspace's designs.
+    const designPrefix = /^(diseño|diseno|design):/.exec(query.toLowerCase());
+    if (workspaceId && designPrefix) {
+      const needle = fold(query.slice(designPrefix[0].length).replace(/^"/, "").trim());
+      return designs
+        .filter((d) => fold(d.name).includes(needle))
+        .slice(0, MAX_ROWS)
+        .map((d) => ({ kind: "design" as const, insert: designCitation(designPrefix[0], d.name), label: d.name, detail: t("design.counts", { screens: d.screens, components: d.components }) }));
     }
     // `@chat:` and `@artefacto:` — the workspace's other chats and artifacts.
     const refPrefix = /^(chat|artefacto|artifact):/.exec(query.toLowerCase());
@@ -314,6 +361,8 @@ export function useMentions({
       if ("chat:".startsWith(lower)) refRows.push({ kind: "chat", insert: "chat:", label: "chat:", detail: t("chat.mentionChat") });
       const word = language === "es" ? "artefacto:" : "artifact:";
       if (word.startsWith(lower) || "artefacto:".startsWith(lower)) refRows.push({ kind: "artifact", insert: word, label: word, detail: t("chat.mentionArtifact") });
+      const designWord = language === "es" ? "diseño:" : "design:";
+      if (DESIGN_WORDS.some((w) => w.startsWith(lower))) refRows.push({ kind: "design", insert: designWord, label: designWord, detail: t("chat.mentionDesign") });
     }
     if (repos) {
       if (inRepo) return rankPaths(paths, pathQuery, MAX_ROWS).map((path) => pathItem(path, `${mentionName(inRepo.name)}/`));
@@ -341,7 +390,7 @@ export function useMentions({
     special.push(...refRows);
     const rest = MAX_ROWS - special.length - found.length;
     return [...special, ...found, ...rankPaths(paths, query, Math.max(0, rest)).map((path) => pathItem(path))];
-  }, [active, noteMention, notes, repos, inRepo, paths, pathQuery, query, symbols, language, t, workspaceId, chatRefs]);
+  }, [active, noteMention, notes, repos, inRepo, paths, pathQuery, query, symbols, language, t, workspaceId, chatRefs, designs]);
 
   const [index, setIndex] = useState(0);
   useEffect(() => setIndex(0), [mention?.query, mention?.start]);
@@ -418,6 +467,8 @@ function ItemIcon({ item }: { item: MentionItem }) {
       return <MessagesSquare size={12} className={muted} />;
     case "artifact":
       return <Layers size={12} className="shrink-0 text-[var(--cf-accent)]" />;
+    case "design":
+      return <PenTool size={12} className="shrink-0 text-[var(--cf-accent)]" />;
     case "symbol":
       return <Braces size={12} className="shrink-0 text-[var(--cf-accent)]" />;
     case "path":

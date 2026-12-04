@@ -28,6 +28,7 @@ import {
   SaveAll,
   ShieldCheck,
   Network,
+  PenTool,
   SquareAsterisk,
   Sparkles,
   TerminalSquare,
@@ -158,6 +159,7 @@ export const VIEW_ITEMS: {
   { id: "chat", labelKey: "tabbar.chat", icon: MessagesSquare },
   { id: "flows", labelKey: "tabbar.flows", icon: Waypoints },
   { id: "architecture", labelKey: "tabbar.architecture", icon: Network },
+  { id: "design", labelKey: "tabbar.design", icon: PenTool },
   { id: "containers", labelKey: "tabbar.containers", icon: Container },
   { id: "toolbox", labelKey: "tabbar.toolbox", icon: Wrench },
 ];
@@ -186,6 +188,7 @@ export function viewShortcutId(id: MainView, workspace?: ApiWorkspace): Shortcut
     chat: "view.chat",
     flows: "view.flows",
     architecture: "view.architecture",
+    design: "view.design",
   };
   return known[id] ?? null;
 }
@@ -225,6 +228,7 @@ export const PALETTE_ALIASES: Record<string, string> = {
   "view:chat:": "chat chatgpt claude conversacion conversation preguntar ask ia ai",
   "view:flows:": "flujos flows n8n zapier cron automatizar automate automatizacion automation programar schedule workflow",
   "view:architecture:": "arquitectura architecture",
+  "view:design:": "diseno design ui ux figma pantallas screens prototipo prototype wireframe maqueta mockup tokens componentes",
   "view:toolbox:": "herramientas tools utilidades utilities",
   "view:ai-panel": "asistente assistant ia ai chat preguntar ask",
   "view:terminal": "terminal consola console shell bash zsh powershell cmd",

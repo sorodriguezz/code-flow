@@ -550,6 +550,7 @@ const TASK_LABELS: Record<string, TranslationKey> = {
   "codi-answer": "usage.task.codiAnswer",
   "codi-read": "usage.task.codiRead",
   architecture: "usage.task.architecture",
+  design: "usage.task.design",
   other: "usage.task.other",
 };
 

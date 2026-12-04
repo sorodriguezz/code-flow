@@ -103,6 +103,10 @@ mod crew;
 mod decide;
 mod runner;
 mod team;
+// «HDP»: governed engineering, optional per repository or workspace (`harness`).
+mod harness;
+// «Diseño»: UI/UX design driven by AI, exported to code and attachable to a repository (`design`).
+mod design;
 mod mcp_registry;
 mod model_registry;
 mod lsp;
@@ -1734,6 +1738,52 @@ sharded_invoke_handler! {
         commands::deps_cmd::deps_update_plan,
         commands::deps_cmd::deps_update_apply,
         commands::deps_cmd::deps_check_alerts,
+        commands::harness_cmd::harness_status,
+        commands::harness_cmd::harness_set_enabled,
+        commands::harness_cmd::harness_write_profile,
+        commands::harness_cmd::harness_approve_profile,
+        commands::harness_cmd::harness_revoke_profile,
+        commands::harness_cmd::harness_tasks,
+        commands::harness_cmd::harness_verifications,
+        commands::harness_cmd::harness_run_checks,
+        commands::harness_cmd::harness_raise_budget,
+        commands::harness_cmd::harness_release_uncertain,
+        commands::harness_cmd::harness_set_task_status,
+        commands::harness_cmd::harness_system,
+        commands::harness_cmd::harness_impact,
+        commands::harness_cmd::harness_changesets,
+        commands::harness_cmd::harness_changeset_step,
+        commands::harness_cmd::harness_dependency_check,
+        commands::harness_cmd::harness_unverified,
+        commands::harness_cmd::harness_open_from_spec,
+        commands::design_cmd::design_list,
+        commands::design_cmd::design_get,
+        commands::design_cmd::design_create,
+        commands::design_cmd::design_rename,
+        commands::design_cmd::design_delete,
+        commands::design_cmd::design_apply_ops,
+        commands::design_cmd::design_save,
+        commands::design_cmd::design_proposals,
+        commands::design_cmd::design_proposal_preview,
+        commands::design_cmd::design_proposal_decide,
+        commands::design_cmd::design_generate,
+        commands::design_cmd::design_extract_tokens,
+        commands::design_cmd::design_import_tokens,
+        commands::design_cmd::design_export_preview,
+        commands::design_cmd::design_export_write,
+        commands::design_cmd::design_a11y,
+        commands::design_cmd::design_flow_edges,
+        commands::design_cmd::design_figma_token_status,
+        commands::design_cmd::design_figma_set_token,
+        commands::design_cmd::design_image_key_status,
+        commands::design_cmd::design_image_set_key,
+        commands::design_cmd::design_generate_image,
+        commands::design_cmd::design_figma_import,
+        commands::design_cmd::design_link_to_repo,
+        commands::design_cmd::design_unlink,
+        commands::design_cmd::design_open_from_repo,
+        commands::design_cmd::design_repo_files,
+        commands::design_cmd::design_outline,
 
         commands::worklog_cmd::worklog_generate,
         commands::tickets_cmd::tickets_list,

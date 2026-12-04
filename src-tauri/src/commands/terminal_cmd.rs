@@ -206,7 +206,7 @@ fn claude_hook_settings(cf: &str) -> serde_json::Value {
         let command = serde_json::json!({ "type": "command", "command": format!("{cf} hook claude {event}"), "timeout": 10 });
         if event == "PreToolUse" {
             let guard = serde_json::json!({ "type": "command", "command": format!("{cf} guard"), "timeout": 660 });
-            serde_json::json!([{ "matcher": "*", "hooks": [command] }, { "matcher": "Bash", "hooks": [guard] }])
+            serde_json::json!([{ "matcher": "*", "hooks": [command] }, { "matcher": "Bash|Edit|MultiEdit|Write|NotebookEdit", "hooks": [guard] }])
         } else if matches!(event, "PostToolUse" | "PermissionRequest") {
             serde_json::json!([{ "matcher": "*", "hooks": [command] }])
         } else {

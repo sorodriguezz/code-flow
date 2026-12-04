@@ -3530,6 +3530,19 @@ void listen("app:foreground", () => {
   void useDbStore.getState().syncConnected();
 });
 
+/** A chat or an agent saved a new connection (`db_connection_create`): it joins the list without a
+ *  reload. Only the list and its folders are re-read — tabs, sessions and the expanded tree stay. */
+void listen<string>("db:connections-changed", (event) => {
+  const workspaceId = useDbStore.getState().workspaceId;
+  if (!workspaceId || event.payload !== workspaceId) return;
+  void dbLoadTree(workspaceId)
+    .then((tree) => {
+      if (useDbStore.getState().workspaceId !== workspaceId) return;
+      useDbStore.setState({ connections: tree.connections, groups: tree.groups });
+    })
+    .catch(() => {});
+});
+
 /** A chat or an agent ran a statement (`db_read`/`db_write`): it is in the history now. */
 void listen("db:history-changed", () => {
   void useDbStore.getState().refreshHistory();

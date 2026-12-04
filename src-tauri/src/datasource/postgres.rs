@@ -1309,31 +1309,9 @@ pub(super) fn cell(row: &[Option<String>], index: usize) -> String {
 // Connection plumbing
 // ---------------------------------------------------------------------------
 
-/// The Postgres role an Entra ID sign-in logs in as.
-///
-/// A person (`az login`) logs in as their own account — the user field when it is filled, otherwise
-/// the account the token was issued to. An application has no such name in its token, and its
-/// `user` field already holds the client id the token was requested with, so the role comes from the
-/// `entra_role` option — or is the client id itself, which is what a role created for it with
-/// `pgaadauth_create_principal_with_oid` is often called.
+/// The Postgres role an Entra ID sign-in logs in as — see [`entra::database_login`].
 fn entra_role(config: &DbConnectionConfig, token: &str) -> Result<String, String> {
-    match config.auth_method {
-        super::DbAuthMethod::EntraServicePrincipal => Ok(config
-            .option("entra_role")
-            .map(str::to_string)
-            .unwrap_or_else(|| config.user.trim().to_string())),
-        _ => {
-            let typed = config.user.trim();
-            if !typed.is_empty() {
-                return Ok(typed.to_string());
-            }
-            entra::token_login(token).ok_or_else(|| {
-                "The Azure CLI's token doesn't name an account to log in as. Enter the PostgreSQL \
-                 role (usually your Entra ID user name) in the user field."
-                    .to_string()
-            })
-        }
-    }
+    entra::database_login(config, token)
 }
 
 /// Postgres wraps a server error in its own type whose `Display` is already the sentence the

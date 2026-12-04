@@ -2129,6 +2129,10 @@ pub fn run(conn: &Connection) -> rusqlite::Result<()> {
     // agent sandboxes with their evidence (`containers::agent_sandbox::store`).
     crate::containers::policy::migrate(conn)?;
     crate::containers::agent_sandbox::store::migrate(conn)?;
+    // «HDP»: approvals, governed tasks, evidence, the token ledger and change sets (`harness`).
+    crate::harness::migrate(conn)?;
+    // «Diseño»: designs and the proposals waiting for review (`design`).
+    crate::design::migrate(conn)?;
     Ok(())
 }
 
