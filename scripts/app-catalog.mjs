@@ -80,7 +80,7 @@ const SPAWNS = /^(?:chat_send|send_chat_message|create_agent_task|codi_order|cod
  *  or Design's writes that skip review: a design changes only by proposals a person accepts, and
  *  exporting or attaching writes files into a repository; a picture is drawn on the person's own
  *  API key, which a model must not spend (2026-12-03). */
-const HANDS_OVER = /^(?:harness_(?:set_enabled|write_profile|approve_profile|revoke_profile|raise_budget|release_uncertain|set_task_status|changeset_step|open_from_spec)|flows_share|supabase_share|remote_import_ppk|remotectl_(?!status$|list_).*|db_update_connection|db_create_connection|db_set_connection_scope|db_move_connection_to_workspace|remote_open_draft_session|remote_create_host|remote_update_host|containers_policy_save|containers_policy_reset|containers_envs_approve_init|design_(?:apply_ops|save|proposal_decide|export_write|link_to_repo|figma_set_token|figma_import|import_tokens|image_set_key|generate_image))$/;
+const HANDS_OVER = /^(?:harness_(?:set_enabled|write_profile|approve_profile|revoke_profile|save_standard|reset_standard|set_repo_standard|dismiss_turn_check)|flows_share|supabase_share|remote_import_ppk|remotectl_(?!status$|list_).*|db_update_connection|db_create_connection|db_set_connection_scope|db_move_connection_to_workspace|remote_open_draft_session|remote_create_host|remote_update_host|containers_policy_save|containers_policy_reset|containers_envs_approve_init|design_(?:apply_ops|save|proposal_decide|export_write|link_to_repo|figma_set_token|figma_import|import_tokens|image_set_key|generate_image))$/;
 
 /** Commands that repoint a connection while keeping its stored token: a model that changed a
  *  server's address could have the app send that token wherever it said (2026-11-18). */

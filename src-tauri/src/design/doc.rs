@@ -630,6 +630,10 @@ impl DesignDoc {
                 let mut local = HashMap::new();
                 regenerate_ids(&mut root, &mut taken, &mut local);
                 root.overrides.clear();
+                // The instance holds the place; a root that kept it would be placed twice, inside the instance.
+                for k in ["position", "x", "y"] {
+                    root.layout.remove(k);
+                }
                 let instance = Node {
                     id: source.id.clone(),
                     kind: "instance".into(),
@@ -1033,7 +1037,7 @@ mod tests {
     fn a_node_becomes_a_component_and_its_place_an_instance() {
         let (mut d, _, root) = doc();
         let out = d.apply(&ops(json!([
-            { "op": "add_node", "parent": root, "node": { "id": "b", "type": "frame", "props": { "as": "button" }, "children": [
+            { "op": "add_node", "parent": root, "node": { "id": "b", "type": "frame", "props": { "as": "button" }, "layout": { "position": "absolute", "x": 190, "y": 80, "width": 189, "height": 68 }, "children": [
                 { "id": "bt", "type": "text", "props": { "text": "Entrar", "bind": "label" } }
             ]}},
             { "op": "make_component", "node": "b", "name": "Botón", "id": "button" },
@@ -1048,6 +1052,11 @@ mod tests {
         assert!(inst.children.is_empty());
         assert_eq!(d.components[0].root.children[0].text(), Some("Entrar"));
         assert_ne!(d.components[0].root.id, "b");
+        // The instance keeps the place; the component's root keeps the size but not the place.
+        assert_eq!(inst.layout.get("x"), Some(&json!(190)));
+        let rl = &d.components[0].root.layout;
+        assert!(rl.get("position").is_none() && rl.get("x").is_none() && rl.get("y").is_none(), "{rl:?}");
+        assert_eq!(rl.get("width"), Some(&json!(189)));
         d.validate().unwrap();
 
         let out = d.apply(&ops(json!([{ "op": "remove_component", "id": "button" }])));

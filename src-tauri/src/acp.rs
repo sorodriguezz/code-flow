@@ -1105,12 +1105,9 @@ async fn answer_request(connection: &Connection, id: Value, method: &str, params
     (!allowed).then(|| command.unwrap_or(title))
 }
 
-/// What HDP refuses of an ACP tool call — see `harness::tools::{write_refusal, install_refusal}`.
-async fn hdp_refusal(policy: &Policy, kind: &str, command: Option<&str>, tool: &Value) -> Option<String> {
-    if kind == "execute" {
-        return crate::harness::tools::install_refusal(&policy.root, command?).await;
-    }
-    if !matches!(kind, "edit" | "delete" | "move") {
+/// What the standards refuse of an ACP tool call, once — see `standards::tools::placement_refusal`.
+async fn hdp_refusal(policy: &Policy, kind: &str, _command: Option<&str>, tool: &Value) -> Option<String> {
+    if kind != "edit" {
         return None;
     }
     let raw = tool["locations"][0]["path"]
@@ -1122,9 +1119,8 @@ async fn hdp_refusal(policy: &Policy, kind: &str, command: Option<&str>, tool: &
         .ok()
         .or_else(|| path.parent().and_then(|dir| dir.canonicalize().ok()).map(|dir| dir.join(path.file_name().unwrap_or_default())))
         .unwrap_or(path);
-    let conversation = crate::ai_runs::current().and_then(|ctx| crate::chat_refs::delegate::conversation_of_run(&ctx.run_id)).map(|(conv, _)| conv);
     let root = policy.root.clone();
-    tokio::task::spawn_blocking(move || crate::harness::tools::write_refusal(&root, conversation.as_deref(), &resolved)).await.ok().flatten()
+    tokio::task::spawn_blocking(move || crate::standards::tools::placement_refusal(&root, &resolved)).await.ok().flatten()
 }
 
 /// The shell line a tool call runs, by the names the three agents give it.

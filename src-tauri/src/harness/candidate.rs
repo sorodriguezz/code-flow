@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use super::{Refusal, Result};
 
-fn git(root: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String> {
+pub(crate) fn git(root: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String> {
     let mut cmd = crate::proc::std_command("git");
     cmd.current_dir(root).args(args);
     for (k, v) in env {
@@ -96,12 +96,6 @@ pub fn export_commit(root: &Path, commit: &str, dest: &Path) -> Result<()> {
     }
     let mut tar = tar::Archive::new(std::io::Cursor::new(archive.stdout));
     tar.unpack(dest).map_err(|e| Refusal::new(format!("could not unpack {commit}: {e}")))
-}
-
-/// The content of `file` at `commit`, or `None` when it is not there.
-pub fn show(root: &Path, commit: &str, file: &str) -> Option<Vec<u8>> {
-    let out = crate::proc::std_command("git").current_dir(root).args(["show", &format!("{commit}:{file}")]).output().ok()?;
-    out.status.success().then_some(out.stdout)
 }
 
 /// Links each of `links` (ignored folders such as `node_modules`) from `root` into `target`, so a
@@ -207,13 +201,6 @@ pub mod tests {
         run(&["-c", "user.email=t@t", "-c", "user.name=t", "add", "-A"]);
         run(&["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "base", "--no-gpg-sign"]);
         dir
-    }
-
-    /// `git init` and a first commit of whatever `root` holds.
-    pub fn commit_all_initial(root: &Path) {
-        let out = std::process::Command::new("git").current_dir(root).args(["init", "-q", "-b", "main"]).output().unwrap();
-        assert!(out.status.success());
-        commit_all(root);
     }
 
     pub fn commit_all(root: &Path) {

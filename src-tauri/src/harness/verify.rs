@@ -249,7 +249,7 @@ async fn verify_repository(repository: &RepositoryInput, input: &Input, support:
             "the approved quality profile was removed from the repository"
         };
         results.push(PolicyResult::new("G0-PROFILE", "G0", repo, "failed").with_findings(vec![Finding {
-            action: Some(format!("a person reviews the change to {} and approves it again", files::PROFILE_PATH)),
+            action: Some("a person reviews the quality profile and approves it again in CodeFlow (Ajustes › Herramientas de IA › HDP)".into()),
             ..Finding::new("G0-PROFILE", repo, message)
         }]));
         results.push(scope);

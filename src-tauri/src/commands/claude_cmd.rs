@@ -1531,8 +1531,8 @@ pub async fn send_chat_message(
             context_sources.push(crate::context::ContextSource::new(crate::context::SourceKind::Diff, "diff", None));
         }
         engine_message.push_str(&diffs);
-        // HDP: a verification of this conversation's task that did not pass, said once to the agent.
-        if let Some(note) = conversation_id.as_deref().and_then(|conv| db.0.lock().ok().and_then(|conn| crate::harness::evidence::turn_note(&conn, conv))) {
+        // The standards: what CodeFlow found in the last turn's change, said once to the agent.
+        if let Some(note) = conversation_id.as_deref().and_then(crate::harness::evidence::turn_note) {
             engine_message.push_str(&note);
         }
         // Other chats and artifacts cited as `@chat:` / `@artefacto:` (`chat_refs::refs`).
@@ -1707,13 +1707,10 @@ pub async fn send_chat_message(
     // it ends; a second one waits on the busy marker (`ai_locks::writers`). Before the checkpoint,
     // so a refused turn has nothing to settle.
     let _writer = ai_locks::writers(std::slice::from_ref(&project.local_path), !analysis)?;
-    // HDP's budget (`crate::harness::ledger`): a conversation working under an open task reserves
-    // this turn's share first, and a spent budget stops here, before any token is used.
-    let hdp_turn = match conversation_id.as_deref().and_then(|conv| db.0.lock().ok().map(|conn| crate::harness::ledger::begin_turn(&conn, conv, run_id.as_deref()))) {
-        Some(Err(spent)) => return Err(format!("HDP: {spent}")),
-        Some(Ok(turn)) => turn,
-        None => crate::harness::ledger::Turn::default(),
-    };
+    // The standards: the state of the files as the turn starts, to tell afterwards whether it changed any.
+    if let Some(conv) = conversation_id.as_deref() {
+        crate::harness::evidence::turn_start(conv, &project.local_path).await;
+    }
     let checkpoint = if plan && config.engine.enforces_read_only() {
         None
     } else {
@@ -1749,7 +1746,7 @@ pub async fn send_chat_message(
             &project.local_path,
             stream_deltas,
             analysis,
-            crate::harness::tools::without_standalone(turn_mcp.block.clone(), &project.local_path),
+            crate::standards::tools::without_standalone(turn_mcp.block.clone(), &project.local_path),
             turn_mcp.app.iter().cloned().chain(browser.clone()).collect(),
             &attachments,
             // A hybrid plan's answer must be the plan's JSON, and a round of the local fix loop the
@@ -1796,23 +1793,10 @@ pub async fn send_chat_message(
     let conversation_id =
         conversation_id.unwrap_or_else(|| format!("conv-{}", uuid::Uuid::new_v4()));
 
-    let used = result.as_ref().ok().and_then(|run| run.usage.as_ref()).filter(|u| !u.is_empty()).map(|u| {
-        u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens
-    });
-    let stopped_for_budget = db.0.lock().ok().and_then(|conn| hdp_turn.finish(&conn, used));
-    // Stopped by HDP's watcher, not by the user: said as what it is, not as a cancelled turn.
-    let result = match (result, stopped_for_budget) {
-        (Err(_), Some(task)) => {
-            if let Some(app) = crate::ai_usage::app() {
-                use tauri::Emitter;
-                let _ = app.emit("harness:changed", serde_json::json!({ "task": task }));
-            }
-            Err(format!("HDP: el presupuesto de tokens de {task} se agotó a mitad de este turno y se detuvo. Súbelo en la tarjeta de la tarea o en Ajustes › Herramientas de IA › HDP para seguir."))
-        }
-        (result, _) => result,
-    };
+    // The standards (`crate::standards`): a turn that changed files is checked by CodeFlow — the
+    // layout of new files and the approved checks — and the next turn is told once.
     if result.is_ok() {
-        crate::harness::evidence::verify_after_turn(&conversation_id);
+        crate::harness::evidence::after_turn(&conversation_id);
     }
     let run = match result {
         Ok(run) => {

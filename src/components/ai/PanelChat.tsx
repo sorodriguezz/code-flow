@@ -19,7 +19,7 @@ import { SelectionActions } from "../chat/SelectionActions";
 import { appendQuote, passageForNewChat } from "../../lib/quoteSelection";
 import { McpMenu } from "../chat/McpMenu";
 import { QueuedMessages, type ComposerQueue } from "../chat/QueuedMessages";
-import { HdpTaskBanner } from "./HdpTaskBanner";
+import { HdpTurnBanner } from "./HdpTurnBanner";
 import { chatQueueKey, useChatQueue, useChatQueueHold } from "../../state/chatQueueStore";
 import { cancelQuotaResume, resumeQuotaNow, useQuotaResumeAt } from "../../state/quotaResumeStore";
 import { FOCUS_CHAT_EVENT, SEND_CHAT_EVENT, openChat, openNewChat, startPanelChatWith, takePendingSend } from "../../lib/aiPanelNav";
@@ -979,7 +979,7 @@ export function PanelChat({
         )}
         {mentions.open && !menuOpen && <MentionMenu items={mentions.items} index={mentions.index} onPick={mentions.pick} listboxId={mentions.listboxId} />}
         <QueuedMessages queue={queue} />
-        <HdpTaskBanner workspaceId={workspaceId} conversationId={conversationId} sending={session.sending} />
+        <HdpTurnBanner conversationId={conversationId} sending={session.sending} />
         {textMenu.menu}
         {removedRepo ? (
           <RemovedRepoNotice />

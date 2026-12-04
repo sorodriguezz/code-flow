@@ -1,7 +1,9 @@
 //! A repository's quality profile: which checks judge a change, proposed from what the repository
 //! declares and approved by a person. The approval is bound to the digest of the file's bytes, so
-//! an agent that edits `.harness/quality.yaml` to make its change pass gets `G0-PROFILE` failed, not
-//! a weaker check. With HDP on, the approved profile is also what the app's other surfaces run as
+//! an agent that edits the profile to make its change pass gets `G0-PROFILE` failed, not a weaker
+//! check. CodeFlow writes the profile into its own data, never into the repository, so it reaches
+//! no commit or push; a repository that brings its own `.harness/quality.yaml` (HDP on its own) has
+//! that one read instead (`files::profile_location`). With HDP on, the approved profile is also what the app's other surfaces run as
 //! the repository's checks (the teams' «Pruebas», the trusted checks of a hybrid task).
 
 use std::path::Path;
@@ -68,6 +70,8 @@ pub struct Status {
     pub source: super::Source,
     /// The profile file's text, or empty when there is none.
     pub text: String,
+    /// Where the profile is read from, or would be written to when there is none.
+    pub location: files::ProfileWhere,
     pub digest: String,
     /// Why the file cannot be used, when it cannot.
     pub error: Option<String>,
@@ -86,10 +90,11 @@ pub fn status(conn: &Connection, project: &Project) -> Status {
     let root = Path::new(&project.local_path);
     let (enabled, source) = super::state_for(conn, project);
     let approval = store::approval(conn, &project.id).ok().flatten();
+    let (path, location) = files::profile_location(root);
     let (text, digest, error, checks) = match files::read_profile(root) {
         Ok(Some((digest, text, profile))) => (text, digest, None, profile.checks),
         Ok(None) => (String::new(), String::new(), None, Vec::new()),
-        Err(e) => (std::fs::read_to_string(root.join(files::PROFILE_PATH)).unwrap_or_default(), String::new(), Some(e.message), Vec::new()),
+        Err(e) => (std::fs::read_to_string(&path).unwrap_or_default(), String::new(), Some(e.message), Vec::new()),
     };
     let approved = !digest.is_empty() && approval.as_ref().is_some_and(|a| a.digest == digest);
     Status {
@@ -99,6 +104,7 @@ pub fn status(conn: &Connection, project: &Project) -> Status {
         source,
         proposal: if text.is_empty() { propose(root) } else { None },
         text,
+        location,
         digest,
         error,
         approval,
@@ -108,20 +114,29 @@ pub fn status(conn: &Connection, project: &Project) -> Status {
     }
 }
 
-/// Writes the proposal (or `text`) as the repository's profile — only where there is none, so a
-/// file the person wrote is never overwritten. The person still has to approve it.
+/// Writes the proposal (or `text`) as the repository's profile, in CodeFlow's own data and never in
+/// the repository, so it reaches no commit or push. A repository that brings its own profile keeps
+/// it: nothing is written over a file the person or their team wrote. The person still has to
+/// approve it.
 pub fn write(project: &Project, text: Option<&str>) -> Result<String> {
+    write_in(&crate::paths::harness_profiles_dir(), project, text)
+}
+
+fn write_in(base: &Path, project: &Project, text: Option<&str>) -> Result<String> {
     let root = Path::new(&project.local_path);
-    let path = root.join(files::PROFILE_PATH);
+    if root.join(files::PROFILE_PATH).is_file() {
+        return Err(Refusal::new(format!("{} already has its own {}: that one is used", project.name, files::PROFILE_PATH)));
+    }
+    let path = files::local_profile_path_in(base, root);
     let text = match text {
         Some(text) => text.to_string(),
         None => propose(root).ok_or_else(|| Refusal::new("no test, lint or type check was found in this repository to propose"))?,
     };
-    files::parse_profile(&text)?;
-    if path.exists() && text.is_empty() {
+    if text.trim().is_empty() {
         return Err(Refusal::new("the profile is empty"));
     }
-    std::fs::create_dir_all(path.parent().unwrap_or(root)).map_err(|e| Refusal::new(e.to_string()))?;
+    files::parse_profile(&text)?;
+    std::fs::create_dir_all(path.parent().unwrap_or(base)).map_err(|e| Refusal::new(e.to_string()))?;
     std::fs::write(&path, &text).map_err(|e| Refusal::new(e.to_string()))?;
     Ok(super::sha256(text.as_bytes()))
 }
@@ -131,7 +146,7 @@ pub fn write(project: &Project, text: Option<&str>) -> Result<String> {
 pub fn approve(conn: &Connection, project: &Project, expected: &str, by: &str) -> Result<()> {
     let root = Path::new(&project.local_path);
     let Some((digest, text, _)) = files::read_profile(root)? else {
-        return Err(Refusal::new(format!("{} has no {}", project.name, files::PROFILE_PATH)));
+        return Err(Refusal::new(format!("{} has no quality profile yet", project.name)));
     };
     if digest != expected {
         return Err(Refusal::new("the profile changed since it was shown: read it again before approving"));
@@ -176,6 +191,43 @@ pub fn standalone_hdp(root: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn project(root: &Path) -> Project {
+        serde_json::from_value(serde_json::json!({
+            "id": "p", "workspace_id": "w", "name": "Repo", "local_path": root.to_string_lossy(), "remote_url": null,
+            "color": "", "icon": "", "ado_org": null, "ado_project": null, "ado_repo_id": null,
+            "github_owner": null, "github_repo": null, "github_host": null, "gitlab_project": null,
+            "gitlab_host": null, "sort_order": 0, "created_at": "", "bitbucket_workspace": null, "bitbucket_repo": null
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_profile_is_kept_in_codeflow_and_never_in_the_repository() {
+        let repo = crate::harness::candidate::tests::repo(&[("package.json", r#"{"scripts":{"test":"vitest run"}}"#)]);
+        let root = repo.path();
+        let base = crate::harness::candidate::Scratch::new("hdp-profiles").unwrap();
+        write_in(base.path(), &project(root), None).unwrap();
+        assert!(!root.join(".harness").exists(), "nothing is written into the repository");
+        let status = std::process::Command::new("git").current_dir(root).args(["status", "--porcelain"]).output().unwrap();
+        assert!(status.stdout.is_empty(), "{}", String::from_utf8_lossy(&status.stdout));
+        let (path, at) = files::profile_location_in(base.path(), root);
+        assert_eq!(at, files::ProfileWhere::Codeflow);
+        assert!(path.starts_with(base.path()) && path.is_file());
+
+        // A worktree of the repository reads the same profile.
+        let wt = crate::harness::candidate::Scratch::new("hdp-wt").unwrap();
+        let wt_root = wt.path().join("tree");
+        let out = std::process::Command::new("git").current_dir(root).args(["worktree", "add", "-q", "-b", "item"]).arg(&wt_root).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(files::profile_location_in(base.path(), &wt_root).0, path);
+
+        // A repository that brings its own profile keeps it: it is read, and nothing is written over it.
+        std::fs::create_dir_all(root.join(".harness")).unwrap();
+        std::fs::write(root.join(files::PROFILE_PATH), std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(files::profile_location_in(base.path(), root).1, files::ProfileWhere::Repository);
+        assert!(write_in(base.path(), &project(root), None).is_err());
+    }
 
     #[test]
     fn proposes_from_package_scripts_with_hdp_gates() {

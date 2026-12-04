@@ -158,6 +158,27 @@ export function nodeCss(node: DesignNode, opts: { width: number; base: number; p
   return css as CSSProperties;
 }
 
+/** Whether a CSS property of an input node paints its field (fill, border, radius, padding, the typed text's color) rather than the labelled block. The export splits the same way. */
+export function isFieldProp(prop: string): boolean {
+  return prop === "color" || prop === "boxShadow" || /^(background|border|padding|outline)/.test(prop);
+}
+
+/** An input node's CSS split between the block (place, size, label) and its field. */
+export function splitInputCss(css: CSSProperties): { block: CSSProperties; field: CSSProperties } {
+  const block: Record<string, unknown> = {};
+  const field: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(css)) (isFieldProp(k) ? field : block)[k] = v;
+  return { block: block as CSSProperties, field: field as CSSProperties };
+}
+
+/** A component's root as an instance draws it: the instance holds the place, so the root keeps none of its own. */
+export function asInstanceRoot(root: DesignNode): DesignNode {
+  const l = root.layout;
+  if (!l || (l.position === undefined && l.x === undefined && l.y === undefined)) return root;
+  const { position: _p, x: _x, y: _y, ...layout } = l;
+  return { ...root, layout };
+}
+
 export function iconName(name: unknown): string {
   return String(name ?? "circle")
     .split(/[^a-zA-Z0-9]+/)

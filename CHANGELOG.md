@@ -16,6 +16,31 @@ Cómo usarlo:
   y el workflow deja un aviso.
 -->
 
+## 2.9.26
+
+### ✨ Nuevo
+
+- **HDP ahora le enseña a la IA a programar bien.** Con HDP activo en un repositorio, la IA trabaja con estándares de ingeniería: código limpio, SOLID, arquitectura en capas, patrones de diseño (cuándo sí y cuándo no), manejo de errores, seguridad, testing, depuración, diseño de APIs, dependencias y SQL, más guías de TypeScript, NestJS, React, Java y Python. Los de HDP vienen traducidos al español y CodeFlow agrega los que faltaban. Solo recibe los que corresponden al stack del repositorio.
+  - **Sin gastar tokens de más.** La IA recibe un índice corto (cerca de 1.000 tokens en un repositorio NestJS) y abre el estándar completo solo cuando va a escribir ese tipo de código, una vez por conversación. Si lo pide de nuevo, se le recuerda que ya lo tiene.
+  - **Las reglas del repositorio mandan.** `AGENTS.md`, `CLAUDE.md` y las skills del propio repositorio (`.ai/skills/`) aparecen en el índice y ganan sobre los estándares. Los estándares ganan sobre copiar código existente con malas prácticas.
+  - **Cada archivo en su lugar.** CodeFlow aprende del propio repositorio dónde vive cada tipo de archivo (controladores, servicios, tests, componentes, hooks) y se lo dice a la IA. Si intenta crear un archivo fuera de esa estructura, una carpeta nueva en la raíz o código suelto, CodeFlow la detiene una vez y le dice dónde van sus pares. Si insiste en la misma ruta, la deja pasar.
+  - **Revisión al terminar, una sola vez.** Antes de dar el cambio por listo, la IA lo revisa contra los puntos «No hagas» y «Verifica» de los estándares que aplican a los archivos que tocó. Si llama a la revisión otra vez sin haber cambiado nada, recibe una línea y no se repite.
+  - **Tus propios estándares.** En Ajustes › Herramientas de IA › HDP, la biblioteca permite ver, editar y restaurar cualquier estándar, y crear los de tu equipo. En cada repositorio puedes apagar los que no quieras, ver la estructura que la IA recibe y configurar los checks.
+
+### ⚠️ Importante
+
+- **HDP deja de tener tareas, presupuesto de tokens, admisión de dependencias, mapa de sistema, contratos y conjuntos de cambios.** Ya no aparece «Subir presupuesto» ni «tarea sin verificar», y un turno nunca se detiene por presupuesto. De HDP se quedan los estándares y la verificación con checks reales: los checks que apruebes (lint, tipos, tests) corren solos, en una copia aislada, después de cada turno que cambia archivos. Si encuentran algo, o si quedó un archivo fuera de la estructura, una tarjeta encima del chat lo muestra, se puede descartar, y la IA lo recibe una sola vez en su siguiente turno.
+
+### 🚀 Mejorado
+
+- **HDP: el perfil de calidad ya no se guarda en el repositorio.** «Escribir la propuesta» lo guarda en CodeFlow, para ese repositorio, y nunca aparece en Cambios ni llega a un commit o a un push. Los worktrees de los equipos usan el mismo perfil. Si un repositorio ya trae su propio `.harness/quality.yaml`, se sigue usando ese, y la tarjeta dice de dónde se lee.
+
+### 🐛 Corregido
+
+- **Diseño: el color de un campo de texto pinta el campo.** En un campo con etiqueta, el relleno, el borde, el radio, el padding y el color del texto ahora se aplican al campo, no al bloque completo de etiqueta y campo. La posición, el tamaño y la tipografía de la etiqueta siguen en el bloque. El código React exportado hace lo mismo: el campo tiene su propia clase.
+- **Diseño: «Convertir en componente» deja el componente donde estaba.** El componente se dibujaba corrido de su lugar, con la selección vacía en el sitio original, y en la sección «Componentes» quedaba fuera de su tarjeta. Esto pasaba con todos los tipos de nodo. Ahora el componente no guarda la posición del nodo: esa posición queda solo en la instancia. Los diseños que ya tenían componentes así también se ven y se exportan bien.
+- **Respaldos: incluyen los diseños y los checks aprobados de HDP.** Al restaurar un respaldo se perdían los documentos de Diseño, sus propuestas y las aprobaciones de checks de cada repositorio. Los diseños viajan con el interruptor «Diagramas», y las aprobaciones viajan con la configuración.
+
 ## 2.9.25
 
 ### ✨ Nuevo

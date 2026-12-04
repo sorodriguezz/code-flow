@@ -7,7 +7,7 @@
 import { createElement, memo, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import { icons, type LucideIcon } from "lucide-react";
 import type { DesignComponent, DesignDoc, DesignNode, StyleMap } from "../../types/design";
-import { iconName, nodeCss } from "../../lib/design/tree";
+import { asInstanceRoot, iconName, nodeCss, splitInputCss } from "../../lib/design/tree";
 
 export interface RenderContext {
   doc: DesignDoc;
@@ -107,6 +107,8 @@ export const DesignNodeView = memo(function DesignNodeView({ node, ctx, parentFl
     }
     case "input": {
       const label = String(node.props?.label ?? "");
+      // Fill, border, radius and padding paint the field; place, size and type stay on the block.
+      const { block, field } = splitInputCss(css);
       const input = (
         <input
           type={String(node.props?.inputType ?? "text")}
@@ -122,13 +124,13 @@ export const DesignNodeView = memo(function DesignNodeView({ node, ctx, parentFl
             border: "1px solid var(--color-border, #d0d4da)",
             background: "var(--color-background, #fff)",
             color: "inherit",
-            ...(label ? {} : css),
+            ...field,
           }}
         />
       );
-      if (!label) return <span {...attrs} style={{ ...RESET, display: "block", ...css }}>{input}</span>;
+      if (!label) return <span {...attrs} style={{ ...RESET, display: "block", ...block }}>{input}</span>;
       return (
-        <label {...attrs} style={{ ...RESET, display: "flex", flexDirection: "column", gap: 6, fontSize: "0.9em", ...css }}>
+        <label {...attrs} style={{ ...RESET, display: "flex", flexDirection: "column", gap: 6, fontSize: "0.9em", ...block }}>
           <span>{label}</span>
           {input}
         </label>
@@ -157,7 +159,7 @@ export const DesignNodeView = memo(function DesignNodeView({ node, ctx, parentFl
       return (
         <div {...attrs} style={{ ...RESET, display: "flex", flexDirection: "column", ...css }}>
           <DesignNodeView
-            node={component.root}
+            node={asInstanceRoot(component.root)}
             ctx={ctx}
             parentFlex
             within={{ component, variant: variantStyles, props, instanceId: within?.instanceId ?? node.id }}

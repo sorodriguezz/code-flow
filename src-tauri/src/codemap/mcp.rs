@@ -329,13 +329,10 @@ fn writes_outside_scope(access: &Access, tool_name: &str, input: &Value) -> Opti
     ))
 }
 
-/// What HDP refuses of a tool call, where it is on for the run's repository or workspace — see
-/// [`crate::harness::tools::write_refusal`] and [`crate::harness::tools::install_refusal`].
+/// What the standards refuse of a tool call, once: a new file written where the repository's
+/// layout says it does not go ([`crate::standards::tools::placement_refusal`]). Only where standards
+/// are on for the file's repository.
 async fn hdp_refusal(access: &Access, tool_name: &str, input: &Value) -> Option<String> {
-    if tool_name == SHELL_TOOL {
-        let command = input.get(PERMISSION_COMMAND_KEY).and_then(Value::as_str)?;
-        return crate::harness::tools::install_refusal(&access.root, command).await;
-    }
     let key = WRITE_TOOLS.iter().find(|(name, _)| *name == tool_name).map(|(_, key)| *key)?;
     let raw = input.get(key).and_then(Value::as_str)?;
     let path = std::path::Path::new(&access.root).join(raw);
@@ -344,9 +341,8 @@ async fn hdp_refusal(access: &Access, tool_name: &str, input: &Value) -> Option<
         .ok()
         .or_else(|| path.parent().and_then(|dir| dir.canonicalize().ok()).map(|dir| dir.join(path.file_name().unwrap_or_default())))
         .unwrap_or(path);
-    let conversation = access.run.as_deref().and_then(crate::chat_refs::delegate::conversation_of_run).map(|(conv, _)| conv);
     let root = access.root.clone();
-    tokio::task::spawn_blocking(move || crate::harness::tools::write_refusal(&root, conversation.as_deref(), &resolved)).await.ok().flatten()
+    tokio::task::spawn_blocking(move || crate::standards::tools::placement_refusal(&root, &resolved)).await.ok().flatten()
 }
 
 /// Places any run may write outside its repository: the temporary folders, and Claude Code's own
@@ -2017,9 +2013,8 @@ async fn answer(access: &Access, message: Value) -> Option<Value> {
                      round trips and the tokens; one or two calls are app_call's.",
                 );
             }
-            if !access.codi && !access.grounding && crate::harness::tools::offered(&access.root, &access.session) {
-                instructions.push(' ');
-                instructions.push_str(crate::harness::tools::INSTRUCTIONS);
+            if !access.codi && !access.grounding && crate::standards::tools::offered(&access.root, &access.session) {
+                instructions.push_str(&crate::standards::tools::instructions(&access.root, &access.session));
             }
             if !access.codi && !access.grounding && crate::design::tools::has_designs(&access.root, &access.session) {
                 instructions.push_str(crate::design::tools::INSTRUCTIONS);
@@ -2108,10 +2103,10 @@ async fn answer(access: &Access, message: Value) -> Option<Value> {
                 tools.extend(crate::chat_refs::tools(access.acts));
                 tools.push(permission_prompt_tool());
             }
-            // HDP's tools (`crate::harness`), only where a person turned it on for this repository or
-            // workspace — with it off, a run sees nothing new.
-            if !access.grounding && crate::harness::tools::offered(&access.root, &access.session) {
-                tools.extend(crate::harness::tools::schemas(access.acts));
+            // The engineering standards (`crate::standards`), only where a person turned them on for
+            // this repository or workspace — with them off, a run sees nothing new.
+            if !access.grounding && crate::standards::tools::offered(&access.root, &access.session) {
+                tools.extend(crate::standards::tools::schemas(access.acts));
             }
             // The workspace's designs (`crate::design`): read them anywhere, propose changes on a
             // turn that may act — never applied until a person accepts them.
@@ -2146,17 +2141,17 @@ async fn answer(access: &Access, message: Value) -> Option<Value> {
                     None => text_result(id, format!("unknown tool {name}"), true),
                 });
             }
-            if crate::harness::tools::is_tool(name) {
+            if crate::standards::tools::is_tool(name) {
                 if access.grounding {
                     return Some(text_result(id, format!("{name} is not available to this run"), true));
                 }
-                let caller = crate::harness::tools::Caller {
+                let caller = crate::standards::tools::Caller {
                     root: access.root.clone(),
                     session: access.session.clone(),
                     conversation: access.run.as_deref().and_then(crate::chat_refs::delegate::conversation_of_run).map(|(conv, _)| conv),
                     acts: access.acts,
                 };
-                return Some(match crate::harness::tools::call(&caller, name, &args).await {
+                return Some(match crate::standards::tools::call(&caller, name, &args).await {
                     Ok(text) => text_result(id, text, false),
                     Err(error) => text_result(id, error, true),
                 });

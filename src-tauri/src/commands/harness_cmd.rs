@@ -1,12 +1,12 @@
-//! «HDP» in CodeFlow, as the settings pane, the task cards and the «Sistema» view see it. The rules
-//! are in [`crate::harness`]; this file loads projects, holds the database lock only while it reads
-//! or writes, and tells every window when something changed (`harness:changed`).
+//! «HDP» in CodeFlow — the engineering standards and the checks — as the settings pane and the chat
+//! see it. The rules are in [`crate::standards`] and [`crate::harness`]; this file loads projects,
+//! holds the database lock only while it reads or writes, and tells every window when something
+//! changed (`harness:changed`).
 //!
-//! Everything a person decides lives here and nowhere an agent can reach: turning HDP on or off,
-//! approving a profile, raising a budget, releasing what is uncertain, approving and delivering a
-//! change set.
+//! Everything a person decides lives here and nowhere an agent can reach: turning standards on or
+//! off, which standards a repository uses, editing them, and approving the checks' profile.
 
-use std::path::PathBuf;
+use std::path::Path;
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -14,7 +14,8 @@ use tauri::{AppHandle, Emitter, State};
 
 use crate::db::models::Project;
 use crate::db::{queries, Db};
-use crate::harness::{self, changeset, evidence, ledger, profile, store, system};
+use crate::harness::{self, evidence, profile, store};
+use crate::standards;
 
 fn conn_of<'a>(db: &'a State<'_, Db>) -> Result<crate::db::DbGuard<'a>, String> {
     db.0.lock().map_err(|e| e.to_string())
@@ -22,14 +23,6 @@ fn conn_of<'a>(db: &'a State<'_, Db>) -> Result<crate::db::DbGuard<'a>, String> 
 
 fn projects(db: &State<'_, Db>, workspace_id: &str) -> Result<Vec<Project>, String> {
     queries::list_projects(&*conn_of(db)?, workspace_id).map_err(|e| e.to_string())
-}
-
-fn enabled(db: &State<'_, Db>, workspace_id: &str) -> Result<Vec<Project>, String> {
-    Ok(harness::enabled_projects(&*conn_of(db)?, workspace_id))
-}
-
-fn task(db: &State<'_, Db>, task_id: &str) -> Result<store::TaskRow, String> {
-    store::task(&*conn_of(db)?, task_id).map_err(|e| e.to_string())?.ok_or_else(|| "La tarea ya no existe".to_string())
 }
 
 fn changed(app: &AppHandle, workspace_id: &str) {
@@ -79,8 +72,9 @@ pub fn harness_set_enabled(app: AppHandle, db: State<'_, Db>, workspace_id: Stri
     Ok(())
 }
 
-/// Writes the proposed profile as the repository's `.harness/quality.yaml` (never over one that is
-/// there). Returns its digest, which the person then approves.
+/// Writes the proposed profile into CodeFlow's own data for the repository, never into the
+/// repository (and not when it brings its own `.harness/quality.yaml`). Returns its digest, which
+/// the person then approves.
 #[tauri::command]
 pub fn harness_write_profile(app: AppHandle, db: State<'_, Db>, project_id: String) -> Result<String, String> {
     let project = crate::commands::ado_cmd::load_project(&db, &project_id)?;
@@ -111,183 +105,107 @@ fn whoami() -> String {
     std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_else(|_| "person".into())
 }
 
-/// One task as its card shows it: the task, its budget, and how its evidence stands.
+/// One standard as a repository's card lists it: whether it applies to the stack and whether it is on.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TaskCard {
-    pub task: store::TaskRow,
-    pub budget: ledger::Standing,
-    pub evidence: evidence::Standing,
-    pub summary: Option<Value>,
+pub struct RepoStandard {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub origin: String,
+    pub on: bool,
 }
 
-fn card(conn: &rusqlite::Connection, task: store::TaskRow, projects: &[Project]) -> TaskCard {
-    let budget = ledger::standing(conn, &task);
-    let evidence = evidence::standing(conn, &task, projects);
-    let summary = evidence.verification.as_ref().map(|row| evidence::summarize(&task, row));
-    TaskCard { task, budget, evidence, summary }
-}
-
-/// The workspace's tasks, newest first — or one conversation's (`session`).
-#[tauri::command]
-pub async fn harness_tasks(db: State<'_, Db>, workspace_id: String, session: Option<String>) -> Result<Vec<TaskCard>, String> {
-    let all = projects(&db, &workspace_id)?;
-    let conn = conn_of(&db)?;
-    let tasks = match session.filter(|s| !s.is_empty()) {
-        Some(session) => store::tasks_of_session(&conn, &session),
-        None => store::tasks(&conn, &workspace_id, 100),
-    }
-    .map_err(|e| e.to_string())?;
-    Ok(tasks.into_iter().filter(|t| t.workspace_id == workspace_id).map(|t| card(&conn, t, &all)).collect())
-}
-
-/// A verification kept whole: every policy, every finding, each command's output.
-#[tauri::command]
-pub fn harness_verifications(db: State<'_, Db>, task_id: String) -> Result<Vec<store::VerificationRow>, String> {
-    store::verifications(&*conn_of(&db)?, &task_id).map_err(|e| e.to_string())
-}
-
-/// Verifies a task now — runs its approved checks — as a person asks it from its card.
-#[tauri::command]
-pub async fn harness_run_checks(app: AppHandle, db: State<'_, Db>, task_id: String) -> Result<TaskCard, String> {
-    let task = task(&db, &task_id)?;
-    let on = enabled(&db, &task.workspace_id)?;
-    evidence::verify_task(&task, &on).await.map_err(String::from)?;
-    let all = projects(&db, &task.workspace_id)?;
-    let fresh = self::task(&db, &task_id)?;
-    let card = card(&*conn_of(&db)?, fresh, &all);
-    changed(&app, &task.workspace_id);
-    Ok(card)
+/// What a repository's card shows of its standards: its stack, the standards for it, its own
+/// skills and rule files, and its layout as an agent is told it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoStandards {
+    pub stack: Vec<String>,
+    pub standards: Vec<RepoStandard>,
+    pub repo_skills: Vec<standards::RepoSkill>,
+    pub rule_files: Vec<String>,
+    pub structure: String,
 }
 
 #[tauri::command]
-pub fn harness_raise_budget(app: AppHandle, db: State<'_, Db>, task_id: String, tokens: i64) -> Result<(), String> {
-    let task = task(&db, &task_id)?;
-    ledger::raise(&*conn_of(&db)?, &task, tokens).map_err(String::from)?;
-    changed(&app, &task.workspace_id);
-    Ok(())
-}
-
-/// Releases the reservations left `uncertain` (a turn that failed without saying what it used):
-/// the person has looked and they count as nothing.
-#[tauri::command]
-pub fn harness_release_uncertain(app: AppHandle, db: State<'_, Db>, task_id: String) -> Result<usize, String> {
-    let task = task(&db, &task_id)?;
-    let released = ledger::release_uncertain(&*conn_of(&db)?, &task).map_err(String::from)?;
-    changed(&app, &task.workspace_id);
-    Ok(released)
-}
-
-#[tauri::command]
-pub fn harness_set_task_status(app: AppHandle, db: State<'_, Db>, task_id: String, status: String) -> Result<(), String> {
-    if !matches!(status.as_str(), "cancelled" | "open") {
-        return Err("Solo se puede cancelar o reabrir una tarea".into());
-    }
-    let task = task(&db, &task_id)?;
-    store::set_task_status(&*conn_of(&db)?, &task.id, &status).map_err(|e| e.to_string())?;
-    changed(&app, &task.workspace_id);
-    Ok(())
-}
-
-/// The workspace as a system: its repositories with HDP on, how they relate and the contracts
-/// between them.
-#[tauri::command]
-pub async fn harness_system(db: State<'_, Db>, workspace_id: String) -> Result<Value, String> {
-    let on = enabled(&db, &workspace_id)?;
-    let graph = tokio::task::spawn_blocking(move || system::discover(&on)).await.map_err(|e| e.to_string())?;
-    let order = graph.order(&graph.repositories).0;
-    let conn = conn_of(&db)?;
-    // Each contract as it is now joins its history: a new version is kept, the same one is not.
-    for contract in &graph.contracts {
-        let _ = harness::contracts::record(&conn, &workspace_id, contract);
-    }
-    let versions: Vec<Value> = graph
-        .contracts
-        .iter()
-        .map(|c| json!({ "contract": c.id, "versions": harness::contracts::versions(&conn, &workspace_id, &c.id) }))
-        .collect();
-    Ok(json!({ "graph": graph, "order": order, "versions": versions }))
-}
-
-/// What a task would affect beyond what it declared: consumers it does not verify, contracts it
-/// changes and whether the change breaks them.
-#[tauri::command]
-pub async fn harness_impact(db: State<'_, Db>, task_id: String) -> Result<system::Impact, String> {
-    let task = task(&db, &task_id)?;
-    let on = enabled(&db, &task.workspace_id)?;
+pub async fn harness_get_repo_standards(db: State<'_, Db>, project_id: String) -> Result<RepoStandards, String> {
+    let project = crate::commands::ado_cmd::load_project(&db, &project_id)?;
+    let off = standards::turned_off(&*conn_of(&db)?, &project.id);
+    let root = project.local_path.clone();
     tokio::task::spawn_blocking(move || {
-        let graph = system::discover(&on);
-        system::impact(&graph, &task, &on)
+        let path = Path::new(&root);
+        let tags = standards::stack_tags(path);
+        let list = standards::catalog()
+            .into_iter()
+            .filter(|s| standards::applies_to(s, &tags))
+            .map(|s| RepoStandard { on: !off.contains(&s.id), id: s.id, title: s.title, description: s.description, origin: s.origin })
+            .collect();
+        RepoStandards {
+            stack: standards::stack_labels(path),
+            standards: list,
+            repo_skills: standards::repo_skills(path),
+            rule_files: standards::rule_files(path).into_iter().map(str::to_string).collect(),
+            structure: standards::structure::layout_of(path).map(|l| standards::structure::summary(&l)).unwrap_or_default(),
+        }
     })
     .await
     .map_err(|e| e.to_string())
 }
 
+/// Turns one standard on or off for a repository.
 #[tauri::command]
-pub fn harness_changesets(db: State<'_, Db>, workspace_id: String) -> Result<Vec<changeset::ChangeSet>, String> {
-    changeset::list(&*conn_of(&db)?, &workspace_id).map_err(|e| e.to_string())
+pub fn harness_set_repo_standard(app: AppHandle, db: State<'_, Db>, project_id: String, id: String, on: bool) -> Result<(), String> {
+    let project = crate::commands::ado_cmd::load_project(&db, &project_id)?;
+    standards::set_turned_off(&*conn_of(&db)?, &project.id, &id, !on).map_err(|e| e.to_string())?;
+    changed(&app, &project.workspace_id);
+    Ok(())
 }
 
-/// One step of a change set, by the person: `prepare` (from a task), `verify`, `approve`, `deliver`
-/// (patches into `folder`, in dependency order, nothing committed), `reconcile`, `abandon`.
+/// Every standard, CodeFlow's (with the person's edits) and the person's own.
 #[tauri::command]
-pub async fn harness_changeset_step(
-    app: AppHandle,
-    db: State<'_, Db>,
-    workspace_id: String,
-    step: String,
-    task_id: Option<String>,
-    set_id: Option<String>,
-    folder: Option<String>,
-) -> Result<Option<changeset::ChangeSet>, String> {
-    let on = enabled(&db, &workspace_id)?;
-    let need_set = || set_id.clone().filter(|s| !s.is_empty()).ok_or_else(|| "Falta el change set".to_string());
-    let outcome = match step.as_str() {
-        "prepare" => {
-            let task = task(&db, task_id.as_deref().unwrap_or_default())?;
-            Some(changeset::prepare(&*conn_of(&db)?, &task, &on).map_err(String::from)?)
-        }
-        "verify" => Some(changeset::verify(&need_set()?, &on).await.map_err(String::from)?),
-        "approve" => Some(changeset::approve(&*conn_of(&db)?, &need_set()?, &on, &whoami()).map_err(String::from)?),
-        "deliver" => {
-            let folder = PathBuf::from(folder.filter(|f| !f.is_empty()).ok_or("Elige una carpeta para los parches")?);
-            Some(changeset::deliver(&*conn_of(&db)?, &need_set()?, &on, &folder).map_err(String::from)?)
-        }
-        "reconcile" => Some(changeset::reconcile(&*conn_of(&db)?, &need_set()?, &on).map_err(String::from)?),
-        "abandon" => {
-            changeset::abandon(&*conn_of(&db)?, &need_set()?).map_err(String::from)?;
-            None
-        }
-        other => return Err(format!("Paso desconocido: {other}")),
-    };
-    changed(&app, &workspace_id);
-    Ok(outcome)
+pub fn harness_list_standards() -> Vec<standards::Standard> {
+    standards::catalog()
 }
 
-/// `dependency_check`, as a person asks it from the settings pane.
+/// Saves a standard the person wrote or edited. `replacing`: the id it had, when editing.
 #[tauri::command]
-pub async fn harness_dependency_check(package: String) -> Result<Value, String> {
-    let (eco, name, version) = harness::admission::parse_spec(&package)?;
-    Ok(harness::admission::evaluate(eco, &name, version.as_deref()).await.answer())
+pub fn harness_save_standard(app: AppHandle, text: String, replacing: Option<String>) -> Result<standards::Standard, String> {
+    let saved = standards::save_in(&standards::user_dir(), &text, replacing.as_deref())?;
+    let _ = app.emit("harness:changed", json!({}));
+    Ok(saved)
 }
 
-/// The task this conversation opened that may write and has no passing verification of the files as
-/// they are now — what the chat's banner offers to verify.
+/// A built-in standard back to CodeFlow's text, or the person's own one deleted.
 #[tauri::command]
-pub fn harness_unverified(db: State<'_, Db>, workspace_id: String, conversation_id: String) -> Result<Option<store::TaskRow>, String> {
-    let all = projects(&db, &workspace_id)?;
-    Ok(harness::tasks::unverified(&*conn_of(&db)?, &conversation_id, &all))
+pub fn harness_reset_standard(app: AppHandle, id: String) -> Result<(), String> {
+    standards::reset_in(&standards::user_dir(), &id)?;
+    let _ = app.emit("harness:changed", json!({}));
+    Ok(())
 }
 
-/// Opens a task from an HDP specification file (`apiVersion: hdp.io/v1`), as `hdp task create
-/// --spec` does: its acceptance, protected paths and allowed paths become the task's contract.
+/// A starting text for a new standard of the person's own.
 #[tauri::command]
-pub fn harness_open_from_spec(app: AppHandle, db: State<'_, Db>, workspace_id: String, path: String, profile: Option<String>) -> Result<store::TaskRow, String> {
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("No se pudo leer {path}: {e}"))?;
-    let spec = harness::files::parse_spec(&text, &path).map_err(String::from)?;
-    let on = enabled(&db, &workspace_id)?;
-    let request = harness::tasks::Open { spec: Some(spec), profile, origin: "person".into(), session: format!("person:{workspace_id}"), ..Default::default() };
-    let (task, _) = harness::tasks::open(&*conn_of(&db)?, &workspace_id, &on, &request).map_err(String::from)?;
-    changed(&app, &workspace_id);
-    Ok(task)
+pub fn harness_get_standard_template() -> String {
+    "---\nid: mi-estandar\ntitle: Mi estándar\ndescription: Una línea que diga cuándo aplicarlo; es lo que la IA ve en el índice.\napplies: [all]\n---\n# Mi estándar\n\nPropósito: qué problema evita.\n\n## Haz\n\n- \n\n## No hagas\n\n- \n\n## Verifica\n\n- \n".to_string()
+}
+
+/// What CodeFlow found after a conversation's last turn that changed files, when it found something.
+#[tauri::command]
+pub fn harness_turn_check(conversation_id: String) -> Option<evidence::TurnCheck> {
+    evidence::last_problem(&conversation_id)
+}
+
+#[tauri::command]
+pub fn harness_dismiss_turn_check(conversation_id: String) {
+    evidence::dismiss(&conversation_id);
+}
+
+/// Runs a repository's approved checks on its files as they are now, from the settings pane.
+#[tauri::command]
+pub async fn harness_run_checks(db: State<'_, Db>, project_id: String) -> Result<Value, String> {
+    let project = crate::commands::ado_cmd::load_project(&db, &project_id)?;
+    let root = std::path::PathBuf::from(&project.local_path);
+    let report = evidence::verify_root(&project, &root).await?;
+    Ok(evidence::summarize(&report))
 }

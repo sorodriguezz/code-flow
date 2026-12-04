@@ -9,7 +9,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::doc::{token_ref, Component, DesignDoc, Node, Override, Screen};
+use super::doc::{token_ref, Component, DesignDoc, Node, Screen};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -303,6 +303,17 @@ fn declarations(layout: &serde_json::Map<String, Value>, style: &serde_json::Map
     out
 }
 
+/// Whether a CSS property of an input paints its field rather than the labelled block: as
+/// `isFieldProp` on the canvas.
+fn is_field_prop(prop: &str) -> bool {
+    prop == "color" || prop == "box-shadow" || ["background", "border", "padding", "outline"].iter().any(|p| prop.starts_with(p))
+}
+
+/// Declarations split between a labelled input's block and its field.
+fn split_field(decls: Vec<(String, String)>) -> (Vec<(String, String)>, Vec<(String, String)>) {
+    decls.into_iter().partition(|(p, _)| !is_field_prop(p))
+}
+
 fn align_value(s: &str) -> String {
     match s {
         "start" => "flex-start".into(),
@@ -431,7 +442,12 @@ impl Ctx<'_> {
     fn component(&self, c: &Component, name: &str) -> (String, Option<String>, Vec<(String, String)>) {
         let mut out = Out::new(0);
         out.nested = true;
-        self.node(&c.root, &mut out, 2, false, Some(c));
+        // Where the component sits is each instance's; its root keeps no place of its own (older designs kept it).
+        let mut root = c.root.clone();
+        for k in ["position", "x", "y"] {
+            root.layout.remove(k);
+        }
+        self.node(&root, &mut out, 2, false, Some(c));
         let mut fields: Vec<String> = c.props.iter().map(|(k, v)| {
             let ty = match v {
                 Value::Bool(_) => "boolean",
@@ -517,6 +533,57 @@ impl Ctx<'_> {
         css.trim_end().to_string() + "\n"
     }
 
+    /// The `className` of one styled element, recording its CSS rules (CSS Modules) on the way.
+    /// `variants`: the declarations each component variant adds to it.
+    fn class_attr(
+        &self,
+        out: &mut Out,
+        class: &str,
+        decls: Vec<(String, String)>,
+        overrides: BTreeMap<String, Vec<(String, String)>>,
+        variants: Vec<(String, Vec<(String, String)>)>,
+    ) -> String {
+        let attr = match self.styling {
+            Styling::CssModules => {
+                let has_rules = !decls.is_empty() || !overrides.is_empty();
+                if variants.is_empty() {
+                    has_rules.then(|| format!(" className={{styles.{class}}}"))
+                } else {
+                    out.variants = true;
+                    let mut parts = vec![format!("styles.{class}")];
+                    for (v, _) in &variants {
+                        parts.push(format!("variant === {v:?} && styles.{class}_{}", kebab(v).replace('-', "_")));
+                    }
+                    Some(format!(" className={{cx({})}}", parts.join(", ")))
+                }
+            }
+            Styling::Tailwind => {
+                let mut classes: Vec<String> = decls.iter().map(|(p, v)| tw(p, v)).collect();
+                for (q, d) in &overrides {
+                    let prefix = q.replace("@media (min-width: ", "min-[").replace("@media (max-width: ", "max-[").replace(")", "]:");
+                    classes.extend(d.iter().map(|(p, v)| format!("{prefix}{}", tw(p, v))));
+                }
+                if variants.is_empty() {
+                    (!classes.is_empty()).then(|| format!(" className=\"{}\"", classes.join(" ")))
+                } else {
+                    let mut parts = vec![format!("{:?}", classes.join(" "))];
+                    for (v, d) in &variants {
+                        let vc: Vec<String> = d.iter().map(|(p, val)| tw(p, val)).collect();
+                        parts.push(format!("variant === {v:?} ? {:?} : \"\"", vc.join(" ")));
+                    }
+                    Some(format!(" className={{[{}].join(\" \")}}", parts.join(", ")))
+                }
+            }
+        };
+        if self.styling == Styling::CssModules {
+            for (v, d) in &variants {
+                out.rules.push((format!("{class}_{}", kebab(v).replace('-', "_")), d.clone(), BTreeMap::new()));
+            }
+            out.rules.insert(out.rules.len() - variants.len(), (class.to_string(), decls, overrides));
+        }
+        attr.unwrap_or_default()
+    }
+
     fn query(&self, base: u32, bp: &str) -> Option<String> {
         let bp: u32 = bp.parse().ok()?;
         Some(if base == 0 || bp >= base { format!("@media (min-width: {bp}px)") } else { format!("@media (max-width: {bp}px)") })
@@ -555,50 +622,39 @@ impl Ctx<'_> {
         let class = out.classes.camel(&label);
 
         // Variants of the component that change this node.
-        let variant_rules: Vec<(String, &Override)> = component
-            .map(|c| c.variants.iter().filter_map(|(v, nodes)| nodes.get(&n.id).map(|o| (v.clone(), o))).collect())
+        let mut variants: Vec<(String, Vec<(String, String)>)> = component
+            .map(|c| c.variants.iter().filter_map(|(v, nodes)| nodes.get(&n.id).map(|o| (v.clone(), declarations(&o.layout, &o.style, parent_flex)))).collect())
             .unwrap_or_default();
 
-        let class_attr = match self.styling {
-            Styling::CssModules => {
-                let has_rules = !decls.is_empty() || !overrides.is_empty();
-                if variant_rules.is_empty() {
-                    has_rules.then(|| format!(" className={{styles.{class}}}"))
-                } else {
-                    out.variants = true;
-                    let mut parts = vec![format!("styles.{class}")];
-                    for (v, _) in &variant_rules {
-                        parts.push(format!("variant === {v:?} && styles.{class}_{}", kebab(v).replace('-', "_")));
-                    }
-                    Some(format!(" className={{cx({})}}", parts.join(", ")))
+        // A labelled input is a block around a field: fill, border, radius and padding paint the
+        // field, with a class of its own, as on the canvas.
+        let labelled = n.kind == "input" && n.props.get("label").and_then(Value::as_str).is_some_and(|l| !l.is_empty());
+        let field_attr = if labelled {
+            let (block, field) = split_field(decls);
+            decls = block;
+            let mut field_overrides = BTreeMap::new();
+            for (q, d) in overrides.iter_mut() {
+                let (block, field) = split_field(std::mem::take(d));
+                *d = block;
+                if !field.is_empty() {
+                    field_overrides.insert(q.clone(), field);
                 }
             }
-            Styling::Tailwind => {
-                let mut classes: Vec<String> = decls.iter().map(|(p, v)| tw(p, v)).collect();
-                for (q, d) in &overrides {
-                    let prefix = q.replace("@media (min-width: ", "min-[").replace("@media (max-width: ", "max-[").replace(")", "]:");
-                    classes.extend(d.iter().map(|(p, v)| format!("{prefix}{}", tw(p, v))));
-                }
-                if variant_rules.is_empty() {
-                    (!classes.is_empty()).then(|| format!(" className=\"{}\"", classes.join(" ")))
-                } else {
-                    let mut parts = vec![format!("{:?}", classes.join(" "))];
-                    for (v, o) in &variant_rules {
-                        let vc: Vec<String> = declarations(&o.layout, &o.style, parent_flex).iter().map(|(p, val)| tw(p, val)).collect();
-                        parts.push(format!("variant === {v:?} ? {:?} : \"\"", vc.join(" ")));
-                    }
-                    Some(format!(" className={{[{}].join(\" \")}}", parts.join(", ")))
+            overrides.retain(|_, d| !d.is_empty());
+            let mut field_variants = Vec::new();
+            for (v, d) in variants.iter_mut() {
+                let (block, field) = split_field(std::mem::take(d));
+                *d = block;
+                if !field.is_empty() {
+                    field_variants.push((v.clone(), field));
                 }
             }
+            let field_class = out.classes.camel(&format!("{label} field"));
+            self.class_attr(out, &field_class, field, field_overrides, field_variants)
+        } else {
+            String::new()
         };
-        if self.styling == Styling::CssModules {
-            out.rules.push((class.clone(), decls, overrides));
-            for (v, o) in &variant_rules {
-                let d = declarations(&o.layout, &o.style, parent_flex);
-                out.rules.push((format!("{class}_{}", kebab(v).replace('-', "_")), d, BTreeMap::new()));
-            }
-        }
-        let class_attr = class_attr.unwrap_or_default();
+        let class_attr = self.class_attr(out, &class, decls, overrides, variants);
         let events = self.events(n, out);
         let text = |n: &Node| -> String {
             match (component, n.props.get("bind").and_then(Value::as_str)) {
@@ -651,7 +707,7 @@ impl Ctx<'_> {
                     out.jsx.push_str(&format!("{pad}<input{class_attr} type={} placeholder={}{aria}{events} />\n", attr(ty), attr(placeholder)));
                 } else {
                     out.jsx.push_str(&format!(
-                        "{pad}<label{class_attr}>\n{pad}  <span>{}</span>\n{pad}  <input type={} placeholder={}{events} />\n{pad}</label>\n",
+                        "{pad}<label{class_attr}>\n{pad}  <span>{}</span>\n{pad}  <input{field_attr} type={} placeholder={}{events} />\n{pad}</label>\n",
                         escape(label),
                         attr(ty),
                         attr(placeholder)
@@ -930,6 +986,31 @@ mod tests {
         let rule = |class: &str| css.split(&format!(".{class} {{")).nth(1).and_then(|r| r.split('}').next()).unwrap_or_default().to_string();
         assert!(rule("caja").contains("position: relative;"), "{css}");
         assert!(rule("punto").contains("position: absolute;") && rule("punto").contains("left: 40px;") && rule("punto").contains("top: 24px;"), "{css}");
+    }
+
+    #[test]
+    fn a_labelled_input_paints_its_field_and_a_component_root_keeps_no_place() {
+        let mut d = DesignDoc::starter("Campo");
+        let root = d.pages[0].screens[0].root.id.clone();
+        let ops: Vec<Op> = serde_json::from_value(json!([
+            { "op": "add_node", "parent": root, "node": { "id": "in", "name": "Correo", "type": "input", "props": { "label": "Correo" }, "layout": { "position": "absolute", "x": 10, "y": 20, "width": 240 }, "style": { "background": "#8ad", "borderRadius": "8px", "fontSize": "14px" } } },
+            { "op": "add_node", "parent": root, "node": { "id": "b", "name": "Botón", "type": "frame", "layout": { "position": "absolute", "x": 190, "y": 80, "width": 189 } } },
+            { "op": "make_component", "node": "b", "name": "Botón", "id": "btn" },
+        ]))
+        .unwrap();
+        assert!(d.apply(&ops).iter().all(|o| o.ok));
+        // An older design whose component root kept its place still exports without it.
+        d.components[0].root.layout.insert("x".into(), json!(190));
+        let files = export(&d, &[], Styling::CssModules).unwrap();
+        let css = &files.iter().find(|f| f.path == "Campo.module.css").unwrap().content;
+        let tsx = &files.iter().find(|f| f.path == "Campo.tsx").unwrap().content;
+        let rule = |css: &str, class: &str| css.split(&format!(".{class} {{")).nth(1).and_then(|r| r.split('}').next()).unwrap_or_default().to_string();
+        assert!(tsx.contains("<input className={styles.correoField}"), "{tsx}");
+        let (block, field) = (rule(css, "correo"), rule(css, "correoField"));
+        assert!(block.contains("left: 10px;") && block.contains("width: 240px;") && block.contains("font-size: 14px;") && !block.contains("background"), "{css}");
+        assert!(field.contains("background: #8ad;") && field.contains("border-radius: 8px;") && !field.contains("left"), "{css}");
+        let comp = &files.iter().find(|f| f.path == "components/Boton.module.css").unwrap().content;
+        assert!(comp.contains("width: 189px;") && !comp.contains("left:") && !comp.contains("position: absolute"), "{comp}");
     }
 
     #[test]

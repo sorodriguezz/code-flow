@@ -1411,7 +1411,7 @@ fn quality_text(quality: &Quality, created: bool) -> String {
 // ---------------------------------------------------------------- the brief
 
 /// What a repository is made of, from the manifests at its root and one level down.
-fn stack_of(root: &Path) -> Vec<String> {
+pub(crate) fn stack_of(root: &Path) -> Vec<String> {
     fn of_folder(dir: &Path) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         let text = |name: &str| std::fs::read_to_string(dir.join(name)).ok();

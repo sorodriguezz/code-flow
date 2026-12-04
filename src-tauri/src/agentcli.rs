@@ -765,7 +765,9 @@ async fn dispatch(request: Request, app: &AppHandle) -> Reply {
     }
 }
 
-/// The `hdp` verb — see its arm in the dispatcher.
+/// The `hdp` verb — see its arm in the dispatcher. `write <path>`: a new file where the
+/// repository's layout says it does not go is refused once (`standards::tools::placement_refusal`);
+/// `install` is no longer gated; `stop`: the new files out of place, said once.
 async fn hdp(request: &Request) -> Reply {
     let cwd = request.cwd.trim().to_string();
     if cwd.is_empty() {
@@ -780,16 +782,12 @@ async fn hdp(request: &Request) -> Reply {
                 .or_else(|| path.parent().and_then(|dir| dir.canonicalize().ok()).map(|dir| dir.join(path.file_name().unwrap_or_default())))
                 .unwrap_or(path);
             let root = cwd.clone();
-            match tokio::task::spawn_blocking(move || crate::harness::tools::write_refusal(&root, None, &resolved)).await.ok().flatten() {
+            match tokio::task::spawn_blocking(move || crate::standards::tools::placement_refusal(&root, &resolved)).await.ok().flatten() {
                 Some(refusal) => Reply::no(refusal),
                 None => Reply::ok(""),
             }
         }
-        Some("install") => match crate::harness::tools::install_refusal(&cwd, &request.text).await {
-            Some(refusal) => Reply::no(refusal),
-            None => Reply::ok(""),
-        },
-        Some("stop") => Reply::ok(tokio::task::spawn_blocking(move || crate::harness::tools::stop_reminder(&cwd)).await.ok().flatten().unwrap_or_default()),
+        Some("stop") => Reply::ok(tokio::task::spawn_blocking(move || crate::standards::tools::stop_reminder(&cwd)).await.ok().flatten().unwrap_or_default()),
         _ => Reply::ok(""),
     }
 }

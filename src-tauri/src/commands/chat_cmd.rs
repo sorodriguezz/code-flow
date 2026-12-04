@@ -1767,13 +1767,6 @@ pub async fn chat_send(
         let _ = sync_skills_into_project(&skills, &conversation.workspace_id, &project.local_path);
     }
 
-    // HDP's budget (`crate::harness::ledger`): a conversation working under an open task reserves
-    // this turn's share first, and a spent budget stops here, before the question is filed or any token used.
-    let hdp_turn = match Some(conversation_id.as_str()).and_then(|conv| db.0.lock().ok().map(|conn| crate::harness::ledger::begin_turn(&conn, conv, run_id.as_deref()))) {
-        Some(Err(spent)) => return Err(format!("HDP: {spent}")),
-        Some(Ok(turn)) => turn,
-        None => crate::harness::ledger::Turn::default(),
-    };
     // Both ids exist before anything can await, for the two different reasons in the doc above.
     let assistant_message_id = uuid::Uuid::new_v4().to_string();
     let (turn, question_id) = {
@@ -1960,6 +1953,11 @@ pub async fn chat_send(
             dir.to_string_lossy().to_string()
         }
     };
+    // The standards: the state of a repository's files as the turn starts, to tell afterwards
+    // whether it changed any (a workspace chat has no single repository: it is not tracked).
+    if project.is_some() {
+        crate::harness::evidence::turn_start(&conversation_id, &cwd).await;
+    }
 
     // Skills, for a repo-less turn, in either mode — a skill is instructions, and a read-only turn
     // can follow instructions. `sync_skills_into_project` above covers the repository case; this is
@@ -2097,8 +2095,8 @@ pub async fn chat_send(
             noted = true;
         }
     }
-    // HDP: a verification of this conversation's task that did not pass, said once to the agent.
-    if let Some(note) = db.0.lock().ok().and_then(|conn| crate::harness::evidence::turn_note(&conn, &conversation_id)) {
+    // The standards: what CodeFlow found in the last turn's change, said once to the agent.
+    if let Some(note) = crate::harness::evidence::turn_note(&conversation_id) {
         engine_message.push_str(&note);
     }
     // Who else is working in this conversation's repository right now, if it has one — the same
@@ -2318,7 +2316,7 @@ pub async fn chat_send(
                 // A turn that may not write asks its engine for the strongest read-only mode that
                 // engine's CLI enforces — see the module docs, §1, for which ones that is.
                 read_only: !write_access,
-                mcp_block: crate::harness::tools::without_standalone(turn_mcp.block.clone(), &cwd),
+                mcp_block: crate::standards::tools::without_standalone(turn_mcp.block.clone(), &cwd),
                 app_mcp: turn_mcp.app.iter().cloned().chain(ws_knowledge.as_ref().map(|(server, _)| server.clone())).chain(browser.clone()).collect(),
                 json_schema: None,
                 extra_dirs: &ws_extra_dirs,
@@ -2380,23 +2378,10 @@ pub async fn chat_send(
         (!produced_paths.is_empty()).then(|| serde_json::to_string(&produced_paths).unwrap_or_default())
     };
 
-    let used = result.as_ref().ok().and_then(|run| run.usage.as_ref()).filter(|u| !u.is_empty()).map(|u| {
-        u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens
-    });
-    let stopped_for_budget = db.0.lock().ok().and_then(|conn| hdp_turn.finish(&conn, used));
-    // Stopped by HDP's watcher, not by the user: said as what it is, not as a cancelled turn.
-    let result = match (result, stopped_for_budget) {
-        (Err(_), Some(task)) => {
-            if let Some(app) = crate::ai_usage::app() {
-                use tauri::Emitter;
-                let _ = app.emit("harness:changed", serde_json::json!({ "task": task }));
-            }
-            Err(format!("HDP: el presupuesto de tokens de {task} se agotó a mitad de este turno y se detuvo. Súbelo en la tarjeta de la tarea o en Ajustes › Herramientas de IA › HDP para seguir."))
-        }
-        (result, _) => result,
-    };
+    // The standards (`crate::standards`): a turn that changed files is checked by CodeFlow — the
+    // layout of new files and the approved checks — and the next turn is told once.
     if result.is_ok() {
-        crate::harness::evidence::verify_after_turn(&conversation_id);
+        crate::harness::evidence::after_turn(&conversation_id);
     }
     let run = match result {
         Ok(run) => {

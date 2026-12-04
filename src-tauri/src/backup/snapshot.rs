@@ -248,6 +248,12 @@ pub const TABLES: &[&str] = &[
     "ai_experiences",
     "ai_model_registry",
     "ai_evaluations",
+    // HDP's approved quality checks per repository: an approval is a decision the user took, and a
+    // restore that dropped it would have every repository's checks waiting to be approved again.
+    "harness_profiles",
+    // Design documents and the AI's proposals on them: drawn by hand, like the diagrams.
+    "design_docs",
+    "design_proposals",
 ];
 
 /// Tables that are deliberately *not* in a backup, and the only sanctioned way to be absent from
@@ -367,6 +373,17 @@ pub const NEVER_BACKED_UP: &[&str] = &[
     // project of this computer's engine. Restored elsewhere it would list checkouts and containers
     // that do not exist there.
     "container_envs",
+    // Quality-check measurements per commit (`harness_baselines`): taken on this machine's
+    // toolchain and redone by the next check run.
+    "harness_baselines",
+    // HDP's governed tasks, their verifications, token ledger, contract versions and change sets:
+    // unused since 2.9.26, when HDP became standards plus checks. The tables remain only so older
+    // databases still open.
+    "harness_tasks",
+    "harness_verifications",
+    "harness_ledger",
+    "harness_contract_versions",
+    "harness_changesets",
 ];
 
 // ---------------------------------------------------------------------------
@@ -444,6 +461,8 @@ pub const CORE_TABLES: &[&str] = &[
     "flow_data_rows",
     // A flow's tests are part of how it was made.
     "flow_tests",
+    // HDP's approved checks: setup, like the rest of this list.
+    "harness_profiles",
 ];
 
 /// The optional groups, in the order the panel lists them.
@@ -493,7 +512,8 @@ pub const GROUPS: &[Group] = &[
         // group most able to dominate a backup — and somebody trimming a file to fit a shared
         // drive should be able to drop the drawings without dropping the writing.
         key: "diagrams",
-        tables: &["diagram_folders", "diagrams", "diagram_templates"],
+        // The Design app's documents ride here: drawings too, and as able to grow large.
+        tables: &["diagram_folders", "diagrams", "diagram_templates", "design_docs", "design_proposals"],
     },
     Group {
         // Its own switch, and the one whose *absence* is as much the point as its presence: the

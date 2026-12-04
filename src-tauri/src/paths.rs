@@ -356,6 +356,15 @@ pub fn reviewer_dir() -> PathBuf {
     state_dir().join("reviewer")
 }
 
+/// The quality profiles CodeFlow keeps for repositories (`crate::harness::files`), one file per
+/// repository: kept here, out of the working copy, so a profile never reaches a commit or a push.
+///
+/// State, not cache: a lost profile undoes a person's approval. A reset takes it with the database
+/// that holds the approvals.
+pub fn harness_profiles_dir() -> PathBuf {
+    state_dir().join("harness").join("profiles")
+}
+
 /// The clones of the reference repositories (`crate::refrepos`), one folder per repository id.
 ///
 /// Under the state root: the app made them and a clone brings any of them back, so a reset may take

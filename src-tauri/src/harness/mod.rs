@@ -1,52 +1,28 @@
-//! «HDP» — the Harness Development Platform, absorbed: governed engineering for the repositories
-//! where the user turns it on (user, 2026-12-03: «quiero que HDP sea un opcional dentro de codeflow y
-//! que se pueda activar por repo o por workspace … pero a la vez también seguir con hdp en paralelo
-//! para gente que no quiera usar codeflow»).
+//! «HDP» in CodeFlow, the checks half: a repository's checks (lint, types, tests) that a person
+//! approved, run on an exact copy of the files after a turn that changed them and whenever an agent
+//! asks (`verify_changes`). The other half — the engineering knowledge an agent codes by, which is
+//! what HDP is for here — is [`crate::standards`]. Both turn on together, per workspace or per
+//! repository (user, 2026-12-03); a repository's own setting wins over its workspace's.
 //!
-//! What it adds on top of what CodeFlow already does:
+//! - [`profile`]: the repository's quality profile, kept in CodeFlow (or the repository's own
+//!   `.harness/quality.yaml` when it brings one), proposed from what the repository declares and
+//!   **approved by a person**, the approval bound to the file's digest;
+//! - [`verify`]: the verdict, from exit codes on an exact copy of the candidate and never from what
+//!   an agent says, with HDP's legacy ratchet and boundary mutation;
+//! - [`evidence`]: who asks for a verdict (a team item, an agent, a chat turn) and what is told.
 //!
-//! - [`profile`]: the repository's quality profile (`.harness/quality.yaml`), proposed from what
-//!   the repository declares and **approved by a person**, the approval bound to the file's digest;
-//! - [`verify`]: the verdict on a change, from exit codes on an exact copy of the candidate and
-//!   never from what an agent says — with scope, protected acceptance files, dependency admission,
-//!   a legacy ratchet and boundary mutation — and [`evidence`] bound to the candidate's digest, which
-//!   goes stale the moment a file changes;
-//! - [`classify`] and [`tasks`]: tasks classified without a model (complexity T0–T6, repository
-//!   scope R0–R5, risk), with a write scope and a token budget of their tier, kept in [`ledger`];
-//! - [`admission`] and [`docs`]: a package checked before it is added, and the documentation of the
-//!   exact version a repository resolves;
-//! - [`system`], [`contracts`] and [`changeset`]: the workspace as a system — a graph across
-//!   repositories, OpenAPI contracts with a compatibility diff, and coordinated change sets.
+//! HDP's governed tasks, token budgets, dependency admission, system map, contracts and change
+//! sets were taken out (user, 2026-12-04: «lo que yo tenía pensado para HDP era que la IA tenga
+//! conocimientos duros de programación … pero no todo esto de tareas, limitaciones de tokens»).
+//! Their tables are still created so an older database opens as before; nothing uses them.
 //!
-//! **Compatibility with HDP on its own.** The files in a repository are HDP's (`apiVersion:
-//! hdp.io/v1`), and the tools a chat gets carry HDP's names and answers (`task_open`,
-//! `task_verify`, … — [`tools`]), so a repository prepared with one works with the other. What is
-//! private stays private: approvals, evidence and budgets live in CodeFlow's database, as HDP keeps
-//! its own under `~/.local/state/hdp`. An approval made in one does not count in the other, on
-//! purpose — it is a person's act on a digest. `COMPAT.md` next to this file is the contract.
-//!
-//! **Off by default.** Nothing here runs, and no chat sees a tool of it, until the user turns it on
-//! for a workspace or a repository (Settings › Herramientas de IA › HDP). A repository's own setting
-//! wins over its workspace's.
-//!
-//! Nothing in this module approves, applies, grants or raises a budget on an agent's behalf: those
-//! are the person's, and they are buttons in the window.
+//! Nothing here approves a profile or turns anything on for an agent: those are the person's.
 
-pub mod admission;
 pub mod candidate;
-pub mod changeset;
-pub mod classify;
-mod conformance;
-pub mod contracts;
-pub mod docs;
 pub mod evidence;
 pub mod files;
-pub mod ledger;
 pub mod profile;
 pub mod store;
-pub mod system;
-pub mod tasks;
-pub mod tools;
 pub mod verify;
 
 use rusqlite::Connection;

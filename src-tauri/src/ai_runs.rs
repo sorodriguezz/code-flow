@@ -481,10 +481,6 @@ fn push_line(ctx: &RunCtx, stream: &'static str, line: &str, cap: usize) {
     if line.is_empty() {
         return;
     }
-    // Read whole, before the cut below: an assistant message's usage comes after its content.
-    if stream == "stdout" {
-        crate::harness::ledger::on_line(&ctx.run_id, line);
-    }
     let line = if line.chars().count() > cap {
         format!("{}…", line.chars().take(cap).collect::<String>())
     } else {

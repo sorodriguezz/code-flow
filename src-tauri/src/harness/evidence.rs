@@ -1,51 +1,22 @@
-//! Evidence: a task's verifications, each bound to the digests of the candidates it judged. A
-//! verification is **current** only while every repository it judged still has that digest — one
-//! edit anywhere and it is stale, whatever it said. Delivery and approval read this, never the
-//! word of whoever made the change.
+//! The verdict on a change: the repository's approved checks run by the engine ([`super::verify`])
+//! on the files as they are, and the layout of the new files ([`crate::standards::structure`]).
+//! Three callers: a team item's worktree ([`verify_worktree`]), an agent asking (`verify_changes`,
+//! [`verify_root`]), and CodeFlow itself after a chat turn that changed files ([`after_turn`]),
+//! whose result the person sees above the composer and the next turn is told once ([`turn_note`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 
-use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use super::store::{self, TaskRow, VerificationRow};
-use super::tasks::spec_of;
 use super::verify::{self, PolicyResult, RepositoryInput, Report};
-use super::{files, Refusal, Result};
+use super::{files, store};
 use crate::db::models::Project;
 
-/// The engine's input for `task`: one entry per repository the task names, with what was approved
-/// and what was fixed when it opened.
-pub fn inputs(conn: &Connection, task: &TaskRow, projects: &[Project]) -> Result<verify::Input> {
-    let spec = spec_of(task);
-    let mut repositories = Vec::new();
-    for id in spec.scope.touched() {
-        let project = super::find(projects, &id).ok_or_else(|| Refusal::new(format!("the task names {id}, which is not a repository of this workspace with HDP on")))?;
-        let root = PathBuf::from(&project.local_path);
-        let approval = store::approval(conn, &project.id)?;
-        let current = files::read_profile(&root).ok().flatten().map(|(digest, _, _)| digest);
-        let oracle: BTreeMap<String, String> = task.oracle.get(&id).and_then(|o| serde_json::from_value(o.clone()).ok()).unwrap_or_default();
-        let baseline = task.baselines.get(&id).and_then(Value::as_str).map(str::to_string).or_else(|| super::candidate::head(&root)).unwrap_or_default();
-        repositories.push(RepositoryInput {
-            id: id.clone(),
-            project_id: project.id.clone(),
-            root,
-            writable: spec.scope.write.contains(&id),
-            verified: spec.scope.write.contains(&id) || spec.scope.verify.contains(&id),
-            allowed_paths: spec.scope.allowed_paths.get(&id).cloned(),
-            approved: approval.map(|a| (a.digest, a.body)),
-            current_profile_digest: current,
-            protected_globs: spec.protected_paths.get(&id).cloned().unwrap_or_default(),
-            oracle,
-            baseline_commit: baseline,
-        });
-    }
-    Ok(verify::Input { risk: task.risk.clone(), acceptance: spec.acceptance, repositories, runner: None })
-}
-
-/// The engine's store and gates, on the app's database.
+/// The engine's store, on the app's database. Dependency admission is no longer CodeFlow's: the
+/// `dependencies` standard guides it, and the build and tests decide.
 pub struct AppSupport;
 
 impl verify::Support for AppSupport {
@@ -57,51 +28,25 @@ impl verify::Support for AppSupport {
         let _ = crate::ai_usage::with_conn(|conn| store::set_baseline(conn, project_id, commit, check, digest, metric));
     }
 
-    fn dependencies(&self, repository: &RepositoryInput, changed: &[String], candidate: &Path) -> Option<PolicyResult> {
-        super::admission::tech_deps(repository, changed, candidate)
+    fn dependencies(&self, _repository: &RepositoryInput, _changed: &[String], _candidate: &Path) -> Option<PolicyResult> {
+        None
     }
 }
 
-/// Verifies `task` as its files are now, keeps the verification and returns it.
-pub async fn verify_task(task: &TaskRow, projects: &[Project]) -> Result<VerificationRow> {
-    let input = crate::ai_usage::with_conn(|conn| inputs(conn, task, projects)).ok_or_else(|| Refusal::new("CodeFlow is not ready yet"))??;
-    let report = verify::verify(&input, &AppSupport).await;
-    let row = VerificationRow {
-        id: uuid::Uuid::new_v4().to_string(),
-        task_id: task.id.clone(),
-        status: report.status.clone(),
-        candidates: json!(report.candidates),
-        report: serde_json::to_value(&report).unwrap_or(Value::Null),
-        created_at: super::now(),
-    };
-    crate::ai_usage::with_conn(|conn| -> Result<()> {
-        store::insert_verification(conn, &row)?;
-        if row.status == "passed" && task.status == "open" {
-            store::set_task_status(conn, &task.id, "verified")?;
-        }
-        Ok(())
-    })
-    .ok_or_else(|| Refusal::new("CodeFlow is not ready yet"))??;
-    Ok(row)
-}
-
-/// A team item's verdict: the worktree where a member made its change, judged against the commit it
-/// started from by the repository's approved profile. There is no task here — the item is the unit,
-/// so there is no oracle nor allowed paths — and the risk is `medium`, the one at which a profile's
-/// usual checks apply. `None` when HDP is off for `project` or its profile has no approval yet: then
-/// the team's own checks decide, as without HDP.
-pub async fn verify_worktree(project: &Project, worktree: &Path, base: &str, runner: Option<verify::Runner>) -> Option<Report> {
+/// The engine's input for the files of `root` (a project's folder or a worktree of it) against the
+/// commit `base` (`""`: its HEAD), at the risk at which a profile's usual checks apply. `None` when
+/// standards are off for `project` or its profile has no approval yet.
+fn input_for(project: &Project, root: &Path, base: &str, runner: Option<verify::Runner>) -> Option<verify::Input> {
     let repository = crate::ai_usage::with_conn(|conn| {
         if !super::enabled_for(conn, project) {
             return None;
         }
         let approval = store::approval(conn, &project.id).ok().flatten()?;
-        let current = files::read_profile(worktree).ok().flatten().map(|(digest, _, _)| digest);
-        let id = super::repository_id(project);
+        let current = files::read_profile(root).ok().flatten().map(|(digest, _, _)| digest);
         Some(RepositoryInput {
-            id: id.clone(),
+            id: super::repository_id(project),
             project_id: project.id.clone(),
-            root: worktree.to_path_buf(),
+            root: root.to_path_buf(),
             writable: true,
             verified: true,
             allowed_paths: None,
@@ -109,15 +54,30 @@ pub async fn verify_worktree(project: &Project, worktree: &Path, base: &str, run
             current_profile_digest: current,
             protected_globs: Vec::new(),
             oracle: BTreeMap::new(),
-            baseline_commit: if base.is_empty() { super::candidate::head(worktree).unwrap_or_default() } else { base.to_string() },
+            baseline_commit: if base.is_empty() { super::candidate::head(root).unwrap_or_default() } else { base.to_string() },
         })
     })
     .flatten()?;
-    let input = verify::Input { risk: "medium".into(), acceptance: Vec::new(), repositories: vec![repository], runner };
+    Some(verify::Input { risk: "medium".into(), acceptance: Vec::new(), repositories: vec![repository], runner })
+}
+
+/// A team item's verdict: the worktree where a member made its change, judged against the commit
+/// it started from. `None` when standards are off for `project` or its profile has no approval:
+/// then the team's own checks decide.
+pub async fn verify_worktree(project: &Project, worktree: &Path, base: &str, runner: Option<verify::Runner>) -> Option<Report> {
+    let input = input_for(project, worktree, base, runner)?;
     Some(verify::verify(&input, &AppSupport).await)
 }
 
-/// What a report says went wrong, one line per policy that did not pass — for a member to fix.
+/// The verdict on the files of `root` as they are now, for `verify_changes`.
+pub async fn verify_root(project: &Project, root: &Path) -> std::result::Result<Report, String> {
+    let input = input_for(project, root, "", None).ok_or_else(|| {
+        format!("{} has no approved quality profile, so there are no checks to run. A person writes and approves it in CodeFlow (Ajustes › Herramientas de IA › HDP); until then, run the repository's own lint and tests yourself.", project.name)
+    })?;
+    Ok(verify::verify(&input, &AppSupport).await)
+}
+
+/// What a report says went wrong, one line per policy that did not pass — for an agent to fix.
 pub fn failures(report: &Report) -> String {
     report
         .results
@@ -131,94 +91,7 @@ pub fn failures(report: &Report) -> String {
         .join("\n")
 }
 
-/// The task a chat is working under: its newest open or verified one that may write.
-fn chat_task(conn: &Connection, session: &str) -> Option<TaskRow> {
-    store::tasks_of_session(conn, session)
-        .ok()?
-        .into_iter()
-        .filter(|t| (t.status == "open" || t.status == "verified") && !spec_of(t).scope.write.is_empty())
-        .max_by(|a, b| a.created_at.cmp(&b.created_at))
-}
-
-/// After a chat turn: when its task's files changed since they were last verified, CodeFlow
-/// verifies them itself — real checks, no model, no tokens — so the person sees the verdict and the
-/// next turn is told it ([`turn_note`]). The agent was asked to call `task_verify`; this does not
-/// trust that it did. In the background: checks can take minutes.
-pub fn verify_after_turn(session: &str) {
-    let session = session.to_string();
-    tauri::async_runtime::spawn(async move {
-        let found = crate::ai_usage::with_conn(|conn| {
-            let task = chat_task(conn, &session)?;
-            let projects = super::enabled_projects(conn, &task.workspace_id);
-            let standing = standing(conn, &task, &projects);
-            // Already judged as the files are now — by the agent's task_verify or an earlier pass.
-            (!standing.current).then_some((task, projects))
-        })
-        .flatten();
-        let Some((task, projects)) = found else { return };
-        if verify_task(&task, &projects).await.is_ok() {
-            if let Some(app) = crate::ai_usage::app() {
-                use tauri::Emitter;
-                let _ = app.emit("harness:changed", json!({ "workspaceId": task.workspace_id, "task": task.r#ref }));
-            }
-        }
-    });
-}
-
-/// Verifications already told to the agent, so each is said once.
-static TOLD: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::LazyLock::new(Default::default);
-
-/// What the next turn of a chat is told about its task's last verification, when it did not pass:
-/// the verdict and what failed, once per verification. `None` when there is nothing to say.
-pub fn turn_note(conn: &Connection, session: &str) -> Option<String> {
-    let task = chat_task(conn, session)?;
-    let row = store::latest_verification(conn, &task.id).ok()??;
-    if row.status == "passed" || !TOLD.lock().ok()?.insert(row.id.clone()) {
-        return None;
-    }
-    let report: Report = serde_json::from_value(row.report.clone()).ok()?;
-    Some(format!(
-        "\n\n[HDP] CodeFlow verified {} after your last turn: {}. What did not pass:\n{}\nFix it and call task_verify again; the change is not done until it answers PASSED. Do not weaken a test or a check to pass.",
-        task.r#ref,
-        row.status.to_uppercase(),
-        failures(&report)
-    ))
-}
-
-/// How the evidence of a task stands.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Standing {
-    pub verification: Option<VerificationRow>,
-    /// The last verification still describes the files: every digest it judged is the one now.
-    pub current: bool,
-    /// The repositories whose files changed since.
-    pub stale: Vec<String>,
-}
-
-pub fn standing(conn: &Connection, task: &TaskRow, projects: &[Project]) -> Standing {
-    let Some(verification) = store::latest_verification(conn, &task.id).ok().flatten() else {
-        return Standing { verification: None, current: false, stale: Vec::new() };
-    };
-    let judged: BTreeMap<String, String> = serde_json::from_value(verification.candidates.clone()).unwrap_or_default();
-    let mut stale = Vec::new();
-    for (id, digest) in &judged {
-        let now = super::find(projects, id).and_then(|p| super::candidate::digest(Path::new(&p.local_path)).ok());
-        if now.as_deref() != Some(digest.as_str()) {
-            stale.push(id.clone());
-        }
-    }
-    let current = !judged.is_empty() && stale.is_empty();
-    Standing { verification: Some(verification), current, stale }
-}
-
-/// The last verification passed and still describes the files.
-pub fn current_pass(conn: &Connection, task: &TaskRow, projects: &[Project]) -> bool {
-    let standing = standing(conn, task, projects);
-    standing.current && standing.verification.is_some_and(|v| v.status == "passed")
-}
-
-/// Findings shown to an agent; the rest stay in the evidence.
+/// Findings shown to an agent; the rest stay in CodeFlow.
 const MAX_FINDINGS: usize = 12;
 
 fn clip(text: &str, limit: usize) -> String {
@@ -226,37 +99,26 @@ fn clip(text: &str, limit: usize) -> String {
         return text.to_string();
     }
     let cut: String = text.chars().take(limit).collect();
-    format!("{cut}… (more in the evidence)")
+    format!("{cut}…")
 }
 
-/// What `task_verify` answers: HDP's summary, small enough to read. The verdict is the engine's.
-pub fn summarize(task: &TaskRow, row: &VerificationRow) -> Value {
-    let report: Report = match serde_json::from_value(row.report.clone()) {
-        Ok(report) => report,
-        Err(_) => return json!({ "task": task.r#ref, "verdict": row.status.to_uppercase() }),
-    };
+/// What `verify_changes` answers: the verdict and what to fix, small enough to read.
+pub fn summarize(report: &Report) -> Value {
     let count = |status: &str| report.results.iter().filter(|r| r.status == status).count();
     let not_passed: Vec<Value> = report
         .results
         .iter()
         .filter(|r| r.status == "failed" || r.status == "error")
-        .map(|r| json!({ "check": r.policy, "repository": r.repository, "status": r.status, "mandatory": r.mandatory }))
+        .map(|r| json!({ "check": r.policy, "status": r.status, "mandatory": r.mandatory }))
         .collect();
-    let mut findings: Vec<&verify::Finding> = report.results.iter().flat_map(|r| r.findings.iter()).collect();
-    findings.sort_by_key(|f| f.policy.starts_with("DONE"));
+    let findings: Vec<&verify::Finding> = report.results.iter().flat_map(|r| r.findings.iter()).collect();
     let shown: Vec<Value> = findings
         .iter()
         .take(MAX_FINDINGS)
         .map(|f| {
             let mut v = json!({ "check": f.policy, "message": clip(&f.message, 600) });
-            if let Some(r) = &f.repository {
-                v["repository"] = json!(r);
-            }
             if let Some(file) = &f.file {
                 v["file"] = json!(f.line.map_or(file.clone(), |l| format!("{file}:{l}")));
-            }
-            if let Some(e) = &f.expected {
-                v["expected"] = json!(clip(e, 200));
             }
             if let Some(a) = &f.actual {
                 v["actual"] = json!(clip(a, 1200));
@@ -267,24 +129,140 @@ pub fn summarize(task: &TaskRow, row: &VerificationRow) -> Value {
             v
         })
         .collect();
-    let pending: Vec<Value> = report.criteria.iter().filter(|c| c.status != "verified").map(|c| json!({ "id": c.id, "missing": c.missing })).collect();
-    let mut out = json!({
-        "task": task.r#ref,
-        "verification": row.id,
+    json!({
         "verdict": report.status.to_uppercase(),
         "checks": { "passed": count("passed"), "failed": not_passed, "notApplicable": count("not-applicable") },
         "findings": shown,
         "next": match report.status.as_str() {
-            "passed" => "the task is verified as the files are now; any further change needs task_verify again",
-            "failed" => "fix what the findings say and call task_verify again; do not weaken a test or a check to pass",
-            _ => "a mandatory check could not be evaluated, so nothing is verified: read the findings; if it needs a decision of the person, say so and stop",
+            "passed" => "the checks pass on the files as they are now",
+            "failed" => "fix what the findings say and run verify_changes again; never weaken a test or a check to pass",
+            _ => "a check could not run, so nothing is verified: read the findings and tell the person if it needs them",
         },
+    })
+}
+
+// ---------------------------------------------------------------- a chat's turns
+
+/// How a conversation's last change stands, as the person sees it above the composer.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnCheck {
+    pub repository: String,
+    /// `passed`, `failed`, `error` or `none` (no approved checks to run).
+    pub checks: String,
+    /// What the checks reported, one line each.
+    pub failures: String,
+    /// New files out of the repository's layout.
+    pub layout: Vec<crate::standards::structure::Finding>,
+    pub at: String,
+}
+
+impl TurnCheck {
+    pub fn has_problems(&self) -> bool {
+        self.checks == "failed" || self.checks == "error" || !self.layout.is_empty()
+    }
+}
+
+/// The state of the files when a conversation's turn started, by conversation: a turn that ends
+/// with the same state changed nothing, and nothing is checked.
+static TURN_START: LazyLock<Mutex<HashMap<String, (String, String)>>> = LazyLock::new(Default::default);
+/// The last check of each conversation's change.
+static LAST: LazyLock<Mutex<HashMap<String, TurnCheck>>> = LazyLock::new(Default::default);
+/// Checks already told to the agent, so each is said once.
+static TOLD: LazyLock<Mutex<std::collections::HashSet<String>>> = LazyLock::new(Default::default);
+
+fn project_for(root: &str) -> Option<Project> {
+    let app = crate::ai_usage::app()?;
+    let place = crate::agentcli::place::of(app, root, "");
+    let project = place.project?;
+    crate::ai_usage::with_conn(|conn| super::enabled_for(conn, &project)).unwrap_or(false).then_some(project)
+}
+
+/// A chat turn starts in `root`: the state of its files is noted, where standards are on. Awaited
+/// before the run starts, so nothing the agent writes is mistaken for the starting state.
+pub async fn turn_start(conversation: &str, root: &str) {
+    let conversation = conversation.to_string();
+    let root = root.to_string();
+    let _ = tokio::task::spawn_blocking(move || {
+        if project_for(&root).is_none() {
+            return;
+        }
+        if let Ok(digest) = super::candidate::digest(Path::new(&root)) {
+            if let Ok(mut starts) = TURN_START.lock() {
+                starts.insert(conversation, (root, digest));
+            }
+        }
+    })
+    .await;
+}
+
+/// After a chat turn: when its files changed, CodeFlow checks them itself — the layout of the new
+/// files and the approved checks, no model and no tokens — so the person sees it and the next turn
+/// is told once ([`turn_note`]). In the background: checks can take minutes.
+pub fn after_turn(conversation: &str) {
+    let conversation = conversation.to_string();
+    tauri::async_runtime::spawn(async move {
+        let Some((root, before)) = TURN_START.lock().ok().and_then(|mut s| s.remove(&conversation)) else { return };
+        let path = PathBuf::from(&root);
+        let p2 = path.clone();
+        let Some(now) = tokio::task::spawn_blocking(move || super::candidate::digest(&p2).ok()).await.ok().flatten() else { return };
+        if now == before {
+            return;
+        }
+        let Some(project) = project_for(&root) else { return };
+        let p3 = path.clone();
+        let layout = tokio::task::spawn_blocking(move || crate::standards::structure::findings(&p3)).await.unwrap_or_default();
+        let (checks, failures_text) = match input_for(&project, &path, "", None) {
+            Some(input) => {
+                let report = verify::verify(&input, &AppSupport).await;
+                let text = failures(&report);
+                (report.status, text)
+            }
+            None => ("none".to_string(), String::new()),
+        };
+        let check = TurnCheck { repository: project.name.clone(), checks, failures: failures_text, layout, at: super::now() };
+        if let Ok(mut last) = LAST.lock() {
+            last.insert(conversation.clone(), check);
+        }
+        if let Some(app) = crate::ai_usage::app() {
+            use tauri::Emitter;
+            let _ = app.emit("harness:changed", json!({ "workspaceId": project.workspace_id, "conversationId": conversation }));
+        }
     });
-    if findings.len() > MAX_FINDINGS {
-        out["moreFindings"] = json!(format!("{} more, in the task's evidence in CodeFlow", findings.len() - MAX_FINDINGS));
+}
+
+/// The last check of a conversation's change, when it found something.
+pub fn last_problem(conversation: &str) -> Option<TurnCheck> {
+    LAST.lock().ok()?.get(conversation).filter(|c| c.has_problems()).cloned()
+}
+
+/// Forgets a conversation's last check: the person dismissed it.
+pub fn dismiss(conversation: &str) {
+    if let Ok(mut last) = LAST.lock() {
+        last.remove(conversation);
     }
-    if !report.criteria.is_empty() {
-        out["criteria"] = json!({ "verified": report.criteria.len() - pending.len(), "pending": pending });
+}
+
+/// What the next turn of a chat is told about the last check of its change, when it found
+/// something — once per check. `None` when there is nothing to say.
+pub fn turn_note(conversation: &str) -> Option<String> {
+    let check = last_problem(conversation)?;
+    if !TOLD.lock().ok()?.insert(format!("{conversation}\u{0}{}", check.at)) {
+        return None;
     }
-    out
+    let mut parts = Vec::new();
+    if !check.layout.is_empty() {
+        parts.push(format!(
+            "New files out of {}'s layout:\n{}",
+            check.repository,
+            check.layout.iter().map(|f| format!("- {} {}", f.file, f.message)).collect::<Vec<_>>().join("\n")
+        ));
+    }
+    if check.checks == "failed" || check.checks == "error" {
+        parts.push(format!("The repository's approved checks: {}.\n{}", check.checks.to_uppercase(), check.failures));
+    }
+    Some(format!(
+        "\n\n[Estándares de CodeFlow] After your last turn CodeFlow checked the change:\n{}\nFix it if it is part of what was asked (or say why not); never weaken a test or a check to pass.",
+        parts.join("\n")
+    ))
 }

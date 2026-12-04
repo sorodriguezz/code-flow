@@ -5,7 +5,7 @@
 //! because a repository prepared for HDP has to mean the same thing here. `COMPAT.md` lists them.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -14,17 +14,12 @@ use super::{Refusal, Result};
 
 pub const API_VERSION: &str = "hdp.io/v1";
 pub const PROFILE_PATH: &str = ".harness/quality.yaml";
-pub const HARNESS_PATH: &str = "harness.yaml";
 
 pub const RISKS: [&str; 4] = ["low", "medium", "high", "critical"];
 
 /// Where `risk` sits in HDP's order; an unknown word sorts as `low`.
 pub fn risk_rank(risk: &str) -> usize {
     RISKS.iter().position(|r| *r == risk).unwrap_or(0)
-}
-
-pub fn max_risk<'a>(a: &'a str, b: &'a str) -> &'a str {
-    if risk_rank(b) > risk_rank(a) { b } else { a }
 }
 
 // --------------------------------------------------------------------------------------- profile
@@ -181,11 +176,49 @@ pub fn parse_profile(text: &str) -> Result<QualityProfile> {
     }
 }
 
-/// The profile file of a repository: its text, its digest and the parsed profile. `None` when the
-/// repository has none.
+/// Where a repository's quality profile is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProfileWhere {
+    /// `.harness/quality.yaml` in the working copy, as HDP on its own keeps it: a team that
+    /// committed one has it read as it is.
+    Repository,
+    /// In CodeFlow's own data, out of the working copy: never committed, never pushed.
+    Codeflow,
+}
+
+/// The file CodeFlow keeps `root`'s profile in, under `base`. Keyed by the repository's shared git
+/// directory, so a team's worktrees of the repository read the same profile as its checkout; a
+/// folder without git is keyed by itself.
+pub fn local_profile_path_in(base: &Path, root: &Path) -> PathBuf {
+    let key_dir = crate::git_exclude::common_git_dir(root).or_else(|| root.canonicalize().ok()).unwrap_or_else(|| root.to_path_buf());
+    let key = super::sha256(key_dir.to_string_lossy().as_bytes());
+    base.join(format!("{}.yaml", &key[..32]))
+}
+
+/// Where `root`'s profile is read from: the repository's own file when it has one, otherwise the
+/// one CodeFlow keeps (which may not exist yet).
+pub fn profile_location_in(base: &Path, root: &Path) -> (PathBuf, ProfileWhere) {
+    let in_repo = root.join(PROFILE_PATH);
+    if in_repo.is_file() {
+        (in_repo, ProfileWhere::Repository)
+    } else {
+        (local_profile_path_in(base, root), ProfileWhere::Codeflow)
+    }
+}
+
+pub fn profile_location(root: &Path) -> (PathBuf, ProfileWhere) {
+    profile_location_in(&crate::paths::harness_profiles_dir(), root)
+}
+
+/// The quality profile of a repository: its text, its digest and the parsed profile. `None` when
+/// it has none, neither in the repository nor in CodeFlow.
 pub fn read_profile(root: &Path) -> Result<Option<(String, String, QualityProfile)>> {
-    let path = root.join(PROFILE_PATH);
-    let Ok(text) = std::fs::read_to_string(&path) else { return Ok(None) };
+    read_profile_at(&profile_location(root).0)
+}
+
+fn read_profile_at(path: &Path) -> Result<Option<(String, String, QualityProfile)>> {
+    let Ok(text) = std::fs::read_to_string(path) else { return Ok(None) };
     let profile = parse_profile(&text)?;
     Ok(Some((super::sha256(text.as_bytes()), text, profile)))
 }
@@ -255,168 +288,6 @@ fn yes() -> bool {
     true
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Scope {
-    #[serde(default)]
-    pub read: Vec<String>,
-    #[serde(default)]
-    pub write: Vec<String>,
-    #[serde(default)]
-    pub verify: Vec<String>,
-    /// Per repository, the globs changes must stay within.
-    #[serde(default)]
-    pub allowed_paths: BTreeMap<String, Vec<String>>,
-}
-
-impl Scope {
-    /// Every repository the scope names, once each, in order.
-    pub fn touched(&self) -> Vec<String> {
-        let mut out: Vec<String> = Vec::new();
-        for id in self.read.iter().chain(&self.write).chain(&self.verify) {
-            if !out.contains(id) {
-                out.push(id.clone());
-            }
-        }
-        out
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct TaskSpec {
-    /// External reference (`SCH-001`); the app assigns its own task id.
-    #[serde(default)]
-    pub id: Option<String>,
-    pub objective: String,
-    #[serde(default)]
-    pub category: Option<String>,
-    #[serde(default)]
-    pub requirements: Vec<String>,
-    #[serde(default)]
-    pub invariants: Vec<String>,
-    #[serde(default)]
-    pub acceptance: Vec<Criterion>,
-    #[serde(default)]
-    pub scope: Scope,
-    #[serde(default)]
-    pub risk: Option<String>,
-    /// Per repository, the files that hold the acceptance oracle. Fixed when the task opens.
-    #[serde(default)]
-    pub protected_paths: BTreeMap<String, Vec<String>>,
-}
-
-/// A task specification from YAML (or JSON, which is YAML), checked as HDP checks it.
-pub fn parse_spec(text: &str, source: &str) -> Result<TaskSpec> {
-    let mut value = yaml_value(text, source)?;
-    // A specification may carry the header or not; HDP accepts both.
-    if let Some(map) = value.as_object_mut() {
-        if let Some(api) = map.remove("apiVersion") {
-            if api.as_str() != Some(API_VERSION) {
-                return Err(Refusal::new(format!("{source}: apiVersion {api} is not {API_VERSION}; this version of CodeFlow does not read it")));
-            }
-        }
-        map.remove("kind");
-    }
-    let spec: TaskSpec = serde_json::from_value(value).map_err(|e| Refusal::new(format!("invalid task specification ({source}): {e}")))?;
-    let mut issues = Vec::new();
-    if spec.objective.trim().is_empty() {
-        issues.push("objective is required".to_string());
-    }
-    if let Some(risk) = &spec.risk {
-        if !RISKS.contains(&risk.as_str()) {
-            issues.push(format!("risk \"{risk}\" is not low, medium, high or critical"));
-        }
-    }
-    let mut seen = std::collections::HashSet::new();
-    for criterion in &spec.acceptance {
-        if !seen.insert(criterion.id.as_str()) {
-            issues.push(format!("duplicate acceptance id \"{}\"", criterion.id));
-        }
-        if criterion.verification.is_empty() {
-            issues.push(format!("acceptance \"{}\": verification needs at least one capability", criterion.id));
-        }
-    }
-    let in_scope = spec.scope.touched();
-    for (field, names) in [("protectedPaths", spec.protected_paths.keys()), ("scope.allowedPaths", spec.scope.allowed_paths.keys())] {
-        for name in names {
-            if !in_scope.contains(name) {
-                issues.push(format!("{field} names repository \"{name}\", which is not in scope"));
-            }
-        }
-    }
-    if issues.is_empty() {
-        Ok(spec)
-    } else {
-        Err(Refusal::new(format!("invalid task specification ({source}):\n- {}", issues.join("\n- "))))
-    }
-}
-
-// ----------------------------------------------------------------------------- harness.yaml
-
-/// A relation between two repositories declared by a person (`harness.yaml` › `system.relations`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DeclaredRelation {
-    pub from: String,
-    pub to: String,
-    #[serde(default)]
-    pub kind: Option<String>,
-    #[serde(default)]
-    pub contract: Option<String>,
-}
-
-/// A contract a repository provides (`harness.yaml` › `contracts`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DeclaredContract {
-    pub id: String,
-    pub provider: String,
-    pub path: String,
-    #[serde(default)]
-    pub kind: Option<String>,
-    #[serde(default)]
-    pub consumers: Vec<String>,
-}
-
-/// The parts of `harness.yaml` CodeFlow implements. Every other key is kept as it is and ignored:
-/// the file is HDP's too, and what it configures for HDP is not ours to rewrite.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct HarnessConfig {
-    pub relations: Vec<DeclaredRelation>,
-    pub contracts: Vec<DeclaredContract>,
-    /// Per tier (`T1`…`T5`): the most tokens a task of it may spend.
-    pub tier_max_tokens: BTreeMap<String, i64>,
-}
-
-pub fn read_harness(root: &Path) -> Result<HarnessConfig> {
-    let path = root.join(HARNESS_PATH);
-    let Ok(text) = std::fs::read_to_string(&path) else { return Ok(HarnessConfig::default()) };
-    let value = yaml_value(&text, HARNESS_PATH)?;
-    if let Some(api) = value.get("apiVersion") {
-        if api.as_str() != Some(API_VERSION) {
-            return Err(Refusal::new(format!("{HARNESS_PATH}: apiVersion {api} is not {API_VERSION}; this version of CodeFlow does not read it")));
-        }
-    }
-    let mut config = HarnessConfig::default();
-    if let Some(relations) = value.pointer("/system/relations") {
-        config.relations = serde_json::from_value(relations.clone()).map_err(|e| Refusal::new(format!("{HARNESS_PATH}: system.relations: {e}")))?;
-    }
-    if let Some(contracts) = value.get("contracts") {
-        config.contracts = serde_json::from_value(contracts.clone()).map_err(|e| Refusal::new(format!("{HARNESS_PATH}: contracts: {e}")))?;
-    }
-    if let Some(tiers) = value.pointer("/budgets/tiers").and_then(Value::as_object) {
-        for (tier, entry) in tiers {
-            if let Some(max) = entry.get("maxTokens").and_then(Value::as_i64) {
-                config.tier_max_tokens.insert(tier.clone(), max);
-            }
-        }
-    }
-    Ok(config)
-}
-
-// -------------------------------------------------------------------------------------- YAML
-
 fn expect_header(value: &Value, kind: &str, source: &str) -> Result<()> {
     if let Some(api) = value.get("apiVersion") {
         if api.as_str() != Some(API_VERSION) {
@@ -470,10 +341,9 @@ mod tests {
 
     /// HDP's own example profile (`fixtures/scheduling/.harness/quality.yaml`), as it is.
     pub const SCHEDULING_PROFILE: &str = include_str!("../../tests/fixtures/hdp_scheduling/.harness/quality.yaml");
-    const SCHEDULING_SPEC: &str = include_str!("../../tests/fixtures/hdp_scheduling/spec.yaml");
 
     #[test]
-    fn reads_hdps_example_profile_and_specification() {
+    fn reads_hdps_example_profile() {
         let profile = parse_profile(SCHEDULING_PROFILE).unwrap();
         assert_eq!(profile.checks.len(), 4);
         let mutation = profile.checks.iter().find(|c| c.id == "mutation").unwrap();
@@ -483,13 +353,6 @@ mod tests {
         let lint = profile.checks.iter().find(|c| c.id == "lint-debt").unwrap();
         assert_eq!(lint.ratchet.as_ref().unwrap().pattern, r"(\d+) problems");
         assert_eq!(lint.timeout_seconds, 30);
-
-        let spec = parse_spec(SCHEDULING_SPEC, "spec.yaml").unwrap();
-        assert_eq!(spec.id.as_deref(), Some("SCH-001"));
-        assert_eq!(spec.acceptance.len(), 2);
-        assert_eq!(spec.protected_paths["scheduling"], vec!["tests/acceptance/**"]);
-        assert_eq!(spec.scope.allowed_paths["scheduling"], vec!["src/**", "tests/unit/**"]);
-        assert_eq!(spec.risk.as_deref(), Some("high"));
     }
 
     #[test]
@@ -498,7 +361,6 @@ mod tests {
         assert!(parse_profile("checks: [{id: a, command: x}, {id: a, command: y}]").unwrap_err().message.contains("duplicate"));
         assert!(parse_profile("checks: [{id: a, command: x, ratchet: {pattern: 'no group'}}]").unwrap_err().message.contains("capture group"));
         assert!(parse_profile("checks: [{id: a, command: x, colour: red}]").is_err());
-        assert!(parse_spec("objective: x\nprotectedPaths: {other: [a]}", "s").unwrap_err().message.contains("not in scope"));
     }
 
     #[test]

@@ -105,6 +105,7 @@ mod runner;
 mod team;
 // «HDP»: governed engineering, optional per repository or workspace (`harness`).
 mod harness;
+mod standards;
 // «Diseño»: UI/UX design driven by AI, exported to code and attachable to a repository (`design`).
 mod design;
 mod mcp_registry;
@@ -1743,19 +1744,15 @@ sharded_invoke_handler! {
         commands::harness_cmd::harness_write_profile,
         commands::harness_cmd::harness_approve_profile,
         commands::harness_cmd::harness_revoke_profile,
-        commands::harness_cmd::harness_tasks,
-        commands::harness_cmd::harness_verifications,
+        commands::harness_cmd::harness_get_repo_standards,
+        commands::harness_cmd::harness_set_repo_standard,
+        commands::harness_cmd::harness_list_standards,
+        commands::harness_cmd::harness_save_standard,
+        commands::harness_cmd::harness_reset_standard,
+        commands::harness_cmd::harness_get_standard_template,
+        commands::harness_cmd::harness_turn_check,
+        commands::harness_cmd::harness_dismiss_turn_check,
         commands::harness_cmd::harness_run_checks,
-        commands::harness_cmd::harness_raise_budget,
-        commands::harness_cmd::harness_release_uncertain,
-        commands::harness_cmd::harness_set_task_status,
-        commands::harness_cmd::harness_system,
-        commands::harness_cmd::harness_impact,
-        commands::harness_cmd::harness_changesets,
-        commands::harness_cmd::harness_changeset_step,
-        commands::harness_cmd::harness_dependency_check,
-        commands::harness_cmd::harness_unverified,
-        commands::harness_cmd::harness_open_from_spec,
         commands::design_cmd::design_list,
         commands::design_cmd::design_get,
         commands::design_cmd::design_create,

@@ -24,7 +24,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import type { DesignDoc, DesignNode, DesignScreen, StyleMap } from "../../types/design";
 import { useDesignStore, useShownDoc } from "../../state/designStore";
 import { useT } from "../../state/languageStore";
-import { tokenVars, screenOfNode, findInDoc, findNode, dropPlacement, parentOf, type DropWhere } from "../../lib/design/tree";
+import { asInstanceRoot, tokenVars, screenOfNode, findInDoc, findNode, dropPlacement, parentOf, type DropWhere } from "../../lib/design/tree";
 import { defaultSize, isAutoLayout, makeNode, numberOf } from "../../lib/design/tools";
 import { intersects, snapMove, snapResize, type Guide } from "../../lib/design/snap";
 import { DesignNodeView } from "./DesignRenderer";
@@ -673,7 +673,7 @@ export function DesignCanvas() {
                     ◇ {c.name}
                   </div>
                   <div className="inline-block bg-[var(--color-background,#fff)] p-4 outline outline-1 outline-dashed outline-[var(--cf-border)]" onClickCapture={pick} onMouseOver={onOver}>
-                    <DesignNodeView node={c.root} ctx={{ doc, width: 1440, base: 0, editing: true, wireframe }} parentFlex={false} />
+                    <DesignNodeView node={asInstanceRoot(c.root)} ctx={{ doc, width: 1440, base: 0, editing: true, wireframe }} parentFlex={false} />
                   </div>
                 </div>
               ))}
