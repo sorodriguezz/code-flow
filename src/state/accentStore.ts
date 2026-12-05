@@ -22,6 +22,9 @@ export const ACCENT_OPTIONS: AccentOption[] = [
   { id: "teal", label: "Teal", light: "#0f766e", dark: "#2dd4bf" },
   { id: "green", label: "Green", light: "#15803d", dark: "#4ade80" },
   { id: "amber", label: "Amber", light: "#b45309", dark: "#fbbf24" },
+  // A burnt orange, asked for by name (2026-12-04): the dark shade is the colour itself, #e05a2a,
+  // with dark ink at 5.3:1; white on it is only 3.7:1, so Papel takes the same hue deeper.
+  { id: "orange", label: "Orange", light: "#c2410c", dark: "#e05a2a" },
   { id: "rose", label: "Rose", light: "#e11d48", dark: "#fb7185" },
   { id: "purple", label: "Purple", light: "#9333ea", dark: "#c084fc" },
   // The hue the first eight left out: everything between purple and rose. Fuchsia is the one warm

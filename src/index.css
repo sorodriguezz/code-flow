@@ -5556,3 +5556,85 @@ html[data-cf-resizing] * { transition: none !important; user-select: none !impor
   font-style: italic;
   opacity: 0.9;
 }
+
+/* «Navegador» on the rail (`BrowserGlyph` in AppRail.tsx): the globe lifts and glows under the
+   pointer, the way the assistant's mark beside it answers a hover. */
+.cf-browser-globe {
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), filter 0.2s ease;
+  filter: drop-shadow(0 1px 2px rgba(37, 99, 235, 0.25));
+}
+.cf-browser-btn:hover .cf-browser-globe,
+.cf-browser-btn:focus-visible .cf-browser-globe {
+  transform: scale(1.1);
+  filter: drop-shadow(0 0 6px rgba(59, 130, 246, 0.55));
+}
+:root[data-motion="off"] .cf-browser-globe {
+  transition: none;
+}
+:root[data-motion="off"] .cf-browser-btn:hover .cf-browser-globe {
+  transform: none;
+}
+
+/* «Diseño»: the AI's cursor building a proposal (`AiCursor.tsx`). A node lands from where the cursor
+   picked it up — the individual `translate`/`scale` properties, so a node's own `transform` (a
+   rotation) is left alone — and a changed node gets a passing ring. */
+@keyframes cf-ai-drop {
+  from {
+    opacity: 0;
+    translate: var(--cf-ai-dx, 0) var(--cf-ai-dy, 0);
+    scale: 0.94;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+    scale: 1;
+  }
+}
+@keyframes cf-ai-touch {
+  0% {
+    outline: 2px solid color-mix(in srgb, var(--cf-accent) 0%, transparent);
+    outline-offset: 4px;
+  }
+  30% {
+    outline: 2px solid var(--cf-accent);
+    outline-offset: 1px;
+  }
+  100% {
+    outline: 2px solid color-mix(in srgb, var(--cf-accent) 0%, transparent);
+    outline-offset: -1px;
+  }
+}
+@keyframes cf-ai-sketch {
+  0% {
+    opacity: 0;
+    clip-path: inset(0 100% 100% 0);
+  }
+  20% {
+    opacity: 1;
+  }
+  55% {
+    clip-path: inset(0 0 0 0);
+  }
+  85% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    clip-path: inset(0 0 0 0);
+  }
+}
+.cf-ai-sketch {
+  animation: cf-ai-sketch 1.25s ease-out both;
+}
+@keyframes cf-ai-dots {
+  0% { content: ""; }
+  25% { content: "."; }
+  50% { content: ".."; }
+  75% { content: "..."; }
+}
+.cf-ai-dots::after {
+  content: "";
+  display: inline-block;
+  width: 1em;
+  animation: cf-ai-dots 1.2s steps(1) infinite;
+}

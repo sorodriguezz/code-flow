@@ -30,6 +30,9 @@ export const designApplyOps = (id: string, ops: DesignOp[]) => invoke<DesignAppl
 export const designSave = (id: string, doc: DesignDoc) => invoke<DesignRow>("design_save", { id, doc });
 
 export const designProposals = (id: string) => invoke<DesignProposal[]>("design_proposals", { id });
+/** The design with `ops` tried on a copy, saved nowhere — the AI's answer drawn as it streams in. */
+export const designPreviewOps = (id: string, ops: unknown[]) =>
+  invoke<{ doc: DesignDoc; outcomes: DesignOutcome[] }>("design_preview_ops", { id, ops });
 export const designProposalPreview = (id: string, accept: number[] | null) =>
   invoke<{ doc: DesignDoc; outcomes: DesignOutcome[] }>("design_proposal_preview", { id, accept });
 /** `accept`: null accepts all, `[]` rejects, a list accepts those operations. */
@@ -39,19 +42,27 @@ export const designProposalDecide = (id: string, accept: number[] | null) =>
 export interface DesignGenerated {
   proposal: DesignProposal | null;
   summary: string;
+  /** The answer's operations: a review's fixes, weighed before they join the proposal. */
+  ops: DesignOp[];
   outcomes: DesignOutcome[];
   unreadable: string[];
 }
 
 export const designGenerate = (args: {
   id: string;
-  mode: "edit" | "critique" | "a11y";
+  mode: "edit" | "critique" | "a11y" | "review";
   prompt: string;
   screen?: string | null;
   selection?: string[];
   extra?: string;
   images?: string[];
   runId?: string;
+  /** An engine for this request alone, and its model (empty: the one saved for it). Without it, the
+   *  «Diseño» row's. */
+  provider?: string | null;
+  model?: string | null;
+  /** A review: the proposal whose result it looks at (its operations are applied first). */
+  base?: string | null;
 }) =>
   invoke<DesignGenerated>("design_generate", {
     id: args.id,
@@ -62,8 +73,23 @@ export const designGenerate = (args: {
     extra: args.extra ?? null,
     images: args.images ?? null,
     runId: args.runId ?? null,
+    provider: args.provider ?? null,
+    model: args.model ?? null,
+    base: args.base ?? null,
   });
 
+/** Adds a review's fixes to the proposal it reviewed, with what it found as a note. */
+export const designAmendProposal = (proposal: string, ops: DesignOp[], note: string) =>
+  invoke<DesignProposal>("design_amend_proposal", { proposal, ops, note });
+
+/** One screen photographed in a headless browser; `check` (layoutCheck's source) measured on it. */
+export const designCapture = (html: string, width: number, check?: string) =>
+  invoke<{ path: string; report: unknown }>("design_capture", { html, width, check: check ?? null });
+
+/** Tokens from JSON files a designer exported (Figma Variables / W3C, Tokens Studio), for review:
+ *  nothing is applied. `notes` says what was left out. */
+export const designReadTokenFiles = (paths: string[]) =>
+  invoke<{ tokens: FoundToken[]; files: string[]; notes: string[] }>("design_read_token_files", { paths });
 export const designExtractTokens = (projectId: string) =>
   invoke<{ tokens: FoundToken[]; files: string[]; skipped: string[] }>("design_extract_tokens", { projectId });
 export const designImportTokens = (id: string, projectId: string, chosen: string[] | null) =>
@@ -77,8 +103,9 @@ export const designExportPreview = (args: { id: string; screens: string[]; proje
     folder: args.folder ?? null,
     styling: args.styling ?? null,
   });
-export const designExportWrite = (args: { id: string; screens: string[]; projectId: string; folder: string; styling?: string | null }) =>
-  invoke<string[]>("design_export_write", { ...args, styling: args.styling ?? null });
+/** `skip`: paths of the preview's files to leave out — not written, a file already there untouched. */
+export const designExportWrite = (args: { id: string; screens: string[]; projectId: string; folder: string; styling?: string | null; skip?: string[] }) =>
+  invoke<string[]>("design_export_write", { ...args, styling: args.styling ?? null, skip: args.skip ?? null });
 
 export const designA11y = (id: string, screen?: string | null) => invoke<DesignA11yFinding[]>("design_a11y", { id, screen: screen ?? null });
 export const designFlowEdges = (id: string) => invoke<DesignFlowEdge[]>("design_flow_edges", { id });
@@ -91,6 +118,10 @@ export const designFigmaImport = (id: string, url: string) =>
 export const designLinkToRepo = (id: string, projectId: string, path?: string) =>
   invoke<DesignRow>("design_link_to_repo", { id, projectId, path: path ?? null });
 export const designUnlink = (id: string) => invoke<void>("design_unlink", { id });
+/** What attaching to `path` would do: the path it would use, whether another file is there (and it
+ *  would be refused), and whether the design is already attached there. */
+export const designAttachCheck = (id: string, projectId: string, path: string) =>
+  invoke<{ path: string; taken: boolean; same: boolean }>("design_check_attach", { id, projectId, path });
 export const designOpenFromRepo = (workspaceId: string, projectId: string, path: string) =>
   invoke<DesignRow>("design_open_from_repo", { workspaceId, projectId, path });
 export const designRepoFiles = (projectId: string) => invoke<string[]>("design_repo_files", { projectId });

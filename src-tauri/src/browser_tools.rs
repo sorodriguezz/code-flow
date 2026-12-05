@@ -143,6 +143,7 @@ pub async fn call(root: &str, acts: bool, name: &str, args: &Value) -> Result<Ve
                 screenshot: flag("screenshot"),
                 full_page: flag("full_page"),
                 timeout: Duration::from_secs(45),
+                evaluate: None,
             })
             .await?;
             let mut summary = format!("# {}\n{}\n", if page.title.is_empty() { "(no title)" } else { &page.title }, page.url);

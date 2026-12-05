@@ -3082,7 +3082,12 @@ async fn auto_compact_if_full(
     // Under the turn's own run id, so the whole thing is one stoppable unit in the status bar and
     // one trace. It is honestly part of what this turn did — the user pressed send once and is
     // paying for two runs, and hiding the first would make the turn look inexplicably slow.
-    match run_compaction(
+    // Said while it happens: the summary prints nothing, and a turn that sits silent for a minute
+    // before it starts reads as hung rather than as the conversation being made to fit.
+    if let Some(run) = run_id {
+        crate::ai_runs::emit_compacting(app, run, true);
+    }
+    let outcome = run_compaction(
         app.clone(),
         db,
         &conversation.id,
@@ -3090,8 +3095,11 @@ async fn auto_compact_if_full(
         None,
         run_id.map(str::to_string),
     )
-    .await
-    {
+    .await;
+    if let Some(run) = run_id {
+        crate::ai_runs::emit_compacting(app, run, false);
+    }
+    match outcome {
         Ok(_) => true,
         Err(e) => {
             // Said to the log and not to the user: they asked a question, and the answer to it is

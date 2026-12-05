@@ -28,6 +28,10 @@ import type { MenuItem } from "../common/ContextMenu";
 import type { Translate } from "../../state/languageStore";
 import { useDesignStore } from "../../state/designStore";
 import { promptAction } from "../../state/promptStore";
+import { confirmAction } from "../../state/confirmStore";
+import { translate } from "../../state/languageStore";
+import { pushSuccessToast } from "../../state/toastStore";
+import { usesOf } from "../../lib/design/components";
 import { findInDoc, parentOf, screenOf } from "../../lib/design/tree";
 import { canOrder, duplicateOps, duplicateScreenOp, editable, groupOps, orderOps, pasteOps, ungroupOps, type Order } from "../../lib/design/actions";
 
@@ -97,9 +101,43 @@ export const designActions = {
     const doc = state().current?.doc;
     if (!doc) return;
     const items = editable(doc, ids);
-    if (!items.length) return;
+    // A component's own root, picked in the gallery or the list, deletes the component.
+    const components = doc.components.filter((c) => ids.includes(c.root.id));
+    if (!items.length && !components.length) return;
+    // Its own root, open on its artboard: deleting it is deleting the component, said first.
+    if (components.length) {
+      for (const c of components) await designActions.removeComponent(c.id);
+      if (!items.length) return;
+    }
     await state().apply(items.map((i) => ({ op: "remove_node" as const, id: i.node.id })));
     state().select([]);
+  },
+
+  /**
+   * Deletes a component. Its uses stay as plain nodes that look the same (Rust's `remove_component`);
+   * with uses, asked first. Undone with ⌘Z like any change.
+   */
+  async removeComponent(id: string) {
+    const doc = state().current?.doc;
+    const component = doc?.components.find((c) => c.id === id);
+    if (!doc || !component) return;
+    const uses = usesOf(doc, id);
+    const count = uses.ids.length + uses.inComponents;
+    if (count > 0 && !(await confirmAction(translate("design.deleteComponentConfirm", { name: component.name, count }), true, translate("design.deleteComponentKeep")))) return;
+    const out = await state().apply([{ op: "remove_component", id }]);
+    if (!out.every((o) => o.ok)) return;
+    if (state().editingComponent === id) state().editComponent(null);
+    state().select([]);
+    pushSuccessToast(translate(count ? "design.componentDeletedKept" : "design.componentDeleted", { name: component.name }));
+  },
+
+  /** «Ver usos»: its instances selected, on the first screen that holds one. */
+  showUses(id: string) {
+    const doc = state().current?.doc;
+    if (!doc) return;
+    const uses = usesOf(doc, id);
+    if (uses.firstScreen) state().setScreen(uses.firstScreen);
+    state().select(uses.ids);
   },
 
   async order(to: Order, ids = state().selection) {
@@ -154,6 +192,13 @@ export const designActions = {
     if (name?.trim()) await state().apply([{ op: "update_screen", id: screenId, name: name.trim() }]);
   },
 
+  async renameComponent(t: T, id: string) {
+    const component = state().current?.doc.components.find((c) => c.id === id);
+    if (!component) return;
+    const name = await promptAction(t("design.rename"), { initial: component.name, confirmLabel: t("design.rename") });
+    if (name?.trim() && name.trim() !== component.name) await state().apply([{ op: "update_component", id, name: name.trim() }]);
+  },
+
   async duplicateScreen(t: T, screenId: string) {
     const doc = state().current?.doc;
     const screen = doc ? screenOf(doc, screenId) : null;
@@ -184,6 +229,9 @@ export function nodeMenu(t: T, ids: string[]): MenuItem[] {
       item(t("design.deleteScreen"), Trash2, () => void state().apply([{ op: "remove_screen", id: screen.id }]), { danger: true, separated: true }),
     ];
   }
+  // A component's root: the component itself.
+  const component = ids.length === 1 ? doc.components.find((c) => c.root.id === ids[0]) : undefined;
+  if (component) return [item(t("design.deleteComponent"), Trash2, () => void designActions.removeComponent(component.id), { danger: true })];
   const items = editable(doc, ids);
   if (!items.length) return [];
   const one = items.length === 1 ? items[0] : null;

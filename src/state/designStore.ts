@@ -26,6 +26,32 @@ export type DesignMode = "design" | "flow" | "prototype";
 /** What a drag on the canvas does: pick and move (`select`), or draw a new node of that kind. */
 export type DesignTool = "select" | "frame" | "rect" | "ellipse" | "text" | "image" | "button" | "input" | "icon";
 
+/** An AI at work on the canvas: who it is and the colour its cursor is drawn in. */
+export interface AiAgent {
+  label: string;
+  color: string;
+  /** What it was asked, and for what: a design request, a critique or an accessibility fix. */
+  prompt: string;
+  kind: "edit" | "critique" | "a11y";
+  /** The nodes it was sent with (the selection): its reserved zone. Empty: the zone is whatever its
+   *  answer touches (`zoneOf` in `liveRuns`). */
+  zone: string[];
+}
+
+/** Who wrote a proposal on this canvas, for its card and its cursor. */
+export interface ProposalAuthor {
+  label: string;
+  color: string;
+}
+
+/** Operations of an accepted proposal that did not apply — kept so an AI can redo them («Adaptar»). */
+export interface DesignLeftover {
+  proposalId: string;
+  prompt: string;
+  ops: DesignOp[];
+  errors: string[];
+}
+
 interface PreviewState {
   proposalId: string;
   accept: number[] | null;
@@ -54,6 +80,22 @@ interface DesignState {
   future: DesignDoc[];
   preview: PreviewState | null;
   busy: boolean;
+  /** The AIs designing right now from the «IA» side, by run id: the engine's name and the colour
+   *  of its cursor on the canvas (`AiCursor`). Several can run at once. */
+  aiAgents: Record<string, AiAgent>;
+  setAiAgent: (runId: string, agent: AiAgent | null) => void;
+  /** Who wrote each proposal made from this panel, by proposal id. */
+  proposalAuthors: Record<string, ProposalAuthor>;
+  setProposalAuthor: (proposalId: string, author: ProposalAuthor) => void;
+  /** What failed when proposals were accepted, waiting for «Adaptar» or «Descartar». */
+  leftovers: DesignLeftover[];
+  /** The component open on its own artboard over the canvas («Editar» in the Componentes tab). */
+  editingComponent: string | null;
+  editComponent: (id: string | null) => void;
+  dismissLeftover: (proposalId: string) => void;
+  /** What the AI has written so far, drawn while its answer streams in — before it is a proposal. */
+  liveDoc: DesignDoc | null;
+  setLiveDoc: (doc: DesignDoc | null) => void;
   /** What «Copiar» or «Cortar» took: copies of the nodes, pasted with fresh ids. */
   clipboard: DesignNode[];
 
@@ -103,6 +145,20 @@ export const useDesignStore = create<DesignState>((set, get) => ({
   preview: null,
   clipboard: [],
   busy: false,
+  aiAgents: {},
+  setAiAgent: (runId, agent) =>
+    set((s) => {
+      const { [runId]: _gone, ...rest } = s.aiAgents;
+      return { aiAgents: agent ? { ...rest, [runId]: agent } : rest };
+    }),
+  liveDoc: null,
+  setLiveDoc: (doc) => set({ liveDoc: doc }),
+  proposalAuthors: {},
+  setProposalAuthor: (proposalId, author) => set((s) => ({ proposalAuthors: { ...s.proposalAuthors, [proposalId]: author } })),
+  leftovers: [],
+  editingComponent: null,
+  editComponent: (id) => set({ editingComponent: id, selection: id ? [] : get().selection }),
+  dismissLeftover: (proposalId) => set((s) => ({ leftovers: s.leftovers.filter((l) => l.proposalId !== proposalId) })),
 
   load: async (workspaceId) => {
     if (!workspaceId) {
@@ -114,7 +170,7 @@ export const useDesignStore = create<DesignState>((set, get) => ({
     try {
       const list = await designList(workspaceId);
       set({ list });
-      if (changed) set({ current: null, proposals: [], selection: [], past: [], future: [], preview: null });
+      if (changed) set({ current: null, proposals: [], selection: [], past: [], future: [], preview: null, liveDoc: null, leftovers: [], editingComponent: null });
     } catch (e) {
       pushErrorToast(String(e));
     }
@@ -122,13 +178,13 @@ export const useDesignStore = create<DesignState>((set, get) => ({
 
   open: async (id) => {
     if (!id) {
-      set({ current: null, proposals: [], selection: [], past: [], future: [], preview: null, activeScreen: null });
+      set({ current: null, proposals: [], selection: [], past: [], future: [], preview: null, liveDoc: null, leftovers: [], editingComponent: null, activeScreen: null });
       return;
     }
     try {
       const row = await designGet(id);
       const first = allScreens(row.doc)[0]?.id ?? null;
-      set({ current: row, selection: [], past: [], future: [], preview: null, activeScreen: first, breakpoint: null, mode: "design" });
+      set({ current: row, selection: [], past: [], future: [], preview: null, liveDoc: null, activeScreen: first, breakpoint: null, mode: "design" });
       await get().refreshProposals();
     } catch (e) {
       pushErrorToast(String(e));
@@ -244,12 +300,19 @@ export const useDesignStore = create<DesignState>((set, get) => ({
   decide: async (id, accept) => {
     const cur = get().current;
     if (!cur) return;
+    const proposal = get().proposals.find((p) => p.id === id);
     try {
       const applied = await designProposalDecide(id, accept);
       if (applied) {
         set((s) => ({ current: applied.design, past: [...s.past, cur.doc].slice(-HISTORY), future: [] }));
         const failed = applied.outcomes.filter((o) => !o.ok);
-        if (failed.length) pushErrorToast(failed.map((f) => f.error).join("\n"));
+        // Outcomes count the operations applied — the chosen ones, in order.
+        const chosen = proposal ? (accept ? accept.map((i) => proposal.ops[i]) : proposal.ops) : [];
+        const ops = failed.map((f) => chosen[f.index]).filter(Boolean);
+        if (proposal && ops.length) {
+          const left = { proposalId: id, prompt: proposal.prompt, ops, errors: failed.filter((f) => chosen[f.index]).map((f) => f.error ?? "") };
+          set((s) => ({ leftovers: [...s.leftovers.filter((l) => l.proposalId !== id), left] }));
+        } else if (failed.length) pushErrorToast(failed.map((f) => f.error).join("\n"));
       }
       set({ preview: null });
       await get().refreshProposals();
@@ -262,9 +325,10 @@ export const useDesignStore = create<DesignState>((set, get) => ({
   replace: (row) => set({ current: row }),
 }));
 
-/** The document shown: the proposal's preview while one is open, the design otherwise. */
+/** The document shown: the proposal's preview while one is open, the AI's answer while it streams
+ *  in, the design otherwise. */
 export const useShownDoc = (): DesignDoc | null =>
-  useDesignStore((s) => s.preview?.doc ?? s.current?.doc ?? null);
+  useDesignStore((s) => s.preview?.doc ?? s.liveDoc ?? s.current?.doc ?? null);
 
 // A chat that proposed changes, or attached a design, tells every window.
 let listening = false;

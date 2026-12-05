@@ -525,6 +525,9 @@ pub struct ReadOptions {
     /// The whole page rather than the first screen — capped, see [`read_page`].
     pub full_page: bool,
     pub timeout: Duration,
+    /// An expression evaluated once the page is drawn (after the screenshot's wait), whose value
+    /// comes back in [`PageRead::evaluated`]: «Diseño» measures its screens with it.
+    pub evaluate: Option<String>,
 }
 
 /// What [`read_page`] saw.
@@ -538,6 +541,8 @@ pub struct PageRead {
     pub errors: Vec<String>,
     /// A PNG, base64.
     pub screenshot: Option<String>,
+    /// What [`ReadOptions::evaluate`] gave, or null.
+    pub evaluated: Value,
 }
 
 /// Installed before any of the page's own scripts: what it reports as broken, kept for the reader.
@@ -603,6 +608,10 @@ pub async fn read_page(options: ReadOptions) -> Result<PageRead, String> {
             .as_array()
             .map(|list| list.iter().filter_map(|e| e.as_str().map(str::to_string)).collect())
             .unwrap_or_default();
+        let evaluated = match &options.evaluate {
+            Some(expression) => eval(expression).await.unwrap_or(Value::Null),
+            None => Value::Null,
+        };
         let screenshot = if options.screenshot {
             let mut request = json!({"format": "png", "captureBeyondViewport": options.full_page});
             if options.full_page {
@@ -617,7 +626,7 @@ pub async fn read_page(options: ReadOptions) -> Result<PageRead, String> {
             None
         };
         let _ = cdp.call(None, "Browser.close", json!({}), Duration::from_secs(5)).await;
-        Ok::<_, String>(PageRead { url, title, markdown, errors, screenshot })
+        Ok::<_, String>(PageRead { url, title, markdown, errors, screenshot, evaluated })
     };
     let result = tokio::time::timeout(timeout + Duration::from_secs(30), work).await.unwrap_or_else(|_| Err("the page took too long".to_string()));
     browser.stop().await;
@@ -921,6 +930,7 @@ document.getElementById('ctx').addEventListener('click', () => { if (confirm('¿
             screenshot: true,
             full_page: false,
             timeout: Duration::from_secs(20),
+                evaluate: None,
         })
         .await
         .unwrap();

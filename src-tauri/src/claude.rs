@@ -378,7 +378,16 @@ impl AiEngine for ClaudeEngine {
             if inv.text_only { Vec::new() } else { crate::codemap::mcp::loadable(&inv.app_mcp, inv.read_only) };
         let map_server_loaded = app_servers.iter().any(|server| server.name == crate::codemap::mcp::SERVER_NAME);
         let host_answers_permissions = inv.asks_tool_permissions && map_server_loaded && !inv.text_only && !inv.lean;
-        if inv.text_only || inv.lean {
+        // A text-only run handed pictures (a reference for «Diseño») keeps one tool: reading them.
+        // Claude Code has no flag that attaches an image, and with no tools at all it never saw
+        // them — the pictures were dropped without a word.
+        let reads_attachments = inv.text_only && !inv.lean && !inv.attachments.is_empty();
+        if reads_attachments {
+            cmd.arg("--tools").arg("Read");
+            cmd.arg("--allowedTools").arg("Read");
+            cmd.arg("--strict-mcp-config");
+            cmd.arg("--disable-slash-commands");
+        } else if inv.text_only || inv.lean {
             // A lean run keeps the app's servers, passed below with `--mcp-config`: strict keeps the
             // user's own out.
             cmd.arg("--tools").arg("");
@@ -475,6 +484,13 @@ impl AiEngine for ClaudeEngine {
         // the option swallow whatever positional argument came next as one more directory.
         for dir in inv.extra_dirs {
             cmd.arg(format!("--add-dir={dir}"));
+        }
+        if reads_attachments {
+            let mut dirs: Vec<String> = inv.attachments.iter().filter_map(|a| std::path::Path::new(&a.path).parent().map(|p| p.to_string_lossy().to_string())).collect();
+            dirs.dedup();
+            for dir in dirs {
+                cmd.arg(format!("--add-dir={dir}"));
+            }
         }
         if let Some(dir) = inv.cwd {
             cmd.current_dir(dir);
@@ -1850,6 +1866,23 @@ mod tests {
         let args = command_args(&ClaudeEngine.build_command("claude", &bare));
         let at = args.iter().position(|a| a == "--system-prompt-file").expect("a prompt file");
         assert_eq!(std::fs::read_to_string(&args[at + 1]).unwrap(), TEXT_ONLY_SYSTEM_PROMPT);
+    }
+
+    /// A text-only run handed a picture («Diseño»'s reference) keeps reading and nothing else, and may
+    /// read where the picture is.
+    #[test]
+    fn a_text_only_run_with_a_picture_can_read_it() {
+        let pictures = [crate::ai::AiAttachment { name: "ref.png".into(), path: "/tmp/refs/ref.png".into(), is_image: true }];
+        let mut inv = AiInvocation::new("Diseña esto", "{}");
+        inv.text_only = true;
+        inv.read_only = true;
+        inv.attachments = &pictures;
+        let args = command_args(&ClaudeEngine.build_command("claude", &inv));
+        assert!(args.windows(2).any(|pair| pair == ["--tools", "Read"]), "{args:?}");
+        assert!(args.windows(2).any(|pair| pair == ["--allowedTools", "Read"]), "{args:?}");
+        assert!(args.iter().any(|a| a == "--add-dir=/tmp/refs"), "{args:?}");
+        assert!(args.iter().any(|a| a == "--strict-mcp-config"), "{args:?}");
+        assert_eq!(args.iter().filter(|a| *a == "--tools").count(), 1, "{args:?}");
     }
 
     /// Plugins a chat keeps out are switched off for the run alone, and nothing else changes; an

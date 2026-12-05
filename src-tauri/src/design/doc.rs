@@ -26,6 +26,11 @@ pub struct DesignDoc {
     pub components: Vec<Component>,
     pub pages: Vec<Page>,
     pub flows: Vec<Flow>,
+    /// The design's art direction, in Markdown: personality, palette and type and why, density, what
+    /// leads, the decisions taken. Written by the AI with its first design (`set_direction`), edited
+    /// by the person, and sent with every request, so the eleventh screen speaks like the other ten.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub direction: String,
 }
 
 /// A token's value in the light mode, and in the dark mode when it differs.
@@ -194,6 +199,8 @@ pub enum Op {
     MakeComponent { node: String, name: String, #[serde(default)] id: Option<String> },
     AddFlow { flow: Flow },
     RemoveFlow { id: String },
+    /// Replaces the design's art direction (empty clears it).
+    SetDirection { direction: String },
 }
 
 /// What happened to one operation of a batch.
@@ -211,6 +218,12 @@ pub fn new_id(prefix: &str) -> String {
 }
 
 impl DesignDoc {
+    /// Whether the tokens are still the ones a new design starts with, untouched: a placeholder
+    /// look, not a decision. The AI is asked to give the product its own while they are.
+    pub fn starter_tokens(&self) -> bool {
+        self.tokens == DesignDoc::starter("").tokens
+    }
+
     /// A new document: one page with one empty screen and a small set of starting tokens.
     pub fn starter(name: &str) -> DesignDoc {
         let mut tokens: BTreeMap<String, BTreeMap<String, Token>> = BTreeMap::new();
@@ -242,6 +255,7 @@ impl DesignDoc {
             components: Vec::new(),
             pages: vec![Page { id: new_id("page"), name: "Página 1".into(), screens: vec![screen] }],
             flows: Vec::new(),
+            direction: String::new(),
         }
     }
 
@@ -549,6 +563,10 @@ impl DesignDoc {
                 node.interactions = interactions;
                 Ok(())
             }
+            Op::SetDirection { direction } => {
+                self.direction = direction.trim().to_string();
+                Ok(())
+            }
             Op::SetToken { group, name, value, dark } => {
                 if !TOKEN_GROUPS.contains(&group.as_str()) {
                     return Err(format!("Grupo de tokens «{group}»: son {}", TOKEN_GROUPS.join(", ")));
@@ -600,16 +618,19 @@ impl DesignDoc {
                 Ok(())
             }
             Op::RemoveComponent { id } => {
-                let used = self.screens().any(|s| contains_instance_of(&s.root, &id))
-                    || self.components.iter().any(|c| c.id != id && contains_instance_of(&c.root, &id));
-                if used {
-                    return Err(format!("El componente {id} tiene instancias; bórralas o desconéctalas antes"));
+                // Its uses stay as plain nodes that look the same (user, 2026-12-04: a component in
+                // use could never be deleted, and every one is in use).
+                let component = self.components.iter().find(|c| c.id == id).cloned().ok_or_else(|| format!("No existe el componente {id}"))?;
+                let mut taken = self.node_ids();
+                for page in &mut self.pages {
+                    for screen in &mut page.screens {
+                        detach_in(&mut screen.root, &component, &mut taken);
+                    }
                 }
-                let before = self.components.len();
+                for c in self.components.iter_mut().filter(|c| c.id != id) {
+                    detach_in(&mut c.root, &component, &mut taken);
+                }
                 self.components.retain(|c| c.id != id);
-                if before == self.components.len() {
-                    return Err(format!("No existe el componente {id}"));
-                }
                 Ok(())
             }
             Op::MakeComponent { node, name, id } => {
@@ -622,8 +643,17 @@ impl DesignDoc {
                 }
                 let component_id = match id {
                     Some(i) if !i.is_empty() && !self.components.iter().any(|c| c.id == i) => i,
+                    // Taken (two answers written apart both chose «button»): the rest of this
+                    // batch follows the new id, not the other component's.
+                    Some(i) if !i.is_empty() => {
+                        let fresh = new_id("comp");
+                        renamed.insert(i, fresh.clone());
+                        fresh
+                    }
                     _ => new_id("comp"),
                 };
+                // Two components with one name cannot be told apart in the list (user, 2026-12-04).
+                let name = unique_component_name(&self.components, name.trim());
                 let mut root = source.clone();
                 // The component gets fresh ids; the instance keeps the node's id and place.
                 let mut taken = self.node_ids();
@@ -798,6 +828,79 @@ fn check_tree(node: &Node) -> Result<(), String> {
     })
 }
 
+/// Every instance of `component` under `node` replaced by what it draws: the component's tree, its
+/// root taking the instance's id, name, place and interactions, the props it shows written into its
+/// texts, its variant's changes applied, the rest of the ids made new.
+fn detach_in(node: &mut Node, component: &Component, taken: &mut HashSet<String>) {
+    if node.kind == "instance" && node.component.as_deref() == Some(component.id.as_str()) {
+        *node = detached(node, component, taken);
+        return;
+    }
+    for c in &mut node.children {
+        detach_in(c, component, taken);
+    }
+}
+
+fn detached(instance: &Node, component: &Component, taken: &mut HashSet<String>) -> Node {
+    let mut props = component.props.clone();
+    props.extend(instance.props.iter().map(|(k, v)| (k.clone(), v.clone())));
+    let variant = instance.variant.as_ref().and_then(|v| component.variants.get(v));
+    fn fill(n: &mut Node, props: &Map<String, Value>, variant: Option<&BTreeMap<String, Override>>, taken: &mut HashSet<String>, prefix: &str) {
+        if let Some(bind) = n.props.remove("bind").and_then(|b| b.as_str().map(str::to_string)) {
+            if let Some(v) = props.get(&bind) {
+                n.props.insert("text".into(), Value::String(match v {
+                    Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                }));
+            }
+        }
+        if let Some(o) = variant.and_then(|v| v.get(&n.id)) {
+            n.layout.extend(o.layout.clone());
+            n.style.extend(o.style.clone());
+        }
+        let mut id = format!("{prefix}-{}", n.id);
+        while taken.contains(&id) {
+            id = new_id("n");
+        }
+        taken.insert(id.clone());
+        n.id = id;
+        for c in &mut n.children {
+            fill(c, props, variant, taken, prefix);
+        }
+    }
+    let mut root = component.root.clone();
+    // The instance held the place: the component's own position on the gallery does not travel.
+    for key in ["position", "x", "y"] {
+        root.layout.remove(key);
+    }
+    fill(&mut root, &props, variant, taken, &instance.id);
+    taken.remove(&root.id);
+    root.id = instance.id.clone();
+    root.name = instance.name.clone().or_else(|| Some(component.name.clone()));
+    root.layout.extend(instance.layout.clone());
+    root.style.extend(instance.style.clone());
+    for (bp, o) in &instance.overrides {
+        let entry = root.overrides.entry(bp.clone()).or_default();
+        entry.layout.extend(o.layout.clone());
+        entry.style.extend(o.style.clone());
+        if o.hidden.is_some() {
+            entry.hidden = o.hidden;
+        }
+    }
+    root.interactions.extend(instance.interactions.iter().cloned());
+    root
+}
+
+/// `name`, or `name 2`, `name 3`… when a component already has it.
+fn unique_component_name(components: &[Component], name: &str) -> String {
+    let base = if name.is_empty() { "Componente" } else { name };
+    let taken = |n: &str| components.iter().any(|c| c.name.eq_ignore_ascii_case(n));
+    if !taken(base) {
+        return base.to_string();
+    }
+    (2..).map(|i| format!("{base} {i}")).find(|n| !taken(n)).expect("a free name")
+}
+
 fn contains_instance_of(node: &Node, component: &str) -> bool {
     let mut found = false;
     node.walk(&mut |n| found |= n.component.as_deref() == Some(component));
@@ -877,7 +980,7 @@ fn remap(op: Op, renamed: &HashMap<String, String>) -> Op {
             remap_node(&mut component.root, renamed);
             Op::AddComponent { component }
         }
-        other @ Op::SetToken { .. } => other,
+        other @ (Op::SetToken { .. } | Op::SetDirection { .. }) => other,
     }
 }
 
@@ -1059,8 +1162,38 @@ mod tests {
         assert_eq!(rl.get("width"), Some(&json!(189)));
         d.validate().unwrap();
 
+        // Deleting it leaves its use as a plain node that looks the same, in the same place.
         let out = d.apply(&ops(json!([{ "op": "remove_component", "id": "button" }])));
-        assert!(!out[0].ok, "a component with instances stays");
+        assert!(out[0].ok, "{out:?}");
+        assert!(d.components.is_empty());
+        let b = d.find("b").unwrap();
+        assert_eq!((b.kind.as_str(), b.component.as_deref()), ("frame", None));
+        assert_eq!(b.props.get("as"), Some(&json!("button")));
+        assert_eq!(b.layout.get("x"), Some(&json!(190)));
+        assert_eq!(b.children[0].text(), Some("Entrar"));
+        assert!(b.children[0].props.get("bind").is_none());
+        assert_ne!(b.children[0].id, "bt");
+        d.validate().unwrap();
+    }
+
+    /// Two answers written apart that both make a «Botón» with id «button»: the second gets a name
+    /// and an id of its own, and its instances point at it, not at the first.
+    #[test]
+    fn a_second_component_with_a_taken_name_and_id_stands_apart() {
+        let (mut d, _, root) = doc();
+        let make = |n: &str| ops(json!([
+            { "op": "add_node", "parent": root, "node": { "id": n, "type": "frame", "props": { "as": "button" } } },
+            { "op": "make_component", "node": n, "name": "Botón", "id": "button" },
+            { "op": "add_node", "parent": root, "node": { "id": format!("{n}-again"), "type": "instance", "component": "button" } },
+        ]));
+        assert!(d.apply(&make("a")).iter().all(|o| o.ok));
+        assert!(d.apply(&make("b")).iter().all(|o| o.ok));
+        let names: Vec<&str> = d.components.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["Botón", "Botón 2"]);
+        let second = d.components[1].id.clone();
+        assert_ne!(second, "button");
+        assert_eq!(d.find("b-again").unwrap().component.as_deref(), Some(second.as_str()));
+        assert_eq!(d.find("a-again").unwrap().component.as_deref(), Some("button"));
     }
 
     #[test]

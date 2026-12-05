@@ -55,14 +55,16 @@ interface NodeProps {
   node: DesignNode;
   ctx: RenderContext;
   parentFlex: boolean;
+  /** The parent lays its children in a row: «fill» shares the row instead of stretching. */
+  parentRow?: boolean;
   /** Inside an instance: its component, the variant's style by node, and the instance's props. */
   within?: { component: DesignComponent; variant: Record<string, StyleMap> | null; props: Record<string, unknown>; instanceId: string } | null;
 }
 
-export const DesignNodeView = memo(function DesignNodeView({ node, ctx, parentFlex, within }: NodeProps): ReactNode {
+export const DesignNodeView = memo(function DesignNodeView({ node, ctx, parentFlex, parentRow, within }: NodeProps): ReactNode {
   if (ctx.hidden?.has(node.id)) return null;
   const variantStyle = within?.variant?.[node.id] ?? null;
-  let css = nodeCss(node, { width: ctx.width, base: ctx.base, parentFlex, variant: variantStyle });
+  let css = nodeCss(node, { width: ctx.width, base: ctx.base, parentFlex, parentRow, variant: variantStyle });
   if (ctx.wireframe) css = wire(css, node);
   const isFlex = css.display === "flex";
   const dataId = within ? within.instanceId : node.id;
@@ -86,7 +88,9 @@ export const DesignNodeView = memo(function DesignNodeView({ node, ctx, parentFl
   switch (node.type) {
     case "text": {
       const tag = tagOf(node, "p");
-      return createElement(tag, { ...attrs, style: { ...DEFAULT_TEXT[tag], ...RESET, ...css, whiteSpace: "pre-wrap" } }, text());
+      // A text that is a button or a link drops the browser's own chrome, as a frame does.
+      const reset = tag === "button" || tag === "a" ? BUTTON_RESET : null;
+      return createElement(tag, { ...attrs, style: { ...reset, ...DEFAULT_TEXT[tag], ...RESET, ...css, whiteSpace: "pre-wrap" } }, text());
     }
     case "image": {
       const src = String(node.props?.src ?? "");
@@ -173,7 +177,7 @@ export const DesignNodeView = memo(function DesignNodeView({ node, ctx, parentFl
       const freeKids = !css.position && (node.children ?? []).some((c) => c.layout?.position === "absolute");
       if (freeKids) css = { ...css, position: "relative" };
       const style = tag === "button" || tag === "a" ? { ...BUTTON_RESET, ...RESET, ...css } : { ...RESET, ...css };
-      const children = (node.children ?? []).map((c) => <DesignNodeView key={c.id} node={c} ctx={ctx} parentFlex={isFlex} within={within} />);
+      const children = (node.children ?? []).map((c) => <DesignNodeView key={c.id} node={c} ctx={ctx} parentFlex={isFlex} parentRow={isFlex && css.flexDirection === "row"} within={within} />);
       const content = node.props?.text ? [text(), ...children] : children;
       return createElement(tag, { ...attrs, style, ...(tag === "a" ? { href: undefined } : {}), ...(tag === "form" ? { onSubmit: (e: Event) => e.preventDefault() } : {}) }, ...content);
     }

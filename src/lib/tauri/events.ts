@@ -319,6 +319,12 @@ export const onAiEngine = (handler: (event: AiEngineEvent) => void) =>
 export const onAiDone = (handler: (event: { run_id: string }) => void) =>
   listen<{ run_id: string }>("ai:done", (e) => handler(e.payload));
 
+/** A turn compacting its conversation to fit the context window, or done with it — CodeFlow's own
+ *  compaction ahead of a turn (`ai_runs::emit_compacting`). Claude Code's own arrives as `status`
+ *  lines in the run's output instead; see `compactionSignal`. */
+export const onAiCompacting = (handler: (event: { run_id: string; active: boolean }) => void) =>
+  listen<{ run_id: string; active: boolean }>("ai:compacting", (e) => handler(e.payload));
+
 /** A chat turn that takes messages while it runs (`steer.rs`): it opened its mailbox, read one
  *  (`absorbed`, with its queue id and text), or stopped listening. */
 export interface AiSteerEvent {

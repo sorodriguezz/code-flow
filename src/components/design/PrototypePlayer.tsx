@@ -11,6 +11,7 @@ import { useT } from "../../state/languageStore";
 import { allScreens, screenOf, tokenVars } from "../../lib/design/tree";
 import { openExternalUrl } from "../../lib/tauri/commands";
 import { DesignNodeView } from "./DesignRenderer";
+import { useDesignFonts } from "./useDesignFonts";
 
 export function PrototypePlayer() {
   const t = useT();
@@ -24,6 +25,7 @@ export function PrototypePlayer() {
   const [hidden, setHidden] = useState<Set<string>>(new Set());
   const [enter, setEnter] = useState(0);
   const vars = useMemo(() => (doc ? tokenVars(doc, dark) : {}), [doc, dark]);
+  useDesignFonts(doc);
   if (!doc) return null;
   const currentId = history[history.length - 1] ?? start;
   const screen = currentId ? screenOf(doc, currentId) : null;

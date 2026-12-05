@@ -5,13 +5,18 @@
 //! in [`tools`]) change it only by proposing operations a person reviews.
 
 pub mod a11y;
+#[cfg(test)]
+mod bench;
 pub mod ai;
+pub mod composition;
 pub mod doc;
 pub mod export;
 pub mod figma;
+pub mod fonts;
 pub mod image;
 pub mod mention;
 pub mod store;
+pub mod token_files;
 pub mod tokens;
 pub mod tools;
 

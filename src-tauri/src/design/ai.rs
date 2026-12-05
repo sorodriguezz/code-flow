@@ -7,19 +7,23 @@ use serde_json::Value;
 
 use super::doc::{DesignDoc, Op, Outcome};
 
-const SKILLS: [(&str, &str); 5] = [
+const SKILLS: [(&str, &str); 9] = [
+    ("Composición", include_str!("skills/composition.md")),
+    ("Layout, jerarquía y tipografía", include_str!("skills/layout.md")),
+    ("Color", include_str!("skills/color.md")),
+    ("Contra lo genérico", include_str!("skills/anti-generic.md")),
     ("Heurísticas de UX", include_str!("skills/ux-heuristics.md")),
-    ("Layout", include_str!("skills/layout.md")),
     ("Accesibilidad", include_str!("skills/accessibility.md")),
     ("Design system", include_str!("skills/design-system.md")),
     ("Escritura de UI", include_str!("skills/ux-writing.md")),
+    ("Fuentes disponibles", ""),
 ];
 
 /// Beyond this the document goes as an outline plus the screens that matter.
 const FULL_DOC_CHARS: usize = 60_000;
 
 /// The shape of the answer, said once for the model and once for `repair_json`.
-pub const ANSWER_SHAPE: &str = r#"{ "summary": "texto breve para la persona", "ops": [ { "op": "...", ... } ] }"#;
+pub const ANSWER_SHAPE: &str = r#"{ "summary": "texto breve para la persona", "direction": "Markdown, solo cuando se pide", "ops": [ { "op": "...", ... } ] }"#;
 
 const OPS_REFERENCE: &str = r#"
 Operaciones (campo "op"), aplicadas en orden:
@@ -53,6 +57,8 @@ pub enum Mode {
     Critique,
     /// Fix the accessibility findings given.
     FixA11y,
+    /// Look at what a proposal drew (its photos and what the app measured) and fix what is wrong.
+    Review,
 }
 
 impl Mode {
@@ -60,6 +66,7 @@ impl Mode {
         match s {
             "critique" => Mode::Critique,
             "a11y" => Mode::FixA11y,
+            "review" => Mode::Review,
             _ => Mode::Edit,
         }
     }
@@ -75,9 +82,12 @@ pub fn system_prompt(mode: Mode) -> String {
     s.push_str("\n\nReglas:\n\
         - Usa ids nuevos, cortos y únicos (p.ej. \"login-title\") para lo que agregas; usa los ids existentes del documento para lo que cambias.\n\
         - Una pantalla nueva lleva su raíz completa en add_screen; agrega sus hijos dentro de root.children en la misma operación.\n\
-        - Reusa los componentes y tokens que ya existen. Crea tokens con set_token antes de referenciarlos.\n\
+        - Reusa los componentes y tokens que ya existen. Un componente nuevo lleva un nombre que diga su papel («Botón primario», «Tarjeta de cita»), nunca el de uno que ya existe. Crea tokens con set_token antes de referenciarlos.\n\
         - Contenido realista y neutro en el idioma de la petición.\n\
-        - \"summary\": 1 a 3 frases que dicen qué cambiaste y por qué.\n");
+        - \"summary\": 1 a 3 frases que dicen qué cambiaste y por qué.\n\
+        - Diseñas como alguien con mucha experiencia: cada decisión visual tiene un motivo ligado al producto y a quien lo usa. Antes de escribir operaciones, decide la dirección y la composición; luego construye.\n\
+        - \"direction\" va solo cuando los datos lo piden (diseño sin dirección) o la persona pide cambiar el estilo; si no, omítelo. Es Markdown con estas líneas: **Personalidad**, **Para quién**, **Plataforma**, **Paleta** (con su porqué), **Tipografía** (familias y escala), **Geometría** (radios, bordes, sombras), **Densidad**, **Protagonista**, **Decisiones** (3 a 5) y **Evitar** (2 a 4). Los tokens que crees deben corresponder a ella.\n\
+        - Si hay una dirección del diseño en los datos, respétala en todo lo que agregues.\n");
     match mode {
         Mode::Edit => s.push_str("- Haz lo que pide la persona. Si hay selección, el cambio es sobre ella salvo que pida otra cosa.\n"),
         Mode::Critique => s.push_str(
@@ -86,13 +96,23 @@ pub fn system_prompt(mode: Mode) -> String {
              En \"ops\" van solo los arreglos seguros y concretos de esos problemas; puede ir vacío.\n",
         ),
         Mode::FixA11y => s.push_str(
-            "- Corrige los hallazgos de accesibilidad que vienen en los datos, uno por uno, con el menor cambio visual posible \
+            "- Corrige los hallazgos de la revisión (accesibilidad y composición) que vienen en los datos, uno por uno, con el menor cambio visual posible \
              (ajusta tokens de color en vez de colores sueltos cuando el problema es de contraste). \"summary\" lista qué arreglaste.\n",
+        ),
+        Mode::Review => s.push_str(
+            "- Ahora revisas, no creas: busca los defectos de la propuesta que se acaba de hacer, como un diseñador senior que revisa el trabajo de otro. \
+             Tienes la captura de cada pantalla (imágenes adjuntas: míralas), lo que la app midió, la dirección y el pedido original en los datos. \
+             Revisa lo medido y además: ¿se distingue el protagonista?, jerarquía tipográfica, alineación, ritmo de espaciado, contraste, textos pegados o cortados, \
+             imágenes rotas o recuadros vacíos, coherencia con la dirección, y si cumple el pedido. \
+             \"summary\" es la lista en Markdown de los problemas reales, del más grave al menor, cada uno con su nodo; si está bien, dilo en una línea. \
+             En \"ops\" van solo arreglos concretos y locales sobre los nodos que existen (update_node, move_node, add_node, remove_node, set_token); \
+             no rehagas la pantalla ni cambies la dirección. Si no hay nada que arreglar, \"ops\" va vacío.\n",
         ),
     }
     s.push_str(OPS_REFERENCE);
     // The skills go inline, short, so every engine has them, a local model included.
     for (name, text) in SKILLS {
+        let text = if text.is_empty() { super::fonts::for_prompt() } else { text.to_string() };
         s.push_str(&format!("\n=== {name} ===\n{text}"));
     }
     s
@@ -119,8 +139,10 @@ pub fn payload(doc: &DesignDoc, name: &str, screen: Option<&str>, selection: &[S
         out.push_str(&outline.to_string());
     }
     if let Some(s) = screen.and_then(|id| doc.screen(id)) {
-        out.push_str(&format!("\n\n=== PANTALLA ACTIVA ===\n{} ({}, {}px, raíz {})", s.name, s.id, s.width, s.root.id));
+        let empty = if s.root.children.is_empty() { ", vacía" } else { "" };
+        out.push_str(&format!("\n\n=== PANTALLA ACTIVA ===\n{} ({}, {}px{empty}, raíz {})", s.name, s.id, s.width, s.root.id));
     }
+    out.push_str(&direction_note(doc));
     if !selection.is_empty() {
         out.push_str("\n\n=== SELECCIÓN ===\n");
         for id in selection {
@@ -135,10 +157,29 @@ pub fn payload(doc: &DesignDoc, name: &str, screen: Option<&str>, selection: &[S
     out
 }
 
+/// What the model is told about the design's art direction: the one it has, or — with none and the
+/// tokens still a new design's — that it is to give the product its own look.
+fn direction_note(doc: &DesignDoc) -> String {
+    if !doc.direction.trim().is_empty() {
+        return format!("\n\n=== DIRECCIÓN DEL DISEÑO ===\n{}", doc.direction.trim());
+    }
+    let mut out = String::from("\n\n=== DIRECCIÓN DEL DISEÑO ===\n(ninguna todavía: devuelve \"direction\" con la de este producto.)");
+    if doc.starter_tokens() {
+        out.push_str(
+            "\nLos tokens actuales son los provisionales de un diseño nuevo, no una decisión: define con set_token la paleta (claro y oscuro), \
+             las fuentes (display y body), la escala de tamaños, los espaciados, los radios y las sombras propios de este producto. \
+             Conserva los nombres semánticos existentes y agrega los que necesites.",
+        );
+    }
+    out
+}
+
 #[derive(Debug, Deserialize)]
 struct Answer {
     #[serde(default)]
     summary: String,
+    #[serde(default)]
+    direction: Option<String>,
     #[serde(default)]
     ops: Vec<Value>,
 }
@@ -157,6 +198,10 @@ pub fn parse(text: &str, doc: &DesignDoc) -> Result<Parsed, String> {
     let answer: Answer = serde_json::from_str(text.trim()).map_err(|e| e.to_string())?;
     let mut ops = Vec::new();
     let mut unreadable = Vec::new();
+    // The direction rides as the first operation, so it is accepted (or not) with the rest.
+    if let Some(direction) = answer.direction.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+        ops.push(Op::SetDirection { direction: direction.to_string() });
+    }
     for raw in answer.ops {
         let kind = raw.get("op").and_then(Value::as_str).unwrap_or("?").to_string();
         match serde_json::from_value::<Op>(raw) {
@@ -212,5 +257,38 @@ mod tests {
         assert!(p.contains("documento grande"));
         assert!(p.len() < 60_000);
         assert!(p.contains("PANTALLA ACTIVA"));
+    }
+}
+
+#[cfg(test)]
+mod prompt_tests {
+    use super::*;
+
+    /// Every engine reads the whole prompt on every turn, a small local model too: it stays short.
+    #[test]
+    fn the_prompt_stays_short() {
+        let n = system_prompt(Mode::Edit).chars().count();
+        assert!(n < 16_000, "{n} caracteres");
+    }
+
+    #[test]
+    fn a_new_design_is_asked_for_a_direction_of_its_own() {
+        let mut doc = DesignDoc::starter("Prueba");
+        let data = payload(&doc, "Prueba", None, &[], "");
+        assert!(data.contains("ninguna todavía") && data.contains("provisionales"), "{data}");
+        doc.direction = "**Personalidad:** sobria".into();
+        let data = payload(&doc, "Prueba", None, &[], "");
+        assert!(data.contains("**Personalidad:** sobria") && !data.contains("provisionales"), "{data}");
+    }
+
+    #[test]
+    fn the_direction_comes_as_the_first_operation() {
+        let doc = DesignDoc::starter("Prueba");
+        let parsed = parse(r##"{ "summary": "ok", "direction": "**Personalidad:** cálida", "ops": [ { "op": "set_token", "group": "color", "name": "primary", "value": "#c2410c" } ] }"##, &doc).unwrap();
+        assert!(matches!(&parsed.ops[0], Op::SetDirection { direction } if direction.contains("cálida")));
+        assert!(parsed.outcomes.iter().all(|o| o.ok));
+        let mut applied = doc.clone();
+        applied.apply(&parsed.ops);
+        assert!(applied.direction.contains("cálida") && !applied.starter_tokens());
     }
 }

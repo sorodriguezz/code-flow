@@ -42,6 +42,12 @@ struct ExecShape {
     sandbox: Option<String>,
     cwd: Option<String>,
     add_dirs: Vec<String>,
+    /// `--ephemeral`: a thread nothing resumes and no rollout is written for (`thread/start`'s
+    /// `ephemeral`, there since 0.17x).
+    ephemeral: bool,
+    /// `--ignore-user-config`, which the server has no flag for: what that file would bring into a
+    /// text-only turn is switched off by name instead (`server_overrides`).
+    ignore_user_config: bool,
 }
 
 /// Reads the arguments of a `codex exec` command. `None` for one carrying anything this transport
@@ -64,12 +70,29 @@ fn exec_shape(args: &[String]) -> Option<ExecShape> {
             "--cd" => shape.cwd = Some(rest.next()?.clone()),
             "--add-dir" => shape.add_dirs.push(rest.next()?.clone()),
             "--json" | "--skip-git-repo-check" => {}
+            "--ephemeral" => shape.ephemeral = true,
+            "--ignore-user-config" => shape.ignore_user_config = true,
             flag if flag.starts_with('-') => return None,
             _ if !prompt_seen => prompt_seen = true,
             _ => return None,
         }
     }
     Some(shape)
+}
+
+/// What a turn `exec` would have run with `--ignore-user-config` keeps out on the server, which reads
+/// that file regardless: the MCP servers it declares (by name — `mcp_servers={}` merges rather than
+/// empties), the plugins and apps that bring their own, and its `notify` program. The text-only
+/// keys (`features.*`, instructions) already come in `shape.config`.
+fn server_overrides(shape: &ExecShape, declared: &[String]) -> Vec<String> {
+    if !shape.ignore_user_config {
+        return Vec::new();
+    }
+    let mut out = vec!["features.plugins=false".to_string(), "features.apps=false".to_string(), "notify=[]".to_string()];
+    for name in declared.iter().filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')) {
+        out.push(format!("mcp_servers.{name}.enabled=false"));
+    }
+    out
 }
 
 /// One app-server item as the `codex exec --json` item it is. `None` for what `exec` does not print.
@@ -195,7 +218,7 @@ pub(crate) async fn run(
         return Outcome::Unavailable("a flag the app-server does not take".into());
     };
     let mut server_args = vec!["app-server".to_string()];
-    for value in &shape.config {
+    for value in shape.config.iter().chain(server_overrides(&shape, &crate::codex::users_mcp_servers()).iter()) {
         server_args.push("-c".into());
         server_args.push(value.clone());
     }
@@ -250,6 +273,9 @@ async fn turn(
     }
     if let Some(sandbox) = &shape.sandbox {
         thread_params["sandbox"] = json!(sandbox);
+    }
+    if shape.ephemeral {
+        thread_params["ephemeral"] = json!(true);
     }
     // The conversation's thread when there is one — and a fresh one when it is gone, as a turn on
     // `exec` would fail to resume it: the chat goes on, without the history it cannot get back.
@@ -455,6 +481,18 @@ mod tests {
         assert_eq!(shape.cwd.as_deref(), Some("/a"));
         assert_eq!(shape.add_dirs, vec!["/b"]);
         assert_eq!(shape.config, vec!["approval_policy=\"never\"", "mcp_servers.cf_map.command=\"x\"", "model_reasoning_effort=\"high\""]);
+    }
+
+    #[test]
+    fn a_text_only_turn_keeps_the_users_config_out_by_name() {
+        let shape = exec_shape(&strings(&["exec", "p", "--ignore-user-config", "--ephemeral", "--sandbox", "read-only", "--json"])).unwrap();
+        assert!(shape.ephemeral && shape.ignore_user_config);
+        let over = server_overrides(&shape, &["github".into(), "bad name".into()]);
+        assert!(over.contains(&"mcp_servers.github.enabled=false".to_string()), "{over:?}");
+        assert!(over.contains(&"notify=[]".to_string()) && over.contains(&"features.plugins=false".to_string()));
+        assert!(!over.iter().any(|o| o.contains("bad name")));
+        let plain = exec_shape(&strings(&["exec", "p"])).unwrap();
+        assert!(server_overrides(&plain, &["github".into()]).is_empty());
     }
 
     #[test]

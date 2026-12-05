@@ -7,6 +7,7 @@ import {
   Cpu,
   Globe,
   Library,
+  Loader2,
   MessagesSquare,
   NotebookText,
   Pencil,
@@ -239,6 +240,9 @@ function LiveRun({
   const cancel = useAiRunStore((s) => s.cancel);
   const subagents = useAiRunStore((s) => (runId ? s.subagentsByRun[runId] : undefined));
   const idleLimit = useAiRunStore((s) => (runId ? (s.engineByRun[runId]?.idleLimitSecs ?? null) : null));
+  /** The conversation is being summarised to fit the context window — quiet, and it can take a
+   *  minute, so it is said in the headline instead of letting the run read as stalled. */
+  const compacting = useAiRunStore((s) => (runId ? (s.compactingByRun[runId] ?? false) : false));
   const elapsed = useElapsed(startedAt);
   const quietFor = useQuiet(steps.length + (thinking?.length ?? 0), elapsed);
   /** Open unless the reader folded it. */
@@ -257,7 +261,7 @@ function LiveRun({
 
   // Not while stopping: a run being killed is expected to say nothing, and announcing that as a
   // stall would be the app worrying about something it is doing itself.
-  const quiet = !cancelling && quietFor >= QUIET_AFTER_SECONDS;
+  const quiet = !cancelling && !compacting && quietFor >= QUIET_AFTER_SECONDS;
   // Silence with a sub-agent out is the run working — its own output waits for theirs — so it is
   // said as that, in the ordinary colour, rather than as a stall.
   const tasks = subagents ? Object.values(subagents) : [];
@@ -288,6 +292,8 @@ function LiveRun({
 
   const headline = cancelling
     ? { id: "stopping", text: t("ai.stopping"), tone: "muted" as const }
+    : compacting
+      ? { id: "compacting", text: t("ai.compacting"), tone: "live" as const }
     : stalled
       ? { id: "quiet", text: t("ai.quietFor", { time: formatElapsed(quietFor) }), tone: "warn" as const }
       : quiet && delegating
@@ -365,6 +371,15 @@ function LiveRun({
           </div>
         </div>
 
+        {compacting && !cancelling && (
+          <div
+            role="status"
+            className={`cf-fade-in flex items-start gap-2 rounded-xl border border-[color-mix(in_srgb,var(--cf-accent)_35%,transparent)] bg-[var(--cf-accent-soft)] px-3 py-2 leading-snug text-[var(--cf-text)] ${reading ? "text-[13px]" : "text-[11.5px]"}`}
+          >
+            <Loader2 size={reading ? 14 : 12} className="mt-[2px] shrink-0 animate-spin text-[var(--cf-accent)]" />
+            <span>{t("ai.compactingHint")}</span>
+          </div>
+        )}
         {((showFeed && hasStepFeed) || quietBar) && (
           <div className="overflow-hidden rounded-xl border border-[var(--cf-border)] bg-[var(--cf-sunken)]">
             {showFeed && hasStepFeed && (

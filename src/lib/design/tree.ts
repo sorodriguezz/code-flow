@@ -96,7 +96,7 @@ export function resolveToken(doc: DesignDoc, v: unknown, dark = false): unknown 
 const ALIGN: Record<string, string> = { start: "flex-start", end: "flex-end", between: "space-between", around: "space-around" };
 
 /** The layout and style of a node, at a screen width, as React CSS. */
-export function nodeCss(node: DesignNode, opts: { width: number; base: number; parentFlex: boolean; variant?: StyleMap | null }): CSSProperties {
+export function nodeCss(node: DesignNode, opts: { width: number; base: number; parentFlex: boolean; parentRow?: boolean; variant?: StyleMap | null }): CSSProperties {
   const layout: StyleMap = { ...(node.layout ?? {}) };
   const style: StyleMap = { ...(node.style ?? {}) };
   // Overrides apply from their breakpoint up (when above the base) or down (when below), as in the export.
@@ -135,7 +135,16 @@ export function nodeCss(node: DesignNode, opts: { width: number; base: number; p
   for (const key of ["width", "height"] as const) {
     const v = layout[key];
     if (v === "fill") {
-      if (opts.parentFlex) {
+      if (opts.parentFlex && opts.parentRow) {
+        // Along a row it takes its share; across it, the row's height. `alignSelf` only for the
+        // height: on the width it undid the row's `align` (bars of a chart hung from the top).
+        if (key === "width") {
+          css.flexGrow = 1;
+          css.flexShrink = 1;
+          css.flexBasis = 0;
+          css.minWidth = 0;
+        } else css.alignSelf = "stretch";
+      } else if (opts.parentFlex) {
         css.alignSelf = "stretch";
         if (key === "width") css.width = "100%";
         else css.flexGrow = 1;

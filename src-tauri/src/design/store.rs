@@ -219,10 +219,8 @@ pub fn link(conn: &Connection, id: &str, project_id: &str, path: &str) -> Result
     let target = root.join(&rel);
     let row = get_stored(conn, id).map_err(|e| e.to_string())?.ok_or("El diseño ya no existe")?;
     let body = to_text(&row.doc)?;
-    if let Ok(existing) = std::fs::read_to_string(&target) {
-        if existing.trim() != body.trim() && row.origin_path.as_deref() != Some(rel.as_str()) {
-            return Err(format!("Ya existe {rel} en el repositorio; elige otro nombre"));
-        }
+    if collides(&target, &body, row.origin_path.as_deref() == Some(rel.as_str())) {
+        return Err(format!("Ya existe {rel} en el repositorio; elige otro nombre"));
     }
     conn.execute(
         "UPDATE design_docs SET origin_project_id = ?2, origin_path = ?3, updated_at = ?4 WHERE id = ?1",
@@ -232,6 +230,36 @@ pub fn link(conn: &Connection, id: &str, project_id: &str, path: &str) -> Result
     let row = get_stored(conn, id).map_err(|e| e.to_string())?.expect("updated above");
     write_linked(conn, &row, &body)?;
     Ok(row)
+}
+
+/// Whether writing the design at `target` would overwrite someone else's file: one is there, it is
+/// not this design's own (`own`: the design is already attached to that path), and it says
+/// something else.
+fn collides(target: &Path, body: &str, own: bool) -> bool {
+    !own && std::fs::read_to_string(target).is_ok_and(|existing| existing.trim() != body.trim())
+}
+
+/// What attaching the design to `path` in the repository would do, checked before the person
+/// presses the button: the path as it would be used, and whether it would be refused
+/// because another file is already there ([`link`] refuses the same case).
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachCheck {
+    pub path: String,
+    /// A file is there and attaching would be refused.
+    pub taken: bool,
+    /// The design is already attached here: attaching again only rewrites it.
+    pub same: bool,
+}
+
+pub fn attach_check(conn: &Connection, id: &str, project_id: &str, path: &str) -> Result<AttachCheck, String> {
+    let row = get_stored(conn, id).map_err(|e| e.to_string())?.ok_or("El diseño ya no existe")?;
+    let path = if path.trim().is_empty() { default_path(&row.name) } else { path.to_string() };
+    let rel = clean_relative(&path)?;
+    let root = project_root(conn, project_id)?;
+    let same = row.origin_path.as_deref() == Some(rel.as_str());
+    let taken = collides(&root.join(&rel), &to_text(&row.doc)?, same);
+    Ok(AttachCheck { path: rel, taken, same })
 }
 
 /// Detaches it; the file stays in the repository.
@@ -256,6 +284,27 @@ pub fn add_proposal(conn: &Connection, doc_id: &str, origin: &str, prompt: &str,
     )
     .map_err(|e| e.to_string())?;
     proposal(conn, &id)?.ok_or_else(|| "No se pudo guardar la propuesta".into())
+}
+
+/// Adds operations to a pending proposal and a note to its summary: the fixes the visual review
+/// made to it before anyone decided. Still one proposal, accepted or not as a whole or in part.
+/// A review that ends after the person decided (user, 2026-12-04: accepted while it was still
+/// looking): its fixes for an accepted proposal come as a proposal of their own, reviewed like any
+/// other; for a rejected one, or with nothing to fix, nothing changes. Never an error.
+pub fn amend_proposal(conn: &Connection, id: &str, ops: &[Op], note: &str) -> Result<Proposal, String> {
+    let p = proposal(conn, id)?.ok_or("La propuesta ya no existe")?;
+    if p.status != "pending" {
+        if ops.is_empty() || p.status == "rejected" {
+            return Ok(p);
+        }
+        return add_proposal(conn, &p.doc_id, "review", &p.prompt, note.trim(), ops);
+    }
+    let mut all = p.ops.clone();
+    all.extend(ops.iter().cloned());
+    let summary = if note.trim().is_empty() { p.summary.clone() } else { format!("{}\n\n{}", p.summary.trim_end(), note.trim()) };
+    let text = serde_json::to_string(&all).map_err(|e| e.to_string())?;
+    conn.execute("UPDATE design_proposals SET ops = ?2, summary = ?3 WHERE id = ?1", params![id, text, summary]).map_err(|e| e.to_string())?;
+    proposal(conn, id)?.ok_or_else(|| "La propuesta ya no existe".into())
 }
 
 fn row_to_proposal(r: &rusqlite::Row) -> rusqlite::Result<Proposal> {
@@ -387,6 +436,29 @@ mod tests {
         c
     }
 
+    /// A review that ends after the decision: its fixes become a proposal of their own when the
+    /// proposal was accepted, and are dropped when it was rejected — never an error.
+    #[test]
+    fn a_review_that_ends_after_the_decision_does_not_fail() {
+        let c = conn();
+        let d = create(&c, "ws", "App", &DesignDoc::starter("Inicio")).unwrap();
+        let root = d.doc.pages[0].screens[0].root.id.clone();
+        let ops: Vec<Op> = serde_json::from_value(json!([{ "op": "add_node", "parent": root, "node": { "id": "a", "type": "text", "props": { "text": "A" } } }])).unwrap();
+        let fix: Vec<Op> = serde_json::from_value(json!([{ "op": "update_node", "id": "a", "style": { "fontWeight": 600 } }])).unwrap();
+
+        let accepted = add_proposal(&c, &d.id, "ai", "un texto", "Listo", &ops).unwrap();
+        decide(&c, &accepted.id, None).unwrap();
+        let after = amend_proposal(&c, &accepted.id, &fix, "Revisión visual").unwrap();
+        assert_ne!(after.id, accepted.id, "a proposal of its own");
+        assert_eq!((after.status.as_str(), after.origin.as_str(), after.ops.len()), ("pending", "review", 1));
+        assert_eq!(proposal(&c, &accepted.id).unwrap().unwrap().ops.len(), 1, "the decided one is left as it was");
+
+        let rejected = add_proposal(&c, &d.id, "ai", "otro", "Listo", &ops).unwrap();
+        decide(&c, &rejected.id, Some(vec![])).unwrap();
+        assert_eq!(amend_proposal(&c, &rejected.id, &fix, "Revisión visual").unwrap().id, rejected.id);
+        assert_eq!(proposals(&c, &d.id).unwrap().iter().filter(|p| p.status == "pending").count(), 1);
+    }
+
     #[test]
     fn a_proposal_is_previewed_then_partly_accepted() {
         let c = conn();
@@ -436,6 +508,27 @@ mod tests {
 
         unlink(&c, &d.id).unwrap();
         assert!(file.exists(), "unlinking leaves the file");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn attaching_is_checked_before_it_is_done() {
+        let c = conn();
+        let dir = std::env::temp_dir().join(format!("cfdesign-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(dir.join("design")).unwrap();
+        c.execute("INSERT INTO projects VALUES ('p', ?1)", [dir.to_string_lossy()]).unwrap();
+        let d = create(&c, "ws", "Mi App", &DesignDoc::starter("Inicio")).unwrap();
+        std::fs::write(dir.join("design/otro.cfdesign.json"), "{}").unwrap();
+
+        let free = attach_check(&c, &d.id, "p", "").unwrap();
+        assert_eq!(free.path, "design/mi-app.cfdesign.json");
+        assert!(!free.taken && !free.same);
+        assert!(attach_check(&c, &d.id, "p", "design/otro.cfdesign.json").unwrap().taken, "someone else's file");
+        assert!(attach_check(&c, &d.id, "p", "../fuera.json").is_err());
+
+        link(&c, &d.id, "p", "design/mi-app.cfdesign.json").unwrap();
+        let again = attach_check(&c, &d.id, "p", "design/mi-app.cfdesign.json").unwrap();
+        assert!(again.same && !again.taken, "its own file is not in the way");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -3343,8 +3343,11 @@ async fn run_engine(engine: &dyn AiEngine, binary: &str, inv: AiInvocation<'_>) 
     }
 
     // A Codex chat turn that can take messages while it runs goes over the app-server
-    // (`crate::codex_server`); `codex exec` when that server will not start, without them.
-    if inv.steer && engine.id() == "codex" {
+    // (`crate::codex_server`); `codex exec` when that server will not start, without them. So does a
+    // «Diseño» turn that is drawn as it is written: `exec` prints the answer once, whole, and the
+    // server streams it (`item/agentMessage/delta`), so the canvas builds while Codex writes.
+    let live_design = engine.id() == "codex" && inv.task == task::DESIGN && inv.stream_deltas.is_some() && ctx.is_some() && !over_acp;
+    if (inv.steer && engine.id() == "codex") || live_design {
         match crate::codex_server::run(engine, binary, &inv, &ctx, &mut cancel).await {
             crate::codex_server::Outcome::Ran(outcome) => {
                 record_usage(engine, &inv, &outcome, "", None);
@@ -7972,6 +7975,7 @@ pub async fn architecture_turn(
 /// One turn of «Diseño» (`AiTask::Design`): the design document, the selection and the ask on stdin,
 /// a reference image as an attachment. Text-only and read-only, so it routes to any engine; the
 /// answer is a JSON object of operations that `design::ai` parses and the person reviews.
+#[allow(clippy::too_many_arguments)]
 pub async fn design_turn(
     engine: &dyn AiEngine,
     binary: &str,
@@ -7980,11 +7984,22 @@ pub async fn design_turn(
     ask: &str,
     data: &str,
     attachments: &[AiAttachment],
+    stream: Option<DeltaSink>,
 ) -> Result<String, String> {
-    let mut inv = AiInvocation::new(ask, data);
+    // An engine with no flag of its own for pictures is told where they are, and reads them (Claude
+    // keeps its reading tool for this, see `claude.rs`).
+    let ask = if !attachments.is_empty() && engine.attachment_args(attachments).is_empty() {
+        format!("{ask}{}", attachment_note(attachments))
+    } else {
+        ask.to_string()
+    };
+    let mut inv = AiInvocation::new(&ask, data);
     inv.system_prompt = Some(system_prompt);
     inv.model = model;
     inv.task = task::DESIGN;
+    // The answer as it is written, where the engine can: «Diseño» reads each operation as soon as it
+    // is complete and draws it on the canvas, so the screen builds while the model is still writing.
+    inv.stream_deltas = stream;
     inv.text_only = true;
     inv.read_only = true;
     inv.attachments = attachments;

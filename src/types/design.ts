@@ -79,6 +79,8 @@ export interface DesignDoc {
   components: DesignComponent[];
   pages: DesignPage[];
   flows: DesignFlow[];
+  /** The art direction, in Markdown, sent with every AI request. */
+  direction?: string;
 }
 
 export const TOKEN_GROUPS = ["color", "font", "size", "spacing", "radius", "shadow"] as const;
@@ -112,7 +114,8 @@ export type DesignOp =
   | { op: "remove_component"; id: string }
   | { op: "make_component"; node: string; name: string; id?: string }
   | { op: "add_flow"; flow: DesignFlow }
-  | { op: "remove_flow"; id: string };
+  | { op: "remove_flow"; id: string }
+  | { op: "set_direction"; direction: string };
 
 export interface DesignOutcome {
   index: number;

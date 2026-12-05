@@ -1,22 +1,24 @@
 /**
- * The left side: the pages and their screens, the layers of the active screen, and the components.
- * Layers are dragged to reorder or to move into another frame; a component's ◇ puts an instance of
- * it in the selected frame.
+ * The left side, in two tabs: Capas (the pages and their screens, the layers of the active screen)
+ * and Componentes (`ComponentsTab`). Layers are dragged to reorder or to move into another frame.
  */
 import { useState, type DragEvent, type MouseEvent as RMouseEvent } from "react";
-import { ChevronDown, ChevronRight, Component as ComponentIcon, Frame, Image as ImageIcon, Plus, Shapes, TextCursorInput, Trash2, Type, Diamond, Smartphone, Tablet, Monitor } from "lucide-react";
+import { ChevronDown, ChevronRight, Frame, Image as ImageIcon, Shapes, TextCursorInput, Trash2, Type, Diamond, Smartphone, Tablet, Monitor, PanelLeftClose } from "lucide-react";
 import type { DesignNode } from "../../types/design";
 import { useDesignStore, useShownDoc } from "../../state/designStore";
 import { useT } from "../../state/languageStore";
-import { dropPlacement, findInDoc, parentOf, screenOf, newNodeId, type DropWhere } from "../../lib/design/tree";
+import { dropPlacement, screenOf, newNodeId, type DropWhere } from "../../lib/design/tree";
 import { iconButtonClass } from "../common/Button";
 import { Tooltip } from "../common/Tooltip";
 import { ContextMenu, type MenuItem } from "../common/ContextMenu";
 import { menuTargets, nodeMenu } from "./designActions";
+import { ComponentsTab } from "./ComponentsTab";
+
+const TAB_KEY = "cf.design.leftTab";
 
 const KIND_ICON = { frame: Frame, text: Type, image: ImageIcon, icon: Shapes, input: TextCursorInput, instance: Diamond, vector: Shapes } as const;
 
-export function LayersPanel() {
+export function LayersPanel({ onCollapse }: { onCollapse?: () => void } = {}) {
   const t = useT();
   const doc = useShownDoc();
   const activeScreen = useDesignStore((s) => s.activeScreen);
@@ -27,6 +29,25 @@ export function LayersPanel() {
   const [folded, setFolded] = useState<Set<string>>(new Set());
   const [dragging, setDragging] = useState<string | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
+  const [tab, setTab] = useState<"layers" | "components">(() => {
+    try {
+      return localStorage.getItem(TAB_KEY) === "components" ? "components" : "layers";
+    } catch {
+      return "layers";
+    }
+  });
+  const editing = useDesignStore((s) => s.editingComponent);
+  // «Editar» from anywhere shows the tab it belongs to.
+  const shown = editing ? "components" : tab;
+  const choose = (next: "layers" | "components") => {
+    setTab(next);
+    try {
+      localStorage.setItem(TAB_KEY, next);
+    } catch {
+      /* remembered only when it can be */
+    }
+    if (next === "layers" && editing) useDesignStore.getState().editComponent(null);
+  };
   if (!doc) return null;
   const openMenu = (e: RMouseEvent, ids: () => string[]) => {
     e.preventDefault();
@@ -119,16 +140,36 @@ export function LayersPanel() {
     );
   };
 
-  const targetFrame = (): string | null => {
-    const sel = selection[0];
-    const found = sel ? findInDoc(doc, sel) : null;
-    if (found?.node.type === "frame") return found.node.id;
-    if (found?.screen) return parentOf(found.screen.root, found.node.id)?.id ?? found.screen.root.id;
-    return screen?.root.id ?? null;
-  };
 
   return (
-    <div className="flex min-h-0 w-[240px] shrink-0 flex-col border-r border-[var(--cf-border)] bg-[var(--cf-surface)]">
+    <div className="cf-fade-in flex min-h-0 w-[240px] shrink-0 flex-col border-r border-[var(--cf-border)] bg-[var(--cf-surface)]">
+      <div className="flex h-9 shrink-0 items-center gap-0.5 border-b border-[var(--cf-border)] px-1.5" role="tablist">
+        {(["layers", "components"] as const).map((k) => (
+          <button
+            key={k}
+            type="button"
+            role="tab"
+            aria-selected={shown === k}
+            onClick={() => choose(k)}
+            className={`flex h-[26px] items-center gap-1 rounded-md px-2 text-[12px] ${shown === k ? "bg-[var(--cf-hover)] text-[var(--cf-text)]" : "text-[var(--cf-text-muted)] hover:text-[var(--cf-text)]"}`}
+          >
+            {k === "layers" ? t("design.layers") : t("design.components")}
+            {k === "components" && doc.components.length > 0 && <span className="text-[10.5px] text-[var(--cf-text-faint)]">{doc.components.length}</span>}
+          </button>
+        ))}
+        {onCollapse && (
+          <Tooltip label={`${t("design.collapsePanel")} (⌘.)`}>
+            <button type="button" className={`${iconButtonClass({ size: "xs" })} ml-auto`} onClick={onCollapse} aria-label={t("design.collapsePanel")}>
+              <PanelLeftClose size={13} />
+            </button>
+          </Tooltip>
+        )}
+      </div>
+      {shown === "components" ? (
+        <div className="flex min-h-0 flex-1 flex-col pt-2">
+          <ComponentsTab />
+        </div>
+      ) : (
       <div className="min-h-0 flex-1 overflow-y-auto p-2">
         {doc.pages.map((page) => (
           <div key={page.id} className="mb-2">
@@ -187,31 +228,8 @@ export function LayersPanel() {
             {row(screen.root, 0)}
           </div>
         )}
-        <div className="mt-3 border-t border-[var(--cf-border)] pt-2">
-          <div className="px-1 pb-1 text-[11px] font-medium uppercase tracking-wide text-[var(--cf-text-muted)]">{t("design.components")}</div>
-          {doc.components.length === 0 && <div className="px-1.5 text-[11.5px] text-[var(--cf-text-muted)]">{t("design.noComponents")}</div>}
-          {doc.components.map((c) => (
-            <div key={c.id} className="group flex h-[26px] items-center gap-1.5 rounded-md px-1.5 text-[12px] text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)]" onClick={() => select([c.root.id])}>
-              <ComponentIcon size={13} className="text-[var(--cf-accent)]" />
-              <span className="truncate">{c.name}</span>
-              <Tooltip label={t("design.insertInstance")}>
-                <button
-                  type="button"
-                  className="ml-auto hidden group-hover:block"
-                  aria-label={t("design.insertInstance")}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    const parent = targetFrame();
-                    if (parent) void apply([{ op: "add_node", parent, node: { id: newNodeId(), type: "instance", component: c.id, name: c.name } }]);
-                  }}
-                >
-                  <Plus size={12} />
-                </button>
-              </Tooltip>
-            </div>
-          ))}
-        </div>
       </div>
+      )}
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}
     </div>
   );

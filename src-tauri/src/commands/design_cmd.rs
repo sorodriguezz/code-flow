@@ -101,6 +101,30 @@ pub fn design_proposal_preview(db: State<'_, Db>, id: String, accept: Option<Vec
     Ok(Preview { doc, outcomes })
 }
 
+/// The design with `ops` tried on a copy, saved nowhere: what the AI has written so far, drawn on the
+/// canvas while its answer streams in. Operations that do not read as one are skipped, as the ones
+/// that fail are — the stream is unfinished by nature.
+#[tauri::command]
+pub fn design_preview_ops(db: State<'_, Db>, id: String, ops: Vec<Value>) -> Result<Preview, String> {
+    let mut doc = store::get(&*conn_of(&db)?, &id)?.ok_or("El diseño ya no existe")?.doc;
+    // One outcome per operation sent, in order — an unreadable one included — so the canvas can
+    // tell whether the last (half-written) one drew.
+    let outcomes = ops
+        .into_iter()
+        .enumerate()
+        .map(|(index, raw)| match serde_json::from_value::<Op>(raw) {
+            Ok(op) => {
+                let mut out = doc.apply(std::slice::from_ref(&op));
+                let mut one = out.pop().unwrap_or(Outcome { index, ok: true, error: None });
+                one.index = index;
+                one
+            }
+            Err(e) => Outcome { index, ok: false, error: Some(e.to_string()) },
+        })
+        .collect();
+    Ok(Preview { doc, outcomes })
+}
+
 /// Accepts (all, or the operations chosen) or rejects (`accept: []`) a proposal.
 #[tauri::command]
 pub fn design_proposal_decide(db: State<'_, Db>, id: String, accept: Option<Vec<usize>>) -> Result<Option<Applied>, String> {
@@ -116,6 +140,9 @@ pub fn design_proposal_decide(db: State<'_, Db>, id: String, accept: Option<Vec<
 pub struct Generated {
     pub proposal: Option<store::Proposal>,
     pub summary: String,
+    /// The operations of the answer: a review's fixes come back here, for the panel to weigh before
+    /// adding them to the proposal it reviewed.
+    pub ops: Vec<Op>,
     pub outcomes: Vec<Outcome>,
     pub unreadable: Vec<String>,
 }
@@ -135,12 +162,31 @@ pub async fn design_generate(
     extra: Option<String>,
     images: Option<Vec<String>>,
     run_id: Option<String>,
+    provider: Option<String>,
+    model: Option<String>,
+    base: Option<String>,
 ) -> Result<Generated, String> {
     let mode = design_ai::Mode::parse(&mode);
     let (row, config) = {
         let conn = conn_of(&db)?;
-        let row = store::get(&conn, &id)?.ok_or("El diseño ya no existe")?;
-        let config = crate::commands::claude_cmd::load_ai_config_in(&conn, AiTask::Design, Some(&row.workspace_id))?;
+        let mut row = store::get(&conn, &id)?.ok_or("El diseño ya no existe")?;
+        // A review looks at the design as the proposal it reviews would leave it.
+        if let Some(base) = base.as_deref().filter(|b| !b.is_empty()) {
+            let p = store::proposal(&conn, base)?.ok_or("La propuesta ya no existe")?;
+            row.doc.apply(&p.ops);
+        }
+        // An engine named by the request — «Repartir entre IAs» gives each section its own — with its
+        // model, or the one saved for it; otherwise the «Diseño» row's.
+        let config = match provider.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+            Some(provider) => {
+                let model = match model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+                    Some(m) => m.to_string(),
+                    None => crate::db::queries::get_setting(&conn, &format!("{provider}_model")).map_err(|e| e.to_string())?.unwrap_or_default(),
+                };
+                crate::commands::claude_cmd::load_ai_config_as(&conn, provider, &model, crate::ai_accounts::Choice::Auto, Some(AiTask::Design), Some(&row.workspace_id))?
+            }
+            None => crate::commands::claude_cmd::load_ai_config_in(&conn, AiTask::Design, Some(&row.workspace_id))?,
+        };
         (row, config)
     };
     let mut extra = extra.unwrap_or_default();
@@ -159,14 +205,21 @@ pub async fn design_generate(
     let ask = if prompt.trim().is_empty() {
         match mode {
             design_ai::Mode::Critique => "Haz la crítica UX del diseño.".to_string(),
-            design_ai::Mode::FixA11y => "Corrige los problemas de accesibilidad.".to_string(),
+            design_ai::Mode::FixA11y => "Corrige los problemas de la revisión.".to_string(),
+            design_ai::Mode::Review => "Revisa la propuesta y arregla lo que esté mal.".to_string(),
             design_ai::Mode::Edit => return Err("Escribe qué quieres diseñar o cambiar".into()),
         }
     } else {
         prompt.clone()
     };
+    // Streamed to the canvas, addressed to the design (`design:<id>`), unless it is a critique,
+    // which draws nothing.
+    let stream = run_id
+        .as_ref()
+        .filter(|_| mode != design_ai::Mode::Critique && mode != design_ai::Mode::Review)
+        .map(|run| crate::ai::DeltaSink { conversation_id: format!("design:{id}"), message_id: run.clone() });
     let text = ai_runs::scoped(app.clone(), run_id.clone(), async {
-        crate::ai::design_turn(&*config.engine, &config.binary, &config.model, &system, &ask, &data, &attachments).await
+        crate::ai::design_turn(&*config.engine, &config.binary, &config.model, &system, &ask, &data, &attachments, stream).await
     })
     .await?;
     let parsed = match design_ai::parse(&text, &row.doc) {
@@ -180,17 +233,63 @@ pub async fn design_generate(
             design_ai::parse(&fixed, &row.doc).map_err(|e| format!("El modelo no devolvió operaciones válidas: {e}"))?
         }
     };
-    let proposal = if parsed.ops.is_empty() {
+    let proposal = if parsed.ops.is_empty() || mode == design_ai::Mode::Review {
         None
     } else {
         let origin = match mode {
             design_ai::Mode::Edit => "ai",
             design_ai::Mode::Critique => "critique",
             design_ai::Mode::FixA11y => "a11y",
+            design_ai::Mode::Review => "review",
         };
         Some(store::add_proposal(&*conn_of(&db)?, &id, origin, &prompt, &parsed.summary, &parsed.ops)?)
     };
-    Ok(Generated { proposal, summary: parsed.summary, outcomes: parsed.outcomes, unreadable: parsed.unreadable })
+    Ok(Generated { proposal, summary: parsed.summary, ops: parsed.ops, outcomes: parsed.outcomes, unreadable: parsed.unreadable })
+}
+
+/// Adds a review's fixes to the proposal it reviewed, with what the review found as a note.
+#[tauri::command]
+pub fn design_amend_proposal(db: State<'_, Db>, proposal: String, ops: Vec<Op>, note: String) -> Result<store::Proposal, String> {
+    store::amend_proposal(&*conn_of(&db)?, &proposal, &ops, &note)
+}
+
+#[derive(Serialize)]
+pub struct Capture {
+    /// The PNG, in the app's temporary folder.
+    pub path: String,
+    /// What `check` measured on the drawn page, or null.
+    pub report: Value,
+}
+
+/// One screen photographed: `html` is the page `screenHtml` wrote (the canvas's own renderer),
+/// drawn in a headless browser at `width`; `check` is the source of `layoutCheck`, run on it.
+#[tauri::command]
+pub async fn design_capture(html: String, width: u32, check: Option<String>) -> Result<Capture, String> {
+    let dir = std::env::temp_dir().join("codeflow-design-shots");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let name = uuid::Uuid::new_v4().simple().to_string();
+    let page = dir.join(format!("{name}.html"));
+    std::fs::write(&page, html).map_err(|e| e.to_string())?;
+    let url = url::Url::from_file_path(&page).map_err(|_| "Ruta inválida".to_string())?.to_string();
+    let read = crate::flows::nodes::browser::read_page(crate::flows::nodes::browser::ReadOptions {
+        url,
+        width,
+        height: 900,
+        wait_for: "[data-screen-id]".into(),
+        // The typefaces arrive from the network; a short wait lets them draw.
+        wait_ms: 700,
+        screenshot: true,
+        full_page: true,
+        timeout: std::time::Duration::from_secs(40),
+        evaluate: check.map(|c| format!("({c})(document.querySelector('[data-screen-id]'))")),
+    })
+    .await?;
+    let _ = std::fs::remove_file(&page);
+    let png = read.screenshot.ok_or("No se pudo capturar la pantalla")?;
+    let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, png).map_err(|e| e.to_string())?;
+    let path = dir.join(format!("{name}.png"));
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    Ok(Capture { path: path.to_string_lossy().to_string(), report: read.evaluated })
 }
 
 /// Tokens read from a repository, to review before applying them as operations.
@@ -198,6 +297,28 @@ pub async fn design_generate(
 pub async fn design_extract_tokens(db: State<'_, Db>, project_id: String) -> Result<tokens::Extraction, String> {
     let root = project_root(&db, &project_id)?;
     tokio::task::spawn_blocking(move || tokens::extract(&root)).await.map_err(|e| e.to_string())
+}
+
+/// Tokens from JSON files a designer exported — Figma's Variables (W3C/DTCG) or Tokens Studio —
+/// read for review; nothing is applied here (the panel applies the ones picked).
+#[tauri::command]
+pub async fn design_read_token_files(paths: Vec<String>) -> Result<crate::design::token_files::FileTokens, String> {
+    tokio::task::spawn_blocking(move || {
+        let mut files = Vec::new();
+        for path in paths.iter().take(20) {
+            let p = std::path::Path::new(path);
+            let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.clone());
+            // A token file is small; one this big is something else.
+            if std::fs::metadata(p).map(|m| m.len() > 8 * 1024 * 1024).unwrap_or(false) {
+                return Err(format!("{name} es demasiado grande para ser un archivo de tokens"));
+            }
+            let text = std::fs::read_to_string(p).map_err(|e| format!("No se pudo leer {name}: {e}"))?;
+            files.push((name, text));
+        }
+        Ok(crate::design::token_files::read(&files))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Applies the tokens read from a repository: the ones named `group.name` in `chosen`, or all.
@@ -259,18 +380,28 @@ pub fn design_export_write(
     project_id: String,
     folder: String,
     styling: Option<String>,
+    skip: Option<Vec<String>>,
 ) -> Result<Vec<String>, String> {
     let row = store::get(&*conn_of(&db)?, &id)?.ok_or("El diseño ya no existe")?;
     let root = project_root(&db, &project_id)?;
     let stack = export::detect(&root);
-    let files = export::export(&row.doc, &screens, styling_of(styling.as_deref(), Some(&stack)))?;
+    let mut files = export::export(&row.doc, &screens, styling_of(styling.as_deref(), Some(&stack)))?;
+    // The files unticked in the preview (paths as the preview lists them): left as they are in the
+    // repository, or not created.
+    if let Some(skip) = skip.filter(|s| !s.is_empty()) {
+        files.retain(|f| !skip.contains(&f.path));
+    }
     export::write(&root, &folder, &files)
 }
 
 #[tauri::command]
 pub fn design_a11y(db: State<'_, Db>, id: String, screen: Option<String>) -> Result<Vec<a11y::Finding>, String> {
     let row = store::get(&*conn_of(&db)?, &id)?.ok_or("El diseño ya no existe")?;
-    Ok(a11y::review(&row.doc, screen.as_deref()))
+    // «Revisión»: accessibility and what the tree tells of the composition; the canvas adds what
+    // only the drawn screens show.
+    let mut findings = a11y::review(&row.doc, screen.as_deref());
+    findings.extend(crate::design::composition::review(&row.doc, screen.as_deref()));
+    Ok(findings)
 }
 
 #[tauri::command]
@@ -385,6 +516,12 @@ pub fn design_link_to_repo(db: State<'_, Db>, id: String, project_id: String, pa
     let row = store::link(&conn, &id, &project_id, &path)?;
     tools::changed(&row.workspace_id, &row.id);
     Ok(row)
+}
+
+/// Whether attaching to `path` would go through — asked while the person types it.
+#[tauri::command]
+pub fn design_check_attach(db: State<'_, Db>, id: String, project_id: String, path: String) -> Result<store::AttachCheck, String> {
+    store::attach_check(&*conn_of(&db)?, &id, &project_id, &path)
 }
 
 #[tauri::command]

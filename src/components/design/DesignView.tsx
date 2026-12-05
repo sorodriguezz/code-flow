@@ -37,6 +37,9 @@ import {
   MousePointer2,
   Square,
   Circle,
+  PanelLeftOpen,
+  PanelRightClose,
+  PanelRightOpen,
 } from "lucide-react";
 import { useDesignStore, listenForDesignChanges, type DesignMode, type DesignTool } from "../../state/designStore";
 import type { TranslationKey } from "../../lib/i18n/translations";
@@ -63,6 +66,26 @@ import { FlowMap } from "./FlowMap";
 import { PrototypePlayer } from "./PrototypePlayer";
 import { ProjectDialog } from "./ProjectDialog";
 import { FigmaDialog } from "./FigmaDialog";
+
+/** Whether a side panel of the editor is open, remembered across designs and restarts. */
+function usePanelOpen(key: string): [boolean, (open: boolean) => void] {
+  const [open, setOpen] = useState(() => {
+    try {
+      return localStorage.getItem(key) !== "0";
+    } catch {
+      return true;
+    }
+  });
+  const set = (next: boolean) => {
+    setOpen(next);
+    try {
+      localStorage.setItem(key, next ? "1" : "0");
+    } catch {
+      /* not remembered, still applied */
+    }
+  };
+  return [open, set];
+}
 
 export function DesignView() {
   const workspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
@@ -146,14 +169,14 @@ function Home() {
             )}
             <button
               type="button"
-              className="mt-2 hidden text-[11px] text-[var(--cf-text-muted)] hover:text-[var(--cf-danger)] group-hover:inline-flex"
+              className="mt-2 hidden items-center gap-1 text-[11px] leading-none text-[var(--cf-text-muted)] hover:text-[var(--cf-danger)] group-hover:inline-flex"
               onClick={async (e) => {
                 e.stopPropagation();
                 const ok = await promptAction(t("design.confirmDelete", { name: d.name }), { initial: "", placeholder: d.name, confirmLabel: t("design.delete"), validate: (v) => (v === d.name ? null : t("design.typeName")) });
                 if (ok) await remove(d.id);
               }}
             >
-              <Trash2 size={11} className="mr-1" /> {t("design.delete")}
+              <Trash2 size={11} className="shrink-0" /> {t("design.delete")}
             </button>
           </div>
         ))}
@@ -227,13 +250,32 @@ function Editor() {
   const setTool = useDesignStore((s) => s.setTool);
   const pending = useDesignStore((s) => s.proposals.filter((p) => p.status === "pending").length);
   const [side, setSide] = useState<"inspect" | "tokens" | "ai">("inspect");
+  const [leftOpen, setLeftOpen] = usePanelOpen("cf.design.leftPanel");
+  const [rightOpen, setRightOpen] = usePanelOpen("cf.design.rightPanel");
+  const openSide = (next: "inspect" | "tokens" | "ai") => {
+    setSide(next);
+    setRightOpen(true);
+  };
   const [dialog, setDialog] = useState<null | "implement" | "export" | "attach" | "figma">(null);
   const screen = activeScreen ? screenOf(current.doc, activeScreen) : null;
 
   // A new proposal from a chat brings the AI side forward.
   useEffect(() => {
-    if (pending > 0) setSide("ai");
+    if (pending > 0) openSide("ai");
   }, [pending]);
+
+  // ⌘. folds both side panels away, or brings them back (not Figma's ⌘\, which splits the editor here).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || e.code !== "Period") return;
+      e.preventDefault();
+      const show = !(leftOpen || rightOpen);
+      setLeftOpen(show);
+      setRightOpen(show);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [leftOpen, rightOpen]);
 
   // Keys: delete, undo/redo, duplicate, escape.
   useEffect(() => {
@@ -280,8 +322,10 @@ function Editor() {
           if (selection.length === 1) void designActions.ungroup(selection[0]);
         } else void designActions.group(t);
       } else if (e.key === "Escape") {
+        // First the tool, then the selection, then the component open on its artboard.
         if (useDesignStore.getState().tool !== "select") setTool("select");
-        else select([]);
+        else if (selection.length || !useDesignStore.getState().editingComponent) select([]);
+        else useDesignStore.getState().editComponent(null);
       } else if (!mod && !e.altKey && TOOL_KEYS[e.key.toLowerCase()] && useDesignStore.getState().mode === "design" && !useDesignStore.getState().preview) {
         e.preventDefault();
         setTool(TOOL_KEYS[e.key.toLowerCase()]!);
@@ -432,10 +476,51 @@ function Editor() {
         </div>
       </div>
       <div className="flex min-h-0 flex-1">
-        {mode === "design" && <LayersPanel />}
+        {mode === "design" &&
+          (leftOpen ? (
+            <LayersPanel onCollapse={() => setLeftOpen(false)} />
+          ) : (
+            <div className="flex w-9 shrink-0 flex-col items-center border-r border-[var(--cf-border)] bg-[var(--cf-surface)] py-1.5">
+              <Tooltip label={`${t("design.showLayers")} (⌘.)`} side="right">
+                <button type="button" className={iconButtonClass({ size: "sm" })} onClick={() => setLeftOpen(true)} aria-label={t("design.showLayers")}>
+                  <PanelLeftOpen size={15} />
+                </button>
+              </Tooltip>
+            </div>
+          ))}
         {mode === "design" ? <DesignCanvas /> : mode === "flow" ? <FlowMap /> : <PrototypePlayer />}
-        <div className="flex min-h-0 w-[300px] shrink-0 flex-col border-l border-[var(--cf-border)] bg-[var(--cf-surface)]">
-          <div className="flex border-b border-[var(--cf-border)] p-1.5">
+        {!rightOpen ? (
+          <div className="flex w-9 shrink-0 flex-col items-center gap-1 border-l border-[var(--cf-border)] bg-[var(--cf-surface)] py-1.5">
+            <Tooltip label={`${t("design.expandPanel")} (⌘.)`} side="left">
+              <button type="button" className={iconButtonClass({ size: "sm" })} onClick={() => setRightOpen(true)} aria-label={t("design.expandPanel")}>
+                <PanelRightOpen size={15} />
+              </button>
+            </Tooltip>
+            <span className="my-0.5 h-px w-4 bg-[var(--cf-border)]" />
+            {([
+              ["inspect", SlidersHorizontal, "design.inspect"],
+              ["tokens", Palette, "design.tokens"],
+              ["ai", Sparkles, "design.ai"],
+            ] as const).map(([value, Icon, key]) => (
+              <Tooltip key={value} label={t(key)} side="left">
+                <button type="button" className={`relative ${iconButtonClass({ size: "sm" })}`} onClick={() => openSide(value)} aria-label={t(key)}>
+                  <Icon size={15} />
+                  {value === "ai" && pending > 0 && (
+                    <span className="absolute -right-0.5 -top-0.5 min-w-[14px] rounded-full bg-[var(--cf-accent)] px-1 text-[9.5px] leading-[14px] text-[var(--cf-on-accent)]">{pending}</span>
+                  )}
+                </button>
+              </Tooltip>
+            ))}
+          </div>
+        ) : (
+        <div className="cf-fade-in flex min-h-0 w-[300px] shrink-0 flex-col border-l border-[var(--cf-border)] bg-[var(--cf-surface)]">
+          <div className="flex items-center gap-1 border-b border-[var(--cf-border)] p-1.5">
+            <Tooltip label={`${t("design.collapsePanel")} (⌘.)`}>
+              <button type="button" className={iconButtonClass({ size: "sm" })} onClick={() => setRightOpen(false)} aria-label={t("design.collapsePanel")}>
+                <PanelRightClose size={15} />
+              </button>
+            </Tooltip>
+            <div className="min-w-0 flex-1">
             <Segmented
               layoutId="design-side"
               size="sm"
@@ -448,6 +533,7 @@ function Editor() {
                 { value: "ai", label: pending ? `${t("design.ai")} · ${pending}` : t("design.ai"), icon: Sparkles },
               ]}
             />
+            </div>
           </div>
           {preview && side !== "ai" && (
             <div className="border-b border-[var(--cf-border)] bg-[var(--cf-accent-soft)] px-3 py-1.5 text-[11.5px] text-[var(--cf-accent)]">
@@ -458,6 +544,7 @@ function Editor() {
           {side === "tokens" && <TokensPanel />}
           {side === "ai" && <DesignAiPanel />}
         </div>
+        )}
       </div>
       {dialog === "figma" && <FigmaDialog onClose={() => setDialog(null)} />}
       {dialog && dialog !== "figma" && <ProjectDialog initial={dialog} onClose={() => setDialog(null)} />}

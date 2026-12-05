@@ -507,6 +507,15 @@ fn push_line(ctx: &RunCtx, stream: &'static str, line: &str, cap: usize) {
     }
 }
 
+/// A turn compacting its conversation before it can go on, or done compacting: CodeFlow's own
+/// compaction ahead of a turn that would not fit (`chat_cmd::auto_compact_if_full`). It is silent
+/// otherwise — a summary being written prints nothing — and a chat that sits there saying nothing
+/// for a minute reads as hung. Claude Code's own compaction needs no event: its `status` lines
+/// already reach the run log, and the frontend reads them the same way (`compactionSignal`).
+pub fn emit_compacting(app: &AppHandle, run_id: &str, active: bool) {
+    let _ = app.emit("ai:compacting", serde_json::json!({ "run_id": run_id, "active": active }));
+}
+
 /// One chunk of a reply as it is being written. **Deliberately not routed through
 /// [`emit_line`]**, and this is the single most important thing about this function.
 ///

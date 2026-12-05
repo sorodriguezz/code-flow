@@ -3,12 +3,13 @@ import { cancelAiRun } from "../lib/tauri/commands";
 import { broadcast } from "../lib/windowBus";
 import {
   onAiDone,
+  onAiCompacting,
   onAiEngine,
   onAiOutputBatch,
   type AiEngineEvent,
   type AiOutputBatchEvent,
 } from "../lib/tauri/events";
-import { trackSubagents, type SubagentState } from "../lib/agentLog";
+import { compactionSignal, trackSubagents, type SubagentState } from "../lib/agentLog";
 import { newLaneReader, readRunLine, type LaneMark, type LaneReader } from "../lib/subagentLanes";
 // Types only, so neither of these is a module this one depends on at runtime — `notificationStore`
 // in particular reaches back into half the app, and importing it for real here would close a cycle.
@@ -118,6 +119,9 @@ interface AiRunState {
   /** The sub-agents each run has started and not heard back from, by task id — read off the same
    *  output batches as the lines (see `trackSubagents`). Gone when the run settles. */
   subagentsByRun: Record<string, Record<string, SubagentState>>;
+  /** Runs compacting their conversation right now — the CLI's own (`compactionSignal`) or CodeFlow's
+   *  ahead of the turn (`onAiCompacting`). Gone when the run settles. */
+  compactingByRun: Record<string, boolean>;
   /** What each run is, for the status bar's list of everything in flight. Written by `start` and
    * evicted with the buffers; a run with no entry still counts as running, it is just unnamed. */
   aboutByRun: Record<string, AiRunAbout>;
@@ -203,6 +207,7 @@ export const useAiRunStore = create<AiRunState>((set, get) => ({
   linesByRun: {},
   engineByRun: {},
   subagentsByRun: {},
+  compactingByRun: {},
   aboutByRun: {},
   active: {},
   cancelling: {},
@@ -251,8 +256,10 @@ export const useAiRunStore = create<AiRunState>((set, get) => ({
         reader = newLaneReader();
         laneReaders.set(event.run_id, reader);
       }
+      let compacting: boolean | null = null;
       for (const entry of event.lines) {
         open = trackSubagents(open, entry.line);
+        compacting = compactionSignal(entry.line) ?? compacting;
         const line = readRunLine(reader, entry.stream, entry.line, last);
         if (line === null) continue;
         added.push({ ...line, at: stamp });
@@ -261,6 +268,9 @@ export const useAiRunStore = create<AiRunState>((set, get) => ({
       }
       if (open !== openBefore) {
         set((s) => ({ subagentsByRun: { ...s.subagentsByRun, [event.run_id]: open } }));
+      }
+      if (compacting !== null && Boolean(get().compactingByRun[event.run_id]) !== compacting) {
+        set((s) => ({ compactingByRun: { ...s.compactingByRun, [event.run_id]: compacting } }));
       }
       // A batch of nothing but filtered noise must not re-render every subscriber of this store.
       if (added.length === 0) return;
@@ -339,6 +349,12 @@ export const useAiRunStore = create<AiRunState>((set, get) => ({
     }).then((off) => {
       offs.push(off);
     });
+    void onAiCompacting(({ run_id, active }) => {
+      if (Boolean(get().compactingByRun[run_id]) === active) return;
+      set((s) => ({ compactingByRun: { ...s.compactingByRun, [run_id]: active } }));
+    }).then((off) => {
+      offs.push(off);
+    });
   },
 
   start: (runId, about) => {
@@ -407,7 +423,9 @@ export const useAiRunStore = create<AiRunState>((set, get) => ({
     set((s) => {
       // A run that is over has no sub-agent left working for it, whatever its last batch said.
       const { [runId]: _ended, ...subagentsByRun } = s.subagentsByRun;
+      const { [runId]: _compacted, ...compactingByRun } = s.compactingByRun;
       return {
+        compactingByRun,
         active: { ...s.active, [runId]: false },
         cancelling: { ...s.cancelling, [runId]: false },
         subagentsByRun,

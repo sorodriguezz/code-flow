@@ -22,8 +22,11 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent } from "react";
 import type { DesignDoc, DesignNode, DesignScreen, StyleMap } from "../../types/design";
+import { AiCursor } from "./AiCursor";
 import { useDesignStore, useShownDoc } from "../../state/designStore";
 import { useT } from "../../state/languageStore";
+import { useDesignFonts } from "./useDesignFonts";
+import { usesOf } from "../../lib/design/components";
 import { asInstanceRoot, tokenVars, screenOfNode, findInDoc, findNode, dropPlacement, parentOf, type DropWhere } from "../../lib/design/tree";
 import { defaultSize, isAutoLayout, makeNode, numberOf } from "../../lib/design/tools";
 import { intersects, snapMove, snapResize, type Guide } from "../../lib/design/snap";
@@ -109,6 +112,34 @@ export function DesignCanvas() {
   const dragged = useRef(false);
 
   const vars = useMemo(() => (doc ? tokenVars(doc, dark) : {}), [doc, dark]);
+  const editingComponent = useDesignStore((s) => s.editingComponent);
+  const editComponent = useDesignStore((s) => s.editComponent);
+  const editingComp = editingComponent ? (doc?.components.find((c) => c.id === editingComponent) ?? null) : null;
+  const editingUses = useMemo(() => {
+    if (!doc || !editingComponent) return 0;
+    const u = usesOf(doc, editingComponent);
+    return u.ids.length + u.inComponents;
+  }, [doc, editingComponent]);
+  // Opened: the view goes to its artboard, at a size it can be worked on.
+  useEffect(() => {
+    if (!editingComponent) return;
+    const frame = requestAnimationFrame(() => {
+      const el = world.current?.querySelector(`[data-component-artboard="${CSS.escape(editingComponent)}"]`) as HTMLElement | null;
+      const box = surface.current?.getBoundingClientRect();
+      if (!el || !box) return;
+      const { zoom: z, pan: p } = useDesignStore.getState();
+      const r = el.getBoundingClientRect();
+      const w = r.width / z;
+      const h = r.height / z;
+      const next = Math.max(0.25, Math.min(1.5, (box.width * 0.6) / w, (box.height * 0.6) / h));
+      // Where its top-left sits in the world, then placed at the centre of the surface.
+      const wx = (r.left - box.left - p.x) / z;
+      const wy = (r.top - box.top - p.y) / z;
+      setView({ zoom: next, pan: { x: box.width / 2 - (wx + w / 2) * next, y: box.height / 2 - (wy + h / 2) * next } });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [editingComponent, setView]);
+  useDesignFonts(doc);
 
   // Space held: the next drag pans.
   useEffect(() => {
@@ -617,6 +648,7 @@ export function DesignCanvas() {
       data-testid="design-canvas"
     >
       <style>{outline}</style>
+      <AiCursor surface={surface} />
       <div ref={world} className="absolute left-0 top-0 origin-top-left" style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }}>
         {screens.map((s) => {
           const offset = drag?.screen === s.id ? drag : { dx: 0, dy: 0 };
@@ -661,22 +693,40 @@ export function DesignCanvas() {
             </div>
           );
         })}
-        {doc.components.length > 0 && (
-          <div className="absolute left-0" style={{ top: bottom }}>
-            <div className="mb-3 text-[var(--cf-text-muted)]" style={{ fontSize: 14 / zoom }}>
-              {t("design.components")}
+        {editingComp && (
+          // The component open on its own artboard («Editar» in the Componentes tab): picked and
+          // edited like a screen's nodes; what changes reaches every use of it.
+          <div className="absolute left-0" style={{ top: bottom }} data-component-artboard={editingComp.id}>
+            <div className="mb-2 flex items-center gap-3 text-[var(--cf-text-muted)]" style={{ fontSize: 13 / zoom }}>
+              <span>
+                <span className="text-[var(--cf-accent)]">◇ {editingComp.name}</span> · {t("design.editingComponent", { count: editingUses })}
+              </span>
+              <button
+                type="button"
+                className="rounded-md bg-[var(--cf-accent)] font-medium text-[var(--cf-on-accent,#fff)]"
+                style={{ fontSize: 12 / zoom, padding: `${4 / zoom}px ${10 / zoom}px` }}
+                onClick={() => editComponent(null)}
+              >
+                {t("design.componentDone")}
+              </button>
             </div>
-            <div className="flex flex-wrap items-start gap-10" style={{ ...vars, fontFamily: "var(--font-body, system-ui, sans-serif)", color: "var(--color-text, #111)" }}>
-              {doc.components.map((c) => (
-                <div key={c.id}>
-                  <div className="mb-1.5 text-[var(--cf-text-muted)]" style={{ fontSize: 12 / zoom }}>
-                    ◇ {c.name}
-                  </div>
-                  <div className="inline-block bg-[var(--color-background,#fff)] p-4 outline outline-1 outline-dashed outline-[var(--cf-border)]" onClickCapture={pick} onMouseOver={onOver}>
-                    <DesignNodeView node={asInstanceRoot(c.root)} ctx={{ doc, width: 1440, base: 0, editing: true, wireframe }} parentFlex={false} />
-                  </div>
-                </div>
-              ))}
+            <div
+              className="inline-block min-w-[240px] p-10 outline outline-2 outline-[var(--cf-accent)]"
+              style={{ ...vars, background: "var(--color-background, #fff)", fontFamily: "var(--font-body, system-ui, sans-serif)", color: "var(--color-text, #111)", colorScheme: dark ? "dark" : "light" }}
+              onClickCapture={pick}
+              onMouseOver={onOver}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                if (preview) return;
+                const el = (e.target as HTMLElement).closest("[data-node-id]") as HTMLElement | null;
+                const id = el?.dataset.nodeId ?? editingComp.root.id;
+                select([id]);
+                const items = nodeMenu(t, [id]);
+                if (items.length) setMenu({ x: e.clientX, y: e.clientY, items });
+              }}
+            >
+              <DesignNodeView node={asInstanceRoot(editingComp.root)} ctx={{ doc, width: 1440, base: 0, editing: true, wireframe }} parentFlex={false} />
             </div>
           </div>
         )}

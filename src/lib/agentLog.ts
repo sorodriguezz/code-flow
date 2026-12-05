@@ -133,6 +133,27 @@ export interface SubagentState {
  * them the main stream can be silent for minutes — which is the run working, and what the card has
  * to say instead of "no output".
  */
+/**
+ * Whether a line of a run's output says the CLI started compacting its conversation (`true`),
+ * finished (`false`), or neither (`null`). Claude Code prints `{"type":"system","subtype":"status",
+ * "status":"compacting"}` while it summarises a session that reached its limit, then a `status`
+ * of `null` with a `compact_result`, and a `compact_boundary`.
+ */
+export function compactionSignal(raw: string): boolean | null {
+  if (!raw.includes('"compact')) return null;
+  let event: unknown;
+  try {
+    event = JSON.parse(raw.trim());
+  } catch {
+    return null;
+  }
+  if (!isRecord(event) || event.type !== "system") return null;
+  if (event.subtype === "compact_boundary") return false;
+  if (event.subtype !== "status") return null;
+  if (event.status === "compacting") return true;
+  return "compact_result" in event ? false : null;
+}
+
 export function trackSubagents(open: Record<string, SubagentState>, raw: string): Record<string, SubagentState> {
   if (!raw.includes('"task_') && !raw.includes('"background_tasks_changed"')) return open;
   let event: unknown;

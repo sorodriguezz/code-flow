@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { ArrowUpRight, Globe, Layers } from "lucide-react";
+import { ArrowUpRight, Layers } from "lucide-react";
 import { showBrowser } from "../../lib/webPreview";
 import { HOLD_REVEAL_MS, HOLD_SLOP, HoldProgress, HoldScrim, slotShift, useHoldReorder } from "../../lib/holdReorder";
 import { openCodi } from "../codi/openCodi";
@@ -556,11 +556,59 @@ function BrowserButton() {
         type="button"
         onClick={() => showBrowser()}
         aria-label={t("browser.railButton")}
-        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[var(--cf-text-muted)] transition-colors hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)]"
+        className="cf-browser-btn group flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-[var(--cf-hover)]"
       >
-        <Globe size={18} />
+        <BrowserGlyph />
       </button>
     </Tooltip>
+  );
+}
+
+/** The meridians' half-widths over one turn of the globe — `R·|sin θ|` sampled, so the lines
+ *  swell and thin the way longitudes do on a sphere turning in front of you. */
+const MERIDIAN_STEPS = 12;
+const meridianValues = (offset: number) =>
+  Array.from({ length: MERIDIAN_STEPS + 1 }, (_, i) => (8.5 * Math.abs(Math.sin(offset + (i / MERIDIAN_STEPS) * Math.PI))).toFixed(2)).join(";");
+const MERIDIANS = [0, Math.PI / 3, (2 * Math.PI) / 3].map(meridianValues);
+
+/**
+ * «Navegador»'s own mark: a small coloured globe that turns, in place of the grey outline it was
+ * (user, 2026-12-04: «se ve muy monótono en comparación al pensamiento y los de límites»). Next to
+ * the assistant's animated mark and the quota rings, a flat glyph read as disabled. It turns slowly
+ * at every motion level but `off`, and the hover lifts it with a glow (`.cf-browser-btn` in
+ * `index.css`).
+ */
+function BrowserGlyph() {
+  const moving = useMotionLevel() !== "off";
+  const turn = useMotionLevel() === "full" ? "9s" : "14s";
+  return (
+    <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden className="cf-browser-globe">
+      <defs>
+        <linearGradient id="cf-globe-fill" x1="4" y1="3" x2="20" y2="21" gradientUnits="userSpaceOnUse">
+          <stop offset="0" stopColor="#38bdf8" />
+          <stop offset="0.55" stopColor="#3b82f6" />
+          <stop offset="1" stopColor="#6366f1" />
+        </linearGradient>
+        <radialGradient id="cf-globe-shine" cx="8.5" cy="7.5" r="9" gradientUnits="userSpaceOnUse">
+          <stop offset="0" stopColor="#fff" stopOpacity="0.55" />
+          <stop offset="1" stopColor="#fff" stopOpacity="0" />
+        </radialGradient>
+        <clipPath id="cf-globe-clip">
+          <circle cx="12" cy="12" r="8.5" />
+        </clipPath>
+      </defs>
+      <circle cx="12" cy="12" r="8.5" fill="url(#cf-globe-fill)" />
+      <g clipPath="url(#cf-globe-clip)" fill="none" stroke="#fff" strokeOpacity="0.75" strokeWidth="1.1">
+        <path d="M3.5 12h17M5 7.6h14M5 16.4h14" strokeOpacity="0.5" />
+        {MERIDIANS.map((values, i) => (
+          <ellipse key={i} cx="12" cy="12" rx={values.split(";")[0]} ry="8.5">
+            {moving && <animate attributeName="rx" values={values} dur={turn} repeatCount="indefinite" />}
+          </ellipse>
+        ))}
+      </g>
+      <circle cx="12" cy="12" r="8.5" fill="url(#cf-globe-shine)" />
+      <circle cx="12" cy="12" r="8.5" fill="none" stroke="#1e3a8a" strokeOpacity="0.35" strokeWidth="0.8" />
+    </svg>
   );
 }
 

@@ -420,7 +420,7 @@ const TEXT_ONLY_OFF: &[&str] = &[
 /// The MCP servers the user's Codex config declares (`[mcp_servers.<name>]`), by name. Read from the
 /// file rather than `codex mcp list`, which would be a second process before every run; a name that
 /// is not a bare key is left to the caller's own list.
-fn users_mcp_servers() -> Vec<String> {
+pub(crate) fn users_mcp_servers() -> Vec<String> {
     let Some(text) = codex_home().and_then(|h| std::fs::read_to_string(h.join("config.toml")).ok()) else { return Vec::new() };
     mcp_server_names(&text)
 }
