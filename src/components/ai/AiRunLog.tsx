@@ -26,6 +26,8 @@ import type { TranslationKey } from "../../lib/i18n/translations";
 import type { RunPhase } from "../../lib/thinking/activity";
 import { parseRunSteps, phaseOfSteps, phaseOfTool, touchedFiles, withDurations, type RunStep } from "../../lib/runSteps";
 import { latestPlan } from "../../lib/runPlan";
+import { canOpenRepoFile, openRepoFile } from "../../lib/openRepoFile";
+import { openInCodeFlow } from "../../lib/webPreview";
 import { PlanChecklist } from "./PlanChecklist";
 import { ScriptStep } from "./ScriptStep";
 import { lanesOf, type SubagentLane } from "../../lib/subagentLanes";
@@ -781,13 +783,16 @@ function SwapLabel({ id, text, tone, size }: { id: string; text: string; tone: "
 
 /**
  * The files a finished turn read or changed, as numbered chips under its answer — its sources.
- * Clicking one copies its path: the chats have no single editor to open it in.
+ * Clicking one opens it in the editor when it is a file of one of the app's repositories
+ * (`lib/openRepoFile`); a path outside them — a temp file, something in the home folder — has no
+ * editor to open in, and its path is copied instead, as every chip's used to be.
  */
 export function RunFileChips({
   lines,
   density = "panel",
   exclude,
   bare = false,
+  projectId = null,
 }: {
   lines?: AiRunLine[];
   density?: "reading" | "panel";
@@ -795,6 +800,8 @@ export function RunFileChips({
   exclude?: (path: string) => boolean;
   /** Inside the sources panel, which names the group itself: no «Archivos» label in the row. */
   bare?: boolean;
+  /** The repository a relative path is read against — the chat's own, when it has one. */
+  projectId?: string | null;
 }) {
   const t = useT();
   const files = useMemo(
@@ -820,8 +827,9 @@ export function RunFileChips({
         <button
           key={file.path}
           type="button"
-          title={file.path}
+          title={canOpenRepoFile(file.path, projectId) ? t("ai.touchedFileOpen", { path: file.path }) : t("ai.touchedFileCopy", { path: file.path })}
           onClick={() => {
+            if (openRepoFile(file.path, undefined, projectId)) return;
             void navigator.clipboard?.writeText(file.path).then(() => setCopied(file.path), () => undefined);
           }}
           className={`inline-flex max-w-[16rem] items-center gap-1.5 rounded-full py-0 pl-1 pr-2 font-mono text-[var(--cf-text)] shadow-[inset_0_0_0_1px_var(--cf-border-strong)] transition-colors hover:bg-[var(--cf-hover)] ${
@@ -934,11 +942,21 @@ export function RunActivityChips({
       </div>
       {shown && shown.items.length > 0 && (
         <ul className="max-h-40 select-text overflow-y-auto rounded-md px-2 py-1 font-mono text-[10.5px] leading-relaxed text-[var(--cf-text-muted)] shadow-[inset_0_0_0_1px_var(--cf-border)]">
-          {shown.items.map((item) => (
-            <li key={item} className="truncate" title={item}>
-              {item}
-            </li>
-          ))}
+          {shown.items.map((item) => {
+            // A page it read is one click away; anything else is what the call was about, as text.
+            const url = /^https?:\/\/\S+$/i.test(item.trim()) ? item.trim() : null;
+            return (
+              <li key={item} className="truncate" title={item}>
+                {url ? (
+                  <button type="button" onClick={() => openInCodeFlow(url)} className="max-w-full truncate text-left text-[var(--cf-accent)] hover:underline">
+                    {item}
+                  </button>
+                ) : (
+                  item
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
     </div>

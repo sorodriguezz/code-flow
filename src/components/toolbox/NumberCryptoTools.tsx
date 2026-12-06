@@ -108,8 +108,8 @@ export function BytesTool() {
       <ErrorLine error={parsed.error} />
       {parsed.value !== null ? (
         <Split>
-          <FactTable rows={[[t("toolbox.bytes.bits"), fmt(parsed.value * 8)], ...byteTable(parsed.value, "si").map(({ unit, value }): [string, string] => [unit, fmt(value)])]} />
-          <FactTable rows={byteTable(parsed.value, "iec").map(({ unit, value }): [string, string] => [unit, fmt(value)])} />
+          <FactTable title={t("toolbox.bytes.si")} rows={[[t("toolbox.bytes.bits"), fmt(parsed.value * 8)], ...byteTable(parsed.value, "si").map(({ unit, value }): [string, string] => [unit, fmt(value)])]} />
+          <FactTable title={t("toolbox.bytes.iec")} rows={byteTable(parsed.value, "iec").map(({ unit, value }): [string, string] => [unit, fmt(value)])} />
         </Split>
       ) : null}
     </>

@@ -4,14 +4,15 @@
 
 # CodeFlow
 
-### Your desktop Git client, with the AI you choose.
+### A desktop workbench for the whole path of a change, from the requirement to what runs in production, with the AI you choose.
 
-Read your history, review the pull request, watch the build that follows it, turn a document into
-a backlog, and let AI write your commits, find your bugs and resolve your conflicts — in one fast,
-native app. Then test the endpoint you just changed, query the database behind it and SSH into the
-box it runs on without leaving the window. **You decide which model does what.**
+Write the requirement, design the screen, change the code, verify it, watch it run and document it,
+in one native app. Fourteen apps share a workspace with your repositories: review the pull request
+and watch its build; test the endpoint, query the database, look inside the broker and reach the
+machine or the container it runs on without leaving the window. **You decide which model does
+what.**
 
-![version](https://img.shields.io/badge/version-2.9.27-6C5CE7)
+![version](https://img.shields.io/badge/version-3.0.0-6C5CE7)
 ![platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-2D3436)
 ![providers](https://img.shields.io/badge/AI-7%20engines-00B894)
 ![languages](https://img.shields.io/badge/languages-EN%20%7C%20ES-0984E3)
@@ -26,31 +27,110 @@ box it runs on without leaving the window. **You decide which model does what.**
 
 ---
 
-CodeFlow gathers in one place what is normally split between your Git client, the
-GitHub/GitLab/Azure DevOps website, your Jira, monday or Azure board, a REST client, a database
-tool, an SSH client and a separate terminal. You read your history, stage and commit changes, open
-and review pull requests, watch the build that follows them, write the backlog for what comes next,
-and work with an AI assistant that understands your repository.
+CodeFlow gathers in one place what is normally split between a Git client, the
+GitHub/GitLab/Azure DevOps website, a Jira, monday or Azure board, a REST client, a database tool,
+a broker explorer, an SSH client, a container dashboard, a viewer for metrics, logs and traces, a
+design tool, a notes app and a separate terminal. A change
+usually crosses all of them: it starts as a requirement or a meeting, becomes a story and a design,
+turns into a branch and a pull request, gets verified and ends up documented. CodeFlow gives each
+of those steps an app of its own and keeps track of how they are tied together.
 
-**Two things you won't find in another client:** it doesn't marry you to one AI provider — use
-several at once and give each task to the model that suits it, including a **local** one if your
-code can't leave your machine — and it isn't only a Git client. The rail down the side holds a
-dozen tools that share one workspace, and any of them can be pulled out into a window of its own.
+**Two things set it apart.** It doesn't marry you to one AI provider: use several at once and give
+each task to the model that suits it, including a **local** one if your code can't leave your
+machine. And it isn't a Git client with extras: Git is one of its parts, not the centre. The rail
+down the side holds fourteen apps, most of them the workspace's rather than any one repository's;
+every repository adds its own tabs, and any app or repository can be pulled out into a window of
+its own.
 
-## 🧩 One workspace, a dozen tools
+## 🧩 One workspace: the apps and the tabs
 
-Every icon in the rail is a full app, not a panel. They all share the same **workspace**, so
+Every icon in the rail is a full app, not a panel. Most of them belong to the **workspace**, so
 switching client switches the repositories, the collections, the connections, the notes and the
-credentials together — and none of them leaks into the next client's window.
+designs together — and none of them leaks into the next client's window. Four are the same in every
+workspace: Keyring, Chat, Containers and Tools.
 
-| | | |
-|---|---|---|
-| **Git** — graph, diffs, branches, stashes | **Pull requests** — GitHub · GitLab · Bitbucket · Azure DevOps | **Pipelines** — runs, approvals, artifacts |
-| **Editor** — Monaco, LSP, notebooks, local autocomplete | **Terminal & services** — started in dependency order | **Agents** — roles with their own model |
-| **API client** — REST · GraphQL · WS · gRPC · MQTT · SSE | **Databases** — 66 drivers, SQLite to Snowflake | **Diagrams** — DBML and the full draw.io |
-| **Remote** — SSH, SFTP, SMB, remote desktops, S3 & Azure | **Notes** — Markdown notebooks with an AI panel | **Llavero** — an encrypted password vault |
-| **Stories** — a document turned into a backlog | **Wiki** — docs written from the code | **Backups** — encrypted, scheduled, restorable |
-| **Chat** — your AI CLIs, with or without a repo | **New project** — twenty generators, one form | **Quick ask** — the AI from any app, on a hotkey |
+**The rail's apps**
+
+| App | What it is |
+|---|---|
+| **API client** | Collections, environments and requests — REST · GraphQL · WS · gRPC · MQTT · SSE |
+| **Databases** | Connections, consoles and data — 66 databases, SQLite to Snowflake — the message brokers (Kafka, RabbitMQ, NATS and Event Hubs) and Parquet, CSV or JSON files queried with SQL |
+| **Agents** | Roles with their own model, and the tasks, chains and teams they work in |
+| **Specs** | Documentation, stories, acceptance criteria and tests, written here and published where your team reads them |
+| **Remote** | SSH hosts with their shells, tunnels, files and screens, plus S3 and Azure storage |
+| **Notes** | Markdown notebooks with tags, templates, an AI panel and recorded meetings |
+| **Diagrams** | Flowcharts, ER diagrams and whiteboards — DBML and the full draw.io |
+| **Keyring** | Llavero: passwords, keys, cards and documents, encrypted under a master password |
+| **Chat** | Conversations with your AI CLIs in one list, with or without a repository |
+| **Flows** | Node-based automations: schedules, scripts, APIs and AI |
+| **Architecture** | A system's architecture as a document: drawn, reviewed, simulated and explained |
+| **Design** | UI/UX design with AI: screens with real layout, tokens, components and a prototype, exported to React (beta) |
+| **Containers** | Docker, Podman, Kubernetes and Azure on this machine |
+| **Tools** | A developer toolbox: encoders, JWT, formatters and generators, all local |
+
+**A repository's tabs**
+
+| Tab | What it shows |
+|---|---|
+| **Graph** | The commit history and what each commit changed |
+| **Changes** | Stage, commit and discard, with an AI review of what isn't committed yet |
+| **Editor** | Monaco with language servers, notebooks, debugging, terminals and services |
+| **Reviewer** | What was verified on the commit you are on, and the build, tests, SonarQube and Quality Gate pipeline run on your machine |
+| **Map** | The repository's files and declarations, and who uses what |
+| **Variables** | The repository's variable files side by side: what is missing where, what is empty, and what the code reads that none of them declares |
+| **Pipelines** | The CI runs of the linked host: graph, logs, approvals, artifacts |
+
+Pipelines shows only on repositories linked to a host that has CI, and the Reviewer tab is a switch
+in Settings. Around the apps and the tabs sits what belongs to neither: pull requests, the terminal
+and services dock, the wiki written from the code, twenty project generators, encrypted backups,
+**Quick ask** on a hotkey and **Codi**, the voice assistant.
+
+## 🧵 Thread: what is tied to what
+
+A change leaves pieces in several apps: the meeting where it was decided, the story, the design,
+the branch, the pull request, the checks, the documentation. **Thread** shows how those pieces are
+tied, starting from any of them.
+
+- **What is related, on each thing.** A note, a story, a design, an architecture document, a
+  ticket, a board card and a pull request show what is tied to them, whatever its kind: the meeting
+  a note came from, the ticket a story was published as, the branch and pull request where it is
+  worked on, its review, the environment it was tried in, the task, chain or team that implemented
+  it, and the chats that cited it. One click opens each in its own app, even in another workspace.
+- **«See the thread» draws the whole path** in columns — Origin, Requirement, Design, Code,
+  Verification and Documentation — up to three steps away. A stage with nothing in it stays
+  visible, so a story with no design, or code nobody verified, is plain to see.
+- **«Link» ties two things by hand.** It searches by name among the workspace's stories, designs,
+  tickets, branches, pull requests, notes, diagrams, tasks and chats, and also among repositories,
+  commits, pipeline runs, flows, the API client's collections and requests, and database
+  connections. The link shows on both sides and can be removed from either. What another app already records (a ticket's branch, a note's
+  meeting) appears by itself.
+- **Only facts are kept.** A chat that cites a note, a story, a design, an architecture document,
+  another chat or an artifact leaves a record of it, and so does one that creates a design or proposes changes to it. Nothing is
+  guessed, and a link you dismiss does not come back.
+- **Cite what you want the chat to read.** `@story:` brings a story by its board key or its title,
+  with its description and acceptance criteria, and `@architecture:` an Architecture document with
+  its contents. «Implement @story:ABC-5 following @architecture:Appointments» needs no search
+  first.
+- **Chats can follow the thread**, and in a turn that may act they can link two things. That link
+  is marked «Linked by an AI» and you can remove it. Another workspace's content and a local-only
+  notebook stay out, as they do for notes.
+- **«Copy link»** gives each thing a `codeflow://open?ref=…` address to paste into a ticket, a
+  document or a message. Opening it shows that thing in the workspace where it lives.
+
+## 🧭 Your space: the rail arranged for your work
+
+Fourteen apps are more than most days need. **Settings › Appearance › Your space** arranges the rail
+for a kind of work, and nothing is ever uninstalled.
+
+- **Nine work profiles**: Full stack, Backend, Frontend, Architecture, DevOps / Platform, QA,
+  Design, Data and Tech lead. Each one decides which apps show and in what order.
+- **A starting point, not a mode.** Move or hide anything afterwards and the profile becomes
+  «Custom».
+- **Hide an app** with a right-click › «Hide from the rail». Hidden apps stay one click away under
+  «More apps», and the command palette, links and shortcuts still open them.
+- **The command palette finds content, not only commands.** From two letters on it finds the
+  workspace's notes, meetings, designs, diagrams, stories, tickets, tasks and chats by name, and
+  opens them.
 
 ## 🪟 Windows of their own
 
@@ -64,8 +144,8 @@ on another, the repository you're actually editing in the middle.
 - **Each window keeps its own workspace.** Switching client in one doesn't drag the others along.
 - **Only the main window drives the clocks** — polling, the update check, the backup schedule — so
   four windows don't mean four of everything.
-- **You choose how many** (0–8, four by default), and Settings tells you what each one costs in
-  memory before you decide.
+- **No cap on how many**: open as many as your machine can take. On macOS, the CPU and memory panel
+  in the status bar lists the open windows with what each one takes.
 
 ## ✨ At a glance
 
@@ -192,6 +272,29 @@ Everything the AI starts lives in the background, not in the screen that started
 - **A run that goes silent is stopped** after the minutes you set, and an out-of-quota message says
   when the provider's quota resets.
 
+### The repository's chat and the workspace's
+
+The assistant panel has two chats — one per repository and one for the whole workspace — with the
+same box to write in.
+
+- **The workspace chat sees the code**: it gets the editor's file and selection, understands
+  `@repo/symbol`, `@repo:changes`, `@repo:branch` and `@commit:`, and queries the code map of every
+  repository in its reach. «Apply to file» writes to the repository the code block names.
+- **Cite what you have**: typing `@` shows every category — files, notes, stories, designs,
+  `@ticket:`, `@pr:`, `@pipeline:`, `@request:`. A cited request never carries its address or its
+  credentials.
+- **Pinned context**: a file, a note or instructions a chat keeps in mind without pasting them
+  again. They travel once per engine session, and again only when they change.
+- **An approval says which chat is asking**, and shows up in the window that chat is in.
+- **«Ask the chat»** from the file tree, Changes, a log, a database result, an API client response
+  or a note. It leaves the text in the box; it never sends by itself.
+- **References open**: a `path:line` in an answer takes you to the editor on that line.
+- **«What this turn can do»** says, next to the model, whether it can read the code, edit, run
+  commands, use the app's tools and browse. **«See what was sent»** shows what CodeFlow put around
+  your question, and how much each part weighs.
+- **Switch provider mid-conversation**, pin and archive chats, and save a question as a prompt for
+  the whole workspace.
+
 ### A chat of its own
 
 The **Chat** app keeps your conversations with the AI CLIs in one flat list — pinned, searchable,
@@ -295,6 +398,58 @@ and the same approved use of saved database connections, API requests and keyrin
 It answers **only** to shells this app opened (they carry a token in their environment) and listens on
 loopback and nowhere else.
 
+## 📏 Standards the AI codes by (HDP)
+
+A model writing code in your repository should follow the repository's rules, not its own habits.
+**HDP** is optional and off by default: turn it on in **Settings › AI tools › HDP** for a whole
+workspace or for one repository, and the repository's setting wins.
+
+- **Engineering standards, matched to the stack**: clean code, SOLID, layered architecture, design
+  patterns, error handling, security, testing, debugging, API design, dependencies and SQL, plus
+  guides for TypeScript, NestJS, React, Java and Python. The AI gets a short index and opens a
+  standard only when it is about to write that kind of code, once per conversation.
+- **The repository's own rules win.** `AGENTS.md`, `CLAUDE.md` and the repository's skills
+  (`.ai/skills/`) rank above the standards, and the standards rank above copying existing code that
+  has bad practices in it.
+- **Every file in its place.** CodeFlow learns from the repository where each kind of file lives
+  and tells the AI. A file created outside that layout is stopped once, with where its peers go.
+- **A review when it finishes.** Before calling a change done, the AI checks it against the "do
+  not" and "verify" points of the standards that apply to the files it touched.
+- **Checks you approve run on their own.** The repository's lint, types and tests run in an
+  isolated copy after each turn that changes files. A card above the chat shows what they found,
+  and the AI is told once, on its next turn. The quality profile is approved by a person and kept
+  in CodeFlow rather than in the repository, unless the repository brings its own
+  `.harness/quality.yaml`.
+- **Your own standards.** The library lets you view, edit and restore any standard and add your
+  team's, and each repository can switch off the ones it doesn't want.
+- **Architecture rules that check themselves**, with no AI: which module may not import from
+  which, layers that only look downwards, modules that must not import each other in a circle.
+  Each with its reason, blocking or only warning. «Try» shows which imports break them today and
+  «Propose from the code» suggests the first ones. They run with the other checks, the AI knows
+  them while it codes, and only a person saves and approves them.
+
+## 🎙️ Codi: the app, by voice
+
+**Codi** is the voice assistant: say what you need and it does it anywhere in the app, then answers
+out loud. Its window is small and stays on top. It shows what it heard, what it did and what it
+answered, and it takes typed orders too.
+
+- **Three ways to listen**: by its name («Codi, open flows»), as a conversation while its window is
+  open, or while you hold a key.
+- **The audio stays on your machine.** It listens with a model that runs locally, Parakeet or
+  Whisper. A plain order runs at once; a sentence that has to be understood goes to the local model
+  and, when needed, to the provider you chose for Codi, which can only use CodeFlow's actions. With
+  **Local only**, nothing leaves the computer.
+- **Orders and questions.** Open an app, switch repository, pull, restart a container, pop the chat
+  out to a window; or ask how many containers are running and how a repository's last pipeline
+  went. What can't be undone, like a push, is always confirmed.
+- **Research in the background.** A question about a repository's code is looked up inside the
+  repository, with its map and changing nothing, and answered when it is ready.
+- **It narrates the guided tours** and turns the pages itself: say «next», «back», «pause» or «end
+  the tour».
+- **It obeys only what you say or type in its window.** What it reads on screens, in logs or in
+  code is data, not orders, and it never says a password, a token or a key.
+
 ## 🌳 Git, visually
 
 <table>
@@ -391,6 +546,91 @@ not be a shell at all.
   turn, which is the loop that used to be a copy-paste.
 - **One command, every worktree.** From a race, a line typed once opens a pane per worktree with the
   shell already standing in it.
+
+## 🔬 Reviewer: what was verified, and the quality pipeline on your machine
+
+The **Reviewer** tab has two halves. **Commit status**, where it opens, answers whether the commit
+you are on was verified. **Review** runs the project's quality pipeline locally — build, tests,
+SonarQube and Quality Gate — the way a CI server runs it.
+
+**Commit status**
+
+Checks run in many places, and most of their results used to be shown once and lost. The last
+result of each one is kept here, whoever ran it.
+
+- **Every check in one place**: the HDP checks, the review, the tests, the dependency report, the
+  secret scan before a commit, a pull request's review, what a reviewer agent said of another
+  agent's work, a design compared with the page built from it, and the changes to API contracts.
+- **Tied to a commit.** A run on an earlier commit or on another branch says so, and counts neither
+  for nor against the current one. The repository is «Verified» only when every expected check ran
+  on this commit and none failed.
+- **Documentation up to date**: a check finds what the documents say that is no longer true —
+  broken links and images, sections that no longer exist, paths and code names that left the code
+  — in the repository's Markdown and in the notes and architecture documents that cite it. No AI,
+  and nothing leaves the machine. When git knows where a file moved, «Apply» writes the new path.
+- **«Verify all»** runs the expected checks that are missing — secrets, documentation, HDP checks,
+  tests, review and dependencies — one after another, with its progress in view and without keeping you from
+  working. Each check also has its own «Run now». One that isn't set up says so and takes you to
+  where it is fixed; the ones that need you to choose something are listed under «You run these»,
+  with the way to where they start.
+- **One scale for every finding**: Blocker, High, Medium, Low or Info, whichever scale the tool
+  behind it uses. Findings filter by severity and by text, and the ones that name a file open it in
+  the editor.
+- **A history per check**: each run is kept with its branch and its commit, so you can see when
+  something started failing.
+- **Shown before you open a pull request.** The form lists which checks ran on the commit you are
+  about to publish, how they ended and which are missing. It informs and does not block.
+- **«Workspace» reads the same across repositories.** Next to «Repository», it shows every
+  repository of the workspace with the result of its checks and its last pipeline, the ones with
+  something wrong first, and the checks that belong to no repository: the API client's collection
+  runs, container image scans and design reviews. It asks nothing of the network: it reads what
+  the app already knows.
+- **A model can read results, not write them.** A chat can consult them, but it cannot record that
+  something passed without having run it.
+
+**Review**
+
+- **Stages you can read**: Prepare, Build, Tests, SonarQube and Quality Gate, each with its status
+  and its log. It can go on to SonarQube when tests fail, so the report comes out complete.
+- **A local SonarQube**, downloaded when you ask for it and checked against pinned checksums. Only
+  this machine can reach it, and it stops after the idle time you set.
+- **Issues, tests and coverage**, each in a tab: issues by severity that open the file, every test
+  case with its result, and the files with the most uncovered lines.
+- **The rules and the gate are yours to choose**: SonarQube's default profiles, a stricter CodeFlow
+  set, every rule for an audit, or the quality profiles copied from your company's SonarQube Server
+  or SonarQube Cloud. Nothing is ever published to them.
+- **A dependency report** in the same tab: outdated packages, known vulnerabilities and licences to
+  review, for one repository or the whole workspace.
+- **Every review is kept**, with the commit it analysed.
+
+## 🗺️ Map: the repository, by what it declares
+
+The **Map** tab reads the repository and draws its files and what each one declares, so you can
+find your way around code you didn't write.
+
+- **The whole project or folder by folder**, with how many files and declarations each one holds.
+- **Find a function or a class by name.**
+- **What a file declares, what it imports and who imports it**, with the packages it depends on.
+- **«Who uses it»** lists the uses of a declaration across the repository.
+- **Double-click opens the file in the editor.**
+- **The AI can have the same map.** A setting gives the engines working in a repository symbol
+  search, usages and each file's outline, served by CodeFlow on this machine.
+
+## 🌱 Variables: the configuration files, side by side
+
+The **Variables** tab finds the repository's configuration files — `.env`, `appsettings`,
+`launchSettings`, Compose, Spring, YAML and JSON — and puts their variables side by side, one column
+per file.
+
+- **Problems marked on the variable**: missing in some files, not in the example, only in one, or
+  empty. A filter shows only those.
+- **What the code reads.** A variable the code reads that no file sets, or that is missing from the
+  example file, is listed, and so are the ones nothing in the code seems to read.
+- **Add a missing variable** to a file from that list, and open any file in the editor.
+- **Move a secret to the Llavero.** The value goes into the keyring and the file keeps a reference
+  in its place. When Services starts the repository, it reads the value from the Llavero and passes
+  it in as an environment variable.
+- **You choose which files are read**: patterns, files added by hand and files to ignore.
 
 ## 🚦 The build that follows the push
 
@@ -509,6 +749,22 @@ A story doesn't have to stop at the board. Hand it to an agent chain and it beco
   read-only; on Gemini, Open Code and Cline it is asked to be.
 - It ends where your own work ends — in your working copy, with a diff to read.
 
+### Test
+
+Every story carries its **test cases** under the criteria, and the evidence comes from there:
+
+- **Generate cases** proposes cases per criterion — unit, integration, end-to-end or manual. You
+  accept, edit or discard each proposal; you can write one by hand too.
+- **Write the test** hands an accepted case to the repository's chat, which writes it with
+  Playwright, Vitest or Jest following the repository's conventions.
+- **Run** executes one case's test or the whole story's: pass or fail per case, with the output of
+  what failed. It is kept as evidence of the story and of the commit, in the Thread and in
+  Reviewer › "Commit status". Manual cases are marked by a person, with a note.
+- **Report defect**, from a failing case, creates the ticket on the board with the story, the
+  criterion, the steps, the output and the commit.
+- **Coverage per criterion**: how many pass on this commit, how many fail, how many were not tested
+  here and how many have no case. A result only counts for the commit it ran on.
+
 ### Wiki
 
 The opposite direction: it reads the code and writes the technical documentation the other three
@@ -521,6 +777,37 @@ tabs assume somebody wrote.
 
 It comes out as editable Markdown, and publishes to your wiki when it says what you mean — never over
 an edit someone made there in the meantime: that turns into a question, not a lost change.
+
+## 🖌️ Design: screens with real layout
+
+The **Design** app is for screens, UX flows and a design system, made with AI or by hand. What you
+draw is real layout — flex, grid and tokens — so the canvas, the prototype, the accessibility review
+and the exported code show the same thing. It is in beta.
+
+- **Generate with your own models.** Describe a screen, a flow or a change to the selection, with a
+  screenshot or a sketch as reference if you have one. The proposal arrives as a list of changes
+  you see on the canvas and accept in full, in part or not at all.
+- **An editor you draw in**: frames, shapes, text, buttons, fields, images and icons, with auto
+  layout, snapping guides, an inspector that shows tokens by name, a variation per screen width,
+  and undo for everything.
+- **A design system**: colour, type, spacing, radius and shadow tokens with light and dark modes,
+  extracted from a repository's CSS variables or Tailwind theme if you want, and components with
+  variants and instances that follow the original.
+- **UX flows and a prototype** you click through. The prototype also opens in a window of its own
+  and updates while you keep designing.
+- **Two reviews**: an accessibility check without AI (contrast, touch targets, text size,
+  unlabelled fields, images without alternative text) and an AI critique of the UX whose fixes
+  arrive as a proposal.
+- **Compare with what was built.** «Compare» takes the open screen and the address of the real
+  page — a service you started, a preview, a deployed page — and draws both at the same width. It
+  lists where the page departs from the design: missing text, another typeface, colours outside
+  the palette, sizes off the scale. The captures show side by side or overlaid, «Ask the AI» adds
+  what a measurement can't see, and the result is kept in Reviewer › «Commit
+  status».
+- **Into a project, three ways.** «Implement» sends the design to the repository's chat, which
+  builds it with the repository's own components; «Export code» writes React with CSS Modules or
+  Tailwind; «Attach to repo» keeps the design as a file next to the code. A Figma file or frame
+  comes in from its link. Nothing is committed for you.
 
 ## 🛰️ An API client, built in
 
@@ -542,6 +829,16 @@ changed it.
 - **Bring what you already have**: import from Postman, OpenAPI/Swagger, Insomnia (v4 and v5), Bruno,
   HAR or a raw cURL command. Export back to Postman, OpenAPI or CodeFlow's own format.
 - **Run a whole collection** and read the result as a report.
+- **Compare two versions of a contract.** «Compare contract…» reads OpenAPI or Swagger 2, GraphQL
+  and Protobuf, and sorts each change into «Breaking», «Worth knowing» or «Safe», by who sends and
+  who receives. Compare two versions of a file in the repository, a file against what an address
+  serves today, or two pasted texts. When something is removed it looks for who still writes it in
+  the workspace's other repositories, and when a branch touches a contract the pull request form
+  shows it.
+- **Check a collection against a contract.** The «Against a collection» mode says which requests
+  the contract does not describe, which no longer satisfy it and why, and which operations no
+  request exercises. When comparing two versions, each breaking change names the requests it
+  reaches.
 - **Generate the code** for a request in the language you work in.
 - **Share a collection with your team** through **your own** Supabase project. Secret values never
   leave your machine — only their names travel — and neither do your current values: teammates get
@@ -581,6 +878,48 @@ The query you need to check is one tab away from the migration you just wrote.
 - Passwords go to the **system keychain** — one typed inside a connection URL too — never into the
   app's database.
 
+### Data files: SQL over a Parquet, a CSV or a JSON
+
+At the foot of the explorer, **Data files** opens a Parquet, CSV/TSV or JSON/NDJSON file (`.gz` and
+`.zst` too), or a folder of them as one table, and queries it with SQL without importing it into
+any database.
+
+- **Preview, schema and console**: every open file is a table, so you can join several. The same
+  grid, chart and editor as the database console.
+- **Profile** a file or a query's result — nulls, distinct values, minimum and maximum, mean and
+  quartiles, most frequent values and a histogram per column — and **export** the result to CSV,
+  Parquet or JSON.
+- **It runs on DuckDB**: the one you have installed (1.2 or later) or, if you ask for it, one the
+  app downloads and verifies against its SHA-256. Your files never leave the machine.
+- **Read-only**, unless you turn on "Allow changes" for that session: one reading statement, with
+  no other files, no network and no extensions.
+
+## 📨 Messaging: look inside a broker
+
+**Messaging** shows what travels between services when it isn't a request. It is the other half of
+Databases: the «Data | Messaging» switch sits at the top of the explorer, and the command palette
+opens it too.
+
+- **Kafka, RabbitMQ, NATS (JetStream) and Azure Event Hubs**: topics, queues or streams, with how
+  many messages each holds, how many are delivered but unacknowledged, and how many consumers
+  there are.
+- **Messages are read without taking them out**: key, headers, time and body, with the JSON laid
+  out.
+- **Dead letters in plain sight**: they are marked, rise to the top when they hold messages and can
+  be filtered. Each RabbitMQ queue says where the messages it rejects go.
+- **Consumers**: on RabbitMQ, who consumes each queue and from which connection; on NATS, what each
+  consumer has yet to receive, what it holds unacknowledged and what was redelivered.
+- **Consumer groups and lag on Kafka and Event Hubs**: each group with its state, its members and
+  its total lag, and per topic and partition the committed offset, the latest one and who reads
+  it. A group with lag and no members is marked «Nobody is reading»; one whose lag grew between
+  two readings, «Growing». Read-only: no offsets are moved and no groups deleted.
+- **Publish, resend and empty.** «Resend» publishes a copy of the message you are looking at — from
+  a dead-letter queue it proposes the queue it came from — and leaves the original where it is.
+  «Empty» asks first.
+- **The password goes to the system keychain, and every connection starts closed to models.** On
+  «Read», a chat can list channels and read messages; publishing or emptying takes «Read and
+  publish» and your approval every time.
+
 ## 📐 Schemas you can write, draw and try out
 
 A schema written as **DBML** is drawn while you type — and the drawing is not read-only.
@@ -604,6 +943,47 @@ A schema written as **DBML** is drawn while you type — and the drawing is not 
 Alongside it, the full **draw.io** editor is embedded in the app — every shape library, offline —
 for the flowcharts, C4 and sequence diagrams that aren't a database. Export to PNG, SVG or PDF.
 
+## 🏛️ Architecture: the system as a document
+
+The **Architecture** app holds a system's architecture as a document: one you draw, or generate from
+what already exists, and then review, simulate and question.
+
+- **Draw it or generate it.** Drag components onto a canvas — generic ones and Azure's, AWS's and
+  Google Cloud's, with zones to group them — or let the AI propose them from sources: repositories
+  (Compose, Kubernetes, Terraform, OpenAPI, ADRs, never the `.env`), documents, a brief, or a
+  read-only cloud account where nothing runs until you authorise the commands.
+- **Review** applies rules on every change — single points of failure, exposed data, plain HTTP —
+  and says how to fix each one.
+- **Simulate** raises the traffic and switches components off to see what queues or fails. Figures
+  that don't come from a source are marked as estimated.
+- **Ask** talks with a model that reads the whole document.
+- **Decisions and risks live with the drawing.** A decision record has its context, the options
+  scored against weighted criteria, the one chosen and when to revisit it; risks are measured by
+  impact and probability.
+- **Export** to SVG, PNG, PDF or `.arch.json`, or save the document into a repository so it travels
+  with its code.
+
+## 🔁 Flows: automations as a graph
+
+A **flow** is a graph: a trigger starts it and each node hands its items to the next. The nodes
+reuse the workspace's API client and database connections, and the AI ones run on your
+subscriptions or on a local model.
+
+- **Triggers**: a schedule, a webhook, a watched folder, a repository event, or by hand. An active
+  flow starts by itself while CodeFlow is open or in the tray, and a run that needs your approval
+  can be answered from your phone.
+- **Nodes in nine families**: triggers, AI, code, network, data, logic, transform, files and
+  CodeFlow itself.
+- **Run it and watch it.** Each node is marked as it finishes and the wires say how many items went
+  through. A node opens in three columns — what came in, what you tell it, what came out — with real
+  data from the last run, and «Test step» runs just that node.
+- **Every execution is kept with its data**, the last 100 per flow, with a waterfall of how long
+  each node took.
+- **Describe it and a model writes it.** The proposal is drawn over the canvas, marked new, changed
+  or removed, for you to accept or discard.
+- **Shared without secrets.** A flow travels as a JSON file with its credentials by name. One that
+  arrives from outside shows what it would run, and can't be switched on until you trust it.
+
 ## 🖥️ The machines your code runs on
 
 An SSH client that knows it lives next to your repositories, in the same workspace as them.
@@ -622,6 +1002,47 @@ An SSH client that knows it lives next to your repositories, in the same workspa
   **Amazon S3** — browse buckets and containers, upload, download and delete, with the account key in
   the system keychain and never in the connection you saved.
 
+## 📦 Containers: the engines on this machine
+
+The **Containers** app works with Docker, Podman, Kubernetes and Azure on this machine. It is the
+same in every workspace, because an engine runs on the computer and not in a project.
+
+- **Containers, images, volumes, networks and Compose projects**, with each container's log,
+  terminal and inspection. A container's detail says what weakens its isolation and how to fix it.
+- **Environments per branch.** Run several branches of the same system at once, each with its own
+  checkout, containers, network, volumes and ports, from a devcontainer or a Compose file.
+- **A service catalogue.** One click starts PostgreSQL, MySQL, SQL Server, MongoDB, Valkey,
+  Keycloak, Mailpit, MinIO, Azurite, RabbitMQ, Redpanda, WireMock, Qdrant, Jaeger or Grafana LGTM.
+  The databases show up as connections in Databases, passwords are generated into the Llavero, and
+  ports are published on this machine only.
+- **Sandboxes for agents.** An agent's work runs in an isolated container with its own worktree, a
+  non-root user, a read-only root and the network you choose, and keeps its evidence: commands,
+  tests, the final diff, the policy report and the image scan.
+- **Security policies per workspace**: forbid privileged containers and the engine's socket,
+  require a non-root user and limits, block images with critical vulnerabilities. Image scans are
+  kept, and two of them can be compared.
+- **Kubernetes and Helm**: local clusters with kind, k3d or minikube, Azure AKS clusters through
+  the Azure CLI, and Helm releases with their history, values and rollback.
+
+## 🔭 Investigate: a service's telemetry
+
+From a container, a Kubernetes workload or the command palette, **Investigate** shows a service's
+metrics, logs and traces over a stretch of time, from 15 minutes to 7 days. It reads from the
+sources you save in the workspace — Prometheus (or anything that speaks its API), Loki, Tempo and
+Jaeger — and it is not a dashboard: it keeps no panels and no alerts.
+
+- **Metrics**: requests per second, the share that failed and the duration of the slow ones (p95).
+  Each chart shows the PromQL it was asked with, which you can rewrite in place, and the same
+  values can be read as a table.
+- **Logs**: the service's lines, newest first, with their severity. Search for a text, keep one
+  severity or write the LogQL.
+- **Traces**: slowest first, failed ones marked. Choosing one shows its waterfall, each span under
+  the one that called it.
+- **«Create runbook»** leaves a note with what was seen and three sections to fill in, which you
+  can relate to the incident's story, ticket or pull request.
+- **Each source keeps its token in the system keychain and starts closed to models.** Open it and
+  a chat can only read.
+
 ## 📓 Notes, next to the code they explain
 
 Markdown notebooks for the writing *around* the work — the decision, the runbook, the postmortem —
@@ -630,6 +1051,26 @@ without leaving the page. **Per workspace**, so a client's notes don't turn up i
 window. Deleted notes wait in a trash you can restore from, renaming one offers to update every
 `[[link]]` to it, and a note or a whole notebook exports to HTML or PDF — while `.md` files import the
 other way.
+
+### Meetings, recorded into the note
+
+A meeting can be recorded straight into a note: the transcript with who said what, and an AI that
+writes the summary or the minutes.
+
+- **«Meeting now»** creates the note, opens it and starts recording in one step, for a call or in
+  person. The app can also suggest taking notes when Teams, Zoom or a browser call starts using the
+  microphone.
+- **The microphone changes without stopping the recording**: the meeting's bar lists the
+  microphones, and picking another one carries the recording on with it, with no cut.
+- **Transcribed on this computer**, with Whisper or Parakeet, unless you choose a cloud service.
+  Notebooks marked local-only are always transcribed here.
+- **Speakers are told apart** as Person 1, Person 2…, and the voices you saved are recognised.
+- **«Prepare a meeting»** asks what it is about and builds a note with the goal, your questions and
+  the decisions you need, filled in from your earlier notes and meetings on that topic, each line
+  with a link to the note it came from.
+- **Meetings that follow one another are related.** A note shows which meeting it continues, what
+  has been settled since and what is still open.
+- **The audio stays on this computer.** Backups carry the text.
 
 ## 🔑 Llavero, a password manager in the app
 
@@ -647,6 +1088,26 @@ desktop.
 - **Yours to take away**: export it as an encrypted `.cfkeyring`, attachments included, or as the
   JSON or CSV that Bitwarden and most password managers import. Bitwarden and 1Password exports
   import the other way.
+
+## 🧰 Tools: a developer toolbox, all local
+
+The small jobs of a working day — decode a token, format a payload, generate an ID — done inside the
+app. Everything runs locally and nothing leaves the machine.
+
+- **A landing page that points the way**: paste any piece of data and it tells you which tool to
+  open it in; below it, every tool is a card under its category — encode and decode, JWT, format
+  and convert, text, generators, time, network and web, numbers, certificates and crypto.
+- **Each tool says what it is for**: a header with its description, an example to load so you can
+  try it with no data at hand, panes with a line saying what goes there and, where it helps you
+  choose, a collapsible guide.
+- **Results with context**: size, time taken, copy one row or all of them, and a note when an
+  algorithm is no good for security.
+- **Paste and detect.** A button reads the clipboard, recognises what is there — a JWT, JSON, a
+  timestamp, a cron expression, Base64, a UUID, a URL, a certificate, a hash — and opens the tool
+  that fits with the content already loaded.
+- **Send one tool's output to another**: a decoded Base64 straight into the JSON formatter.
+- **Favourites and the tools you opened last** sit at the top of the list, and the search is walked
+  with the arrow keys.
 
 ## 📱 Your phone, when you're not at the machine
 
@@ -696,9 +1157,10 @@ published to the internet.
 - **Secret scanning before every commit** — catches API keys, tokens and private keys, and stops you
   in time. Deterministic rules, nothing sent anywhere.
 - Your **tokens and passwords live in the system keychain**, never in plain text — Git hosting
-  tokens, database passwords and every API credential: auth fields, secret variables, certificate
-  passphrases and OAuth tokens. The API client's cookie jar is sealed at rest with a key kept there,
-  and its history is stored without the credentials a request carried.
+  tokens, the passwords of databases, brokers and telemetry sources, and every API credential: auth
+  fields, secret variables, certificate passphrases and OAuth tokens. The API client's cookie jar
+  is sealed at rest with a key kept there, and its history is stored without the credentials a
+  request carried.
 - **A strict Content-Security-Policy** on the app's own windows: a script smuggled into a page has
   nowhere to run.
 - **Per-user data.** The database, settings and vault live in your own account's application data,
@@ -810,5 +1272,5 @@ Copyright © 2026 Sebastián Rodríguez Zapata. All rights reserved.
 ---
 
 <div align="center">
-<sub>Built for anyone who wants Git, reviews and AI in a single flow. 💜</sub>
+<sub>Built for anyone who wants to follow a change end to end without switching apps. 💜</sub>
 </div>

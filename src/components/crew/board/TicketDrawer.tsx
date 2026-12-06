@@ -18,6 +18,7 @@ import { useTicketStore } from "../../../state/ticketStore";
 import type { BacklogKind, BacklogStatus } from "../../../types/crew";
 import { Btn, Chip, Drawer, IconBtn } from "../kit/ui";
 import { useCrewStore, useL } from "../state";
+import { RelatedChips } from "../../links/RelatedChips";
 
 /** Details already read, so opening a ticket twice, or taking it after reading it, asks once. */
 const details = new Map<string, TicketDetail>();
@@ -125,6 +126,8 @@ export function TicketDrawer({ uid }: { uid: string }) {
             </Btn>
           )}
         </div>
+        {/* «Hilo»: its branch and pull request, the story it was published from, what was linked. */}
+        <RelatedChips target={`ticket:${uid}`} hint={{ title: [ticket.key, ticket.title].filter(Boolean).join(" · "), url: ticket.url ?? "" }} />
       </header>
       <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-4">
         {detail === undefined ? (

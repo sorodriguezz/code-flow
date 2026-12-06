@@ -131,7 +131,6 @@ export function TablesView() {
   useEffect(() => {
     const timer = setTimeout(() => void loadRows(), 200);
     return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId, search]);
 
   const columns = useMemo<GridColumn<FlowTableRow>[]>(() => {

@@ -6,6 +6,7 @@ import { useDiagramsStore } from "../../state/diagramsStore";
 import { useFlowRunsStore, type FlowPane } from "../../state/flowRunsStore";
 import { useFlowsStore } from "../../state/flowsStore";
 import { useLayoutStore } from "../../state/layoutStore";
+import { useReviewerViewStore, type ReviewerSection, type StatusScope } from "../../state/reviewerViewStore";
 import { useTerminalStore, type DockView } from "../../state/terminalStore";
 import {
   useUiStore,
@@ -123,6 +124,7 @@ export interface AppSnapshot {
   flowsInspector: string | null;
   flowsPane: FlowPane;
   arch: { lens: Lens; panelOpen: boolean; panelCollapsed: boolean };
+  reviewer: { section: ReviewerSection; scope: StatusScope };
 }
 
 /**
@@ -160,6 +162,7 @@ export function captureAppState(): AppSnapshot {
     flowsInspector: useFlowRunsStore.getState().inspector,
     flowsPane: useFlowRunsStore.getState().pane,
     arch: (({ lens, panelOpen, panelCollapsed }) => ({ lens, panelOpen, panelCollapsed }))(useArchitectureViewStore.getState()),
+    reviewer: (({ section, scope }) => ({ section, scope }))(useReviewerViewStore.getState()),
   };
 }
 
@@ -181,6 +184,7 @@ export function restoreAppState(snapshot: AppSnapshot): void {
   useFlowsStore.setState({ palette: snapshot.flowsPalette });
   useFlowRunsStore.setState({ inspector: snapshot.flowsInspector, pane: snapshot.flowsPane });
   useArchitectureViewStore.setState(snapshot.arch);
+  useReviewerViewStore.setState(snapshot.reviewer);
 }
 
 /** The node a tour step opens the inspector on: the first that is not a trigger, else the first. */
@@ -236,4 +240,7 @@ export function applyStage(stage: TourStage | undefined): void {
   if (stage?.view === "architecture") {
     useArchitectureViewStore.setState({ lens: stage.archLens ?? "diagram", panelOpen: stage.archPanel ?? false, panelCollapsed: false });
   }
+  // The Revisor is shown on its first screen, the one its step describes — whichever of the two
+  // the person left it on, which the snapshot puts back.
+  if (stage?.view === "reviewer") useReviewerViewStore.setState({ section: "status", scope: "repo" });
 }

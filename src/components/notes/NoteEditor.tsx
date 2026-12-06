@@ -19,6 +19,7 @@ import {
   GitBranch,
   LayoutTemplate,
   ListTree,
+  MessageSquareText,
   MoreHorizontal,
   PenLine,
   Pin,
@@ -31,7 +32,11 @@ import { ContextMenu, type MenuItem } from "../common/ContextMenu";
 import { NotePreview } from "./NotePreview";
 import { ResizeHandle } from "../common/ResizeHandle";
 import { NoteToolbar } from "./NoteToolbar";
+import { askInWorkspaceChat } from "../../lib/aiPanelNav";
+import { askAboutNote } from "../../lib/askChat";
 import { NoteBacklinks } from "./NoteBacklinks";
+import { StaleCitationsChip, useMarkedPreview, useStaleCitations } from "./NoteStaleCitations";
+import { HIDE, RelatedPanel } from "../links/RelatedPanel";
 import { NoteRelations, NoteRelationsBar, useNoteRelations } from "./NoteRelations";
 import { VersionHistoryModal } from "../common/VersionHistoryModal";
 import { Segmented } from "../common/Segmented";
@@ -138,6 +143,11 @@ export function NoteEditor() {
   const settled = useDeferredValue(content);
   const headings = useMemo(() => outlineOf(settled), [settled]);
   const words = useMemo(() => settled.split(/\s+/).filter(Boolean).length, [settled]);
+  // What the note cites that is gone from the workspace's repositories, as of its last save:
+  // a count in the status bar and a dotted underline in the preview — nothing louder.
+  const staleCitations = useStaleCitations(draft?.id ?? null, savedAt);
+  const staleHint = useCallback((mark: { title: string; fix: string }) => (mark.fix ? `${mark.title}\n${mark.fix}` : mark.title), []);
+  useMarkedPreview(previewPane, staleCitations, `${settled.length}:${viewMode}`, staleHint);
   const breadcrumb = useMemo(
     () => bookPath(books, note?.book_id ?? null),
     [books, note?.book_id],
@@ -410,6 +420,14 @@ export function NoteEditor() {
                   },
                   ...noteRepoItems(note.id),
                   {
+                    // Cited as `[[Título]]`, not pasted: the turn reads the note under the notes'
+                    // own rules, so one of a «solo local» notebook never reaches a cloud engine.
+                    label: t("chat.askAboutThis"),
+                    icon: MessageSquareText,
+                    disabled: !note.title.trim(),
+                    onClick: () => askInWorkspaceChat(note.workspace_id, askAboutNote(t("chat.askNote"), note.title)),
+                  },
+                  {
                     label: t("notes.exportMarkdown"),
                     icon: Download,
                     separated: true,
@@ -620,6 +638,13 @@ export function NoteEditor() {
                   <NoteBacklinks noteId={note.id} title={note.title} />
                 </div>
               )}
+              {/* And what it is tied to that is not a note: its meeting, a story, a design, a pull
+                  request, the chats that cited it. */}
+              {note && (
+                <div className="flex max-h-[36%] min-h-[76px] shrink-0 flex-col overflow-hidden border-t border-[var(--cf-border)]">
+                  <RelatedPanel target={`note:${note.id}`} workspaceId={note.workspace_id} hide={HIDE.noteRelations} />
+                </div>
+              )}
             </div>
           </>
         )}
@@ -631,6 +656,7 @@ export function NoteEditor() {
         <span className="tabular-nums">{t("notes.charCount", { n: settled.length })}</span>
         <span className="tabular-nums">{t("notes.readingTime", { n: readingMinutes(words) })}</span>
         {note && isLinkedNote(note) && <LinkedFileChip note={note} />}
+        <StaleCitationsChip marks={staleCitations} onGoToLine={showEditor ? (line) => monaco.current?.goToLine(line) : undefined} />
         <span className="ml-auto flex items-center gap-1.5">
           {saving ? (
             <>

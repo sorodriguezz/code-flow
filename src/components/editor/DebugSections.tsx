@@ -10,18 +10,6 @@ import { breakpointGlyphClass, promptBreakpoint } from "./useBreakpointGutter";
 import { DebugValue, useFoldedSection, valueKind } from "./debugValue";
 import { previewOf } from "./useDebugEditorValues";
 
-/** The section heading every part of the debug panel wears, with room for its own buttons. */
-export function SectionHead({ title, children }: { title: string; children?: ReactNode }) {
-  return (
-    <div className="flex h-7 items-center gap-0.5 px-1.5 pt-2">
-      <span className="mr-auto text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--cf-text-faint)]">
-        {title}
-      </span>
-      {children}
-    </div>
-  );
-}
-
 /**
  * A section of the debug panel that folds: its heading is the toggle, with a count of what it holds
  * and room for its own buttons. Folded, only the heading stays — eighty locals no longer push the

@@ -3,6 +3,7 @@ import { AtSign, Brain, CircleSlash, FileCode2, FileDiff, FilePen, ListTree, Tex
 import type { LucideIcon } from "lucide-react";
 import { useT } from "../../state/languageStore";
 import { useUiStore } from "../../state/uiStore";
+import { openRepoFile } from "../../lib/openRepoFile";
 import type { ContextSource, ContextSourceKind } from "../../lib/editorContext";
 import type { TranslationKey } from "../../lib/i18n/translations";
 
@@ -48,7 +49,16 @@ function chipLabel(source: ContextSource, t: ReturnType<typeof useT>): string {
  * «Contexto usado»: what CodeFlow put in front of the engine for an answer besides the question —
  * one quiet line under the bubble, each source a chip that opens its file where it has one.
  */
-export const ContextSources = memo(function ContextSources({ sources, bare = false }: { sources: ContextSource[]; bare?: boolean }) {
+export const ContextSources = memo(function ContextSources({
+  sources,
+  bare = false,
+  projectId = null,
+}: {
+  sources: ContextSource[];
+  bare?: boolean;
+  /** The chat's repository: a chip opens its file there, not in whichever project is on screen. */
+  projectId?: string | null;
+}) {
   const t = useT();
   if (sources.length === 0) return null;
   return (
@@ -70,7 +80,11 @@ export const ContextSources = memo(function ContextSources({ sources, bare = fal
             key={`${source.kind}-${index}`}
             type="button"
             title={title}
-            onClick={() => useUiStore.getState().openInEditor(source.path ?? "", source.startLine ?? undefined)}
+            onClick={() => {
+              const path = source.path ?? "";
+              // The chat's repository first; a chat without one keeps the editor's own reading.
+              if (!openRepoFile(path, source.startLine ?? undefined, projectId)) useUiStore.getState().openInEditor(path, source.startLine ?? undefined);
+            }}
             className={`${chip} hover:text-[var(--cf-text)]`}
           >
             {body}

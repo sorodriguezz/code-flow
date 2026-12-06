@@ -99,7 +99,6 @@ export function CellEditor({
       onReady?.(null);
     },
     // Only on unmount.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
 

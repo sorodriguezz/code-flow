@@ -275,7 +275,7 @@ export function VariableInput({
         return rank(a.name) - rank(b.name);
       })
       .slice(0, MAX_SUGGESTIONS);
-  }, [variableContext, token?.query, t]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [variableContext, token?.query, t]);
 
   // An edit in progress wins over the menu: the pencil on a suggestion hands that variable to the
   // card's editor, and the menu would otherwise cover it.

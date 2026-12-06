@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { qualityRecordApiRun } from "../../lib/tauri/qualityCommands";
 import { Download, FileSpreadsheet, GripVertical, Play, Square, X } from "lucide-react";
 import { buttonClass, iconButtonClass } from "../common/Button";
 import { Checkbox } from "../common/Checkbox";
@@ -785,6 +786,24 @@ export function RunnerModal({
     // `exportReport` builds below, and for a version of the same reason.
     runtime.setRunnerReport({ ...finished, items: finished.items.map((item) => ({ ...item, capture: null })) });
     runtime.setRunnerRunning(false);
+    // Kept with the rest of what was verified («Estado del commit»): until 3.0 the report lived in this
+    // window and went with it unless it was exported. Names, statuses and what each test said —
+    // never the exchange itself. A collection belongs to a workspace, not to a repository.
+    const ran = useApiStore.getState().collections.find((candidate) => candidate.id === collectionId);
+    if (ran && finished.items.length > 0) {
+      void qualityRecordApiRun(
+        ran.workspace_id,
+        null,
+        ran.name,
+        finished.items.map((item) => ({
+          request: [...item.folderPath, item.name].join(" / "),
+          method: item.method,
+          status: item.status,
+          error: item.error ?? "",
+          tests: item.tests.map((test) => ({ name: test.name, passed: test.passed, error: test.error ?? "" })),
+        })),
+      ).catch(() => {});
+    }
   };
 
   const exportReport = async () => {

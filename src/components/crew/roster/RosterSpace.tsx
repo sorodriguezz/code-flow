@@ -33,7 +33,6 @@ const ROSTER_HINT_CLASS = "mt-4 text-[11.5px] text-[var(--cf-text-faint)]";
 function useLibrary() {
   const saved = useLibraryStore((s) => s.saved);
   const lang = useLanguageStore((s) => s.language);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   return useMemo(() => useLibraryStore.getState().all(), [saved, lang]);
 }
 

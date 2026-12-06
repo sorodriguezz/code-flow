@@ -57,7 +57,6 @@ export function ReflogModal({ onClose }: { onClose: () => void }) {
       pushErrorToast(describeGitError(e, t));
       setEntries([]);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [repoPath]);
 
   useEffect(() => {

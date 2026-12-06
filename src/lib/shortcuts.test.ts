@@ -50,8 +50,11 @@ describe("the shortcut registry's defaults", () => {
   });
 
   it("give every default to one command", () => {
-    const chords = SHORTCUT_COMMANDS.map((command) => command.defaultChord);
+    // A command that ships with no chord (`""` — «Mensajería») has no default to share:
+    // nothing binds it until the user gives it one, and `activeChords` skips it.
+    const chords = SHORTCUT_COMMANDS.map((command) => command.defaultChord).filter(Boolean);
     expect(chords.filter((chord, index) => chords.indexOf(chord) !== index)).toEqual([]);
+    expect(SHORTCUT_COMMANDS.filter((command) => !command.defaultChord).map((command) => command.id).sort()).toEqual(["view.messaging"]);
   });
 
   it("bind Save All and Find All References where VS Code does", () => {

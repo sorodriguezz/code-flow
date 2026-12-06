@@ -32,6 +32,7 @@
 pub mod backup;
 pub mod catalog;
 pub mod csv_import;
+pub mod datafiles;
 pub mod drivers;
 pub mod entra;
 pub mod export;

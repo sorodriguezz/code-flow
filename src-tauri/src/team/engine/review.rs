@@ -161,6 +161,19 @@ pub(crate) async fn on_review(db: &Db, run: &Run, mut item: Item, text: &str) ->
     item.status = "done".into();
     item.finished_at = queries::now();
     with(db, |c| team::update_item(c, &item).map_err(e2s))?;
+    // The verdict is kept with the rest of what was verified («Estado del commit»), tied to the run and the
+    // branch that was reviewed: until 3.0 it only went out as a message between members.
+    with(db, |c| {
+        let verdict = crate::quality::adapt::agent_review(&grounded, blocking_findings.len());
+        let mut kept = crate::quality::NewRun::new(crate::quality::model::source::AGENTS, run.workspace_id.clone(), target.project_id.clone())
+            .about(format!("team_run:{}", run.id))
+            .on(target.branch.clone(), "")
+            .summary(target.title.clone())
+            .findings(verdict.findings);
+        kept.status = verdict.status;
+        crate::quality::keep_on(c, kept);
+        Ok(())
+    })?;
     let from = (item.member_id.clone(), item.member_name.clone());
     if blocking_findings.is_empty() {
         with(db, |c| {

@@ -59,6 +59,9 @@ pub enum Mode {
     FixA11y,
     /// Look at what a proposal drew (its photos and what the app measured) and fix what is wrong.
     Review,
+    /// Look at a designed screen and the page built from it (two photos and what the app measured)
+    /// and say what differs. Changes nothing.
+    Compare,
 }
 
 impl Mode {
@@ -67,6 +70,7 @@ impl Mode {
             "critique" => Mode::Critique,
             "a11y" => Mode::FixA11y,
             "review" => Mode::Review,
+            "compare" => Mode::Compare,
             _ => Mode::Edit,
         }
     }
@@ -107,6 +111,15 @@ pub fn system_prompt(mode: Mode) -> String {
              \"summary\" es la lista en Markdown de los problemas reales, del más grave al menor, cada uno con su nodo; si está bien, dilo en una línea. \
              En \"ops\" van solo arreglos concretos y locales sobre los nodos que existen (update_node, move_node, add_node, remove_node, set_token); \
              no rehagas la pantalla ni cambies la dirección. Si no hay nada que arreglar, \"ops\" va vacío.\n",
+        ),
+        Mode::Compare => s.push_str(
+            "- Ahora comparas, no diseñas. Tienes dos imágenes adjuntas: la PRIMERA es la pantalla diseñada, la SEGUNDA es la página real que se construyó a partir de ella, \
+             las dos al mismo ancho. En los datos viene lo que la app ya midió (textos, colores, tipografía, tamaños, controles): no lo repitas. \
+             Mira lo que una medición no dice: iconos o imágenes distintos o ausentes, orden y alineación de los bloques, ritmo de espaciado, \
+             elementos que sobran o faltan, estados (vacío, error, cargando) que se ven en una y no en la otra, recortes y desbordes. \
+             \"summary\" es la lista en Markdown de las diferencias que se ven, de la más grave a la menor, cada una diciendo dónde está en la página \
+             y cómo se ve en el diseño; si la página coincide con el diseño, dilo en una línea. No inventes diferencias para llenar la lista. \
+             \"ops\" va SIEMPRE vacío: la comparación no cambia el diseño.\n",
         ),
     }
     s.push_str(OPS_REFERENCE);

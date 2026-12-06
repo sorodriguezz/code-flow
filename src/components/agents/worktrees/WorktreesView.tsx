@@ -169,7 +169,6 @@ export function WorktreesView({ onNewAgent, onHelp }: { onNewAgent: (projectId: 
     setArriving(null);
     select(row, arriving.sessionId ? { kind: "terminal", sessionId: arriving.sessionId } : undefined);
     // `select` is this render's; the arrival is what this effect answers.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [arriving, allRows]);
 
   const gridRows = gridRace ? allRows.filter((row) => row.task && raceIdOf(row.task) === gridRace) : allRows.filter((row) => row.task);

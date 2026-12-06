@@ -293,7 +293,6 @@ export function WorktreeWorkspace({
     }
     useWorktreeViewStore.getState().requestFocus(null);
     // `show` and `ids` are this render's; the request is what this effect answers.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusRequest, fresh, row.key]);
 
   // The bench is read after the row opens: when that read finds an agent at work here and the row
@@ -303,7 +302,6 @@ export function WorktreeWorkspace({
     if (!fresh || landed.current) return;
     landed.current = true;
     if (shown[0] === "home" && agentShell) show(`shell:${agentShell.id}`);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fresh]);
 
   /** Starts an agent's CLI in a new terminal here, and shows it. */

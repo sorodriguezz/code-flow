@@ -53,7 +53,6 @@ export function DepsUpdateDialog({ batches, onClose }: { batches: DepsBatch[]; o
       );
     }
     // Planned once, for the batches the dialog opened with.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {

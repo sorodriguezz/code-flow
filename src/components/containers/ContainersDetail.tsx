@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
+  Activity,
   ArrowLeft,
   ArrowDownToLine,
   ArrowUpFromLine,
@@ -17,6 +18,7 @@ import {
   Square,
   Trash2,
 } from "lucide-react";
+import { openInvestigate } from "../../state/observeStore";
 import { ContextMenu, type MenuItem } from "../common/ContextMenu";
 import { Checkbox } from "../common/Checkbox";
 import { Segmented } from "../common/Segmented";
@@ -238,6 +240,8 @@ function ContainerDetail({ selection }: { selection: ContainerSelection }) {
         subtitle={[row.image, row.status, row.project && `${row.project}${row.service ? ` / ${row.service}` : ""}`].filter(Boolean).join(" · ")}
         menu={menu}
       >
+        {/* What the telemetry says about this service: asked by its Compose name when it has one. */}
+        <HeaderAction icon={<Activity size={11} />} label={t("observe.open")} onClick={() => openInvestigate(row.service || row.name)} />
         {running ? (
           <>
             {!ctr && <HeaderAction icon={<RotateCw size={11} />} label={t("containers.restart")} disabled={busy} onClick={() => run("restart", "containers.done.restart")} />}

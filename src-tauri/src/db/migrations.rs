@@ -2129,10 +2129,21 @@ pub fn run(conn: &Connection) -> rusqlite::Result<()> {
     // agent sandboxes with their evidence (`containers::agent_sandbox::store`).
     crate::containers::policy::migrate(conn)?;
     crate::containers::agent_sandbox::store::migrate(conn)?;
-    // «HDP»: approvals, governed tasks, evidence, the token ledger and change sets (`harness`).
+    // «HDP»: the approvals of a repository's profile and architecture rules, and the checks'
+    // baselines (`harness`).
     crate::harness::migrate(conn)?;
     // «Diseño»: designs and the proposals waiting for review (`design`).
     crate::design::migrate(conn)?;
+    // «Estado del commit»: what was checked and what it found (`quality`).
+    crate::quality::migrate(conn)?;
+    crate::quality::store::sweep(conn)?;
+    // «De la historia a la prueba»: a story's test cases and how each last ended (`story_tests`).
+    crate::story_tests::migrate(conn)?;
+    // «Hilo»: the links between things of different kinds (`links`). Last on purpose: it sweeps the
+    // links whose end is gone, and for that it reads every table above.
+    crate::links::migrate(conn)?;
+    crate::messaging::store::migrate(conn)?;
+    crate::observe::store::migrate(conn)?;
     Ok(())
 }
 
@@ -3302,7 +3313,17 @@ fn add_context_resets(conn: &Connection) -> rusqlite::Result<()> {
             project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
             created_at  TEXT NOT NULL
         );
-        CREATE INDEX IF NOT EXISTS idx_conversation_resets_session ON conversation_resets(session_id);",
+        CREATE INDEX IF NOT EXISTS idx_conversation_resets_session ON conversation_resets(session_id);
+        -- A repository conversation's compaction (`queries::PanelCompaction`): the summary that
+        -- stands in for its turns up to `through` whenever the conversation is told again.
+        CREATE TABLE IF NOT EXISTS conversation_compactions (
+            session_id  TEXT PRIMARY KEY,
+            project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+            summary     TEXT NOT NULL,
+            through     TEXT NOT NULL,
+            turns       INTEGER NOT NULL DEFAULT 0,
+            created_at  TEXT NOT NULL
+        );",
     )?;
     if table_exists(conn, "chat_conversations")? && !has_column(conn, "chat_conversations", "context_resets")? {
         conn.execute_batch("ALTER TABLE chat_conversations ADD COLUMN context_resets TEXT NOT NULL DEFAULT '';")?;
@@ -4215,6 +4236,8 @@ fn add_ai_usage(conn: &Connection) -> rusqlite::Result<()> {
          CREATE INDEX IF NOT EXISTS idx_ai_usage_created ON ai_usage(created_at);
          CREATE INDEX IF NOT EXISTS idx_ai_usage_provider ON ai_usage(provider, created_at);",
     )?;
+    // What the app itself sent, by kind of block, a day at a time — read beside the spend above.
+    crate::ai_sent::create_table(conn)?;
     add_task_to_ai_usage(conn)
 }
 

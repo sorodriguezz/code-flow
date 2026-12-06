@@ -74,6 +74,26 @@ export function beginEdgeResize(): () => void {
   };
 }
 
+/**
+ * The window's own edge, dragged: the same per-frame resize of everything inside it, so the same
+ * wait. The edge counts as moving from the first `resize` until the window has held one size for a
+ * moment — there is no event for letting go of a window's border — and a terminal then fits once,
+ * to the size the window was left at, instead of reflowing its scrollback at every size on the way.
+ */
+const WINDOW_SETTLE_MS = 120;
+if (typeof window !== "undefined") {
+  let land: (() => void) | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  window.addEventListener("resize", () => {
+    land ??= beginEdgeResize();
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      land?.();
+      land = null;
+    }, WINDOW_SETTLE_MS);
+  });
+}
+
 export function useEdgeSlide(open: boolean, build: (opening: boolean) => EdgeSlide | null): EdgePhase {
   const [phase, setPhase] = useState<EdgePhase>(open ? "open" : "closed");
   const buildRef = useRef(build);

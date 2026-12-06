@@ -6,7 +6,7 @@
 //! 1. **A checkout of the branch** — a git worktree (`git::branch_worktree::ensure`) under the
 //!    user's worktrees folder, beside the agents' ones. The `.env` files the app needs and git does
 //!    not carry are copied in from the main checkout ([`copy_env_files`]), using the same patterns
-//!    «Entorno» reads (`repo_env::config`).
+//!    «Variables» reads (`repo_env::config`).
 //! 2. **A Compose project name**, `<repo>-<branch>` ([`plan::compose_project_name`]). Compose
 //!    already prefixes networks, volumes and containers with it, so that alone keeps most of a stack
 //!    apart.
@@ -271,7 +271,7 @@ pub fn port_free(port: u16) -> bool {
 
 // ------------------------------------------------------------------------------- env files
 
-/// The files «Entorno» would read (`.env`, `.env.local`, `appsettings.Development.json`, …) that
+/// The files «Variables» would read (`.env`, `.env.local`, `appsettings.Development.json`, …) that
 /// the main checkout has, git does not track, and the new checkout lacks — copied across, so the
 /// branch starts with the same local configuration. Relative paths of what was copied.
 pub fn copy_env_files(main: &Path, checkout: &Path, eff: &crate::repo_env::config::Effective) -> Vec<String> {

@@ -16,8 +16,19 @@ import { touchedIds } from "../../lib/design/streamOps";
 /** Kinds of finding that are faults of the drawing itself, the ones a fix must not add to. */
 const FAULTS = new Set(["overflow", "clipped", "overlap", "crowded", "offscreen"]);
 
-/** At most this many screens photographed per review. */
-const MAX_SCREENS = 3;
+/** Screens shown to the reviewing model at once: more, and it looks at each one less. */
+export const PER_LOOK = 3;
+
+/** At most this many screens photographed per review — four looks. A proposal that draws a whole
+ *  flow used to have its first three screens reviewed and the rest go out unseen (audit, 2.9.27). */
+export const MAX_SCREENS = 12;
+
+/** `items` in runs of `size`, in order. */
+export function batches<T>(items: T[], size = PER_LOOK): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+}
 
 export interface ReviewOutcome {
   found: string;
@@ -88,37 +99,56 @@ export async function reviewProposal(args: {
   const { doc } = pending ? await designProposalPreview(args.proposal.id, null) : await designPreviewOps(args.designId, []);
   const screens = screensOf(doc, args.proposal.ops, args.screen);
   if (!screens.length) return { found: "", fixed: 0, discarded: false };
-  const before = await photograph(doc, screens);
-  const extra = JSON.stringify({ pedido: args.ask, resumenDeLaPropuesta: args.proposal.summary, medido: measured(before) }, null, 1);
-  const answer = await designGenerate({
-    id: args.designId,
-    mode: "review",
-    prompt: "",
-    screen: screens[0].id,
-    extra,
-    images: before.map((b) => b.path),
-    runId: args.runId,
-    provider: args.provider ?? null,
-    base: pending ? args.proposal.id : null,
-  });
-  const found = answer.summary.trim();
-  // Decided while it looked (user, 2026-12-04): rejected, it ends here; accepted, its fixes are
-  // weighed on the design as it is now and come as a proposal of their own (`amend_proposal`).
-  const status = await statusOf(args.designId, args.proposal.id);
-  if (status === "rejected") return { found, fixed: 0, discarded: false, late: "rejected" };
-  const late = status && status !== "pending" ? ("accepted" as const) : undefined;
-  if (!answer.ops.length) {
-    if (late) return { found, fixed: 0, discarded: false, late };
-    await designAmendProposal(args.proposal.id, [], found ? args.labels.found(found, 0) : args.labels.clean);
-    return { found, fixed: 0, discarded: false };
+  // One look per run of screens, each weighed on its own: fixes that add faults to the screens they
+  // were made for are left out without taking the other looks' fixes with them.
+  const looks = batches(screens);
+  const notes: string[] = [];
+  const kept: DesignOp[] = [];
+  let dropped = 0;
+  let late: "accepted" | undefined;
+  for (const [index, look] of looks.entries()) {
+    const before = await photograph(doc, look);
+    const extra = JSON.stringify(
+      {
+        pedido: args.ask,
+        resumenDeLaPropuesta: args.proposal.summary,
+        ...(looks.length > 1 ? { tanda: `${index + 1} de ${looks.length}: revisa solo estas pantallas`, pantallas: look.map((s) => s.name) } : {}),
+        medido: measured(before),
+      },
+      null,
+      1,
+    );
+    const answer = await designGenerate({
+      id: args.designId,
+      mode: "review",
+      prompt: "",
+      screen: look[0].id,
+      extra,
+      images: before.map((b) => b.path),
+      runId: args.runId,
+      provider: args.provider ?? null,
+      base: pending ? args.proposal.id : null,
+    });
+    const text = answer.summary.trim();
+    if (text) notes.push(looks.length > 1 ? `**${look.map((s) => s.name).join(" · ")}**\n\n${text}` : text);
+    // Decided while it looked (user, 2026-12-04): rejected, it ends here; accepted, its fixes are
+    // weighed on the design as it is now and come as a proposal of their own (`amend_proposal`).
+    const status = await statusOf(args.designId, args.proposal.id);
+    if (status === "rejected") return { found: notes.join("\n\n"), fixed: 0, discarded: false, late: "rejected" };
+    if (status && status !== "pending") late = "accepted";
+    if (!answer.ops.length) continue;
+    // The fixes are weighed on the drawing: kept only if they do not add faults.
+    const after = await designPreviewOps(args.designId, late ? [...kept, ...answer.ops] : [...args.proposal.ops, ...kept, ...answer.ops]);
+    const shotsAfter = await photograph(after.doc, look.map((s) => allScreens(after.doc).find((x) => x.id === s.id) ?? s));
+    if (faults(shotsAfter) > faults(before)) dropped += answer.ops.length;
+    else kept.push(...answer.ops);
   }
-  // The fixes are weighed on the drawing: kept only if they do not add faults.
-  const after = await designPreviewOps(args.designId, late ? answer.ops : [...args.proposal.ops, ...answer.ops]);
-  const shotsAfter = await photograph(after.doc, screens.map((s) => allScreens(after.doc).find((x) => x.id === s.id) ?? s));
-  if (faults(shotsAfter) > faults(before)) {
-    if (!late) await designAmendProposal(args.proposal.id, [], args.labels.discarded(found, answer.ops.length));
-    return { found, fixed: 0, discarded: true, late };
+  const found = notes.join("\n\n");
+  if (!kept.length) {
+    if (late) return { found, fixed: 0, discarded: dropped > 0, late };
+    await designAmendProposal(args.proposal.id, [], dropped ? args.labels.discarded(found, dropped) : found ? args.labels.found(found, 0) : args.labels.clean);
+    return { found, fixed: 0, discarded: dropped > 0 };
   }
-  await designAmendProposal(args.proposal.id, answer.ops, args.labels.found(found, answer.ops.length));
-  return { found, fixed: answer.ops.length, discarded: false, late };
+  await designAmendProposal(args.proposal.id, kept, args.labels.found(found, kept.length));
+  return { found, fixed: kept.length, discarded: false, late };
 }

@@ -43,9 +43,12 @@ export const DEFAULT_TERMINAL_PREFS: TerminalPrefs = {
   lineHeight: 1,
   cursorStyle: "block",
   cursorBlink: true,
-  // Ten thousand, not xterm's thousand: one `npm install` or build used to push the command that
-  // started it out of reach. A line costs a few hundred bytes, and a hidden pane holds no renderer.
-  scrollback: 10_000,
+  // Five thousand, not xterm's thousand: one `npm install` or build used to push the command that
+  // started it out of reach. It was ten thousand until 3.0; a line costs a few hundred bytes in
+  // every terminal that is open, shown or not, and with a dozen of them the second five thousand
+  // were tens of megabytes held for lines almost nobody scrolls back to. Only the default moved:
+  // a number saved in Settings is read as it is, up to `SCROLLBACK_MAX`.
+  scrollback: 5_000,
   notifyLong: true,
   notifyAfterSec: 10,
 };

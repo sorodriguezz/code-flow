@@ -15,6 +15,7 @@
 //! Every type below is mirrored one-for-one in `src/types/api.ts`; the field names are the
 //! serde wire names, so renaming one here is a breaking change on both sides.
 
+pub mod contract;
 pub mod grpc;
 pub mod http;
 pub mod load;

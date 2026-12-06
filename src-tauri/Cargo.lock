@@ -1398,6 +1398,7 @@ dependencies = [
  "prost-reflect",
  "prost-types",
  "protox",
+ "protox-parse",
  "pulldown-cmark",
  "qrcode",
  "quick-xml 0.41.0",

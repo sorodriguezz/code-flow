@@ -40,6 +40,9 @@ export interface HdpRepositoryStatus {
   location: "codeflow" | "repository";
   standaloneHdp: boolean;
   checks: HdpCheck[];
+  /** Architecture rules the repository has, and whether a person approved them as they are. */
+  architectureRules: number;
+  architectureApproved: boolean;
 }
 
 export interface HdpWorkspaceStatus {
@@ -118,3 +121,85 @@ export interface HdpChecksSummary {
 }
 
 export const hdpRunChecks = (projectId: string) => invoke<HdpChecksSummary>("harness_run_checks", { projectId });
+
+/** Mirrors `standards::architecture::Rule`. Which of `from`, `to`, `among` and `layers` a rule uses is its kind's. */
+export type ArchRuleKind = "forbid" | "only" | "acyclic" | "layers";
+
+export interface ArchRule {
+  name: string;
+  kind: ArchRuleKind;
+  from: string[];
+  to: string[];
+  among: string[];
+  /** Top first. */
+  layers: string[][];
+  reason: string;
+  severity: "blocking" | "advisory";
+}
+
+export interface ArchRuleSet {
+  /** A name for one or more globs, so a rule reads «orders» and not a path. */
+  modules: Record<string, string[]>;
+  rules: ArchRule[];
+}
+
+/** Mirrors `harness::architecture::Status`. */
+export interface ArchRulesStatus {
+  projectId: string;
+  text: string;
+  digest: string;
+  location: "codeflow" | "repository";
+  path: string;
+  error: string | null;
+  rules: ArchRuleSet;
+  approved: boolean;
+  approvedBy: string;
+  approvedAt: string;
+  /** A person approved rules here and the file is gone or different. */
+  changed: boolean;
+}
+
+export interface ArchViolation {
+  rule: string;
+  kind: ArchRuleKind;
+  severity: "blocking" | "advisory";
+  file: string;
+  line: number | null;
+  imported: string;
+  spec: string;
+  message: string;
+  detail: string;
+  reason: string;
+}
+
+/** Mirrors `standards::architecture::Outcome`. */
+export interface ArchOutcome {
+  violations: ArchViolation[];
+  more: number;
+  files: number;
+  imports: number;
+  /** Files per language whose imports the code map resolves. */
+  languages: Record<string, number>;
+  /** Files of languages whose imports it does not read: no rule says anything about them. */
+  unread: number;
+  millis: number;
+}
+
+/** Mirrors `standards::architecture::Proposal`. Its rules come without a reason. */
+export interface ArchProposal {
+  base: string;
+  modules: Record<string, string[]>;
+  /** `[importer, imported, files]`, the most used first. */
+  uses: [string, string, number][];
+  cycles: string[][];
+  rules: ArchRule[];
+}
+
+export const hdpArchRules = (projectId: string) => invoke<ArchRulesStatus>("harness_get_architecture", { projectId });
+/** «Probar»: `rules` are the ones being edited; without them, the saved ones. Saves nothing. */
+export const hdpCheckArchRules = (projectId: string, rules: ArchRuleSet | null) => invoke<ArchOutcome>("harness_check_architecture", { projectId, rules });
+export const hdpProposeArchRules = (projectId: string) => invoke<ArchProposal>("harness_propose_architecture", { projectId });
+/** Saves and approves the rules as written. `place` moves them into the repository or out of it. */
+export const hdpSaveArchRules = (projectId: string, rules: ArchRuleSet, place: "repository" | "codeflow" | null) =>
+  invoke<ArchRulesStatus>("harness_save_architecture", { projectId, rules, place });
+export const hdpApproveArchRules = (projectId: string, digest: string) => invoke<void>("harness_approve_architecture", { projectId, digest });

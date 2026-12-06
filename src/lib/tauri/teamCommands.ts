@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { TeamChatState } from "../../types/team";
 import type { ChatAttachment } from "./chatCommands";
 import type {
-  TeamRunMetrics, Team, TeamCheck, TeamDispatch, TeamPolicy, TeamPrDraft, TeamRecommendation, TeamRun, TeamRunState } from "../../types/team";
+  TeamRunMetrics, Team, TeamCheck, TeamPolicy, TeamPrDraft, TeamRecommendation, TeamRun, TeamRunState } from "../../types/team";
 
 export const teamList = (workspaceId: string) => invoke<Team[]>("team_list", { workspaceId });
 /** `projectId` is only where members prefer to work: the chat is the team's, in its workspace. */
@@ -53,7 +53,6 @@ export const teamStart = (input: {
     agentProjectId: input.agentProjectId ?? null,
   });
 
-export const teamClaim = (runId: string) => invoke<TeamDispatch[]>("team_claim", { runId });
 export const teamSettle = (itemId: string, outcome: "ok" | "error" | "busy" | "cancelled", text?: string, error?: string) =>
   invoke<TeamRunState>("team_settle", { itemId, outcome, text: text ?? null, error: error ?? null });
 export const teamAnswer = (messageId: string, answer: string) => invoke<TeamRunState>("team_answer", { messageId, answer });

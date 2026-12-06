@@ -544,7 +544,17 @@ const TranscriptTurn = memo(function TranscriptTurn({
       )}
       {/* `group` here and not on the bubble: the hover row lives inside the bubble component but
           must reveal on hover of the whole turn, divider excluded. */}
-      <div className="group" data-turn-id={message.role === "user" ? message.id : undefined}>
+      {/* A settled turn far off screen is neither laid out nor painted (`content-visibility`), which
+          is most of a long transcript — the assistant's panel does the same (`PanelChat`). The
+          newest turn and one still being uncovered are left alone, so streaming and the
+          follow-the-bottom logic measure real sizes; `auto` remembers the last size drawn. The box
+          reaches a little past its text on either side so what a bubble draws in that margin (an
+          error's rule) is inside the containment rather than cut by it. */}
+      <div
+        className="group -mx-2 px-2"
+        data-turn-id={message.role === "user" ? message.id : undefined}
+        style={!latest && !revealing ? { contentVisibility: "auto", containIntrinsicSize: "auto 120px" } : undefined}
+      >
         <ChatMessageBubble message={bubble} variant="reading" actions={actions} outputs={produced} sessionId={engineSessionId} />
         {revealing && (
           // The typewriter is a courtesy, not a rule. An answer that is already whole on disk and

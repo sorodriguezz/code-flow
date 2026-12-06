@@ -28,7 +28,6 @@ export function ConnectionsPreview({ repos }: { repos: string[] }) {
       live = false;
       window.clearTimeout(timer);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 
   const copySequence = async (start: string) => {

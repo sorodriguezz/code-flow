@@ -1,9 +1,9 @@
+import type { QualityFinding, QualityRun } from "../../types/quality";
 import { invoke } from "./invoke";
 import type {
   DesignA11yFinding,
   DesignDoc,
   DesignExportFile,
-  DesignFlowEdge,
   DesignOp,
   DesignOutcome,
   DesignProposal,
@@ -50,7 +50,7 @@ export interface DesignGenerated {
 
 export const designGenerate = (args: {
   id: string;
-  mode: "edit" | "critique" | "a11y" | "review";
+  mode: "edit" | "critique" | "a11y" | "review" | "compare";
   prompt: string;
   screen?: string | null;
   selection?: string[];
@@ -86,6 +86,25 @@ export const designAmendProposal = (proposal: string, ops: DesignOp[], note: str
 export const designCapture = (html: string, width: number, check?: string) =>
   invoke<{ path: string; report: unknown }>("design_capture", { html, width, check: check ?? null });
 
+/** A designed screen against the page built from it — mirrors `design_cmd::BuiltComparison`. */
+export interface BuiltComparison {
+  /** The two pictures on disk, for the AI's look. */
+  designShot: string;
+  builtShot: string;
+  /** The same two as `data:` addresses, to draw. */
+  designImage: string;
+  builtImage: string;
+  title: string;
+  errors: string[];
+  findings: QualityFinding[];
+  run: QualityRun | null;
+}
+
+/** «Comparar con lo construido»: both drawn at `width` and measured by `profile` (the source of
+ *  `pageProfile`); the differences are kept in «Estado del commit». */
+export const designCompareBuilt = (args: { id: string; screen: string; html: string; width: number; url: string; profile: string; projectId: string | null }) =>
+  invoke<BuiltComparison>("design_compare_built", args);
+
 /** Tokens from JSON files a designer exported (Figma Variables / W3C, Tokens Studio), for review:
  *  nothing is applied. `notes` says what was left out. */
 export const designReadTokenFiles = (paths: string[]) =>
@@ -108,7 +127,6 @@ export const designExportWrite = (args: { id: string; screens: string[]; project
   invoke<string[]>("design_export_write", { ...args, styling: args.styling ?? null, skip: args.skip ?? null });
 
 export const designA11y = (id: string, screen?: string | null) => invoke<DesignA11yFinding[]>("design_a11y", { id, screen: screen ?? null });
-export const designFlowEdges = (id: string) => invoke<DesignFlowEdge[]>("design_flow_edges", { id });
 
 export const designFigmaTokenStatus = () => invoke<boolean>("design_figma_token_status");
 export const designFigmaSetToken = (token: string) => invoke<void>("design_figma_set_token", { token });
@@ -125,11 +143,6 @@ export const designAttachCheck = (id: string, projectId: string, path: string) =
 export const designOpenFromRepo = (workspaceId: string, projectId: string, path: string) =>
   invoke<DesignRow>("design_open_from_repo", { workspaceId, projectId, path });
 export const designRepoFiles = (projectId: string) => invoke<string[]>("design_repo_files", { projectId });
-export const designOutline = (id: string) =>
-  invoke<{ id: string; name: string; screens: Array<{ id: string; name: string; width: number }>; originProjectId: string | null; originPath: string | null }>(
-    "design_outline",
-    { id },
-  );
 
 /** Which providers have an API key saved for drawing pictures (never the keys). */
 export const designImageKeyStatus = () => invoke<{ openai: boolean; gemini: boolean }>("design_image_key_status");

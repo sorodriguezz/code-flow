@@ -25,6 +25,7 @@ mod ai_prompt_files;
 mod acp;
 mod ai_quota;
 mod ai_runs;
+mod ai_sent;
 mod ai_usage;
 mod user_errors;
 mod provider_state;
@@ -93,7 +94,14 @@ mod gitlab;
 mod jupyter;
 mod knowledge;
 mod learning;
+mod links;
+mod messaging;
+mod observe;
 mod json_schemas;
+mod docs_check;
+mod note_reach;
+mod quality;
+mod story_tests;
 mod note_relations;
 mod npm;
 mod localai;
@@ -184,6 +192,7 @@ mod watcher;
 mod window_state;
 mod windows;
 mod workspace_chat;
+mod workspace_chat_code;
 mod worklog;
 
 use tauri::Manager;
@@ -558,7 +567,8 @@ pub fn run() {
             if !links.is_empty() {
                 links.into_iter().for_each(|link| {
                     // A shared database connection is the database workspace's; anything else is a flow.
-                    if !crate::commands::db_cmd::handle_share_link(app, link)
+                    if !crate::commands::links_cmd::handle_open_link(app, link)
+                        && !crate::commands::db_cmd::handle_share_link(app, link)
                         && !crate::commands::collab_cmd::handle_join_link(app, link)
                     {
                         crate::flows::triggers::watchers::handle_url(app, link);
@@ -707,14 +717,17 @@ pub fn run() {
                 // is listening. A flow link at launch keeps its old behaviour.
                 if let Ok(Some(urls)) = app.deep_link().get_current() {
                     for url in urls {
-                        if !crate::commands::db_cmd::handle_share_link(app.handle(), url.as_str()) {
+                        if !crate::commands::links_cmd::handle_open_link(app.handle(), url.as_str())
+                            && !crate::commands::db_cmd::handle_share_link(app.handle(), url.as_str())
+                        {
                             crate::commands::collab_cmd::handle_join_link(app.handle(), url.as_str());
                         }
                     }
                 }
                 app.deep_link().on_open_url(move |event| {
                     for url in event.urls() {
-                        if !crate::commands::db_cmd::handle_share_link(&handle, url.as_str())
+                        if !crate::commands::links_cmd::handle_open_link(&handle, url.as_str())
+                            && !crate::commands::db_cmd::handle_share_link(&handle, url.as_str())
                             && !crate::commands::collab_cmd::handle_join_link(&handle, url.as_str())
                         {
                             crate::flows::triggers::watchers::handle_url(&handle, url.as_str());
@@ -1241,7 +1254,6 @@ sharded_invoke_handler! {
         commands::backup_cmd::backup_pick_folder,
         commands::backup_cmd::backup_reveal_folder,
         agentcli::agentcli_answer,
-        agentcli::agentcli_endpoint,
         agentcli::agentcli_focus,
         windows::open_satellite,
         windows::float_open,
@@ -1388,6 +1400,8 @@ sharded_invoke_handler! {
     shard_04 => [
         commands::containers_cmd::containers_detect,
         commands::containers_cmd::containers_list,
+        commands::containers_cmd::containers_watch,
+        commands::containers_cmd::containers_unwatch,
         commands::containers_cmd::containers_act,
         commands::containers_cmd::containers_text,
         commands::containers_cmd::containers_analyze_logs,
@@ -1729,6 +1743,8 @@ sharded_invoke_handler! {
         commands::agents_cmd::create_agent_chain,
         commands::agents_cmd::create_story_chain,
         commands::app_cmd::ai_usage_stats,
+        commands::app_cmd::ai_sent_stats,
+        commands::app_cmd::ai_sent_last,
         commands::app_cmd::ai_quota_status,
         commands::app_cmd::power_status,
         commands::app_cmd::power_save_set,
@@ -1753,6 +1769,11 @@ sharded_invoke_handler! {
         commands::harness_cmd::harness_turn_check,
         commands::harness_cmd::harness_dismiss_turn_check,
         commands::harness_cmd::harness_run_checks,
+        commands::harness_cmd::harness_get_architecture,
+        commands::harness_cmd::harness_check_architecture,
+        commands::harness_cmd::harness_propose_architecture,
+        commands::harness_cmd::harness_save_architecture,
+        commands::harness_cmd::harness_approve_architecture,
         commands::design_cmd::design_list,
         commands::design_cmd::design_get,
         commands::design_cmd::design_create,
@@ -1767,6 +1788,7 @@ sharded_invoke_handler! {
         commands::design_cmd::design_generate,
             commands::design_cmd::design_amend_proposal,
             commands::design_cmd::design_capture,
+        commands::design_cmd::design_compare_built,
         commands::design_cmd::design_extract_tokens,
         commands::design_cmd::design_import_tokens,
         commands::design_cmd::design_export_preview,
@@ -1899,10 +1921,8 @@ sharded_invoke_handler! {
         commands::secrets_cmd::get_ado_pat,
         commands::secrets_cmd::delete_ado_pat,
         commands::secrets_cmd::set_github_token,
-        commands::secrets_cmd::get_github_token,
         commands::secrets_cmd::delete_github_token,
         commands::secrets_cmd::set_gitlab_token,
-        commands::secrets_cmd::get_gitlab_token,
         commands::secrets_cmd::delete_gitlab_token,
         commands::secrets_cmd::set_jira_token,
         commands::secrets_cmd::delete_jira_token,
@@ -1926,6 +1946,9 @@ sharded_invoke_handler! {
         commands::claude_cmd::resolve_finding_with_ai,
         commands::fix_verify::fix_verify_command,
         commands::claude_cmd::send_chat_message,
+        commands::claude_cmd::repo_chat_compact,
+        commands::claude_cmd::repo_chat_uncompact,
+        commands::claude_cmd::repo_chat_compaction,
         steer::chat_steer,
         steer::chat_unsteer,
         commands::claude_cmd::cancel_ai_run,
@@ -2419,6 +2442,69 @@ sharded_invoke_handler! {
         commands::note_relations_cmd::notes_prepare_meeting,
         commands::note_relations_cmd::notes_add_relation,
         commands::note_relations_cmd::notes_remove_relation,
+        commands::quality_cmd::quality_list_latest,
+        commands::quality_cmd::quality_list_workspace,
+        commands::contract_cmd::api_contract_list_files,
+        commands::contract_cmd::api_contract_compare,
+        commands::contract_cmd::api_contract_compare_text,
+        commands::contract_cmd::api_contract_compare_url,
+        commands::contract_cmd::api_contract_check_branch,
+        commands::contract_cmd::api_contract_check_collection,
+        commands::messaging_cmd::messaging_list_connections,
+        commands::messaging_cmd::messaging_save_connection,
+        commands::messaging_cmd::messaging_delete_connection,
+        commands::messaging_cmd::messaging_set_secret,
+        commands::messaging_cmd::messaging_has_secret,
+        commands::messaging_cmd::messaging_get_overview,
+        commands::messaging_cmd::messaging_list_channels,
+        commands::messaging_cmd::messaging_list_messages,
+        commands::messaging_cmd::messaging_list_groups,
+        commands::messaging_cmd::messaging_list_consumer_groups,
+        commands::messaging_cmd::messaging_get_consumer_group,
+        commands::messaging_cmd::messaging_publish,
+        commands::messaging_cmd::messaging_purge_channel,
+        commands::observe_cmd::observe_list_sources,
+        commands::observe_cmd::observe_save_source,
+        commands::observe_cmd::observe_delete_source,
+        commands::observe_cmd::observe_set_secret,
+        commands::observe_cmd::observe_has_secret,
+        commands::observe_cmd::observe_get_status,
+        commands::observe_cmd::observe_list_services,
+        commands::observe_cmd::observe_get_red,
+        commands::observe_cmd::observe_get_metrics,
+        commands::observe_cmd::observe_get_logs,
+        commands::observe_cmd::observe_search_traces,
+        commands::observe_cmd::observe_get_trace,
+        commands::quality_cmd::quality_list_findings,
+        commands::docs_check_cmd::docs_check_run,
+        commands::docs_check_cmd::docs_check_external,
+        commands::docs_check_cmd::docs_check_apply_fix,
+        commands::docs_check_cmd::notes_check_citations,
+        commands::quality_cmd::quality_list_history,
+        commands::quality_cmd::quality_list_about,
+        commands::quality_cmd::quality_record_api_run,
+        commands::story_tests_cmd::story_cases_list,
+        commands::story_tests_cmd::story_cases_overview,
+        commands::story_tests_cmd::story_cases_generate,
+        commands::story_tests_cmd::story_cases_decide,
+        commands::story_tests_cmd::story_cases_save,
+        commands::story_tests_cmd::story_cases_delete,
+        commands::story_tests_cmd::story_cases_request_write,
+        commands::story_tests_cmd::story_cases_set_file,
+        commands::story_tests_cmd::story_cases_locate,
+        commands::story_tests_cmd::story_cases_run,
+        commands::story_tests_cmd::story_cases_stop,
+        commands::story_tests_cmd::story_cases_mark,
+        commands::story_tests_cmd::story_cases_report_defect,
+        commands::links_cmd::links_list,
+        commands::links_cmd::links_thread_view,
+        commands::links_cmd::links_describe,
+        commands::links_cmd::links_search,
+        commands::links_cmd::links_add,
+        commands::links_cmd::links_dismiss,
+        commands::links_cmd::links_remove,
+        commands::links_cmd::links_take_open_link,
+        commands::links_cmd::links_locate,
         commands::notes_cmd::notes_read_vault,
         commands::notes_cmd::notes_export_docx,
         commands::notes_cmd::notes_list_versions,
@@ -2727,7 +2813,6 @@ sharded_invoke_handler! {
         commands::codi_cmd::codi_prepare,
         commands::codi_cmd::codi_register_actions,
         commands::codi_cmd::codi_act_result,
-        commands::codi_cmd::codi_act,
         commands::voice_cmd::voice_measure,
         commands::claude_cmd::default_spoken_summary_template,
         commands::meetings_cmd::meetings_cancel_install,
@@ -2742,6 +2827,7 @@ sharded_invoke_handler! {
         commands::meetings_cmd::meetings_monitor,
         commands::meetings_cmd::meetings_set_mic_gain,
         commands::meetings_cmd::meetings_set_mic_muted,
+        commands::meetings_cmd::meetings_switch_mic,
         commands::meetings_cmd::meetings_stop,
         commands::meetings_cmd::meetings_discard,
         commands::meetings_cmd::meetings_delete,
@@ -2927,6 +3013,18 @@ sharded_invoke_handler! {
         commands::db_cmd::db_driver_settings,
         commands::db_cmd::db_driver_save_settings,
         commands::db_cmd::db_driver_delete_settings,
+        commands::datafiles_cmd::datafiles_status,
+        commands::datafiles_cmd::datafiles_install,
+        commands::datafiles_cmd::datafiles_install_cancel,
+        commands::datafiles_cmd::datafiles_uninstall,
+        commands::datafiles_cmd::datafiles_inspect,
+        commands::datafiles_cmd::datafiles_find,
+        commands::datafiles_cmd::datafiles_describe,
+        commands::datafiles_cmd::datafiles_query,
+        commands::datafiles_cmd::datafiles_execute,
+        commands::datafiles_cmd::datafiles_profile,
+        commands::datafiles_cmd::datafiles_cancel,
+        commands::datafiles_cmd::datafiles_export,
         commands::db_cmd::db_ai_assist,
         commands::db_cmd::db_ai_filter,
         commands::db_cmd::db_transaction_state,

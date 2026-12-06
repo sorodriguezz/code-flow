@@ -63,13 +63,16 @@ pub struct Blocks {
     resumed: Option<String>,
     sent: Vec<(&'static str, u64)>,
     held: Vec<(&'static str, u64)>,
+    /// Each block offered, with its size and whether it went — for `ai_sent`, which shows a turn
+    /// what it carried and what it was spared.
+    sizes: Vec<(&'static str, usize, bool)>,
 }
 
 impl Blocks {
     /// `resumed`: the engine session this turn resumes — `None` for a new one, or for an engine
     /// that does not keep sessions (then every block is always sent).
     pub fn new(conversation: &str, resumed: Option<&str>) -> Self {
-        Blocks { conversation: conversation.to_string(), resumed: resumed.map(str::to_string), sent: Vec::new(), held: Vec::new() }
+        Blocks { conversation: conversation.to_string(), resumed: resumed.map(str::to_string), sent: Vec::new(), held: Vec::new(), sizes: Vec::new() }
     }
 
     /// `text`, or nothing when the resumed session already holds this exact `kind` of block.
@@ -81,6 +84,7 @@ impl Blocks {
         let known = self.resumed.as_deref().is_some_and(|session| {
             SAID.lock().ok().and_then(|said| said.get(&key(&self.conversation, session)).and_then(|kinds| kinds.get(kind)).copied()) == Some(hash)
         });
+        self.sizes.push((kind, text.chars().count(), !known));
         if known {
             self.held.push((kind, hash));
             ""
@@ -88,6 +92,11 @@ impl Blocks {
             self.sent.push((kind, hash));
             text
         }
+    }
+
+    /// `(kind, characters, sent)` for every block this turn offered, in order.
+    pub fn tally(&self) -> Vec<(&'static str, usize, bool)> {
+        self.sizes.clone()
     }
 
     /// The turn answered in `session`. What it now holds is what was sent — plus what was left out

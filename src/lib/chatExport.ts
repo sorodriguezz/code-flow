@@ -173,7 +173,6 @@ export function exportFileName(title: string, format: ExportFormat): string {
   const base =
     title
       // Characters Windows refuses in a name, the path separators, and control characters.
-      // eslint-disable-next-line no-control-regex
       .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, " ")
       .replace(/\s+/g, " ")
       .trim()

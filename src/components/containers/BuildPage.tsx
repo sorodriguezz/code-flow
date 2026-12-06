@@ -97,7 +97,7 @@ export function BuildPage({ runtime }: { runtime: RuntimeInfo }) {
   // Faster while a build runs, so its record appears and finishes on screen.
   const anyRunning = runningJobs || (builds.rows ?? []).some((b) => b.status === "running");
   useInterval(load, anyRunning ? 2000 : 8000, runtime.id === "docker" && runtime.running);
-  useEffect(load, [jobsHistory.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(load, [jobsHistory.length]);
 
   const rows = builds.rows ?? NO_ROWS;
   const completed = rows.filter((b) => b.status === "completed").length;
@@ -252,7 +252,7 @@ function BuildDetailPane({ runtime, context, record, onRemove }: { runtime: Runt
       .then((value) => setDetail({ value, error: null }))
       .catch((e: unknown) => setDetail((current) => ({ value: current.value, error: String(e) })));
   };
-  useEffect(read, [record.id, record.status, record.completedSteps]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(read, [record.id, record.status, record.completedSteps]);
   useInterval(read, 2500, running);
 
   const steps = useMemo(() => (detail.value ? buildSteps(detail.value.logs) : []), [detail.value]);

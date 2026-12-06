@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronDown, Coins, Gauge, Loader2, Shrink, Undo2 } from "lucide-react";
+import { ChevronDown, Coins, Gauge, Loader2, Pin, ScanText, Shrink, Undo2 } from "lucide-react";
 import {
   CONTEXT_FULL_AT,
   CONTEXT_WARN_AT,
@@ -10,6 +10,8 @@ import {
 import { useLocale } from "./chatChrome";
 import { useT } from "../../state/languageStore";
 import { usePreferencesStore } from "../../state/preferencesStore";
+import { useChatPinsStore } from "../../state/chatPinsStore";
+import { SentTurnDialog } from "./SentTurnDialog";
 
 /** What the meter is drawn from. Assembled by `ChatView`, which is the only place that has both
  *  the conversation row and its transcript. */
@@ -45,6 +47,9 @@ export interface ContextReading {
    *  engine will be told their conversation said. */
   summary: string;
   compacting: boolean;
+  /** The conversation, as the backend files its turns: opens «Ver lo enviado» (`SentTurnDialog`).
+   *  Absent where there is no turn of the kind to show. */
+  sentKey?: string;
   /** Absent where the surface has no way to compact — the repository chat on an engine without a
    *  `/compact` of its own. The button and its hint are left out rather than shown dead. */
   onCompact?: () => void;
@@ -115,6 +120,10 @@ export function ContextMeter({ reading }: { reading: ContextReading }) {
   const locale = useLocale();
   const [open, setOpen] = useState(false);
   const [showSummary, setShowSummary] = useState(false);
+  const [showSent, setShowSent] = useState(false);
+  // What the user pinned to this conversation (`lib/chatPins`), filed under the same key as its
+  // turns. Part of what fills a new session, so the meter says it is there.
+  const pinned = useChatPinsStore((s) => (reading.sentKey ? (s.byChat[reading.sentKey]?.length ?? 0) : 0));
   const box = useRef<HTMLDivElement>(null);
   /**
    * Where the card opens against its button: from the left edge by default, from the right when
@@ -312,6 +321,31 @@ export function ContextMeter({ reading }: { reading: ContextReading }) {
               : t(reading.autoCompacts ? "chat.contextAutoOn" : "chat.contextAutoOff")}
           </p>
 
+          {pinned > 0 && (
+            <p className="mt-1.5 flex items-start gap-1.5 text-[10.5px] leading-relaxed text-[var(--cf-text-muted)]">
+              <Pin size={10} className="mt-[3px] shrink-0 text-[var(--cf-accent)]" />
+              <span>
+                <span className="text-[var(--cf-text)]">{t("chatPins.meter", { n: String(pinned) })}</span> — {t("chatPins.meterHint")}
+              </span>
+            </p>
+          )}
+
+          {/* The other half of "how full": what the app itself put there, block by block. */}
+          {reading.sentKey && (
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                setShowSent(true);
+              }}
+              title={t("chat.sent.openHint")}
+              className="mt-2 flex w-full items-center gap-2 rounded-lg border border-[var(--cf-border)] px-2.5 py-1.5 text-left text-[12px] transition-colors hover:border-[var(--cf-accent)]"
+            >
+              <ScanText size={12} className="shrink-0 text-[var(--cf-text-muted)]" />
+              <span className="flex-1">{t("chat.sent.open")}</span>
+            </button>
+          )}
+
           <div className="my-2.5 h-px bg-[var(--cf-border)]" />
 
           {reading.compactedTurns > 0 && (
@@ -411,6 +445,7 @@ export function ContextMeter({ reading }: { reading: ContextReading }) {
           )}
         </div>
       )}
+      {showSent && reading.sentKey && <SentTurnDialog conversationId={reading.sentKey} onClose={() => setShowSent(false)} />}
     </div>
   );
 }

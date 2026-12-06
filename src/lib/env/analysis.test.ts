@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildGroups, filterRows, problemCount, sortSources, springEnvName, usageReport } from "./analysis";
+import { buildGroups, codeKeys, exampleDraft, filterByCard, filterRows, problemCount, sortSources, springEnvName, summarize, usageReport } from "./analysis";
 import { addFile, addPattern, ignoreFile, parseGlobalConfig, parseRepoConfig, removePattern, setEnvironment, emptyRepoConfig } from "./config";
 import type { EnvEntry, EnvRead, EnvScan, EnvSource } from "../tauri/envCommands";
 
@@ -172,5 +172,69 @@ describe("the detected-files settings", () => {
     expect(parseRepoConfig('{"add":["a",1],"environments":{"x":"dev","y":2}}')).toEqual({ ...emptyRepoConfig(), add: ["a"], environments: { x: "dev" } });
     expect(parseGlobalConfig(null)).toEqual({ patterns: null, exclude: null });
     expect(parseGlobalConfig('{"patterns":[".env"]}')).toEqual({ patterns: [".env"], exclude: null });
+  });
+});
+
+describe("the summary cards", () => {
+  const scan = scanOf([
+    source(".env", "base", [entry("A"), entry("B", { empty: true }), entry("ONLY_HERE")]),
+    source(".env.production", "prod", [entry("A"), entry("B")]),
+    source(".env.example", "example", [entry("A", { empty: true }), entry("B", { empty: true }), entry("TEMPLATE_ONLY", { empty: true })]),
+  ]);
+  const groups = buildGroups(scan);
+  const report = usageReport(scan, { reads: [read("A"), read("ONLY_HERE"), read("NOWHERE")], filesScanned: 1, truncated: false });
+
+  it("counts what each card shows", () => {
+    expect(summarize({ ...scan, files: [{ path: ".env", format: "dotenv", manual: false, variables: 3, error: null }] }, groups, report)).toEqual({
+      files: 1,
+      variables: 4,
+      missing: 2,
+      empty: 1,
+      code: 2,
+    });
+  });
+
+  it("does not claim a count for the code before it has been read", () => {
+    expect(summarize(scan, groups, null).code).toBeNull();
+  });
+
+  it("narrows the rows to the card, and `all` keeps every row", () => {
+    const rows = groups[0].rows;
+    const keys = codeKeys(report);
+    expect(filterByCard(rows, "all", keys)).toHaveLength(4);
+    expect(filterByCard(rows, "missing", keys).map((r) => r.key)).toEqual(["TEMPLATE_ONLY", "ONLY_HERE"]);
+    // The example's empty values are how an example is written: only B, empty in a real file.
+    expect(filterByCard(rows, "empty", keys).map((r) => r.key)).toEqual(["B"]);
+    // NOWHERE is read by the code too, and has no row to show: no file sets it.
+    expect(filterByCard(rows, "code", keys).map((r) => r.key)).toEqual(["ONLY_HERE"]);
+    expect(filterByCard(rows, "code", codeKeys(null))).toEqual([]);
+  });
+});
+
+describe("a first example file", () => {
+  const usage = (reads: EnvRead[]) => ({ reads, filesScanned: 1, truncated: false });
+
+  it("lists the names the code reads without a fallback, sorted and once each", () => {
+    const draft = exampleDraft(
+      scanOf([]),
+      usage([read("LOG_LEVEL"), read("DATABASE_URL"), read("DATABASE_URL", "env", "src/b.ts"), read("PORT", "env", "src/a.ts", true), read("Jwt:Key", "dotnet")]),
+    );
+    expect(draft).toEqual({ path: ".env.example", keys: ["DATABASE_URL", "LOG_LEVEL"] });
+  });
+
+  it("goes next to the dotenv files, and takes only the reads under that folder", () => {
+    const scan = scanOf([source("apps/web/.env", "base", [entry("A")], { group: "apps/web|dotenv", dir: "apps/web" })]);
+    const draft = exampleDraft(scan, usage([read("A", "env", "apps/web/src/a.ts"), read("ELSEWHERE", "env", "apps/api/main.py")]));
+    expect(draft).toEqual({ path: "apps/web/.env.example", keys: ["A"] });
+  });
+
+  it("offers nothing when an example exists, a file is in the way, or there is nothing to write", () => {
+    const reads = usage([read("A")]);
+    expect(exampleDraft(scanOf([source(".env.sample", "example", [])]), reads)).toBeNull();
+    const taken = { ...scanOf([]), files: [{ path: ".env.example", format: "dotenv" as const, manual: false, variables: 0, error: "unreadable" }] };
+    expect(exampleDraft(taken, reads)).toBeNull();
+    expect(exampleDraft(scanOf([]), usage([read("WITH_DEFAULT", "env", "a.py", true)]))).toBeNull();
+    // A name a dotenv file could not hold is never written.
+    expect(exampleDraft(scanOf([]), usage([read("not a name"), read("A=B")]))).toBeNull();
   });
 });

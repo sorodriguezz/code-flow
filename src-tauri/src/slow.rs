@@ -54,14 +54,27 @@ pub fn ms(d: Duration) -> u128 {
 /// The main thread not answering for this long is a freeze, whatever held it.
 pub const MAIN_THREAD_THRESHOLD: Duration = Duration::from_millis(750);
 
+/// How often the main thread is asked while no window is on screen.
+const IDLE_WATCH: Duration = Duration::from_secs(10);
+
 /// Asks the main thread for a no-op once a second and writes how long the answer took when it is a
 /// freeze. The IPC line above only sees a sync command; this sees anything that holds the thread the
 /// window runs on — an event the webview is handed, a native dialog, a window call — and says
 /// whether a freeze reported on Windows (user, 2026-11-02: the container tabs) was there at all, or
 /// in the webview's own thread (`lib/diagnostics.ts`, long tasks).
+///
+/// Once a second only while a window is on screen. Hidden to the tray or minimised there is nobody
+/// for a freeze to be felt by, and a wakeup of the main thread every second for the app's whole
+/// life is what keeps a machine from resting; it then asks every [`IDLE_WATCH`] instead, which is
+/// also how soon the faster pace comes back.
 pub fn watch_main_thread(app: tauri::AppHandle) {
+    use tauri::Manager;
     let spawned = std::thread::Builder::new().name("main-thread-watch".into()).spawn(move || loop {
-        std::thread::sleep(Duration::from_secs(1));
+        let seen = app
+            .webview_windows()
+            .values()
+            .any(|w| w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false));
+        std::thread::sleep(if seen { Duration::from_secs(1) } else { IDLE_WATCH });
         let (tx, rx) = std::sync::mpsc::channel();
         let asked = Instant::now();
         if app.run_on_main_thread(move || {

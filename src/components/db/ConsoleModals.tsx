@@ -113,7 +113,6 @@ export function SnippetsModal({
   // The store finishing its first load replaces the defaults the dialog opened on.
   useEffect(() => {
     if (!draft) setList(stored);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stored]);
   const current = list.find((snippet) => snippet.id === picked) ?? null;
   const patch = (next: Partial<DbSnippet>) =>

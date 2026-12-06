@@ -164,6 +164,18 @@ const MAIN_TOUR: TourStep[] = [
     placement: "inside",
     stage: { view: "editor" },
   },
+  // The Revisor right after the editor, on its first screen: it is where the work done in the
+  // three tabs above is read back — where the commit the repository stands on is — and where the
+  // checks that are missing are run (3.0).
+  {
+    id: "commitStatus",
+    chapterKey: "tour.chapter.workspace",
+    titleKey: "tour.commitStatus.title",
+    bodyKey: "tour.commitStatus.body",
+    anchors: ['[data-tour="main-content"]'],
+    placement: "inside",
+    stage: { view: "reviewer" },
+  },
   // The panel is opened behind the spotlight, but the spotlight stays on the button that opens it:
   // "what is in here" is answered by the card, and "how do I get it back" only by pointing.
   {
@@ -210,6 +222,28 @@ const MAIN_TOUR: TourStep[] = [
     anchors: ['[data-tour="workspace-tools"]'],
     padding: 6,
     stage: { view: "api", apiWorkspace: "requests" },
+  },
+  // Hilo has no screen of its own — it is a panel on every thing — so the card stands alone, over
+  // Notas, where «Relacionado» is the easiest one to find afterwards.
+  {
+    id: "thread",
+    chapterKey: "tour.chapter.tools",
+    titleKey: "tour.thread.title",
+    bodyKey: "tour.thread.body",
+    placement: "center",
+    stage: { view: "notes" },
+  },
+  // First of the settings steps: arranging the rail for the work somebody does is the one choice
+  // worth making on day one, and it is undone by picking another profile.
+  {
+    id: "profiles",
+    chapterKey: "tour.chapter.settings",
+    titleKey: "tour.profiles.title",
+    bodyKey: "tour.profiles.body",
+    anchors: ['[data-tour="work-profiles"]', '[data-tour="settings-panel"]'],
+    placement: "inside",
+    radius: 16,
+    stage: { settings: "appearance", settingsTab: "rail" },
   },
   {
     id: "settingsAi",

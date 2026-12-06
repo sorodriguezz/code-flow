@@ -52,7 +52,7 @@ use crate::db::{
 /// the second one is the one worth reading. This is defence in depth for a local single-user app,
 /// not an authorization boundary — but it costs one comparison and turns silent corruption into a
 /// message.
-fn ensure_project_in_workspace(project: &Project, workspace_id: &str) -> Result<(), String> {
+pub(super) fn ensure_project_in_workspace(project: &Project, workspace_id: &str) -> Result<(), String> {
     match project.workspace_id == workspace_id {
         true => Ok(()),
         false => Err(format!(
@@ -784,7 +784,7 @@ fn review_shape(stage: ai::WorkItemReviewStage) -> &'static str {
 ///
 /// Only attempted when there is a JSON object to fix. An answer given in prose — "no he podido
 /// revisar el repositorio" — has no syntax to repair, and asking again is the user's call.
-async fn parse_or_repair<T>(
+pub(super) async fn parse_or_repair<T>(
     config: &crate::commands::claude_cmd::AiConfig,
     text: &str,
     shape: &str,
@@ -2464,7 +2464,7 @@ pub fn delete_story_draft(db: State<Db>, id: String) -> Result<(), String> {
 
 /// The criteria of one story, decoded. A row whose JSON is unreadable yields no criteria rather
 /// than failing the run: one corrupt story must not cost the other nine their verification.
-fn criteria_of(story: &StoryDraft) -> Vec<String> {
+pub(super) fn criteria_of(story: &StoryDraft) -> Vec<String> {
     serde_json::from_str::<Vec<String>>(&story.acceptance_criteria).unwrap_or_default()
 }
 
@@ -2488,7 +2488,7 @@ fn answers_of(raw: &str) -> Vec<(String, String)> {
 
 /// The repositories a batch is checked against, decoded from its JSON column. Unreadable or empty
 /// both mean "none chosen", which the caller turns into the same message either way.
-fn parse_project_ids(raw: &str) -> Vec<String> {
+pub(super) fn parse_project_ids(raw: &str) -> Vec<String> {
     serde_json::from_str::<Vec<String>>(raw)
         .unwrap_or_default()
         .into_iter()

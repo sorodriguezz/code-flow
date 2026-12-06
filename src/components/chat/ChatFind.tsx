@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from "react"
 import { ChevronDown, ChevronUp, Search, X } from "lucide-react";
 import { isViewFind } from "../../lib/useFindShortcut";
 import { isMac } from "../../lib/platform";
+import { CHAT_FIND_EVENT, takeChatFind } from "../../lib/chatFindRequest";
 import { useT } from "../../state/languageStore";
 
 /** The two highlight names `index.css` paints (`::highlight(...)`). One pair for the whole window:
@@ -59,10 +60,14 @@ export function useChatFind({
   rootRef,
   contentRef,
   scrollRef,
+  conversationId,
 }: {
   rootRef: RefObject<HTMLElement | null>;
   contentRef: RefObject<HTMLElement | null>;
   scrollRef: RefObject<HTMLElement | null>;
+  /** The chat this bar searches: a search result elsewhere can ask it to open on its words
+   *  (`lib/chatFindRequest`). */
+  conversationId?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -76,6 +81,26 @@ export function useChatFind({
   };
   const inputRef = useRef<HTMLInputElement>(null);
   const rangesRef = useRef<Range[]>([]);
+  /** Opened from a search result: the first match is scrolled to once the transcript has it, which
+   *  for a chat read from disk is after the bar opened. */
+  const seekFirst = useRef(false);
+
+  useEffect(() => {
+    if (!conversationId) return;
+    const take = () => {
+      const asked = takeChatFind(conversationId);
+      if (!asked) return;
+      seekFirst.current = true;
+      setOpen(true);
+      setQuery(asked);
+    };
+    take();
+    const onAsk = (event: Event) => {
+      if ((event as CustomEvent<string>).detail === conversationId) take();
+    };
+    window.addEventListener(CHAT_FIND_EVENT, onAsk);
+    return () => window.removeEventListener(CHAT_FIND_EVENT, onAsk);
+  }, [conversationId]);
 
   const show = useCallback(() => {
     setOpen(true);
@@ -128,7 +153,9 @@ export function useChatFind({
       setCount(total);
       const next = keep ? Math.min(currentRef.current, Math.max(0, total - 1)) : 0;
       setCurrent(next);
-      paint(next, !keep);
+      const seek = seekFirst.current && total > 0;
+      if (seek) seekFirst.current = false;
+      paint(next, !keep || seek);
     },
     [contentRef, open, query, paint],
   );
@@ -177,6 +204,7 @@ export function useChatFind({
   };
 
   const close = () => {
+    seekFirst.current = false;
     setOpen(false);
     setQuery("");
   };

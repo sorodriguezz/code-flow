@@ -10,13 +10,14 @@ import { useT } from "../../../state/languageStore";
  * meter that shows what it hears, so the choice is judged by ear and by eye before recording.
  *
  * The same choice as Settings › Voz y sonido: one microphone for dictation, Codi, calls and
- * meetings. `onChange` runs once the choice is saved, for whoever has the microphone open to open
- * the new one.
+ * meetings. `onChange` runs once the choice is saved, with the new one and the one it replaces, for
+ * whoever has the microphone open to open the new one — the meter before a meeting, the recording
+ * during it.
  *
  * The list is read again when the window comes back to the front, so a headset plugged in a
  * moment ago is there to pick.
  */
-export function MicPicker({ onChange, disabled = false }: { onChange?: () => void; disabled?: boolean }) {
+export function MicPicker({ onChange, disabled = false }: { onChange?: (next: string, previous: string) => void; disabled?: boolean }) {
   const t = useT();
   const device = useDictationStore((s) => s.device);
   const [inputs, setInputs] = useState<MicInput[] | null>(null);
@@ -41,7 +42,7 @@ export function MicPicker({ onChange, disabled = false }: { onChange?: () => voi
         options={micOptions(inputs, device, t)}
         onChange={(next) => {
           if (next === device) return;
-          void useDictationStore.getState().setDevice(next).then(() => onChange?.());
+          void useDictationStore.getState().setDevice(next).then(() => onChange?.(next, device));
         }}
       />
     </div>

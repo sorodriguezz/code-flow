@@ -548,6 +548,9 @@ export const chatSend = (
   repos?: string[] | null,
   /** The composer's permissions: `"full"` («Completo») asks nothing — see `lib/chatPermissions`. */
   permissions?: "full" | null,
+  /** The workspace chat, with the Editor on screen: the repository it shows and what is open in it
+   *  (`lib/wsChatEditor`). */
+  editor?: { projectId: string; context: import("../editorContext").EditorContextPayload } | null,
 ) =>
   invoke<ChatReply>("chat_send", {
     conversationId,
@@ -561,6 +564,7 @@ export const chatSend = (
     plan: plan ?? null,
     repos: repos && repos.length > 0 ? repos : null,
     permissions: permissions ?? null,
+    editor: editor ?? null,
   });
 
 /** What each turn of a workspace chat changed, per repository: message id → the checkpoints JSON

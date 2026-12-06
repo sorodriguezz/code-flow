@@ -92,7 +92,6 @@ export function SpeechSettings() {
     ensureSpeechEvents();
     if (!store.loaded) void store.load();
     void store.refresh();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const status = store.status;

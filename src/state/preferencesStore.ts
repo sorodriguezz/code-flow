@@ -54,8 +54,8 @@ interface PreferencesState {
   /**
    * Whether finished background work makes a sound. Defaults to **off**, unlike the scanner above:
    * a gate that protects you from committing a key is worth turning on for everyone, and a noise
-   * an app makes on its own is worth asking for first. Nobody installs a git client hoping it will
-   * start playing chords at them.
+   * an app makes on its own is worth asking for first. Nobody installs a developer tool hoping it
+   * will start playing chords at them.
    */
   notificationSoundEnabled: boolean;
   /** Which sound plays — see `NOTIFICATION_SOUNDS`. Kept apart from the switch above, so turning the

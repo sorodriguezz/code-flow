@@ -144,5 +144,3 @@ export function useScrollMemory(key: string | null, ref: RefObject<HTMLElement |
   }, [key, ref]);
 }
 
-/** Exposed for tests. */
-export const __scrollMemory = memory;

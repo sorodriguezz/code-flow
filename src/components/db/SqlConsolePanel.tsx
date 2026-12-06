@@ -16,6 +16,7 @@ import {
   Layers,
   List,
   Loader2,
+  MessageSquareText,
   MoreHorizontal,
   Play,
   Rows3,
@@ -73,6 +74,7 @@ import { registerDictationSend } from "../../state/dictationStore";
 import { DictationBar, DictationMic, useDictatingHere } from "../dictation/DictationControls";
 import { useConnectionDriver } from "../../state/driverStore";
 import { useT } from "../../state/languageStore";
+import { useWorkspaceStore } from "../../state/workspaceStore";
 import { ThinkingOrb } from "../common/ThinkingOrb";
 import { RunEngineChip } from "../ai/AiRunLog";
 import { ChatModelPicker } from "../ai/ChatModelPicker";
@@ -81,8 +83,10 @@ import { apiSaveFile } from "../../lib/tauri/apiCommands";
 import { EXPORT_EXTENSIONS, formatResult, type ExportFormat } from "../../lib/db/resultExport";
 import { type DbKind, type DbNodeRef } from "../../types/database";
 import { buttonClass } from "../common/Button";
+import { askInWorkspaceChat } from "../../lib/aiPanelNav";
+import { askAboutResult } from "../../lib/askChat";
 
-const EDITOR_OPTIONS: MonacoEditorNS.IStandaloneEditorConstructionOptions = {
+export const EDITOR_OPTIONS: MonacoEditorNS.IStandaloneEditorConstructionOptions = {
   ...OVERFLOW_SAFE_OPTIONS,
   minimap: { enabled: false },
   fontSize: 12.5,
@@ -418,7 +422,6 @@ export function SqlConsolePanel({ tab }: { tab: DbConsoleTab }) {
     return () => window.removeEventListener("pointerup", drop, true);
     // `insertObject` is rebuilt every render but closes over nothing that changes — only `editorRef`
     // — so the drag itself is the whole dependency, and the listener exists only while one is live.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [acceptsDrop, objectDrag, endObjectDrag]);
 
   /**
@@ -582,7 +585,6 @@ export function SqlConsolePanel({ tab }: { tab: DbConsoleTab }) {
     if (!tab.ai) store.toggleConsoleAi(tab.id);
     window.dispatchEvent(new CustomEvent("cf-db-ai-focus", { detail: tab.id }));
     // The nonce is what makes a repeated command a new one; `tab.ai` is read fresh on each.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [request?.nonce]);
 
   return (
@@ -1224,6 +1226,7 @@ function ConsoleResults({ tab }: { tab: DbConsoleTab }) {
    * cell menu and the export menu sit on screen together, each waiting for a click.
    */
   const [menu, setMenu] = useState<{ x: number; y: number; items?: MenuItem[] } | null>(null);
+  const workspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
   /** Which of the three document views is up. Mirrors the data tab's switcher exactly, on purpose:
    *  a document looked at from a `find()` and the same document looked at by opening the collection
    *  should not be two different screens.
@@ -1329,6 +1332,20 @@ function ConsoleResults({ tab }: { tab: DbConsoleTab }) {
             .map((index) => active.documents[index])
             .filter((doc): doc is string => doc !== undefined),
         };
+
+  /** «Preguntar al chat»: the statement and the first rows (the chosen ones when there are any)
+   *  land in the workspace chat's draft. The connection is not named — a model is never told one. */
+  const askChat = () => {
+    if (!workspaceId) return;
+    askInWorkspaceChat(
+      workspaceId,
+      askAboutResult(
+        t("chat.askDbResult"),
+        { sql: active.statement, columns: active.columns.map((column) => column.name), rows: scoped.rows },
+        (hidden) => t("chat.askDbResultMore", { n: String(hidden) }),
+      ),
+    );
+  };
 
   const exportItems: MenuItem[] = (
     ["csv", "tsv", "json", "sql", "markdown"] as ExportFormat[]
@@ -1490,6 +1507,11 @@ function ConsoleResults({ tab }: { tab: DbConsoleTab }) {
               title={t("db.chart.toggle")}
             >
               <BarChart3 size={12} />
+            </ToolbarButton>
+          )}
+          {active.columns.length > 0 && !active.error && (
+            <ToolbarButton onClick={askChat} disabled={active.rows.length === 0 || !workspaceId} title={t("chat.askAboutThis")}>
+              <MessageSquareText size={12} />
             </ToolbarButton>
           )}
           <ToolbarButton

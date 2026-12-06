@@ -13,6 +13,7 @@ import {
   FolderPlus,
   FolderTree,
   ListTree,
+  MessageSquareText,
   NotebookPen,
   PenLine,
   RefreshCw,
@@ -75,6 +76,8 @@ import { useIconRulesStore } from "../../state/iconRulesStore";
 import type { IconRule } from "../../lib/icons/rules";
 import { useRepoStore } from "../../state/repoStore";
 import { DRAG_THRESHOLD, setDragCursor } from "../../lib/pointerDrag";
+import { askInRepoChat } from "../../lib/aiPanelNav";
+import { mentionPaths } from "../../lib/askChat";
 import { useRowHoverStore } from "../../state/rowHoverStore";
 import { canDropInto, useTreeDragStore, type TreeDrag } from "../../state/treeDragStore";
 import { pushErrorToast, useToastStore } from "../../state/toastStore";
@@ -187,7 +190,6 @@ function DraftRow({
     const dot = initial.lastIndexOf(".");
     if (kind === "file" && dot > 0) el.setSelectionRange(0, dot);
     else el.select();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   return (
@@ -615,7 +617,14 @@ const TreeNode = memo(function TreeNode({
   );
 });
 
-export function FileTree({
+/**
+ * Memoised: the explorer is a child of the editor's root, which renders again on every keystroke
+ * (a tab's content is its state). None of what the tree is given changes with what is typed — the
+ * repository, the active file, the changed paths, handlers that are stable callbacks — so it used
+ * to re-run its whole body, and reconcile every visible row, for each character typed in a file
+ * beside it.
+ */
+export const FileTree = memo(function FileTree({
   repoPath,
   projectId,
   activePath,
@@ -1661,6 +1670,20 @@ export function FileTree({
               .catch((e: unknown) => pushErrorToast(String(e))),
         });
       }
+      // The repository's chat, with what is selected mentioned in its box: the engine reads the
+      // files itself, nothing is copied and nothing is sent until the question is written.
+      if (entry && projectId) {
+        items.push({
+          label: t("chat.askAboutThis"),
+          icon: MessageSquareText,
+          onClick: () => {
+            const picked = selectedPathsRef.current();
+            const paths = picked.includes(entry.path) ? picked : [entry.path];
+            const dirs = new Set(entry.is_dir ? [entry.path] : []);
+            askInRepoChat(projectId, `${mentionPaths(paths.map((path) => (dirs.has(path) ? `${path}/` : path)))} `);
+          },
+        });
+      }
       if (entry) {
         items.push(
           {
@@ -1986,7 +2009,8 @@ export function FileTree({
       const batch = selectedPathsRef.current();
       const moving = batch.includes(dragged.path) ? batch : [dragged.path];
       // Released over a dock terminal: its paths are typed at the prompt there (`TerminalPane`).
-      const terminal = document.elementFromPoint(ev.clientX, ev.clientY)?.closest("[data-cf-terminal-drop]");
+      // Over a chat's composer: they are attached to the question (`PanelComposer`).
+      const terminal = document.elementFromPoint(ev.clientX, ev.clientY)?.closest("[data-cf-terminal-drop], [data-cf-chat-drop]");
       if (dest === null && terminal) {
         const root = repoPathRef.current;
         terminal.dispatchEvent(new CustomEvent("cf-explorer-drop", { detail: moving.map((path) => absoluteIn(root, path)) }));
@@ -2457,7 +2481,7 @@ export function FileTree({
       )}
     </div>
   );
-}
+});
 
 /** A file the explorer offers «Preview in browser» for: a page, or a document a browser draws. */
 function isPreviewablePath(path: string): boolean {

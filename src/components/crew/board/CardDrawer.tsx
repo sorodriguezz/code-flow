@@ -43,6 +43,8 @@ import { Btn, Chip, Drawer, IconBtn, Label, Seg, ToggleChip, field, type Tone } 
 import { Checkbox } from "../../common/Checkbox";
 import { fieldClass } from "../../common/recipes";
 import { money, useCrewStore, useL } from "../state";
+import { RelatedChips } from "../../links/RelatedChips";
+import { HIDE } from "../../links/RelatedPanel";
 
 const NO_PROJECTS: never[] = [];
 
@@ -69,7 +71,6 @@ function useSaver(item: BacklogItem | undefined) {
   useEffect(() => {
     setDraft(item);
     // Only when a different card opens: the store's echo of our own save must not undo typing.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
   const flush = () => {
@@ -468,6 +469,12 @@ export function CardDrawer({ cardId }: { cardId: string }) {
               </div>
             </section>
           )}
+
+          {/* «Hilo»: the ticket it came from, and whatever was linked to it — beyond its own work. */}
+          <section className="flex flex-col gap-2">
+            <Label>{l("Hilo", "Thread")}</Label>
+            <RelatedChips target={`backlog:${item.id}`} workspaceId={item.workspace_id} hide={HIDE.cardWork} />
+          </section>
 
           <section ref={bodyBox} className="flex flex-col gap-2">
             <div className="flex items-center justify-between gap-2">

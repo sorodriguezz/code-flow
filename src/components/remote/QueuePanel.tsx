@@ -504,12 +504,10 @@ export function QueuePanel({ hostId }: { hostId: string }) {
       .filter((column): column is QueueColumn => !!column);
     for (const column of available) if (!ordered.includes(column)) ordered.push(column);
     return ordered;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [declared, filled, prefsVersion, selected]);
 
   const columns = useMemo(
     () => allColumns.filter((column) => !settings.hidden.has(column.key)),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [allColumns, prefsVersion, selected],
   );
 
@@ -569,7 +567,6 @@ export function QueuePanel({ hostId }: { hostId: string }) {
     const missing = columns.filter((column) => current.widths[column.key] === undefined);
     if (missing.length === 0) return;
     updatePrefs(selected, { widths: { ...current.widths, ...autoFitWidths(missing, messages) } });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected, columns, messages]);
 
   // -------------------------------------------------------------------------

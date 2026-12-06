@@ -673,7 +673,6 @@ function ActionFields({
       { label: t("codi.routines.actionsInside"), options: sorted(inside) },
     ].filter((group) => group.options.length > 0);
     // `title` reads `language`, which is in the list.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [usable, language, t]);
   const spec = usable.find((a) => a.id === step.action);
   const params = step.params ?? {};

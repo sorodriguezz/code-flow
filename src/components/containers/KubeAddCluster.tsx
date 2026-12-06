@@ -520,7 +520,6 @@ export function KubeAddCluster({ onClose, onAdded }: { onClose: () => void; onAd
     if (!cloud || !tools || !tools[CLI[cloud]] || !cloudState || cloudState.accounts !== null || cloudState.loadingAccounts) return;
     void loadAccounts(cloud);
     // `loadAccounts` only patches state; the read is keyed by what decides it.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cloud, tools, cloudState?.accounts, cloudState?.loadingAccounts]);
 
   const search = async (cloud: CloudSource) => {

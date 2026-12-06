@@ -37,6 +37,7 @@ pub mod run;
 pub mod scan;
 pub mod session;
 pub mod topology;
+pub mod watch;
 
 use std::time::Duration;
 

@@ -1,4 +1,5 @@
-import { listen } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
+import type { AskChat } from "../askRouting";
 import type { GitProgressEvent, GitRemoteProgressEvent, TerminalAgent } from "../../types/domain";
 import type {
   StreamMessage as ApiStreamMessage,
@@ -46,6 +47,18 @@ export interface RemoteTransferEvent {
   files: number;
 }
 
+/** An engine being followed (`containersWatch`): something happened in it, or its stream ended. */
+export interface ContainersWatchEvent {
+  runtime: string;
+  context: string | null;
+}
+
+export const onContainersChanged = (handler: (event: ContainersWatchEvent) => void) =>
+  listen<ContainersWatchEvent>("containers:changed", (e) => handler(e.payload));
+
+export const onContainersWatchEnded = (handler: (event: ContainersWatchEvent) => void) =>
+  listen<ContainersWatchEvent>("containers:watch-ended", (e) => handler(e.payload));
+
 export const onRemoteTransfer = (handler: (event: RemoteTransferEvent) => void) =>
   listen<RemoteTransferEvent>("remote:transfer", (e) => handler(e.payload));
 
@@ -89,8 +102,17 @@ export const onLocalAiEngine = (handler: (event: LocalAiEngineEvent) => void) =>
 export const onLocalExecEngine = (handler: (event: LocalAiEngineEvent) => void) =>
   listen<LocalAiEngineEvent>("localai:executor", (e) => handler(e.payload));
 
-export const onRepoFsChanged = (handler: (event: { repo_path: string }) => void) =>
-  listen<{ repo_path: string }>("repo:fs-changed", (e) => handler(e.payload));
+/**
+ * `git_meta` says whether anything under `.git` changed (or what changed is unknown). `false` means
+ * only working-tree files did: the status is stale, the commits, branches, stashes and remotes are
+ * not. Absent on an event that predates the field, which is read as `true`.
+ */
+export interface RepoFsChangedEvent {
+  repo_path: string;
+  git_meta?: boolean;
+}
+export const onRepoFsChanged = (handler: (event: RepoFsChangedEvent) => void) =>
+  listen<RepoFsChangedEvent>("repo:fs-changed", (e) => handler(e.payload));
 
 /**
  * The `origin` a change made in this window carries.
@@ -264,8 +286,38 @@ export interface AiChatDeltaEvent {
  * alone, out of six. See `providerCapabilities` in `lib/aiProviders.ts`: for the other five the
  * transcript reveals the finished answer instead, through the same code path.
  */
-export const onAiChatDelta = (handler: (event: AiChatDeltaEvent) => void) =>
-  listen<AiChatDeltaEvent>("ai:chat-delta", (e) => handler(e.payload));
+export const onAiChatDelta = (handler: (event: AiChatDeltaEvent) => void) => {
+  // One delivery a frame, not one a fragment. A model that types sends several fragments between
+  // two frames, and every handler answers one with a store write, a commit and — in a transcript
+  // pinned to its end — a layout; the screen showed one of them. Fragments of the same answer are
+  // joined in the order they came, so what a handler appends is the same text in fewer pieces, and
+  // nothing is held longer than the frame it would have been painted in.
+  let queue: AiChatDeltaEvent[] = [];
+  let frame = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const flush = () => {
+    cancelAnimationFrame(frame);
+    clearTimeout(timer);
+    frame = 0;
+    timer = undefined;
+    const batch = queue;
+    queue = [];
+    for (const event of batch) handler(event);
+  };
+  return listen<AiChatDeltaEvent>("ai:chat-delta", (e) => {
+    const next = e.payload;
+    const last = queue[queue.length - 1];
+    if (last && last.runId === next.runId && last.conversationId === next.conversationId && last.messageId === next.messageId && last.kind === next.kind) {
+      last.text += next.text;
+    } else {
+      queue.push({ ...next });
+    }
+    if (frame || timer) return;
+    // A window that is not being drawn gets no frames: the timer is what delivers there.
+    frame = requestAnimationFrame(flush);
+    timer = setTimeout(flush, 120);
+  });
+};
 
 /** A conversation named after its first question — `chat_title.rs`'s `ChatTitled`. */
 export interface ChatTitledEvent {
@@ -409,6 +461,9 @@ export interface AgentCliAsk {
   detail?: string;
   /** Offer "allow in this terminal" — never for the guard or a Llavero entry. */
   always: boolean;
+  /** The chat whose turn asked, when it is a chat's question (`agentcli::origin`): the dialog names
+   *  it and is shown where that chat is (`lib/askRouting`). */
+  chat?: AskChat;
 }
 
 /** `cf open`: a file of a project, relative to its folder, and the line to show. */
@@ -439,6 +494,23 @@ export const onAgentCliCreated = (handler: (created: AgentCliCreated) => void) =
 
 export const onAgentCliAsk = (handler: (ask: AgentCliAsk) => void) =>
   listen<AgentCliAsk>("agentcli:ask", (e) => handler(e.payload));
+
+/** A question stopped waiting — answered in some window, or timed out: its id. */
+export const onAgentCliAnswered = (handler: (id: string) => void) =>
+  listen<string>("agentcli:answered", (e) => handler(e.payload));
+
+/** A chat's own window saying it has a question on screen, so the main window leaves it there. */
+const ASK_CLAIMED = "agentcli:claimed";
+export const claimAgentCliAsk = (id: string) => emit(ASK_CLAIMED, id);
+export const onAgentCliAskClaimed = (handler: (id: string) => void) =>
+  listen<string>(ASK_CLAIMED, (e) => handler(e.payload));
+
+/** A chat's own window saying its page has just started: whatever a page before it held of that
+ *  conversation's questions is forgotten, so the main window shows them again. */
+const ASK_ISLAND_READY = "agentcli:island-ready";
+export const announceAskIsland = (conversationId: string) => emit(ASK_ISLAND_READY, conversationId);
+export const onAskIslandReady = (handler: (conversationId: string) => void) =>
+  listen<string>(ASK_ISLAND_READY, (e) => handler(e.payload));
 
 /** The folder `cf review` was run in. */
 export const onAgentCliReview = (handler: (cwd: string) => void) =>

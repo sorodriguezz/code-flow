@@ -122,7 +122,6 @@ export function ArchifyViewer({
     }
     return renderArchifyPage(doc, options);
     // `t` changes with the language, which is already a dependency.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [doc, title, language, compareWith]);
 
   const key = page.kind === "invalid" ? "" : fingerprint(page.html);

@@ -235,3 +235,92 @@ export function usageReport(scan: EnvScan, usage: EnvUsage): UsageReport {
 export function problemCount(groups: EnvGroup[]): number {
   return groups.reduce((sum, g) => sum + g.rows.filter((r) => r.problems.length > 0).length, 0);
 }
+
+// ---------------------------------------------------------------------------------------------
+// The summary cards
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * What a summary card narrows the tables to. `all` is the "Variables" card: every row.
+ * - `missing`: a file that should have the variable does not (`missing`, `onlyOne`, `notInExample`).
+ * - `empty`: a real file has it with no value. An empty value in the example is what an example is.
+ * - `code`: the code reads it and the example does not list it, or no file sets it at all.
+ */
+export type EnvCard = "all" | "missing" | "empty" | "code";
+
+export interface EnvSummary {
+  files: number;
+  variables: number;
+  missing: number;
+  empty: number;
+  /** `null` while the code is still being read — a 0 there would be a claim nobody has checked. */
+  code: number | null;
+}
+
+const isMissing = (row: EnvRow) => row.problems.some((p) => p === "missing" || p === "onlyOne" || p === "notInExample");
+const isEmpty = (row: EnvRow) => row.problems.includes("empty");
+
+/** The names behind the `code` card: one per finding, whatever kind of read it was. */
+export function codeKeys(report: UsageReport | null): Set<string> {
+  return new Set(report?.findings.map((finding) => finding.read.key) ?? []);
+}
+
+/**
+ * The cards' counts. `missing` and `empty` count rows, so they add up with the badges on the
+ * tables; `code` counts findings rather than rows, because a variable no file sets has no row —
+ * it is listed under "what the code reads" instead.
+ */
+export function summarize(scan: EnvScan, groups: EnvGroup[], report: UsageReport | null): EnvSummary {
+  const rows = groups.flatMap((group) => group.rows);
+  return {
+    files: scan.files.length,
+    variables: rows.length,
+    missing: rows.filter(isMissing).length,
+    empty: rows.filter(isEmpty).length,
+    code: report ? report.findings.length : null,
+  };
+}
+
+/** The rows a card keeps. `keys` is `codeKeys` of the same report the count came from. */
+export function filterByCard(rows: EnvRow[], card: EnvCard, keys: Set<string>): EnvRow[] {
+  if (card === "missing") return rows.filter(isMissing);
+  if (card === "empty") return rows.filter(isEmpty);
+  if (card === "code") return rows.filter((row) => keys.has(row.key));
+  return rows;
+}
+
+// ---------------------------------------------------------------------------------------------
+// A first example file
+// ---------------------------------------------------------------------------------------------
+
+export interface ExampleDraft {
+  /** Where the example goes: next to the dotenv files closest to the root, or at the root. */
+  path: string;
+  /** Names only. A draft never carries a value, so the file it becomes cannot leak one. */
+  keys: string[];
+}
+
+/** What a dotenv parser reads back as a key — anything else would be written and then not found. */
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * The `.env.example` a repository without one could start from: every environment variable its
+ * code reads without a fallback. `null` when there is nothing to offer — an example already
+ * exists, a file is already at that path, or the code reads no such variable.
+ *
+ * A read with a default is left out on purpose: `PORT=` copied into a real `.env` replaces a
+ * working default with an empty string.
+ */
+export function exampleDraft(scan: EnvScan, usage: EnvUsage): ExampleDraft | null {
+  const dotenv = scan.sources.filter((s) => s.family === "dotenv");
+  if (dotenv.some((s) => s.example)) return null;
+  const dir = dotenv.map((s) => s.dir).sort((a, b) => a.length - b.length || a.localeCompare(b))[0] ?? "";
+  const path = dir ? `${dir}/.env.example` : ".env.example";
+  if (scan.files.some((file) => file.path === path)) return null;
+  const inside = (place: string | undefined) => dir === "" || (place !== undefined && place.startsWith(`${dir}/`));
+  const keys = new Set<string>();
+  for (const read of usage.reads) {
+    if (read.kind === "env" && !read.hasDefault && ENV_NAME.test(read.key) && inside(read.places[0]?.path)) keys.add(read.key);
+  }
+  return keys.size > 0 ? { path, keys: [...keys].sort((a, b) => a.localeCompare(b)) } : null;
+}

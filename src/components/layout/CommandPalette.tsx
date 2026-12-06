@@ -23,6 +23,8 @@ import {
 } from "../../lib/paletteItems";
 import { ensureLastOpenedLoaded } from "../../lib/projectLastOpened";
 import { useShortcutsStore } from "../../state/shortcutsStore";
+import { CONTENT_DEBOUNCE_MS, CONTENT_MIN_QUERY, contentItems } from "../../lib/paletteContent";
+import { linksSearch } from "../../lib/tauri/linksCommands";
 
 export function CommandPalette({ scope = "all", onClose }: { scope?: PaletteScope; onClose: () => void }) {
   const t = useT();
@@ -81,7 +83,6 @@ export function CommandPalette({ scope = "all", onClose }: { scope?: PaletteScop
       }),
     // `folderFlows` is read by the rows through the store, not passed — listed so the armed flows
     // arriving rebuilds them.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [workspaces, projects, missing, notARepo, satellites, branches, t, activeView, quickAskChord, folderFlows, shortcutOverrides, historyReady],
   );
 
@@ -115,7 +116,30 @@ export function CommandPalette({ scope = "all", onClose }: { scope?: PaletteScop
 
   // Every word has to appear, in any order and without regard to case or accents. Laid out in group
   // order, because that is the order the rows are drawn in and the arrow keys walk.
-  const filtered = useMemo(() => filterPaletteItems(withFrequent, groups, query), [withFrequent, groups, query]);
+  // «Contenido»: what the workspace holds, found by name. Asked once typing pauses, and kept
+  // with the query it answered, so a slow answer to an older query is never drawn under a newer one.
+  const [content, setContent] = useState<{ query: string; items: PaletteItem[] }>({ query: "", items: [] });
+  useEffect(() => {
+    const asked = query.trim();
+    if (scope !== "all" || asked.length < CONTENT_MIN_QUERY || !activeWorkspaceId) return;
+    let stale = false;
+    const timer = window.setTimeout(() => {
+      linksSearch(asked, null, activeWorkspaceId)
+        .then((cards) => {
+          if (!stale) setContent({ query: asked, items: contentItems(cards, t) });
+        })
+        .catch(() => {});
+    }, CONTENT_DEBOUNCE_MS);
+    return () => {
+      stale = true;
+      window.clearTimeout(timer);
+    };
+  }, [query, scope, activeWorkspaceId, t]);
+
+  const filtered = useMemo(
+    () => [...filterPaletteItems(withFrequent, groups, query), ...(content.query === query.trim() ? content.items : [])],
+    [withFrequent, groups, query, content],
+  );
 
   // The row Enter would pick, moved by ↑/↓ and by the pointer. Back to the top whenever the list
   // changes under it.
@@ -128,7 +152,8 @@ export function CommandPalette({ scope = "all", onClose }: { scope?: PaletteScop
 
   const choose = (item: PaletteItem) => {
     // A «Frecuentes» row counts as the row it repeats — or it would only ever count itself.
-    trackPaletteCommand(item.origin?.group ?? item.group, item.origin?.key ?? item.key);
+    // A thing opened is not a command used: counting it would file one row per note under «Frecuentes».
+    if (item.group !== "content") trackPaletteCommand(item.origin?.group ?? item.group, item.origin?.key ?? item.key);
     item.onSelect();
     onClose();
   };
@@ -222,9 +247,9 @@ export function CommandPalette({ scope = "all", onClose }: { scope?: PaletteScop
                       {(() => {
                         // The hidden word that found it, so "postman" landing on «Cliente API»
                         // reads as an answer rather than a mistake.
-                        const hint = aliasHint(item, query);
+                        const hint = item.hint ?? aliasHint(item, query);
                         return hint ? (
-                          <span className="shrink-0 truncate text-[12px] text-[var(--cf-text-faint)]">· {hint}</span>
+                          <span className="min-w-0 shrink-[2] truncate text-[12px] text-[var(--cf-text-faint)]">· {hint}</span>
                         ) : null;
                       })()}
                       {item.keys && (

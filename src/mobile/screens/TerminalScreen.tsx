@@ -386,7 +386,6 @@ export function TerminalScreen() {
     // `remembered` is deliberately absent: it is written by this effect, and depending on it would
     // make the effect re-run itself. It is read as the value it had when the project was chosen,
     // which is the value that matters.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cwd, projectId, mounted, attempt]);
 
   const close = () => {

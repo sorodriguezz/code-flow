@@ -28,6 +28,11 @@
 //! overrun (WASAPI loopback reports one whenever playback resumes after silence) is counted and
 //! noted in the log now and then, and the stream goes on (`dictation::stream_health`).
 //!
+//! **The microphone can be changed while the meeting records** ([`MicSwitch`]): the channel's
+//! thread opens the other one, and only once it runs lets the old one go — what the old one heard
+//! last is kept, the timeline has no hole, and a microphone that does not open leaves the meeting
+//! recording with the one it had.
+//!
 //! **On Windows each channel's thread enters COM's multithreaded apartment** before cpal runs on
 //! it, and a default device that still refuses to open is opened by its concrete id — see
 //! `dictation::stream_health` for the `RPC_E_CHANGED_MODE` this avoids.
@@ -134,6 +139,51 @@ struct Clock {
     paused_at: Mutex<Option<Instant>>,
     paused: AtomicBool,
     stop: AtomicBool,
+    /// Another microphone asked for, until the microphone's thread takes it.
+    mic_switch: Mutex<Option<SwitchRequest>>,
+}
+
+/// A microphone to go on with, and where to say whether it opened.
+struct SwitchRequest {
+    /// Which request this is, so one that gave up waiting withdraws itself and no other.
+    id: u64,
+    device: String,
+    reply: Sender<Result<(), String>>,
+}
+
+static SWITCH_IDS: AtomicU64 = AtomicU64::new(0);
+
+/// How long [`MicSwitch::to`] waits for the microphone's thread to answer.
+const SWITCH_WAIT: Duration = Duration::from_secs(10);
+
+/// Changes the microphone of a recording under way — held apart from the [`Recording`], so whoever
+/// keeps that behind a lock need not hold it while a device opens.
+#[derive(Clone)]
+pub struct MicSwitch(Arc<Clock>);
+
+impl MicSwitch {
+    /// Goes on recording with microphone `device` (`""` = the system's default). Returns once it
+    /// is the one being recorded, or with why it did not open — the recording then keeps the
+    /// microphone it had. Blocking: a device takes a moment to open.
+    pub fn to(&self, device: String) -> Result<(), String> {
+        if self.0.stop.load(Ordering::SeqCst) {
+            return Err("That meeting is not being recorded".into());
+        }
+        let (reply, answer) = std::sync::mpsc::channel();
+        let id = SWITCH_IDS.fetch_add(1, Ordering::SeqCst);
+        *self.0.mic_switch.lock().unwrap_or_else(|p| p.into_inner()) = Some(SwitchRequest { id, device, reply });
+        match answer.recv_timeout(SWITCH_WAIT) {
+            Ok(result) => result,
+            // Not taken (the recording stopped meanwhile), or a later request took its place.
+            Err(_) => {
+                let mut pending = self.0.mic_switch.lock().unwrap_or_else(|p| p.into_inner());
+                if pending.as_ref().is_some_and(|request| request.id == id) {
+                    pending.take();
+                }
+                Err("The microphone could not be changed: the recording did not answer".into())
+            }
+        }
+    }
 }
 
 impl Clock {
@@ -196,6 +246,11 @@ impl Recording {
         self.clock.active_ms().max(0)
     }
 
+    /// The handle that changes this recording's microphone.
+    pub fn mic_switch(&self) -> MicSwitch {
+        MicSwitch(self.clock.clone())
+    }
+
     /// Stops both channels, closes their last pieces, and says how much each wrote.
     pub fn stop(mut self) -> Result<Written, String> {
         self.finish()
@@ -245,6 +300,7 @@ pub fn start(
         paused_at: Mutex::new(None),
         paused: AtomicBool::new(false),
         stop: AtomicBool::new(false),
+        mic_switch: Mutex::new(None),
     });
     let mut channels = vec![Channel::Mic];
     if sources.system {
@@ -456,7 +512,7 @@ fn run_channel(
     ready: Sender<Result<(), String>>,
 ) -> Result<usize, String> {
     stream_health::enter_mta();
-    let inbox = Arc::new(Mutex::new(Inbox::default()));
+    let mut inbox = Arc::new(Mutex::new(Inbox::default()));
     let (opened, rate) = match open(channel, &device_id, inbox.clone()) {
         Ok(opened) => opened,
         Err(error) => {
@@ -476,9 +532,38 @@ fn run_channel(
     let mut glitches_unlogged = 0u64;
     let mut reopen_log = LogGate::new(REOPEN_LOG_EVERY);
     let mut out = Vec::with_capacity(4096);
+    // What the microphone left behind heard last, already at the recording's rate.
+    let mut carried: Vec<f32> = Vec::new();
     let mut failure: Option<String> = None;
     while !clock.stop.load(Ordering::SeqCst) {
         std::thread::sleep(TICK);
+        let asked = match channel {
+            Channel::Mic => clock.mic_switch.lock().unwrap_or_else(|p| p.into_inner()).take(),
+            Channel::System => None,
+        };
+        if let Some(SwitchRequest { device, reply, .. }) = asked {
+            // The other microphone hears into an inbox of its own, so the two never mix; the one
+            // in use goes on until that one runs.
+            let fresh = Arc::new(Mutex::new(Inbox::default()));
+            let result = open(channel, &device, fresh.clone()).map(|(switched, rate)| {
+                drop(stream.take());
+                let tail = std::mem::take(&mut inbox.lock().unwrap_or_else(|p| p.into_inner()).samples);
+                resampler.push(&tail, &mut carried);
+                inbox = fresh;
+                stream = Some(switched);
+                opened_at = Instant::now();
+                backoff.reset();
+                if rate != stream_rate {
+                    stream_rate = rate;
+                    resampler = Resampler::new(rate);
+                }
+                crate::applog::info(&format!("meetings: {} input changed, now at {rate} Hz", channel.as_str()));
+            });
+            if let Err(error) = &result {
+                crate::applog::warn(&format!("meetings: changing the {} input: {error}; keeping the one in use", channel.as_str()));
+            }
+            let _ = reply.send(result);
+        }
         let (raw, last, lost, glitches, glitch) = {
             let mut inbox = inbox.lock().unwrap_or_else(|p| p.into_inner());
             (
@@ -536,6 +621,7 @@ fn run_channel(
             }
         }
         out.clear();
+        out.append(&mut carried);
         resampler.push(&raw, &mut out);
         if channel == Channel::Mic {
             shape_mic(&mut out);
@@ -591,6 +677,67 @@ mod tests {
         assert_eq!(mic_gain(), GAIN_MAX);
         set_mic_gain(f32::NAN);
         assert_eq!(mic_gain(), 1.0);
+    }
+
+    fn idle_clock() -> Arc<Clock> {
+        Arc::new(Clock {
+            started: Instant::now(),
+            paused_total_ms: AtomicU64::new(0),
+            paused_at: Mutex::new(None),
+            paused: AtomicBool::new(false),
+            stop: AtomicBool::new(false),
+            mic_switch: Mutex::new(None),
+        })
+    }
+
+    /// The microphone's thread, played by the test: takes what is asked and answers it.
+    fn answer(clock: Arc<Clock>, with: Result<(), String>) -> JoinHandle<String> {
+        std::thread::spawn(move || loop {
+            if let Some(request) = clock.mic_switch.lock().unwrap().take() {
+                let _ = request.reply.send(with);
+                return request.device;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        })
+    }
+
+    #[test]
+    fn another_microphone_is_asked_of_the_thread_and_its_answer_comes_back() {
+        let clock = idle_clock();
+        let switch = MicSwitch(clock.clone());
+        let thread = answer(clock.clone(), Ok(()));
+        assert_eq!(switch.to("headset".into()), Ok(()));
+        assert_eq!(thread.join().unwrap(), "headset");
+        // One that does not open says why, and nothing is left waiting.
+        let thread = answer(clock.clone(), Err(MIC_NONE.into()));
+        assert_eq!(switch.to(String::new()), Err(MIC_NONE.to_string()));
+        thread.join().unwrap();
+        assert!(clock.mic_switch.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_recording_that_stopped_changes_no_microphone() {
+        let clock = idle_clock();
+        clock.stop.store(true, Ordering::SeqCst);
+        assert!(MicSwitch(clock.clone()).to("headset".into()).is_err());
+        assert!(clock.mic_switch.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_request_replaced_by_a_later_one_leaves_the_later_one_waiting() {
+        let clock = idle_clock();
+        let first = MicSwitch(clock.clone());
+        let waiting = std::thread::spawn(move || first.to("one".into()));
+        while clock.mic_switch.lock().unwrap().is_none() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // The later request takes the first one's place: the first hears at once that it lost it.
+        let (reply, answer) = std::sync::mpsc::channel();
+        *clock.mic_switch.lock().unwrap() = Some(SwitchRequest { id: u64::MAX, device: "two".into(), reply });
+        assert!(waiting.join().unwrap().is_err());
+        let pending = clock.mic_switch.lock().unwrap().take().expect("the later request is still there");
+        assert_eq!(pending.device, "two");
+        drop(answer);
     }
 
     /// Records three seconds from this machine's default microphone (and the computer's audio with

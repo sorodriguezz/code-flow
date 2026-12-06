@@ -131,13 +131,20 @@ export function SftpPanel({ hostId, root = "", title }: SftpPanelProps) {
   }, []);
 
   useEffect(() => {
+    // Unmounted before the subscription resolves, the cleanup had nothing to call yet and the
+    // listener stayed for the life of the window: it is dropped as soon as it arrives instead.
+    let disposed = false;
     let unlisten: (() => void) | undefined;
     void onRemoteTransfer((event) => {
       if (event.id === `${paneId}-${transferId.current}`) setProgress(event);
     }).then((fn) => {
-      unlisten = fn;
+      if (disposed) fn();
+      else unlisten = fn;
     });
-    return () => unlisten?.();
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   }, []);
 
   const loadLocal = useCallback(async (path: string) => {

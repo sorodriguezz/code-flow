@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowRightLeft, Check, Eye, EyeOff, ExternalLink, Loader2, Play, RefreshCw, RotateCw, Scaling, Trash2 } from "lucide-react";
+import { Activity, ArrowRightLeft, Check, Eye, EyeOff, ExternalLink, Loader2, Play, RefreshCw, RotateCw, Scaling, Trash2 } from "lucide-react";
+import { openInvestigate } from "../../state/observeStore";
 import { Select } from "../common/Select";
 import { Checkbox } from "../common/Checkbox";
 import { SessionPane } from "./SessionPane";
@@ -89,6 +90,8 @@ export function KubeDetail({ selection }: { selection: ContainerSelection }) {
   const analysisKey = logAnalysisKey(["kubernetes", selection.context, ns, logTarget, container, previous && "previous"]);
 
   const headerActions: ReactNode[] = [];
+  // A workload is a service to its telemetry; a pod is asked by the name its workload gave it.
+  if (["pods", "deployments", "statefulsets", "daemonsets"].includes(kind)) headerActions.push(<HeaderAction key="investigate" icon={<Activity size={11} />} label={t("observe.open")} onClick={() => openInvestigate(row.name)} />);
   const scale = byLabel("containers.kube.scale");
   const restart = byLabel("containers.kube.restart");
   const trigger = byLabel("containers.kube.trigger");

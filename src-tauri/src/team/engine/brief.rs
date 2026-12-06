@@ -137,6 +137,8 @@ pub(crate) fn compose(run: &Run, repos: &[RunRepo], items: &[Item], messages: &[
         let deps: Vec<&Item> = item.depends_on.iter().filter_map(|d| items.iter().find(|i| i.id == *d)).collect();
         if !deps.is_empty() {
             out.push_str("## Lo que te entregan\n");
+            // Each handoff with its own allowance: what a member is not told of the work it builds
+            // on, it does not know.
             for d in deps {
                 let prose = team::artifacts::strip(&protocol::prose(&d.output_text));
                 out.push_str(&format!("### `{}` — {}: {}\n{}\n", d.key, d.member_name, d.title, trim_chars(&prose, team::HANDOFF_PER_DEP)));
@@ -150,6 +152,10 @@ pub(crate) fn compose(run: &Run, repos: &[RunRepo], items: &[Item], messages: &[
         }
         if let Some(r) = repo.filter(|_| item.writes()) {
             out.push_str(&protocol::tests_brief(&suites_for(run, &r.project_id, &cwd), run.policy.baseline_failures == "fix"));
+        }
+        // What it writes is another member's opening message: asked for as a handoff, not a diary.
+        if items.iter().any(|other| other.depends_on.contains(&item.id)) {
+            out.push_str("\nOtros miembros parten de tu respuesta. Termínala con lo que necesitan para seguir —qué hiciste y dónde (archivos, nombres), qué decidiste y por qué, y qué queda pendiente—, sin repetir el encargo ni narrar el proceso.\n");
         }
         if item.kind == "work" && item.ref_item.is_empty() && run.policy.dod != "off" {
             out.push_str("\nSi al terminar no cambiaste ningún archivo, dilo en un bloque equipo: `{\"sin_cambios\": \"ya_estaba\"}` (ya cumplía lo pedido), `{\"sin_cambios\": \"no_hacia_falta\"}` (comprobaste que no había que cambiar nada) o `{\"sin_cambios\": \"no_pude\"}`, y explica en tu texto cómo lo comprobaste.\n");

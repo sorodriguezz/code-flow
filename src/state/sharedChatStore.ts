@@ -90,11 +90,6 @@ const loops = new Map<string, { timer: ReturnType<typeof setTimeout> | null; fai
 /** Listeners told after a round that pulled files, so open editors and git views can refresh. */
 const pulledListeners = new Set<(sessionId: string, paths: string[]) => void>();
 
-export function onCollabPulled(fn: (sessionId: string, paths: string[]) => void): () => void {
-  pulledListeners.add(fn);
-  return () => pulledListeners.delete(fn);
-}
-
 function mergeThread(current: CollabMessage[], incoming: CollabMessage[]): CollabMessage[] {
   if (incoming.length === 0) return current;
   const seen = new Set(current.map((m) => m.seq));

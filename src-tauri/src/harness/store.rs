@@ -1,7 +1,5 @@
 //! The checks' private state in CodeFlow's database: profile approvals and ratchet baselines. None
-//! of it is written into a repository, where an agent with write access could edit it. The tables
-//! of HDP's tasks, ledger, contracts and change sets are still created, so a database that has rows
-//! in them opens as before; nothing reads or writes them any more.
+//! of it is written into a repository, where an agent with write access could edit it.
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
@@ -16,36 +14,13 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             approved_by TEXT NOT NULL,
             approved_at TEXT NOT NULL
         );
-        CREATE TABLE IF NOT EXISTS harness_tasks (
-            id            TEXT PRIMARY KEY,
-            workspace_id  TEXT NOT NULL,
-            ref           TEXT NOT NULL,
-            objective     TEXT NOT NULL,
-            category      TEXT NOT NULL,
-            tier          INTEGER NOT NULL,
-            scope_tier    INTEGER NOT NULL,
-            risk          TEXT NOT NULL,
-            contract      TEXT NOT NULL DEFAULT '{}',
-            baselines     TEXT NOT NULL DEFAULT '{}',
-            oracle        TEXT NOT NULL DEFAULT '{}',
-            budget_tokens INTEGER NOT NULL DEFAULT 0,
-            status        TEXT NOT NULL DEFAULT 'open',
-            origin        TEXT NOT NULL DEFAULT '',
-            session       TEXT NOT NULL DEFAULT '',
-            created_at    TEXT NOT NULL,
-            updated_at    TEXT NOT NULL,
-            UNIQUE (workspace_id, ref)
+        CREATE TABLE IF NOT EXISTS harness_architecture (
+            project_id  TEXT PRIMARY KEY,
+            digest      TEXT NOT NULL,
+            body        TEXT NOT NULL,
+            approved_by TEXT NOT NULL,
+            approved_at TEXT NOT NULL
         );
-        CREATE INDEX IF NOT EXISTS harness_tasks_session ON harness_tasks(session);
-        CREATE TABLE IF NOT EXISTS harness_verifications (
-            id          TEXT PRIMARY KEY,
-            task_id     TEXT NOT NULL REFERENCES harness_tasks(id) ON DELETE CASCADE,
-            status      TEXT NOT NULL,
-            candidates  TEXT NOT NULL DEFAULT '{}',
-            report      TEXT NOT NULL,
-            created_at  TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS harness_verifications_task ON harness_verifications(task_id, created_at);
         CREATE TABLE IF NOT EXISTS harness_baselines (
             project_id     TEXT NOT NULL,
             commit_oid     TEXT NOT NULL,
@@ -54,43 +29,17 @@ pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             metric         REAL NOT NULL,
             PRIMARY KEY (project_id, commit_oid, check_id, profile_digest)
         );
-        CREATE TABLE IF NOT EXISTS harness_ledger (
-            id          TEXT PRIMARY KEY,
-            task_id     TEXT NOT NULL REFERENCES harness_tasks(id) ON DELETE CASCADE,
-            reserved    INTEGER NOT NULL,
-            used        INTEGER NOT NULL DEFAULT 0,
-            state       TEXT NOT NULL,
-            source      TEXT NOT NULL DEFAULT '',
-            created_at  TEXT NOT NULL,
-            settled_at  TEXT
-        );
-        CREATE INDEX IF NOT EXISTS harness_ledger_task ON harness_ledger(task_id);
-        CREATE TABLE IF NOT EXISTS harness_contract_versions (
-            workspace_id TEXT NOT NULL,
-            contract_id  TEXT NOT NULL,
-            provider     TEXT NOT NULL,
-            version      TEXT NOT NULL,
-            path         TEXT NOT NULL,
-            body         TEXT NOT NULL,
-            recorded_at  TEXT NOT NULL,
-            PRIMARY KEY (workspace_id, contract_id, version)
-        );
-        CREATE TABLE IF NOT EXISTS harness_changesets (
-            id           TEXT PRIMARY KEY,
-            workspace_id TEXT NOT NULL,
-            ref          TEXT NOT NULL,
-            task_id      TEXT NOT NULL REFERENCES harness_tasks(id) ON DELETE CASCADE,
-            state        TEXT NOT NULL,
-            repos        TEXT NOT NULL DEFAULT '[]',
-            composition  TEXT NOT NULL DEFAULT '',
-            report       TEXT NOT NULL DEFAULT '{}',
-            approved_by  TEXT,
-            approved_at  TEXT,
-            created_at   TEXT NOT NULL,
-            updated_at   TEXT NOT NULL,
-            UNIQUE (workspace_id, ref)
-        );
         "#,
+    )?;
+    // HDP's governed tasks, their verifications, token ledger, contract versions and change sets
+    // were taken out of the app; a database that still has their tables loses them here. The ones
+    // that point at a task go first.
+    conn.execute_batch(
+        "DROP TABLE IF EXISTS harness_verifications;
+         DROP TABLE IF EXISTS harness_ledger;
+         DROP TABLE IF EXISTS harness_changesets;
+         DROP TABLE IF EXISTS harness_tasks;
+         DROP TABLE IF EXISTS harness_contract_versions;",
     )
 }
 
@@ -126,6 +75,32 @@ pub fn approve(conn: &Connection, project_id: &str, digest: &str, body: &str, by
 
 pub fn revoke(conn: &Connection, project_id: &str) -> rusqlite::Result<()> {
     conn.execute("DELETE FROM harness_profiles WHERE project_id = ?1", [project_id])?;
+    Ok(())
+}
+
+/// The architecture rules a person approved for a repository, bound to the digest of their file
+/// like the profile's approval ([`crate::harness::architecture`]).
+pub fn architecture_approval(conn: &Connection, project_id: &str) -> rusqlite::Result<Option<Approval>> {
+    conn.query_row(
+        "SELECT project_id, digest, body, approved_by, approved_at FROM harness_architecture WHERE project_id = ?1",
+        [project_id],
+        |r| Ok(Approval { project_id: r.get(0)?, digest: r.get(1)?, body: r.get(2)?, approved_by: r.get(3)?, approved_at: r.get(4)? }),
+    )
+    .optional()
+}
+
+pub fn approve_architecture(conn: &Connection, project_id: &str, digest: &str, body: &str, by: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO harness_architecture (project_id, digest, body, approved_by, approved_at) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(project_id) DO UPDATE SET digest = excluded.digest, body = excluded.body,
+           approved_by = excluded.approved_by, approved_at = excluded.approved_at",
+        params![project_id, digest, body, by, super::now()],
+    )?;
+    Ok(())
+}
+
+pub fn revoke_architecture(conn: &Connection, project_id: &str) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM harness_architecture WHERE project_id = ?1", [project_id])?;
     Ok(())
 }
 
@@ -167,5 +142,32 @@ mod tests {
         assert_eq!(approval(&conn, "p").unwrap().unwrap().digest, "d1");
         revoke(&conn, "p").unwrap();
         assert!(approval(&conn, "p").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_database_from_before_loses_the_tables_nothing_reads() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             CREATE TABLE harness_tasks (id TEXT PRIMARY KEY);
+             CREATE TABLE harness_ledger (id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES harness_tasks(id) ON DELETE CASCADE);
+             CREATE TABLE harness_profiles (project_id TEXT PRIMARY KEY, digest TEXT NOT NULL, body TEXT NOT NULL, approved_by TEXT NOT NULL, approved_at TEXT NOT NULL);
+             INSERT INTO harness_tasks VALUES ('t');
+             INSERT INTO harness_ledger VALUES ('l', 't');
+             INSERT INTO harness_profiles VALUES ('p', 'd', 'body', 'me', '2026-12-01');",
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        migrate(&conn).unwrap();
+        let tables: Vec<String> = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'harness_%' ORDER BY name")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(tables, ["harness_architecture", "harness_baselines", "harness_profiles"]);
+        // What is still used keeps its rows.
+        assert_eq!(approval(&conn, "p").unwrap().unwrap().digest, "d");
     }
 }

@@ -1815,6 +1815,8 @@ mod tests_support {
             asks_tool_permissions: false,
             full_access: false,
             steer: false,
+            named_contexts: &[],
+            message_in_data: false,
         }
     }
 }

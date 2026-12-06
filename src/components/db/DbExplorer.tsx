@@ -41,15 +41,20 @@ import {
   Activity,
   HardDriveDownload,
   HardDriveUpload,
+  ArrowLeft,
+  FilePlus2,
+  FileSpreadsheet,
 } from "lucide-react";
 import { ContextMenu, type MenuItem } from "../common/ContextMenu";
 import { ResizeHandle } from "../common/ResizeHandle";
 import { CollapsedPanelBar, useCollapsiblePanel } from "../common/CollapsedPanelBar";
 import { Segmented } from "../common/Segmented";
 import { iconButtonClass } from "../common/Button";
+import { Tooltip } from "../common/Tooltip";
 import {
   explorerClass,
   explorerHeadClass,
+  explorerTitleClass,
   fieldClass,
   rowClass,
   sectionLabelClass,
@@ -58,6 +63,8 @@ import { ConnectionDot, ToolbarButton, nodeIcon } from "./dbChrome";
 import { EngineBadge } from "./DbLogo";
 import { DbHistoryList } from "./DbHistoryList";
 import { DriverMenu, menuAnchor } from "./DriverMenu";
+import { DataFilesSidebar, pickDataFile, pickDataFolder } from "./datafiles/DataFilesSidebar";
+import { ensureDataFilesLoaded, useDataFilesStore } from "../../state/dataFilesStore";
 import { DRIVER_CATALOG, driverEngineInfo, effectiveDriver, limitedSelect, rowDriverId } from "../../lib/db/drivers";
 import { sqlKindOf, sqlPagingOf, useDriverStore } from "../../state/driverStore";
 import { effectiveObjectFilter, schemaIsNarrowed } from "../../lib/db/objectFilter";
@@ -86,6 +93,7 @@ import type { TranslationKey } from "../../lib/i18n/translations";
 import type { RowScope } from "../../types/domain";
 import { dbChildren } from "../../lib/tauri/dbCommands";
 import { riseDelay } from "../../lib/rise";
+import { DataPartSwitch } from "./DataPartSwitch";
 import { canDropContainer, canDropObjects, type SchemaContents } from "../../lib/db/dropObject";
 import {
   createTemplate,
@@ -2013,6 +2021,56 @@ function SearchResults({ query }: { query: string }) {
 // The sidebar
 // ---------------------------------------------------------------------------
 
+/**
+ * The way into «Archivos de datos», pinned under the tree.
+ *
+ * A row of its own rather than a third segment beside Explorador and Historial: those two are
+ * lists about connections, and this is a different kind of source — Parquet, CSV and JSON files
+ * read as tables, with no connection at all. Pressed again, it goes back to the connections.
+ */
+function DataFilesEntry({ active, onToggle }: { active: boolean; onToggle: () => void }) {
+  const t = useT();
+  const openCount = useDataFilesStore((s) => s.open.length);
+  return (
+    <div className="shrink-0 border-t border-[var(--cf-border)] p-1.5">
+      <Tooltip label={t("datafiles.title")} description={t("datafiles.entryHint")} side="right">
+        <button
+          type="button"
+          aria-pressed={active}
+          onClick={onToggle}
+          className={rowClass(active, "h-8 !gap-2 !px-2 !text-[12.5px]")}
+        >
+          <FileSpreadsheet size={14} className="shrink-0 text-[var(--cf-text-muted)]" aria-hidden />
+          <span className="min-w-0 flex-1 truncate">{t("datafiles.title")}</span>
+          {openCount > 0 && <span className="shrink-0 text-[11px] tabular-nums text-[var(--cf-text-faint)]">{openCount}</span>}
+        </button>
+      </Tooltip>
+    </div>
+  );
+}
+
+/** The explorer's head while the files are showing: the way back, the name, and the two ways in. */
+function DataFilesHead({ onBack }: { onBack: () => void }) {
+  const t = useT();
+  useEffect(() => ensureDataFilesLoaded(), []);
+  return (
+    <div className={explorerHeadClass}>
+      <ToolbarButton size="sm" onClick={onBack} title={t("datafiles.back")}>
+        <ArrowLeft size={15} />
+      </ToolbarButton>
+      <span className={`${explorerTitleClass} flex-1`}>
+        <span className="truncate">{t("datafiles.title")}</span>
+      </span>
+      <ToolbarButton size="sm" onClick={() => void pickDataFile()} title={t("datafiles.openFile")} description={t("datafiles.openFileHint")}>
+        <FilePlus2 size={15} />
+      </ToolbarButton>
+      <ToolbarButton size="sm" onClick={() => void pickDataFolder()} title={t("datafiles.openFolder")} description={t("datafiles.openFolderHint")}>
+        <FolderPlus size={15} />
+      </ToolbarButton>
+    </div>
+  );
+}
+
 export function DbExplorer() {
   const t = useT();
   const chord = useShortcutChord();
@@ -2119,6 +2177,11 @@ export function DbExplorer() {
         // page, with its own hairline — the resize seam below draws none at rest.
         className={`${explorerClass} h-full select-none overflow-hidden`}
       >
+        <DataPartSwitch />
+        {section === "files" ? (
+          <DataFilesHead onBack={() => setSection("explorer")} />
+        ) : (
+        <>
         {/* The head: which list is showing, and what can be added to it. The section switch is the
             segmented control every two-way choice in the app uses; the three buttons keep the tour's
             anchor to themselves, since that step is about them and not about the switch. */}
@@ -2167,6 +2230,8 @@ export function DbExplorer() {
             </ToolbarButton>
           </div>
         </div>
+        </>
+        )}
 
         {section === "explorer" && (
           <div className="relative shrink-0 pb-2 pl-3.5 pr-2">
@@ -2195,7 +2260,9 @@ export function DbExplorer() {
         )}
 
         <div className="flex min-h-0 flex-1 flex-col">
-          {section === "history" ? (
+          {section === "files" ? (
+            <DataFilesSidebar />
+          ) : section === "history" ? (
             <DbHistoryList />
           ) : query.trim() ? (
             <SearchResults query={query} />
@@ -2272,6 +2339,7 @@ export function DbExplorer() {
             </div>
           )}
         </div>
+        <DataFilesEntry active={section === "files"} onToggle={() => setSection(section === "files" ? "explorer" : "files")} />
       </div>
 
       <ResizeHandle

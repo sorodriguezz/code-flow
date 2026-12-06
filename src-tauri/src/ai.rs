@@ -605,8 +605,8 @@ Reglas:
 ///
 /// Three constraints shaped it, and each one is a mistake it exists to avoid.
 ///
-/// **It must go and look.** The value of doing this inside a git client rather than pasting the
-/// log into a chat window is that the repository is right there. So the prompt says so explicitly
+/// **It must go and look.** The value of doing this inside the app rather than pasting the log
+/// into a chat window is that the repository is right there. So the prompt says so explicitly
 /// — and the invocation gives it `cwd` and tools to make it possible.
 ///
 /// **It must not blame the commit by default.** The most common cause of a red build is not the
@@ -690,7 +690,8 @@ pub const DEFAULT_ANALYZE_TEMPLATE: &str =
      de la línea de CALIDAD, sin inventar hallazgos ni usar la plantilla anterior.";
 
 const DEFAULT_CHAT_SYSTEM_PROMPT: &str =
-    "Eres el asistente de IA integrado en CodeFlow, un cliente Git de escritorio. Estás \
+    "Eres el asistente de IA integrado en CodeFlow, una app de escritorio para desarrollar \
+     software. Estás \
      conversando con el usuario sobre el repositorio que tiene abierto — usa las herramientas \
      disponibles (leer archivos, buscar código, revisar el estado de git, etc.) cuando haga \
      falta para responder con precisión en lugar de adivinar. Responde en el mismo idioma en \
@@ -908,6 +909,12 @@ pub struct AiInvocation<'a> {
     pub cwd: Option<&'a str>,
     /// Data piped to the process's stdin (the diff, PR context, the finding to fix, …).
     pub stdin_content: &'a str,
+    /// The named contexts inside `stdin_content`, for a chat turn that sent them — only so that
+    /// `ai_sent` can say which block weighed what. Nothing is built from it.
+    pub named_contexts: &'a [(String, String)],
+    /// The message is at the end of `stdin_content` and `prompt` only points at it — a chat
+    /// question too long to be an argument. For `ai_sent`, like `named_contexts`.
+    pub message_in_data: bool,
     /// The workspace's skills, described for an engine that won't go looking for them.
     ///
     /// Claude Code discovers `<repo>/.claude/skills` by itself, so this stays empty for it. Every
@@ -1399,6 +1406,8 @@ pub mod task {
     pub const STORIES: &str = "stories";
     /// Checking generated stories against the code.
     pub const STORIES_VERIFY: &str = "stories-verify";
+    /// Test cases proposed from a story's acceptance criteria — see [`super::propose_story_test_cases`].
+    pub const STORY_TESTS: &str = "story-tests";
     /// Reviewing one work item (analyze / description / criteria / tasks).
     pub const WORK_ITEM_REVIEW: &str = "work-item-review";
     pub const REPO_DOC: &str = "repo-doc";
@@ -1488,6 +1497,8 @@ impl<'a> AiInvocation<'a> {
             prompt,
             system_prompt: None,
             model: "",
+            named_contexts: &[],
+            message_in_data: false,
             allowed_tools: &[],
             cwd: None,
             stdin_content,
@@ -3241,6 +3252,14 @@ async fn run_engine(engine: &dyn AiEngine, binary: &str, inv: AiInvocation<'_>) 
     // every copy after that is the same list paid for again and kept in the session's history. A
     // skill added mid-conversation is listed from the next session on.
     let resumes = inv.resume_session_id.is_some() && engine.resumes_sessions();
+    // The plugins the user keeps out of CodeFlow's runs, for every run and not only a chat's: a
+    // review of a pull request, a story's verification or a team member opens a session too, and
+    // each one loaded those plugins' skills, servers and `SessionStart` hooks — thousands of
+    // characters a session, for a run nobody types into. A text-only run has no hooks already;
+    // this also drops the skills and servers it would have listed.
+    if engine.id() == "claude" && inv.disabled_plugins.is_empty() {
+        inv.disabled_plugins = crate::claude::chat_plugins_off();
+    }
     // Over ACP or as a `-p` process — decided before the MCP grants below, which differ: an agent
     // server takes the app's servers per session, a CLI needs agy's and Grok's written into files.
     let over_acp = crate::acp::eligible(engine, &inv);
@@ -3250,6 +3269,24 @@ async fn run_engine(engine: &dyn AiEngine, binary: &str, inv: AiInvocation<'_>) 
     if let Some(cwd) = inv.cwd.filter(|_| !resumes && !inv.text_only) {
         inv.skills_note = skills_note(cwd, engine.native_skills_dir());
     }
+    // What the app itself is putting in front of the model, by block (`ai_sent`): here because it
+    // is the one place every run passes through with everything it will send already decided.
+    crate::ai_sent::record(
+        &crate::ai_sent::Parts {
+            provider: engine.id(),
+            model: inv.model,
+            task: inv.task,
+            resumed: resumes,
+            system_prompt: inv.system_prompt,
+            contexts: inv.named_contexts,
+            message_in_data: inv.message_in_data,
+            data: inv.stdin_content,
+            ask: inv.prompt,
+            skills_note: &inv.skills_note,
+            attachments: inv.attachments.len(),
+        },
+        crate::ai_sent::take_ledger().as_ref(),
+    );
     // The repository map for the CLIs that take an app-declared MCP server per run (`--mcp-config`,
     // `-c mcp_servers…`, `OPENCODE_CONFIG_CONTENT`, `CLINE_MCP_SETTINGS_PATH`): a token bound to this
     // repository, revoked when `_map_grant` drops at the end of the run. Not for a run the caller
@@ -6560,6 +6597,21 @@ pub async fn generate_user_stories(
     Ok(run.text)
 }
 
+/// Proposes test cases for one story's acceptance criteria (`story_tests::propose`, which builds
+/// both the ask and the story it is handed).
+///
+/// Text-in / text-out like [`generate_user_stories`]: a case is derived from what a criterion
+/// says, so the run gets the story and no repository, no tools and no working directory. Returns
+/// the raw answer; the caller parses it.
+pub async fn propose_story_test_cases(engine: &dyn AiEngine, binary: &str, model: &str, prompt: &str, story: &str) -> Result<String, String> {
+    let mut inv = AiInvocation::new(prompt, story);
+    inv.model = model;
+    inv.task = task::STORY_TESTS;
+    inv.text_only = true;
+    let run = run(engine, binary, inv).await?;
+    Ok(run.text)
+}
+
 /// Checks a set of acceptance criteria against the code of a repository.
 ///
 /// The mirror image of [`generate_user_stories`]: that one is text-in/text-out with no repository,
@@ -8145,6 +8197,10 @@ pub async fn chat_turn(
     }
 
     let mut inv = AiInvocation::new(if bulky { BULK_ASK } else { turn.message }, &stdin_payload);
+    if needs_context {
+        inv.named_contexts = turn.contexts;
+    }
+    inv.message_in_data = bulky;
     inv.system_prompt = system_prompt;
     inv.model = model;
     inv.allowed_tools = turn.allowed_tools;

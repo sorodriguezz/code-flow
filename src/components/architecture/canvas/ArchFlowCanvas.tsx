@@ -280,7 +280,7 @@ function CanvasArea({ model, palette, lens, detailsRef }: Props) {
     }
     return out;
     // `iconsReady`: a card drawn before its provider's pack landed holds a stand-in glyph until then.
-  }, [scene, palette, lens, sim, comps, findings, t, model.iconsReady]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [scene, palette, lens, sim, comps, findings, t, model.iconsReady]);
 
   const [nodes, setNodes] = useState<ArchNode[]>(built);
   // The new scene's nodes, keeping what React Flow measured and where a dragged card is now.
@@ -634,7 +634,7 @@ function CanvasArea({ model, palette, lens, detailsRef }: Props) {
     return () => clearTimeout(id);
   }, [focus, rf, detailsRef]);
 
-  const defs = useMemo(() => ({ __html: sceneDefs(scene, palette) }), [scene, palette, model.iconsReady]); // eslint-disable-line react-hooks/exhaustive-deps
+  const defs = useMemo(() => ({ __html: sceneDefs(scene, palette) }), [scene, palette, model.iconsReady]);
   const vars = {
     "--arch-hot": palette.hot, "--arch-card": palette.card, "--arch-canvas": palette.canvas, "--arch-halo": palette.halo,
     "--arch-ink2": palette.ink2, "--arch-line": palette.lineStrong, background: palette.canvas,

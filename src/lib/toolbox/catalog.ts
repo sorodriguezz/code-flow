@@ -63,6 +63,7 @@ import {
   Paintbrush,
   Settings2,
   Clock4,
+  Sparkles,
 } from "lucide-react";
 import type { TranslationKey } from "../i18n/translations";
 
@@ -239,6 +240,19 @@ export const CATEGORY_LABEL_KEY: Record<ToolCategory, TranslationKey> = {
   web: "toolbox.cat.web",
   numbers: "toolbox.cat.numbers",
   crypto: "toolbox.cat.crypto",
+};
+
+/** One glyph per category: the side list's groups and the landing page's sections wear it. */
+export const CATEGORY_ICON: Record<ToolCategory, LucideIcon> = {
+  encode: Binary,
+  jwt: KeyRound,
+  format: Braces,
+  text: Type,
+  generate: Sparkles,
+  time: Clock,
+  web: Globe,
+  numbers: Calculator,
+  crypto: ShieldCheck,
 };
 
 /** Folded for matching — case and accents ignored. */

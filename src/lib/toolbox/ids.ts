@@ -53,8 +53,6 @@ export function uuidV7(now = Date.now()): string {
   return formatUuid(b);
 }
 
-export const NIL_UUID = "00000000-0000-0000-0000-000000000000";
-
 export interface UuidInfo {
   version: number;
   variant: "NCS" | "RFC 9562" | "Microsoft" | "Future";

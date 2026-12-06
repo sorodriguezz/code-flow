@@ -197,7 +197,7 @@ export function FloatShelf() {
   // A chip names its team and says what it is doing: read each folded conversation once.
   useEffect(() => {
     for (const w of folded) if (w.kind === "team" && !useTeamChatStore.getState().states[w.chatId]) void useTeamChatStore.getState().refresh(w.chatId);
-  }, [folded.map((w) => w.chatId).join("|")]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [folded.map((w) => w.chatId).join("|")]);
 
   return (
     <div ref={layer} style={insets ?? undefined} className={`pointer-events-none absolute z-[40] overflow-hidden ${insets ? "" : "inset-0"}`}>

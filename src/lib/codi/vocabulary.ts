@@ -96,7 +96,9 @@ const VIEW_NAMES: Record<string, [TranslationKey, Partial<Spoken>]> = {
   changes: ["tabbar.changes", { es: ["cambios", "cambios pendientes", "staging", "preparar"], en: ["changes", "working changes", "staging"] }],
   editor: ["tabbar.editor", { es: ["editor", "codigo", "archivos"], en: ["editor", "code", "files"] }],
   pipelines: ["tabbar.pipelines", { es: ["pipelines", "ci", "integracion continua", "builds"], en: ["pipelines", "ci", "builds"] }],
-  reviewer: ["tabbar.reviewer", { es: ["revisor", "sonar", "sonarqube", "calidad", "quality gate"], en: ["reviewer", "sonar", "sonarqube", "quality", "quality gate"] }],
+  // «Calidad» was a tab of its own for a few days; what it showed is the Revisor's first screen,
+  // so its words open the Revisor.
+  reviewer: ["tabbar.reviewer", { es: ["revisor", "sonar", "sonarqube", "quality gate", "calidad", "estado del commit", "verificaciones", "que se verifico"], en: ["reviewer", "sonar", "sonarqube", "quality gate", "quality", "commit status", "checks", "what was verified"] }],
   codemap: ["tabbar.codemap", { es: ["mapa", "mapa del repo", "mapa de codigo"], en: ["map", "code map", "repo map"] }],
   env: ["tabbar.env", { es: ["entorno", "variables de entorno", "env", "punto env"], en: ["environment", "environment variables", "env", "dotenv"] }],
 };

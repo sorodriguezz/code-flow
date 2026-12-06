@@ -88,7 +88,10 @@ export function followRepoChanges(
   };
 
   const stopFs = onRepoFsChanged((event) => {
-    if (event.repo_path === repoPath()) both();
+    if (event.repo_path !== repoPath()) return;
+    // Only a change under `.git` can move the commits, branches, stashes or remotes.
+    if (event.git_meta === false) near();
+    else both();
   }).catch(() => () => {});
   const stopInvalidate = onStateInvalidate((event) => {
     if (event.domain === "repo" && !isOwnOrigin(event.origin)) both();

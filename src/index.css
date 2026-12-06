@@ -195,10 +195,31 @@
   --cf-agent-magenta: #c026d3;
   --cf-agent-purple: #9333ea;
   --cf-agent-slate: #475569;
+
+  /* The series of a chart, in the order they are handed out. The order is what keeps two
+     neighbours apart for someone who does not tell red from green: it is not to be shuffled, and
+     a ninth series gets no colour of its own. Four of these are faint on a light surface, so a
+     chart that uses them also names its series and offers its values as a table. */
+  --cf-series-1: #257de0;
+  --cf-series-2: #f47230;
+  --cf-series-3: #00b894;
+  --cf-series-4: #f2a600;
+  --cf-series-5: #ee7fac;
+  --cf-series-6: #008a17;
+  --cf-series-7: #6a4ce2;
+  --cf-series-8: #ec4647;
 }
 
 :root[data-theme="dark"] {
   --cf-color-scheme: dark;
+  --cf-series-1: #338ced;
+  --cf-series-2: #e76624;
+  --cf-series-3: #00a888;
+  --cf-series-4: #d28e05;
+  --cf-series-5: #e24d8b;
+  --cf-series-6: #0aac23;
+  --cf-series-7: #9887ef;
+  --cf-series-8: #eb6263;
   --cf-agent-indigo: #818cf8;
   --cf-agent-blue: #60a5fa;
   --cf-agent-cyan: #22d3ee;
@@ -4601,6 +4622,11 @@ html:has(.cf-round-shell) body {
 :root[data-power-save] .cf-ai-glyph-idle::before,
 :root[data-power-save] :is(.cf-battery-charge, .cf-battery-breath, .cf-battery-alarm) {
   animation: none !important;
+}
+/* A window that is not in front (`data-window-away`, `powerSaveStore`): the loops that run at rest
+   hold their frame until it is looked at again. Paused, not removed, so nothing jumps on return. */
+:root[data-window-away] :is(.cf-bell-halo, .cf-bell-breath, .cf-battery-charge, .cf-battery-breath, .cf-ai-glyph-idle::before) {
+  animation-play-state: paused;
 }
 :root[data-power-save] {
   --cf-glass-frost: none;

@@ -44,7 +44,6 @@ export function ArtifactsModal({
   useEffect(() => {
     void loadArtifacts(projectId, run);
     // Keyed on the run's identity, not on the object: the poll hands a new object every tick.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId, run.id, run.provider, loadArtifacts]);
 
   const download = async (artifact: PipelineArtifact) => {

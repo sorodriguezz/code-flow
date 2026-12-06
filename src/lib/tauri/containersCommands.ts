@@ -43,6 +43,17 @@ import type {
 
 export const containersDetect = () => invoke<RuntimeInfo[]>("containers_detect");
 
+/**
+ * Follows an engine's events (`docker events` and its like): the backend then says
+ * `containers:changed` when a list may have changed. `false` for what has no stream — `ctr`,
+ * Kubernetes — which keep being read on a timer.
+ */
+export const containersWatch = (runtime: string, context: string | null) =>
+  invoke<boolean>("containers_watch", { runtime, context });
+
+/** This window stops following: Contenedores is no longer on screen in it. */
+export const containersUnwatch = () => invoke<void>("containers_unwatch");
+
 /** An engine's list (`containers`, `images`, `volumes`, `networks`) or a Kubernetes kind in a
  *  namespace (`""` = every namespace). */
 export const containersList = <T>(runtime: string, context: string | null, namespace: string | null, what: string) =>

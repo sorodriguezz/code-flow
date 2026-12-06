@@ -59,7 +59,7 @@ export function JwtTool() {
         <div className="flex min-h-0 flex-col gap-3">
           <TextPane label={t("toolbox.jwt.token")} value={token} onChange={setToken} placeholder="eyJhbGciOi…" error={decoded.error} />
           <div className={`${paneClass} shrink-0`}>
-            <PaneHead label={needsSecret(alg) || !alg ? t("toolbox.jwt.secret") : t("toolbox.jwt.publicKey")}>
+            <PaneHead label={needsSecret(alg) || !alg ? t("toolbox.jwt.secret") : t("toolbox.jwt.publicKey")} hint={t("toolbox.jwt.keyHint")} flush>
               {needsSecret(alg) ? <CheckLabel checked={b64Secret} onChange={setB64Secret} label={t("toolbox.jwt.secretB64")} /> : null}
             </PaneHead>
             <textarea
@@ -88,6 +88,7 @@ export function JwtTool() {
           {times.length ? (
             <FactTable
               className="shrink-0"
+              title={t("toolbox.jwt.dates")}
               rows={times.map((c) => [claimLabel[c.claim], `${toLocalIso(c.date)} · ${relativeTime(c.date, language)}`])}
             />
           ) : null}
@@ -103,7 +104,7 @@ export function JwtTool() {
               </span>
             </OptionsRow>
           ) : null}
-          <TextPane className="max-h-[35%]" label={t("toolbox.jwt.header")} value={decoded.value ? JSON.stringify(decoded.value.header, null, 2) : ""} />
+          <TextPane compact className="max-h-[35%]" label={t("toolbox.jwt.header")} value={decoded.value ? JSON.stringify(decoded.value.header, null, 2) : ""} />
           <TextPane
             label={t("toolbox.jwt.payload")}
             value={decoded.value ? (typeof decoded.value.payload === "string" ? decoded.value.payload : JSON.stringify(decoded.value.payload, null, 2)) : ""}
@@ -180,9 +181,9 @@ export function JwtSignTool() {
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 xl:grid-cols-2">
         <div className="flex min-h-0 flex-col gap-3">
           <TextPane label={t("toolbox.jwt.payload")} value={payload} onChange={setPayload} />
-          <TextPane className="max-h-36" label={t("toolbox.jwt.extraHeader")} value={header} onChange={setHeader} />
+          <TextPane compact className="max-h-36" label={t("toolbox.jwt.extraHeader")} value={header} onChange={setHeader} />
           {kind === "pair" ? (
-            <TextPane className="max-h-48" label={t("toolbox.jwt.privateKey")} value={privateKey} onChange={setPrivateKey} placeholder="-----BEGIN PRIVATE KEY----- / JWK" />
+            <TextPane compact className="max-h-48" label={t("toolbox.jwt.privateKey")} value={privateKey} onChange={setPrivateKey} placeholder="-----BEGIN PRIVATE KEY----- / JWK" />
           ) : null}
         </div>
         <div className="flex min-h-0 flex-col gap-3">
@@ -193,7 +194,7 @@ export function JwtSignTool() {
             placeholder={t(kind === "pair" ? "toolbox.jwt.needPrivateKey" : "toolbox.jwt.needSecret")}
           />
           {kind === "pair" ? (
-            <TextPane className="max-h-48" label={t("toolbox.jwt.publicKeyHint")} value={publicKey.value ?? ""} error={result.error ? null : publicKey.error} />
+            <TextPane compact className="max-h-48" label={t("toolbox.jwt.publicKeyHint")} value={publicKey.value ?? ""} error={result.error ? null : publicKey.error} />
           ) : null}
         </div>
       </div>

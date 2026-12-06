@@ -384,7 +384,6 @@ export function LabView() {
   const pulse = useMemo(() => runs.map((run) => `${run.id}:${run.status}:${run.gate}`).join("|"), [runs]);
   useEffect(() => {
     if (evals !== null) void load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pulse]);
 
   // Results that closed and have no verdict yet get one, once.

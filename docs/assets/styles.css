@@ -543,7 +543,8 @@ em.ser {
 }
 .hero__in { display: grid; justify-items: center; text-align: center; gap: var(--s-5); }
 
-.hero__title { max-width: 16ch; }
+/* 18ch keeps "Del requisito a producción," on one line. */
+.hero__title { max-width: 18ch; }
 .hero__lede { max-width: 58ch; }
 
 .hero__cta {

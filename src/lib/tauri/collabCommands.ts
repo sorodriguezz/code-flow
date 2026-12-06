@@ -171,7 +171,6 @@ export const collabJoinPreview = (workspaceId: string, linkText: string) =>
 export const collabJoin = (workspaceId: string, linkText: string, nick: string) =>
   invoke<CollabSessionView>("collab_join", { workspaceId, linkText, nick });
 export const collabSessionForChat = (chatId: string) => invoke<CollabSessionView | null>("collab_session_for_chat", { chatId });
-export const collabSessions = (workspaceId: string) => invoke<CollabSessionView[]>("collab_sessions", { workspaceId });
 export const collabTick = (sessionId: string, live: { repoKey: string; path: string }[] = []) =>
   invoke<CollabTick>("collab_tick", { sessionId, live });
 export const collabLiveConnection = (sessionId: string) => invoke<{ url: string; anonKey: string }>("collab_live_connection", { sessionId });
@@ -180,6 +179,4 @@ export const collabResolve = (sessionId: string, repoKey: string, path: string, 
   invoke<void>("collab_resolve", { sessionId, repoKey, path, keepMine });
 export const collabCommit = (sessionId: string, message: string) => invoke<CollabCommitted[]>("collab_commit", { sessionId, message });
 export const collabLeave = (sessionId: string, keep: boolean) => invoke<CollabLeft[]>("collab_leave", { sessionId, keep });
-export const collabRemovePerson = (sessionId: string, personId: string) =>
-  invoke<void>("collab_remove_person", { sessionId, personId });
 export const collabInstallSql = () => invoke<string>("collab_install_sql");

@@ -1,0 +1,32 @@
+{
+  "valid": [
+    { "text": "note:8f3a", "kind": "note", "id": "8f3a" },
+    { "text": "meeting:m-1", "kind": "meeting", "id": "m-1" },
+    { "text": "story:d41d8cd9", "kind": "story", "id": "d41d8cd9" },
+    { "text": "ticket:azure:acme:9", "kind": "ticket", "id": "azure:acme:9" },
+    { "text": "ticket:jira:https://acme.atlassian.net:ABC-5", "kind": "ticket", "id": "jira:https://acme.atlassian.net:ABC-5" },
+    { "text": "backlog:b1", "kind": "backlog", "id": "b1" },
+    { "text": "design:dz", "kind": "design", "id": "dz" },
+    { "text": "diagram:dg", "kind": "diagram", "id": "dg" },
+    { "text": "doc:page-1", "kind": "doc", "id": "page-1" },
+    { "text": "task:t1", "kind": "task", "id": "t1" },
+    { "text": "chain:c1", "kind": "chain", "id": "c1" },
+    { "text": "team_run:r1", "kind": "team_run", "id": "r1" },
+    { "text": "sandbox:sb1", "kind": "sandbox", "id": "sb1" },
+    { "text": "chat:panel:p1:s-9", "kind": "chat", "id": "panel:p1:s-9" },
+    { "text": "chat:ws:conv-1", "kind": "chat", "id": "ws:conv-1" },
+    { "text": "artifact:w1:plan-de-pruebas", "kind": "artifact", "id": "w1:plan-de-pruebas" },
+    { "text": "review:rv1", "kind": "review", "id": "rv1" },
+    { "text": "branch:p1:feature/ABC-5-login", "kind": "branch", "id": "p1:feature/ABC-5-login" },
+    { "text": "pr:p1:42", "kind": "pr", "id": "p1:42" },
+    { "text": "check:7c1e", "kind": "check", "id": "7c1e" },
+    { "text": "repo:p1", "kind": "repo", "id": "p1" },
+    { "text": "commit:p1:9fceb02d", "kind": "commit", "id": "p1:9fceb02d" },
+    { "text": "pipeline_run:p1:github:8841", "kind": "pipeline_run", "id": "p1:github:8841" },
+    { "text": "api_collection:col-1", "kind": "api_collection", "id": "col-1" },
+    { "text": "api_request:rq-1", "kind": "api_request", "id": "rq-1" },
+    { "text": "db_connection:db-1", "kind": "db_connection", "id": "db-1" },
+    { "text": "flow:fl-1", "kind": "flow", "id": "fl-1" }
+  ],
+  "invalid": ["", "note", "note:", "note:   ", ":abc", "nope:1", "Note:1", "team-run:r1", "pipeline-run:p1:github:1", "repository:p1"]
+}

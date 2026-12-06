@@ -23,11 +23,6 @@ pub fn set_github_token(host: String, token: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn get_github_token(host: String) -> Result<Option<String>, String> {
-    secrets::get_secret(&secrets::github_token_key(&host))
-}
-
-#[tauri::command]
 pub fn delete_github_token(host: String) -> Result<(), String> {
     secrets::delete_secret(&secrets::github_token_key(&host))
 }
@@ -38,11 +33,6 @@ pub fn delete_github_token(host: String) -> Result<(), String> {
 #[tauri::command]
 pub fn set_gitlab_token(host: String, token: String) -> Result<(), String> {
     secrets::set_secret(&secrets::gitlab_token_key(&host), &token)
-}
-
-#[tauri::command]
-pub fn get_gitlab_token(host: String) -> Result<Option<String>, String> {
-    secrets::get_secret(&secrets::gitlab_token_key(&host))
 }
 
 #[tauri::command]

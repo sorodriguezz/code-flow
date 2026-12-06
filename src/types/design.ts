@@ -84,7 +84,6 @@ export interface DesignDoc {
 }
 
 export const TOKEN_GROUPS = ["color", "font", "size", "spacing", "radius", "shadow"] as const;
-export type TokenGroup = (typeof TOKEN_GROUPS)[number];
 
 export type DesignOp =
   | { op: "add_page"; page: DesignPage; index?: number }
@@ -164,13 +163,6 @@ export interface DesignA11yFinding {
   screen: string;
   node: string | null;
   message: string;
-}
-
-export interface DesignFlowEdge {
-  from: string;
-  to: string;
-  node: string | null;
-  label: string;
 }
 
 export interface DesignExportFile {

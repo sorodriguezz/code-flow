@@ -1,4 +1,5 @@
 import {
+  Activity,
   ArrowDownToLine,
   ArrowUpFromLine,
   Bot,
@@ -9,6 +10,7 @@ import {
   Cloud,
   Container,
   Database,
+  RadioTower,
   Download,
   FolderGit2,
   FolderPlus,
@@ -37,6 +39,7 @@ import {
   Wrench,
   Zap,
 } from "lucide-react";
+import { openInvestigate } from "../state/observeStore";
 import { TOOLS } from "./toolbox/catalog";
 import { appByKey, openRailApp } from "./railApps";
 import { canPasteJsonHere, pasteJsonInFocusedEditor } from "../components/editor/pasteJsonAsCode";
@@ -95,7 +98,9 @@ export type PaletteGroup =
   | "actions"
   | "api"
   | "tools"
-  | "settings";
+  | "settings"
+  /** What the workspace holds, found by name — see `paletteContent`. Only ever filled by a query. */
+  | "content";
 
 export interface PaletteItem {
   key: string;
@@ -105,6 +110,8 @@ export interface PaletteItem {
   onSelect: () => void;
   /** Key caps drawn at the end of the row — for the one action whose chord is not an app chord. */
   keys?: string[];
+  /** Said after the label, faint: what kind of thing a «Contenido» row is, and where it lives. */
+  hint?: string;
   /** Extra words the row is found by but never shows — the toolbox's "jwt", "b64", "epoch". */
   keywords?: string;
   /** On a «Frecuentes» row: the row it repeats, which is what gets counted when it is chosen. */
@@ -114,7 +121,7 @@ export interface PaletteItem {
 /** A scoped opening (from the "switch repository" / "switch workspace" / "switch branch"
  * shortcuts) narrows the palette to one group, so it acts as a dedicated picker. */
 export const SCOPE_GROUPS: Record<PaletteScope, PaletteGroup[]> = {
-  all: ["frequent", "workspaces", "projects", "branches", "views", "actions", "api", "tools", "settings"],
+  all: ["frequent", "workspaces", "projects", "branches", "views", "actions", "api", "tools", "settings", "content"],
   workspaces: ["workspaces"],
   projects: ["projects"],
 };
@@ -213,12 +220,13 @@ export const PALETTE_ALIASES: Record<string, string> = {
   "view:changes:": "cambios changes staging stage commit diff status modificaciones git preparar",
   "view:editor:": "editor archivos files codigo code vscode abrir open",
   "view:pipelines:": "ci cd pipeline pipelines github actions build deploy despliegue",
-  "view:reviewer:": "revisor calidad quality lint tests pruebas build sonar",
+  "view:reviewer:": "revisor calidad quality lint tests pruebas build sonar estado commit status verificar verify verificado verified hallazgos findings checks controles evidencia workspace repositorios repositories",
   "view:codemap:": "mapa map dependencias dependencies estructura structure",
   "view:env:": "env entorno environment variables dotenv secretos",
   "view:api:requests": "api postman insomnia bruno endpoint http rest graphql request peticion probar test curl",
   "view:api:database":
     "sql dbeaver datagrip tableplus query consulta consultar postgres mysql sqlite mongo redis base datos database tabla table",
+  "view:api:messaging": "mensajeria messaging kafka rabbitmq rabbit nats jetstream event hubs eventhubs broker cola colas queue queues topic topics tema temas dlq dead letter mensajes consumidores lag",
   "view:agents:": "agentes agents agent tareas tasks worktree worktrees ia ai",
   "view:stories:": "historias stories story tickets jira azure boards usuario",
   "view:remote:": "ssh sftp scp servidor servidores server vnc rdp remoto remote host conectar connect",
@@ -234,6 +242,7 @@ export const PALETTE_ALIASES: Record<string, string> = {
   "view:terminal": "terminal consola console shell bash zsh powershell cmd",
   "view:containers:": "docker contenedores containers kubernetes k8s pods compose",
   "view:services": "servicios services procesos processes npm run dev server levantar start",
+  "action:investigate": "investigar investigate observabilidad observability metricas metrics logs trazas traces prometheus loki tempo jaeger grafana incidente incident runbook latencia errores",
   "action:pr-from-link": "pull request pr review revisar github azure enlace link",
   "action:fetch": "git fetch",
   "action:pull": "git pull bajar traer",
@@ -252,6 +261,7 @@ export const GROUP_LABEL_KEY: Record<PaletteGroup, TranslationKey> = {
   api: "api.title",
   tools: "tabbar.toolbox",
   settings: "statusbar.settings",
+  content: "titlebar.content",
 };
 
 /** What the rows are built from — the palette's subscriptions, or the stores as they are now. */
@@ -367,6 +377,16 @@ export function buildPaletteItems({
       onSelect: () => (workspace ? openApiWorkspace(workspace) : setActiveView(id)),
       keys: viewRowKeys(id, workspace, overrides),
     })),
+    // «Mensajería» is a section of «Bases de datos», not a view of its own, but it is still a
+    // place: the row opens the databases app straight onto its brokers.
+    {
+      key: "view:api:messaging",
+      icon: RadioTower,
+      label: t("tabbar.messaging"),
+      group: "views" as const,
+      onSelect: () => useUiStore.getState().openMessaging(),
+      keys: ((chord) => (chord ? chordKeycaps(chord) : undefined))(bindingFor("view.messaging", overrides)),
+    },
     {
       key: "view:ai-panel",
       icon: MessageCircle,
@@ -420,6 +440,14 @@ export function buildPaletteItems({
           if (address?.trim()) openInCodeFlow(address);
         });
       },
+    },
+    // «Investigar»: asks which service once it is open.
+    {
+      key: "action:investigate",
+      icon: Activity,
+      label: t("observe.palette"),
+      group: "actions",
+      onSelect: () => openInvestigate(),
     },
     // Needs nothing but the link — no project open, no repository picked.
     {
@@ -649,7 +677,7 @@ function usageKeysOf(item: PaletteItem): { view?: string; command: string } {
   const command = paletteKey(item.group, item.key);
   if (item.group !== "views") return { command };
   const [, id, workspace] = item.key.split(":");
-  const view = id === "api" && workspace === "database" ? "databases" : id;
+  const view = id === "api" && workspace === "database" ? "databases" : id === "api" && workspace === "messaging" ? "messaging" : id;
   return { view, command };
 }
 

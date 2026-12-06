@@ -396,8 +396,6 @@ export default defineConfig(async () => ({
     //
     // The spread is not decoration: `exclude` replaces vitest's defaults rather than extending
     // them, so writing the pattern on its own would quietly put `node_modules` back in the scan.
-    // HDP's example project (`src-tauri/tests/fixtures/hdp_scheduling`) carries its own `node --test`
-    // suite: it is material the Rust harness verifies, not tests of this app.
-    exclude: [...configDefaults.exclude, "**/.claude/**", "src-tauri/tests/fixtures/**"],
+    exclude: [...configDefaults.exclude, "**/.claude/**"],
   },
 }));

@@ -90,7 +90,6 @@ export function TerminalSearch({
   // As the term or a toggle changes: from where the match already is, not onward from it.
   useEffect(() => {
     find("next", true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [term, caseSensitive, regex, dark]);
 
   useEffect(() => () => addon.clearDecorations(), [addon]);

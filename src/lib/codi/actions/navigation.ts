@@ -77,6 +77,7 @@ const VIEW_LABEL: Record<string, TranslationKey> = {
   pipelines: "tabbar.pipelines",
   reviewer: "tabbar.reviewer",
   codemap: "tabbar.codemap",
+  env: "tabbar.env",
 };
 
 export function viewName(view: MainView): string {
@@ -134,8 +135,8 @@ export function navigationActions(): CodiAction[] {
     defineAction({
       id: "view.open",
       title: {
-        en: "Show one of the open repository's tabs: graph, changes, editor, pipelines, reviewer or codemap. Rail apps open with app.open.",
-        es: "Muestra una pestaña del repositorio abierto: grafo, cambios, editor, pipelines, revisor o mapa. Las apps del rail se abren con app.open.",
+        en: "Show one of the open repository's tabs: graph, changes, editor, pipelines, reviewer, codemap or env. Rail apps open with app.open.",
+        es: "Muestra una pestaña del repositorio abierto: grafo, cambios, editor, pipelines, revisor, mapa o entorno. Las apps del rail se abren con app.open.",
       },
       aliases: { es: ["muestra", "muestrame", "abre", "ve a", "ve al", "cambia a", "pasa a", "llevame a"], en: ["show", "open", "go to", "switch to", "take me to"] },
       get vocabulary() {

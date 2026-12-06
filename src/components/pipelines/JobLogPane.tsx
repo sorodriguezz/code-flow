@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDownToLine, Copy, Download, LoaderCircle, Search, X } from "lucide-react";
+import { ArrowDownToLine, Copy, Download, LoaderCircle, MessageSquareText, Search, X } from "lucide-react";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { AiSparkles } from "../common/AiGlyph";
 import { analyzePipelineFailure, isRepoBusy, REPO_BUSY_MARKER, savePipelineJobLog } from "../../lib/tauri/commands";
@@ -18,6 +18,8 @@ import { Tooltip } from "../common/Tooltip";
 import { RunningGlyph, StatusGlyph } from "./RunList";
 import type { PipelineJob } from "../../types/domain";
 import { scrollBehavior } from "../../lib/motion";
+import { askInRepoChat } from "../../lib/aiPanelNav";
+import { askAboutLog } from "../../lib/askChat";
 
 /** One rendered line's height, in px. Fixed because the window below is computed from it. */
 const LINE_H = 20;
@@ -275,6 +277,22 @@ export function JobLogPane({
         <Tooltip label={t("pipelines.jumpToError")}>
           <button type="button" onClick={jumpToError} className={TOOLBAR}>
             <ArrowDownToLine size={13} />
+          </button>
+        </Tooltip>
+        {/* The end of this job's log in the repository's chat, to go on from the failure there:
+            left in its box, read before it is sent. */}
+        <Tooltip label={t("chat.askAboutThis")}>
+          <button
+            type="button"
+            aria-label={t("chat.askAboutThis")}
+            disabled={!job || !selection || lines.length === 0}
+            onClick={() => {
+              if (!job || !selection) return;
+              askInRepoChat(selection.projectId, askAboutLog(`${t("chat.askPipelineRun")} (${job.name})`, lines.map((line) => line.text).join("\n")));
+            }}
+            className={TOOLBAR}
+          >
+            <MessageSquareText size={13} />
           </button>
         </Tooltip>
         <Tooltip label={t("pipelines.copyLog")}>

@@ -11,6 +11,7 @@ import { ResizeHandle } from "../common/ResizeHandle";
 import { Tooltip } from "../common/Tooltip";
 import { fieldClass, inspectorClass, tabCountClass, underlineStripClass, underlineTabClass } from "../common/recipes";
 import { ArchDocumentToolbar } from "./ArchDocumentToolbar";
+import { RelatedChips } from "../links/RelatedChips";
 import { ArchNavigator } from "./ArchNavigator";
 import { ArchCanvasArea } from "./canvas/ArchFlowCanvas";
 import { useThemePalette } from "./palette";
@@ -55,6 +56,8 @@ export function ArchEditor({ documentsControl }: { documentsControl: ReactNode }
     <ArchModelContext.Provider value={model}>
       <div className="flex min-h-0 flex-1 flex-col" data-tour="arch-editor">
         <ArchDocumentToolbar model={model} documentsControl={documentsControl} />
+        {/* «Hilo»: the stories, designs and notes this architecture is tied to. */}
+        {model.docId && <RelatedChips target={`diagram:${model.docId}`} className="shrink-0 border-b border-[var(--cf-border)] bg-[var(--cf-surface)] px-3 py-1" />}
         <div className="flex shrink-0 items-stretch border-b border-[var(--cf-border)] bg-[var(--cf-surface)]">
           <div className={`${underlineStripClass} min-w-0 flex-1 !border-b-0`} role="group" aria-label={t("arch.lenses")} data-tour="arch-lenses">
             {LENSES.map((view) => {

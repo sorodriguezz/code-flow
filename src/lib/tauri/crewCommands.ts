@@ -16,7 +16,6 @@ export const backlogMove = (id: string, status: BacklogStatus, rank: number) => 
 export const backlogDelete = (id: string) => invoke<void>("backlog_delete", { id });
 export const backlogLink = (itemId: string, kind: BacklogLinkKind, refId: string) =>
   invoke<BacklogLink>("backlog_link", { itemId, kind, refId });
-export const backlogUnlink = (linkId: string) => invoke<void>("backlog_unlink", { linkId });
 export const backlogImportTickets = (workspaceId: string, tickets: TicketImport[]) =>
   invoke<BacklogItem[]>("backlog_import_tickets", { workspaceId, tickets });
 

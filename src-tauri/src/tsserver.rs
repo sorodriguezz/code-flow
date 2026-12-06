@@ -77,6 +77,49 @@ struct Session {
 
 type SessionSlot = Mutex<Option<Arc<Session>>>;
 
+/// When the server was last asked or told anything.
+fn last_used() -> &'static Mutex<Option<std::time::Instant>> {
+    static LAST: std::sync::OnceLock<Mutex<Option<std::time::Instant>>> = std::sync::OnceLock::new();
+    LAST.get_or_init(Mutex::default)
+}
+
+fn used() {
+    if let Ok(mut last) = last_used().lock() {
+        *last = Some(std::time::Instant::now());
+    }
+}
+
+/// Whether a server last used at `last` has gone `after` without a message.
+fn idle(last: Option<std::time::Instant>, now: std::time::Instant, after: std::time::Duration) -> bool {
+    last.is_some_and(|at| now.duration_since(at) >= after)
+}
+
+/// Once a minute, a server nobody has asked anything for as long as the language servers are
+/// allowed (`lsp::idle_limit`: half an hour, 5 min with battery saving at Máximo) is closed. It
+/// holds the whole project's types, which on a monorepo is hundreds of megabytes kept for an editor
+/// nobody is in. `tsserver:slept` goes out first, so the editor starts it again when it is next
+/// used instead of answering nothing. Started with the first server.
+fn spawn_sleeper(app: AppHandle) {
+    static STARTED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    if STARTED.set(()).is_err() {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            let Some(session) = current() else { continue };
+            let last = last_used().lock().ok().and_then(|last| *last);
+            let after = crate::lsp::idle_limit();
+            if !idle(last, std::time::Instant::now(), after) {
+                continue;
+            }
+            let _ = app.emit("tsserver:slept", json!({ "root": session.root }));
+            ts_stop().await;
+            crate::applog::info(&format!("tsserver of {} closed after {} min idle", session.root, after.as_secs() / 60));
+        }
+    });
+}
+
 fn slot() -> &'static SessionSlot {
     static SLOT: std::sync::OnceLock<SessionSlot> = std::sync::OnceLock::new();
     SLOT.get_or_init(SessionSlot::default)
@@ -257,10 +300,12 @@ pub async fn ts_start(app: AppHandle, repo_path: String) -> Result<Started, Stri
     // work — to arrive at the same place.
     if let Some(existing) = current() {
         if existing.root == repo_path {
+            used();
             return Ok(Started::Server { script: existing.script.clone() });
         }
     }
     ts_stop().await;
+    spawn_sleeper(app.clone());
 
     // Blocking, both of them: `find_compiler` stats a few folders and `node_program` can ask a
     // login shell for its `PATH`. Off the async runtime rather than on a worker thread it would
@@ -396,6 +441,7 @@ pub async fn ts_start(app: AppHandle, repo_path: String) -> Result<Started, Stri
     if let Ok(mut guard) = slot().lock() {
         *guard = Some(session);
     }
+    used();
     Ok(started)
 }
 
@@ -403,6 +449,7 @@ pub async fn ts_start(app: AppHandle, repo_path: String) -> Result<Started, Stri
 #[tauri::command]
 pub async fn ts_request(command: String, arguments: Value) -> Result<Value, String> {
     let session = current().ok_or("tsserver is not running")?;
+    used();
     let seq = session.next_seq.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = oneshot::channel();
     session
@@ -448,6 +495,7 @@ pub async fn ts_request(command: String, arguments: Value) -> Result<Value, Stri
 #[tauri::command]
 pub async fn ts_notify(command: String, arguments: Value) -> Result<i64, String> {
     let session = current().ok_or("tsserver is not running")?;
+    used();
     let seq = session.next_seq.fetch_add(1, Ordering::Relaxed);
     let payload = json!({ "seq": seq, "type": "request", "command": command, "arguments": arguments });
     session
@@ -474,6 +522,16 @@ pub async fn ts_stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_server_is_idle_only_once_it_was_used_and_then_left() {
+        let after = std::time::Duration::from_secs(60);
+        let now = std::time::Instant::now() + after * 3;
+        assert!(idle(Some(now - after * 2), now, after));
+        assert!(!idle(Some(now - std::time::Duration::from_secs(5)), now, after));
+        // Never used: nothing was started, so there is nothing to close.
+        assert!(!idle(None, now, after));
+    }
 
     #[test]
     fn finds_typescript_only_where_it_is_installed() {

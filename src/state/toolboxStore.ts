@@ -32,6 +32,12 @@ function idList(raw: string | null): string[] {
 
 interface ToolboxState {
   activeId: string;
+  /**
+   * The landing page instead of a tool: every tool as a card, and the «pega el dato» box. Shown
+   * until a tool has ever been opened, and again whenever the user goes back to it. Stored as an
+   * empty `toolbox_last_tool`, so it survives a restart the same way the open tool does.
+   */
+  home: boolean;
   /** Per tool, per field — in memory only (see the file comment). */
   inputs: Record<string, Record<string, unknown>>;
   loaded: boolean;
@@ -40,17 +46,23 @@ interface ToolboxState {
   favorites: string[];
   load: () => Promise<void>;
   open: (id: string) => void;
+  goHome: () => void;
   setInput: (tool: string, field: string, value: unknown) => void;
   toggleFavorite: (id: string) => void;
+  /** Sets several fields of a tool at once — «Cargar ejemplo» fills a tool this way. */
+  patchInputs: (tool: string, fields: Record<string, unknown>) => void;
   /**
    * Opens `id` with `text` in its input — «Enviar a» and the clipboard detection. `extra` sets
-   * other fields of that tool alongside, such as a two-way tool's `direction`.
+   * other fields of that tool alongside, such as a two-way tool's `direction`. `field` puts the
+   * text somewhere other than the tool's main input: a pasted hash goes into «Comparar con un
+   * hash», not into the text to be hashed.
    */
-  sendTo: (id: string, text: string, extra?: Record<string, unknown>) => void;
+  sendTo: (id: string, text: string, extra?: Record<string, unknown>, field?: string) => void;
 }
 
 export const useToolboxStore = create<ToolboxState>((set, get) => ({
   activeId: TOOLS[0].id,
+  home: true,
   inputs: {},
   loaded: false,
   recent: [],
@@ -59,8 +71,12 @@ export const useToolboxStore = create<ToolboxState>((set, get) => ({
     const [last, recent, favorites] = await Promise.all(
       [LAST_KEY, RECENT_KEY, FAVORITES_KEY].map((key) => getSetting(key).catch(() => null)),
     );
+    const known = Boolean(last && toolById(last));
     set({
-      activeId: last && toolById(last) ? last : get().activeId,
+      activeId: known ? (last as string) : get().activeId,
+      // Nothing stored leaves it as it is: the landing on a first run, and the tool the palette
+      // opened a moment ago when its write has not landed yet.
+      home: known ? false : get().home,
       recent: idList(recent),
       favorites: idList(favorites),
       loaded: true,
@@ -69,9 +85,13 @@ export const useToolboxStore = create<ToolboxState>((set, get) => ({
   open: (id) => {
     if (!toolById(id)) return;
     const recent = [id, ...get().recent.filter((other) => other !== id)].slice(0, RECENT_MAX);
-    set({ activeId: id, recent });
+    set({ activeId: id, home: false, recent });
     void setSetting(LAST_KEY, id).catch(() => {});
     void setSetting(RECENT_KEY, JSON.stringify(recent)).catch(() => {});
+  },
+  goHome: () => {
+    set({ home: true });
+    void setSetting(LAST_KEY, "").catch(() => {});
   },
   setInput: (tool, field, value) =>
     set((s) => ({ inputs: { ...s.inputs, [tool]: { ...s.inputs[tool], [field]: value } } })),
@@ -81,10 +101,11 @@ export const useToolboxStore = create<ToolboxState>((set, get) => ({
     set({ favorites });
     void setSetting(FAVORITES_KEY, JSON.stringify(favorites)).catch(() => {});
   },
-  sendTo: (id, text, extra = {}) => {
-    const input = TOOL_INPUT[id];
-    if (!input) return;
-    set((s) => ({ inputs: { ...s.inputs, [id]: { ...s.inputs[id], ...extra, [input.field]: text } } }));
+  patchInputs: (tool, fields) => set((s) => ({ inputs: { ...s.inputs, [tool]: { ...s.inputs[tool], ...fields } } })),
+  sendTo: (id, text, extra = {}, field) => {
+    const target = field ?? TOOL_INPUT[id]?.field;
+    if (!target) return;
+    get().patchInputs(id, { ...extra, [target]: text });
     get().open(id);
   },
 }));

@@ -64,7 +64,7 @@ export function TeamChatContent({ chatId, onClose, controls, grip, shown = true 
       return;
     }
     scroll.current?.scrollTo({ top: scroll.current.scrollHeight, behavior: scrollBehavior() });
-  }, [state?.messages.length, state?.chat.activeRunId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [state?.messages.length, state?.chat.activeRunId]);
   useEffect(() => {
     if (!shown || !behind.current) return;
     behind.current = false;

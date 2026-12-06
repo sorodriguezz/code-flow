@@ -11,6 +11,7 @@ import { useToastStore } from "../../state/toastStore";
 import { translations } from "../i18n/translations";
 import { useLanguageStore } from "../../state/languageStore";
 import type { ApiCollection, ApiFolder, ApiRequestRow } from "../../types/api";
+import { useUiStore } from "../../state/uiStore";
 
 /**
  * Keeping shared collections in step with everyone else's copy.
@@ -35,10 +36,14 @@ import type { ApiCollection, ApiFolder, ApiRequestRow } from "../../types/api";
  * edit on top of ours. See the module comment in `db/api_sync.rs`.
  */
 
-/** How often to ask "has anything changed?" while the window is in front of someone. */
+/** How often to ask "has anything changed?" while the API client is in front of someone. */
 const PROBE_MS = 3_000;
 
-/** And while it isn't. A background window is worth keeping current, not worth keeping instant. */
+/**
+ * And while it isn't: the window hidden, or another app of this one on screen. A collection nobody
+ * is looking at is worth keeping current, not worth keeping instant — the API client stays mounted
+ * once visited, and was asking the server every three seconds from behind the editor or the chat.
+ */
 const HIDDEN_PROBE_MS = 30_000;
 
 /** After a local edit, wait for the typing to stop before sending it. */
@@ -267,7 +272,8 @@ function tick() {
   // One interval drives both cadences: a second timer that had to be torn down and rebuilt on every
   // visibility change is two things to keep in step instead of one number to compare against.
   sinceLastProbe += PROBE_MS;
-  const wanted = document.visibilityState === "visible" ? PROBE_MS : HIDDEN_PROBE_MS;
+  const watched = document.visibilityState === "visible" && useUiStore.getState().activeView === "api";
+  const wanted = watched ? PROBE_MS : HIDDEN_PROBE_MS;
   if (sinceLastProbe < wanted) return;
   sinceLastProbe = 0;
 

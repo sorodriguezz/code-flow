@@ -1146,6 +1146,9 @@ enum Replay {
     /// conversation itself: at the every-turn size a branch of a long thread was told its last three
     /// or four exchanges, each answer cut at 3,000 characters, and knew next to nothing of the rest.
     Once,
+    /// What a compaction hands the model that summarises it, on an engine whose model has the room:
+    /// as much of the conversation as there is to keep.
+    Summary,
 }
 
 impl Replay {
@@ -1154,18 +1157,37 @@ impl Replay {
         match self {
             Replay::EveryTurn => (16_000, 2_000, 3_000),
             Replay::Once => (40_000, 4_000, 12_000),
+            Replay::Summary => (100_000, 6_000, 16_000),
         }
     }
+}
+
+/// A repository conversation as it is told again: the text, and what it took to make it.
+#[derive(Default)]
+struct Replayed {
+    text: Option<String>,
+    /// Turns that did not fit and are said to be missing.
+    left_out: usize,
+    /// The answered turns it stands for — the ones a compaction already covers included.
+    turns: usize,
+    /// When the newest of them was filed.
+    through: Option<String>,
 }
 
 /// A repository conversation's turns so far, since its last `/clear`, for an engine that does not
 /// carry them itself. Failed turns are left out: an error is this app's sentence, not the model's.
 /// Turns that do not fit are said to be missing, so the model answers "that is not in what I have"
-/// rather than inventing them.
+/// rather than inventing them. A conversation that was compacted is told as its summary and the
+/// turns since (`queries::PanelCompaction`).
 fn panel_transcript(conn: &Connection, project_id: &str, conversation_id: &str, replay: Replay) -> Option<String> {
+    panel_replay(conn, project_id, conversation_id, replay).text
+}
+
+fn panel_replay(conn: &Connection, project_id: &str, conversation_id: &str, replay: Replay) -> Replayed {
     let (budget, question_chars, answer_chars) = replay.budget();
-    let turns = queries::get_conversation_messages_lite(conn, project_id, conversation_id).ok()?;
+    let Ok(turns) = queries::get_conversation_messages_lite(conn, project_id, conversation_id) else { return Replayed::default() };
     let cleared = queries::conversation_resets(conn, conversation_id).ok().and_then(|resets| resets.into_iter().max());
+    let compaction = queries::panel_compaction(conn, conversation_id).ok().flatten();
     let clip = |text: &str, max: usize| -> String {
         let text = text.trim();
         if text.chars().count() <= max {
@@ -1174,10 +1196,14 @@ fn panel_transcript(conn: &Connection, project_id: &str, conversation_id: &str, 
             format!("{}…", text.chars().take(max).collect::<String>())
         }
     };
-    let parts: Vec<String> = turns
+    let answered: Vec<&crate::db::models::ActivityLogEntry> = turns
         .iter()
         .filter(|turn| !turn.is_error && !turn.answer.trim().is_empty())
         .filter(|turn| cleared.as_deref().map_or(true, |at| turn.created_at.as_str() > at))
+        .collect();
+    let parts: Vec<String> = answered
+        .iter()
+        .filter(|turn| compaction.as_ref().is_none_or(|c| turn.created_at.as_str() > c.through.as_str()))
         .map(|turn| format!("User: {}\nAssistant: {}", clip(&turn.question, question_chars), clip(&turn.answer, answer_chars)))
         .collect();
     let mut kept: Vec<&String> = Vec::new();
@@ -1190,14 +1216,111 @@ fn panel_transcript(conn: &Connection, project_id: &str, conversation_id: &str, 
         kept.push(part);
     }
     kept.reverse();
-    if kept.is_empty() {
-        return None;
+    let left_out = parts.len() - kept.len();
+    let mut told: Vec<String> = Vec::new();
+    if let Some(compaction) = &compaction {
+        told.push(format!("[Resumen de los {} turnos anteriores, escrito al compactar la conversación. Es todo lo que tienes de ellos.]\n{}", compaction.turns, compaction.summary.trim()));
     }
-    let body = kept.iter().map(|part| part.as_str()).collect::<Vec<_>>().join("\n\n");
-    Some(match parts.len() - kept.len() {
-        0 => body,
-        left_out => format!("[…{left_out} turnos anteriores omitidos: no los tienes. Si te preguntan por ellos, dilo en vez de suponer.]\n\n{body}"),
-    })
+    if left_out > 0 {
+        told.push(format!("[…{left_out} turnos anteriores omitidos: no los tienes. Si te preguntan por ellos, dilo en vez de suponer.]"));
+    }
+    if !kept.is_empty() {
+        told.push(kept.iter().map(|part| part.as_str()).collect::<Vec<_>>().join("\n\n"));
+    }
+    Replayed {
+        text: (!kept.is_empty() || compaction.is_some()).then(|| told.join("\n\n")),
+        left_out,
+        turns: answered.len(),
+        through: answered.last().map(|turn| turn.created_at.clone()),
+    }
+}
+
+/// Compacts a repository conversation: its engine writes a summary of what the conversation would
+/// be told again, and from then on that summary stands in for those turns — in the fresh session
+/// its next question opens, and on every turn of an engine that keeps none. The app's own
+/// compaction, as the chat workspace has (`chat_cmd::chat_compact`): no turn is deleted, and
+/// [`repo_chat_uncompact`] puts the full replay back. No lease of its own — both callers hold the
+/// conversation's.
+///
+/// Compacting twice covers the whole conversation both times: the material is the summary already
+/// there and the turns since.
+async fn compact_panel(
+    app: AppHandle,
+    db: &State<'_, Db>,
+    project_id: &str,
+    conversation_id: &str,
+    config: &AiConfig,
+    guidance: Option<&str>,
+    run_id: Option<String>,
+) -> Result<queries::PanelCompaction, String> {
+    // A model that is handed the conversation on every turn has, by that, no room to spare: it is
+    // given what a fresh session would be, not the long form.
+    let size = if config.engine.resumes_sessions() { Replay::Summary } else { Replay::Once };
+    let replayed = {
+        let conn = db.0.lock().map_err(|e| e.to_string())?;
+        panel_replay(&conn, project_id, conversation_id, size)
+    };
+    let (Some(material), Some(through)) = (replayed.text, replayed.through) else {
+        return Err("there is nothing to compact yet".to_string());
+    };
+    // Not the repository: it reads a transcript and writes a paragraph.
+    let cwd = std::env::temp_dir().join("codeflow-compact").join(conversation_id);
+    let summary = super::chat_cmd::summarize_material(app, config, material, &cwd, guidance, run_id, true).await;
+    let _ = std::fs::remove_dir_all(&cwd);
+    let summary = summary?;
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    queries::set_panel_compaction(&conn, project_id, conversation_id, &summary, &through, replayed.turns as i64).map_err(|e| e.to_string())?;
+    queries::panel_compaction(&conn, conversation_id).map_err(|e| e.to_string())?.ok_or_else(|| "the compaction was not kept".to_string())
+}
+
+/// «Compactar» in a repository conversation, on any engine — see [`compact_panel`]. Runs the
+/// engine once, on the conversation's model (its fast one only if that fails), and takes the
+/// conversation's own lease: it
+/// cannot run beside a turn of the same conversation.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn repo_chat_compact(
+    app: AppHandle,
+    db: State<'_, Db>,
+    project_id: String,
+    conversation_id: String,
+    provider: Option<String>,
+    model: Option<String>,
+    account: Option<String>,
+    guidance: Option<String>,
+    run_id: Option<String>,
+) -> Result<queries::PanelCompaction, String> {
+    let (project, config) = {
+        let conn = db.0.lock().map_err(|e| e.to_string())?;
+        let project = queries::get_project(&conn, &project_id).map_err(|e| e.to_string())?.ok_or_else(|| "Project not found".to_string())?;
+        // The engine the conversation is on, as its turns choose it: the one pinned in the panel,
+        // else the chat routing of the repository's workspace.
+        let config = match (provider.as_deref(), model.as_deref()) {
+            (Some(p), m) if !p.trim().is_empty() => {
+                load_ai_config_as(&conn, p, m.unwrap_or("").trim(), ai_accounts::Choice::parse(account.as_deref()), Some(AiTask::Chat), Some(&project.workspace_id))?
+            }
+            _ => load_ai_config_in(&conn, AiTask::Chat, Some(&project.workspace_id))?,
+        };
+        (project, config)
+    };
+    let _lease = ai_locks::acquire_key(&format!("panel::{conversation_id}")).ok_or_else(|| format!("{}{}", ai_locks::BUSY_MARKER, project.name))?;
+    compact_panel(app, &db, &project_id, &conversation_id, &config, guidance.as_deref(), run_id).await
+}
+
+/// Undoes a repository conversation's compaction: its turns are told in full again, from its next
+/// question on. `false` when it had none.
+#[tauri::command]
+pub async fn repo_chat_uncompact(db: State<'_, Db>, conversation_id: String) -> Result<bool, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    queries::undo_panel_compaction(&conn, &conversation_id).map_err(|e| e.to_string())
+}
+
+/// A repository conversation's compaction, for its context meter: the summary and how many turns it
+/// stands for. `None` when it has none.
+#[tauri::command]
+pub async fn repo_chat_compaction(db: State<'_, Db>, conversation_id: String) -> Result<Option<queries::PanelCompaction>, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    queries::panel_compaction(&conn, &conversation_id).map_err(|e| e.to_string())
 }
 
 /// Open-ended chat about the project — "preguntas abiertas del repositorio", the free-text
@@ -1390,6 +1513,9 @@ pub async fn send_chat_message(
         // kept on disk — promised this question a fresh session, whatever session the caller holds.
         let session_id = match conversation_id.as_deref() {
             Some(id) if queries::conversation_reset_pending(&conn, &project_id, id).unwrap_or(false) => None,
+            // Compacted, or its compaction undone, since its last turn: the session it had holds
+            // the turns as they were, and the next one is told them as they now stand.
+            Some(id) if queries::panel_compaction_pending(&conn, &project_id, id).unwrap_or(false) => None,
             _ => session_id,
         };
         // A hybrid review resumes the planner's own session — the one that already read the
@@ -1438,6 +1564,37 @@ pub async fn send_chat_message(
     // true. After a `/clear` there is nothing to replay, since the transcript starts there.
     if !config.engine.resumes_sessions() || (session_id.is_none() && !account_changed) {
         let kind = if config.engine.resumes_sessions() { Replay::Once } else { Replay::EveryTurn };
+        // An engine told the conversation on every turn has a short budget for it, and what does
+        // not fit used to be dropped — the model was told "N turns omitted" and knew nothing of
+        // them. Past that point the conversation is compacted on the way, as the chat workspace
+        // does: a summary stands in for the turns instead of nothing. Under the same switch
+        // (`chat_auto_compact`), and never fatal — a summary that could not be written leaves the
+        // turn exactly as it was before this existed.
+        if kind == Replay::EveryTurn && step.is_none() {
+            if let Some(id) = conversation_id.as_deref() {
+                let overflowing = db.0.lock().ok().is_some_and(|conn| {
+                    let enabled = queries::get_setting(&conn, super::chat_cmd::CHAT_AUTO_COMPACT_KEY).ok().flatten().is_none_or(|raw| raw != "false");
+                    enabled && panel_replay(&conn, &project_id, id, kind).left_out > 0
+                });
+                if overflowing {
+                    if let Some(run) = run_id.as_deref() {
+                        crate::ai_runs::emit_compacting(&app, run, true);
+                    }
+                    // Boxed: the summary is a whole engine run, and this turn's future is large enough
+                    // already (see the stack note where the runtime is built, in `lib.rs`).
+                    let outcome = Box::pin(compact_panel(app.clone(), &db, &project_id, id, &config, None, run_id.clone())).await;
+                    if let Some(run) = run_id.as_deref() {
+                        crate::ai_runs::emit_compacting(&app, run, false);
+                    }
+                    if let Err(error) = outcome {
+                        if error.contains(ai_runs::CANCELLED_MARKER) {
+                            return Err(error);
+                        }
+                        eprintln!("automatic compaction of a repository conversation skipped: {error}");
+                    }
+                }
+            }
+        }
         let replay = conversation_id.as_deref().and_then(|id| {
             db.0.lock().ok().and_then(|conn| panel_transcript(&conn, &project_id, id, kind))
         });
@@ -1506,6 +1663,15 @@ pub async fn send_chat_message(
             let team_turn = conversation_id.as_deref().is_some_and(|id| crate::team::is_team_conversation(&conn, id));
             let rules = if team_turn { crate::chat_refs::artifacts::ARTIFACT_RULES.to_string() } else { ai::chat_turn_rules(&conn) };
             engine_message.push_str(said.say("rules", &rules));
+            // What the user pinned to this conversation (`context::pinned`): a file of this
+            // repository, a note, a few lines of instructions — each said once to a session.
+            let pins = crate::context::pinned::load(&conn, &said_key);
+            if !pins.is_empty() {
+                let roots = [crate::context::pinned::Root { id: &project.id, name: &project.name, path: &project.local_path }];
+                let cloud = config.provider != crate::local_agent::PROVIDER_ID;
+                let blocks = crate::context::pinned::blocks(&conn, &project.workspace_id, &roots, &pins, cloud, false);
+                context_sources.extend(crate::context::pinned::append(&mut engine_message, &mut said, blocks));
+            }
         }
         let mentioned = ai::mentioned_paths(&asked, &project.local_path);
         context_sources.extend(crate::context::mention_sources(&mentioned));
@@ -1539,16 +1705,34 @@ pub async fn send_chat_message(
         let cited = db
             .0
             .lock()
-            .map(|conn| crate::chat_refs::refs::mention_notes(&conn, &workspace_id, &asked, conversation_id.as_deref()))
+            .map(|conn| crate::chat_refs::refs::mention_notes(&conn, &workspace_id, &asked, conversation_id.as_deref(), reaches_tools))
             .unwrap_or_default();
         let cited = scrub(cited);
         if !cited.is_empty() {
             context_sources.push(crate::context::ContextSource::new(crate::context::SourceKind::Mention, "@chat / @artefacto", None));
             engine_message.push_str(&cited);
         }
-        let (editor_note, editor_sources) = crate::context::editor_note(&editor, std::path::Path::new(&project.local_path));
-        let editor_note = scrub(editor_note);
-        engine_message.push_str(said.say("editor", &editor_note));
+        // Tickets, pull requests, pipeline runs and saved requests cited with `@` (`links::cite`),
+        // read as this engine may read them.
+        let linked = scrub(db.0.lock().map(|conn| crate::links::cite::notes(&conn, &workspace_id, &asked, cloud)).unwrap_or_default());
+        if !linked.is_empty() {
+            context_sources.push(crate::context::ContextSource::new(crate::context::SourceKind::Mention, "@ticket / @pr / @pipeline / @request", None));
+            engine_message.push_str(&linked);
+        }
+        // The editor's state, part by part: each is said when the session does not hold that
+        // exact text, so a cursor that moved does not bring the selection and the unsaved buffers
+        // along again (`context::editor_note_parts`).
+        let (editor_parts, editor_sources) = crate::context::editor_note_parts(&editor, std::path::Path::new(&project.local_path));
+        let mut editor_note = String::new();
+        for (kind, text) in editor_parts {
+            let text = scrub(text);
+            let fresh = said.say(kind, &text);
+            if !fresh.is_empty() {
+                editor_note.push_str(if editor_note.is_empty() { crate::context::EDITOR_NOTE_HEAD } else { "\n" });
+                editor_note.push_str(fresh);
+            }
+        }
+        engine_message.push_str(&editor_note);
         context_sources.extend(editor_sources);
         // Whether this question needs the project attached at all (`context::need`): a follow-up or
         // a general question goes with the standing rules alone, and the model keeps its tools. Not
@@ -1730,12 +1914,28 @@ pub async fn send_chat_message(
         .as_deref()
         .zip(conversation_id.as_deref())
         .map(|(run, conversation)| crate::chat_refs::delegate::mark_run(run, conversation, &workspace_id));
+    // Which chat a question of this turn comes from (`agentcli::origin`), so an approval names it and
+    // is shown where it is. The panel's own chats only: a story's step, an agent task and a team
+    // member's turn are named by their folder, as before.
+    let _asking = conversation_id
+        .as_deref()
+        .filter(|_| step.is_none())
+        .filter(|id| db.0.lock().map(|conn| crate::agentcli::origin::is_panel_chat(&conn, id)).unwrap_or(false))
+        .map(|id| {
+            crate::agentcli::origin::Asking::turn(
+                &project.local_path,
+                None,
+                crate::agentcli::origin::AskChat { kind: "repo", conversation_id: id.to_string(), workspace_id: workspace_id.clone(), project_id: Some(project.id.clone()) },
+            )
+        });
     // The engine's future is boxed: three wrappers move what they are handed by value, and in a debug
     // build each move is a copy on the stack — the unboxed turn overflowed a tokio worker's 2 MB.
     // Kept: what the turn took mid-run is looked up by it afterwards (`crate::steer`).
     let steer_key = run_id.clone();
+    // What this turn carries besides the question, for «Ver lo enviado» (`ai_sent`).
+    let ledger = crate::ai_sent::Ledger { conversation: said_key.clone(), asked_chars: asked.chars().count(), said: said.tally() };
     let (result, trace) = ai_runs::scoped_with_trace(app, run_id, crate::context::with_unsaved(unsaved, crate::context::need::within(turn, async {
-        Box::pin(ai::chat_with_repo(
+        crate::ai_sent::with_ledger(ledger, Box::pin(ai::chat_with_repo(
             &*config.engine,
             &config.binary,
             &config.model,
@@ -1760,7 +1960,7 @@ pub async fn send_chat_message(
             effort.as_deref().map(str::trim).filter(|e| ai::effort::valid(e)),
             // A read-only turn (plan, a team member's worktree) keeps every question it has.
             full_access && !analysis,
-        ))
+        )))
         .await
     })))
     .await;
@@ -1943,6 +2143,19 @@ pub async fn send_chat_message(
                     message_id: &entry.id,
                 },
                 &run.text,
+            );
+            // What the question cited (`links::capture`): «this chat mentions that».
+            crate::links::capture::record_and_announce(
+                &title_app,
+                &conn,
+                &crate::chat_refs::artifacts::Origin {
+                    workspace_id: &workspace_id,
+                    surface: "panel",
+                    conversation_id: &conversation_id,
+                    project_id: Some(&project_id),
+                    message_id: &entry.id,
+                },
+                &asked,
             );
             entry.created_at
         })
@@ -2344,6 +2557,45 @@ mod tests {
         let short = queries::add_activity_log(&conn, "p", "small", Some("s1"), "hola", "Hola Ana", None, meta(), false).unwrap();
         queries::branch_chat_conversation(&conn, "p", "small", "small-fork", &short.created_at, "").unwrap();
         assert_eq!(panel_transcript(&conn, "p", "small-fork", Replay::Once).as_deref(), Some("User: hola\nAssistant: Hola Ana"));
+    }
+
+    /// A compacted conversation is told as its summary and the turns since — on every turn of an
+    /// engine with no session, where the turns that did not fit used to be dropped unsaid.
+    #[test]
+    fn a_compacted_conversation_is_told_as_its_summary_and_what_came_after() {
+        let conn = install();
+        conn.execute("INSERT INTO workspaces (id, name, sort_order, created_at) VALUES ('w', 'W', 0, '2026-01-01T00:00:00Z')", []).unwrap();
+        conn.execute("INSERT INTO projects (id, workspace_id, name, local_path, sort_order, created_at) VALUES ('p', 'w', 'P', '/tmp', 0, '2026-01-01T00:00:00Z')", []).unwrap();
+        let meta = queries::TurnMeta::default;
+        let mut through = String::new();
+        for n in 0..8 {
+            let answer = format!("respuesta {n} {}", "x".repeat(4_000));
+            through = queries::add_activity_log(&conn, "p", "conv", None, &format!("pregunta {n}"), &answer, None, meta(), false).unwrap().created_at;
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        // Eight long turns do not fit an every-turn replay: some are left out.
+        let before = panel_replay(&conn, "p", "conv", Replay::EveryTurn);
+        assert!(before.left_out > 0 && before.turns == 8);
+        assert_eq!(before.through.as_deref(), Some(through.as_str()));
+
+        queries::set_panel_compaction(&conn, "p", "conv", "Ana migra pedidos a la tabla nueva; falta el índice.", &through, 8).unwrap();
+        let after = panel_replay(&conn, "p", "conv", Replay::EveryTurn);
+        let told = after.text.unwrap();
+        assert!(told.starts_with("[Resumen de los 8 turnos anteriores") && told.contains("falta el índice"));
+        assert!(!told.contains("pregunta 0") && !told.contains("omitidos"), "the summary stands in for them: {told}");
+        assert_eq!(after.left_out, 0);
+
+        // A turn asked since rides after the summary, whole.
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        queries::add_activity_log(&conn, "p", "conv", None, "¿y el índice?", "Lo creo ahora.", None, meta(), false).unwrap();
+        let next = panel_replay(&conn, "p", "conv", Replay::EveryTurn);
+        let told = next.text.unwrap();
+        assert!(told.contains("falta el índice") && told.ends_with("User: ¿y el índice?\nAssistant: Lo creo ahora."));
+        assert_eq!(next.turns, 9, "a second compaction covers them all");
+
+        // Undone: the turns are told again, as far as they fit.
+        assert!(queries::undo_panel_compaction(&conn, "conv").unwrap());
+        assert!(panel_transcript(&conn, "p", "conv", Replay::EveryTurn).unwrap().contains("omitidos"));
     }
 }
 

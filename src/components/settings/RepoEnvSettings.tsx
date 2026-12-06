@@ -9,7 +9,7 @@ import { addToList } from "../../lib/env/config";
 import type { TranslationKey } from "../../lib/i18n/translations";
 
 /**
- * «Workspaces y proyectos › Entorno»: the files «Entorno» reads in every repository, and the
+ * «Workspaces y proyectos › Variables»: the files «Variables» reads in every repository, and the
  * folders it never walks into (user, 2026-10-23: «que se puedan configurar los archivos que
  * detecta»). A repository changes these on top from its own «Archivos detectados» popover; the
  * lists here are the defaults those changes apply to. Saved as `repo_env_patterns`.

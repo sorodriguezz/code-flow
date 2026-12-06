@@ -309,7 +309,6 @@ export function HostDetailsPanel() {
     setPassword("");
     setPasswordLoaded(false);
     setTab("connection");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [host?.id]);
 
   // The other half of `touched`: when somebody *else* changes one of the three, the box follows and
@@ -398,7 +397,6 @@ export function HostDetailsPanel() {
       });
     }, SAVE_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [spec, name, group, color]);
 
   useEffect(() => {
@@ -408,7 +406,6 @@ export function HostDetailsPanel() {
       void remoteSetPassword(host.id, password).catch((error) => pushErrorToast(String(error)));
     }, PASSWORD_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [password]);
 
   // Changing kind can pull the open tab out from under the panel — a host switched from SSH to FTP
@@ -425,7 +422,6 @@ export function HostDetailsPanel() {
         ? "connection"
         : current,
     );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [spec?.kind]);
 
   if (!host || !spec) return null;
@@ -2022,7 +2018,6 @@ function TagsField({ tags, onChange }: { tags: string[]; onChange: (tags: string
     if (!same) setDraft(tags.join(", "));
     // `draft` is deliberately not a dependency: this watches the *row*, and re-running it on every
     // keystroke is precisely the overwrite described above.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tags]);
 
   return (

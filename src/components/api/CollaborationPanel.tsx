@@ -181,7 +181,6 @@ export function CollaborationPanel() {
       .catch(() => {});
     // Only the first project matters here, and only until it has run once. Depending on the whole
     // list would re-run the backfill on every verdict written by a connection check.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refresh]);
 
   // Collections come from the database rather than from `apiStore`, which only ever holds the
@@ -300,7 +299,6 @@ export function CollaborationPanel() {
     // These are network calls, not a render concern, and `connections` is a fresh array on every
     // share refresh — depending on it would re-check every project every few seconds. The count and
     // the key fingerprint are the two things that actually mean "there is something new to ask".
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connections.length, keyFingerprint]);
 
   /** For a row, the script for that project — which also records this machine as the owner of the

@@ -11,6 +11,7 @@ import type { TranslationKey } from "../../lib/i18n/translations";
 import { Select, type SelectOption } from "../common/Select";
 import { Segmented } from "../common/Segmented";
 import { ProviderGlyph } from "../ai/ProviderGlyph";
+import { SentBreakdownCard } from "./SentBreakdownCard";
 
 /** The windows the picker offers, in hours. Mirrors nothing on the backend — it takes whatever it
  * is given and buckets accordingly — so the set is a product decision, not a constraint. */
@@ -209,6 +210,8 @@ export function UsageStatsSection() {
           <TaskTable tasks={stats.tasks} />
         </>
       )}
+
+      <SentBreakdownCard hours={hours} />
 
       {stats?.since && (
         <p className="text-[11px] text-[var(--cf-text-muted)]">
@@ -523,6 +526,7 @@ const TASK_LABELS: Record<string, TranslationKey> = {
   conflict: "usage.task.conflict",
   stories: "usage.task.stories",
   "stories-verify": "usage.task.storiesVerify",
+  "story-tests": "usage.task.storyTests",
   "work-item-review": "usage.task.workItemReview",
   "repo-doc": "usage.task.repoDoc",
   "workspace-doc": "usage.task.workspaceDoc",

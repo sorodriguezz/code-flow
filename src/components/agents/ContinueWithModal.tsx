@@ -37,7 +37,6 @@ export function ContinueWithModal({ taskId, onClose }: { taskId: string; onClose
 
   useEffect(() => {
     if (Object.keys(statuses).length === 0) void checkAll();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   if (!task) return null;

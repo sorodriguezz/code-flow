@@ -207,6 +207,7 @@ pub async fn design_generate(
             design_ai::Mode::Critique => "Haz la crítica UX del diseño.".to_string(),
             design_ai::Mode::FixA11y => "Corrige los problemas de la revisión.".to_string(),
             design_ai::Mode::Review => "Revisa la propuesta y arregla lo que esté mal.".to_string(),
+            design_ai::Mode::Compare => "Compara la pantalla diseñada con la página construida.".to_string(),
             design_ai::Mode::Edit => return Err("Escribe qué quieres diseñar o cambiar".into()),
         }
     } else {
@@ -216,7 +217,7 @@ pub async fn design_generate(
     // which draws nothing.
     let stream = run_id
         .as_ref()
-        .filter(|_| mode != design_ai::Mode::Critique && mode != design_ai::Mode::Review)
+        .filter(|_| mode != design_ai::Mode::Critique && mode != design_ai::Mode::Review && mode != design_ai::Mode::Compare)
         .map(|run| crate::ai::DeltaSink { conversation_id: format!("design:{id}"), message_id: run.clone() });
     let text = ai_runs::scoped(app.clone(), run_id.clone(), async {
         crate::ai::design_turn(&*config.engine, &config.binary, &config.model, &system, &ask, &data, &attachments, stream).await
@@ -233,6 +234,10 @@ pub async fn design_generate(
             design_ai::parse(&fixed, &row.doc).map_err(|e| format!("El modelo no devolvió operaciones válidas: {e}"))?
         }
     };
+    // A comparison changes nothing, whatever the model answered.
+    if mode == design_ai::Mode::Compare {
+        return Ok(Generated { proposal: None, summary: parsed.summary, ops: Vec::new(), outcomes: Vec::new(), unreadable: parsed.unreadable });
+    }
     let proposal = if parsed.ops.is_empty() || mode == design_ai::Mode::Review {
         None
     } else {
@@ -240,7 +245,7 @@ pub async fn design_generate(
             design_ai::Mode::Edit => "ai",
             design_ai::Mode::Critique => "critique",
             design_ai::Mode::FixA11y => "a11y",
-            design_ai::Mode::Review => "review",
+            design_ai::Mode::Review | design_ai::Mode::Compare => "review",
         };
         Some(store::add_proposal(&*conn_of(&db)?, &id, origin, &prompt, &parsed.summary, &parsed.ops)?)
     };
@@ -290,6 +295,143 @@ pub async fn design_capture(html: String, width: u32, check: Option<String>) -> 
     let path = dir.join(format!("{name}.png"));
     std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
     Ok(Capture { path: path.to_string_lossy().to_string(), report: read.evaluated })
+}
+
+/// A designed screen and the page built from it, measured the same way and read one against the
+/// other.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuiltComparison {
+    /// The designed screen, photographed.
+    pub design_shot: String,
+    /// The real page, photographed at the same width.
+    pub built_shot: String,
+    /// The two pictures as `data:` addresses, for the window to draw: it reads no files.
+    pub design_image: String,
+    pub built_image: String,
+    /// The page's own title, to tell at a glance that the address was the right one.
+    pub title: String,
+    /// What the page complained about while loading: a page that failed to fetch its data draws
+    /// differently for that reason, not for its styles.
+    pub errors: Vec<String>,
+    /// Where the page departs from the design, worst first.
+    pub findings: Vec<crate::quality::model::Finding>,
+    /// The comparison as it was kept in «Estado del commit».
+    pub run: Option<crate::quality::Run>,
+}
+
+/// The pictures the comparison leaves, in the app's temporary folder.
+fn shot_file(name: &str, png: &str) -> Result<String, String> {
+    let dir = std::env::temp_dir().join("codeflow-design-shots");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, png).map_err(|e| e.to_string())?;
+    let path = dir.join(format!("{name}.png"));
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    Ok(path.to_string_lossy().to_string())
+}
+
+/// «Comparar con lo construido»: screen `screen` of design `id` — as `html`, the page `screenHtml`
+/// wrote — against the real page at `url`, both drawn in the headless browser at `width` and both
+/// measured by `profile` (the source of `pageProfile`). The differences are kept as a run of
+/// «Estado del commit» about the design, on the repository it was compared for: `project_id`, or the one the
+/// design is attached to.
+///
+/// The window's, not a model's (`scripts/app-catalog.mjs`): it loads whatever address it is
+/// handed and writes evidence.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn design_compare_built(
+    db: State<'_, Db>,
+    id: String,
+    screen: String,
+    html: String,
+    width: u32,
+    url: String,
+    profile: String,
+    project_id: Option<String>,
+) -> Result<BuiltComparison, String> {
+    use crate::design::compare;
+    use crate::flows::nodes::browser::{read_page, ReadOptions};
+
+    let address = url::Url::parse(url.trim()).map_err(|_| "Esa dirección no es válida".to_string())?;
+    if !matches!(address.scheme(), "http" | "https") {
+        return Err("La dirección tiene que empezar con http:// o https://".into());
+    }
+    let (workspace_id, project) = {
+        let conn = conn_of(&db)?;
+        let row = store::get(&conn, &id)?.ok_or("El diseño ya no existe")?;
+        let project_id = project_id.filter(|p| !p.trim().is_empty()).or(row.origin_project_id.clone());
+        // A repository of another workspace is not this design's to be compared for.
+        let project = match project_id {
+            Some(project_id) => queries::get_project(&conn, &project_id).map_err(|e| e.to_string())?.filter(|p| p.workspace_id == row.workspace_id),
+            None => None,
+        };
+        (row.workspace_id, project)
+    };
+
+    let dir = std::env::temp_dir().join("codeflow-design-shots");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let name = uuid::Uuid::new_v4().simple().to_string();
+    let page = dir.join(format!("{name}.html"));
+    std::fs::write(&page, html).map_err(|e| e.to_string())?;
+    let file = url::Url::from_file_path(&page).map_err(|_| "Ruta inválida".to_string())?.to_string();
+    let options = |url: String, wait_for: &str, root: &str| ReadOptions {
+        url,
+        width,
+        height: 900,
+        wait_for: wait_for.into(),
+        // The typefaces — and a real page's data — arrive from the network; a short wait lets them draw.
+        wait_ms: 900,
+        screenshot: true,
+        full_page: true,
+        timeout: std::time::Duration::from_secs(40),
+        evaluate: Some(format!("({profile})({root})")),
+    };
+    // The two at once: neither waits on the other, and a slow page costs its own time only.
+    let (designed, built) = tokio::join!(
+        read_page(options(file, "[data-screen-id]", "document.querySelector('[data-screen-id]')")),
+        read_page(options(address.to_string(), "", "document.body")),
+    );
+    let _ = std::fs::remove_file(&page);
+    let designed = designed?;
+    let built = built.map_err(|error| format!("No se pudo abrir {address}: {error}"))?;
+
+    let design_png = designed.screenshot.ok_or("No se pudo capturar la pantalla diseñada")?;
+    let built_png = built.screenshot.ok_or("No se pudo capturar la página")?;
+    let design_shot = shot_file(&format!("{name}-design"), &design_png)?;
+    let built_shot = shot_file(&format!("{name}-built"), &built_png)?;
+    let read = |value: Value, what: &str| serde_json::from_value::<compare::Profile>(value).map_err(|error| format!("No se pudo medir {what}: {error}"));
+    let wanted = read(designed.evaluated, "la pantalla diseñada")?;
+    let got = read(built.evaluated, "la página")?;
+    let findings = compare::compare(&wanted, &got, &screen);
+
+    let subject = crate::links::EntityRef::new(crate::links::Kind::Design, id.clone()).to_string();
+    let summary = compare::summary(&findings, address.as_str());
+    let run = match project {
+        Some(project) => {
+            // Where the repository stands is read off the disk, away from the database lock.
+            let root = project.local_path.clone();
+            let (branch, sha) = tokio::task::spawn_blocking(move || crate::quality::place(&root)).await.map_err(|e| e.to_string())?;
+            crate::quality::NewRun::new(crate::quality::model::source::DESIGN_DIFF, workspace_id, project.id).on(branch, sha)
+        }
+        None => crate::quality::NewRun::new(crate::quality::model::source::DESIGN_DIFF, workspace_id, ""),
+    }
+    .about(subject)
+    .summary(summary)
+    .findings(findings.clone());
+    let run = {
+        let conn = conn_of(&db)?;
+        crate::quality::keep_on(&conn, run)
+    };
+    Ok(BuiltComparison {
+        design_shot,
+        built_shot,
+        design_image: format!("data:image/png;base64,{design_png}"),
+        built_image: format!("data:image/png;base64,{built_png}"),
+        title: built.title,         errors: built.errors.into_iter().take(12).collect(),
+        findings,
+        run,
+    })
 }
 
 /// Tokens read from a repository, to review before applying them as operations.
@@ -396,11 +538,23 @@ pub fn design_export_write(
 
 #[tauri::command]
 pub fn design_a11y(db: State<'_, Db>, id: String, screen: Option<String>) -> Result<Vec<a11y::Finding>, String> {
-    let row = store::get(&*conn_of(&db)?, &id)?.ok_or("El diseño ya no existe")?;
+    let conn = conn_of(&db)?;
+    let row = store::get(&conn, &id)?.ok_or("El diseño ya no existe")?;
     // «Revisión»: accessibility and what the tree tells of the composition; the canvas adds what
     // only the drawn screens show.
     let mut findings = a11y::review(&row.doc, screen.as_deref());
     findings.extend(crate::design::composition::review(&row.doc, screen.as_deref()));
+    // The whole design's review is kept with the rest of what was verified («Estado del commit»), once per
+    // answer: the panel asks every time it opens. One screen's is a look, not a verdict.
+    if screen.is_none() {
+        let verdict = crate::quality::adapt::design(&findings);
+        let mut run = crate::quality::NewRun::new(crate::quality::model::source::DESIGN, row.workspace_id.clone(), row.origin_project_id.clone().unwrap_or_default())
+            .about(crate::links::EntityRef::new(crate::links::Kind::Design, id.clone()).to_string())
+            .summary(row.name.clone())
+            .findings(verdict.findings);
+        run.status = verdict.status;
+        crate::quality::keep_on(&conn, run);
+    }
     Ok(findings)
 }
 

@@ -1,4 +1,4 @@
-//! «Entorno» — a repository's environment variables, across every file that sets them.
+//! «Variables» — a repository's environment variables, across every file that sets them.
 //!
 //! Asked for 2026-10-23: «Variables de entorno de los repos … Detecta `.env`, `.env.example`,
 //! `appsettings.*.json` y `launchSettings.json`. Tabla comparativa entre archivos/ambientes: qué

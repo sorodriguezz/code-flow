@@ -14,6 +14,7 @@ import type { ThemePreference } from "../../types/domain";
 import { useT } from "../../state/languageStore";
 import type { TranslationKey } from "../../lib/i18n/translations";
 import { PaneBlock, RailSection } from "./settingsNav";
+import { RailSettings } from "./RailSettings";
 import { ThinkingDesignSettings } from "./ThinkingDesignSettings";
 
 const OPTIONS: { id: ThemePreference; labelKey: TranslationKey; icon: typeof Sun }[] = [
@@ -389,6 +390,8 @@ export function ThemeSettings() {
               </PaneBlock>
             </>
           )}
+
+          {tab === "rail" && <RailSettings />}
 
           {tab === "thinking" && <ThinkingDesignSettings />}
 

@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { useChatPinsStore } from "./chatPinsStore";
 import { speakAnswer } from "../lib/speech/speakAnswer";
 import {
   chatBranchConversation,
@@ -2151,6 +2152,8 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     // left to send it to, and the files it carried went with the conversation's folder.
     recent = recent.filter((id) => id !== conversationId);
     dropChatQueue(queueOf(conversationId));
+    // What was pinned to it (`chat_pins:<id>`) names nothing now.
+    useChatPinsStore.getState().forget(conversationId);
     set((s) => {
       const { [conversationId]: dropped, ...rest } = s.byConversation;
       if (dropped?.revealingMessageId) stopRevealer(dropped.revealingMessageId);

@@ -48,7 +48,7 @@ export function TimestampTool() {
   const [zones, setZones] = useToolField<string[]>("timestamp", "zones", DEFAULT_ZONES);
   const [adding, setAdding] = useState("");
   const zoneOptions = useMemo(() => allZones().map((z) => ({ value: z, label: z })), []);
-  const parsed = useMemo(() => attempt(() => parseDateInput(input, unit)), [input, unit, input.trim() ? 0 : now]); // eslint-disable-line react-hooks/exhaustive-deps
+  const parsed = useMemo(() => attempt(() => parseDateInput(input, unit)), [input, unit, input.trim() ? 0 : now]);
   const d = parsed.value?.date;
   const ms = d?.getTime() ?? 0;
   return (
@@ -90,7 +90,7 @@ export function TimestampTool() {
             ]}
           />
           <div className={paneClass}>
-            <PaneHead label={t("toolbox.timestamp.zones")}>
+            <PaneHead label={t("toolbox.timestamp.zones")} hint={t("toolbox.timestamp.zonesHint")}>
               <Select size="compact" value={adding} placeholder={t("toolbox.timestamp.addZone")} onChange={setAdding} options={zoneOptions} className="w-52" />
               <button type="button" disabled={!adding || zones.includes(adding)} className={iconButtonClass({ size: "xs" })} aria-label={t("toolbox.timestamp.addZone")} onClick={() => setZones([...zones, adding])}>
                 <Plus size={13} />
@@ -177,6 +177,7 @@ export function DateCalcTool() {
               sub={`${diff.negative ? "−" : ""}${t("toolbox.date.calendar", { y: diff.years, m: diff.months, d: diff.days })} ${String(diff.hours).padStart(2, "0")}:${String(diff.minutes).padStart(2, "0")}:${String(diff.seconds).padStart(2, "0")}`}
             />
             <FactTable
+              plain
               className="shrink-0"
               rows={[
                 [t("toolbox.date.businessDays"), diff.businessDays.toLocaleString(locale)],
@@ -215,7 +216,7 @@ export function DateCalcTool() {
         {added ? (
           <>
             <Headline main={longDate(added)} sub={durationText ? `${sign === 1 ? "+" : "−"} ${durationText}` : undefined} />
-            <FactTable className="shrink-0" rows={[["ISO", toLocalIso(added)], ["ISO (UTC)", added.toISOString()], [t("toolbox.timestamp.seconds"), String(Math.floor(added.getTime() / 1000))]]} />
+            <FactTable plain className="shrink-0" rows={[["ISO", toLocalIso(added)], ["ISO (UTC)", added.toISOString()], [t("toolbox.timestamp.seconds"), String(Math.floor(added.getTime() / 1000))]]} />
             <button type="button" className="self-start text-[12px] text-[var(--cf-accent)] hover:underline" onClick={() => setTo(localInput(added))}>
               {t("toolbox.date.useAsTo")}
             </button>
@@ -262,7 +263,7 @@ export function CronTool() {
               </span>
             ))}
           </div>
-          <FactTable className="flex-1" rows={runs.map((d, i) => [`${i + 1}`, `${utc ? d.toISOString().replace("T", " ").slice(0, 19) + " UTC" : toLocalIso(d).replace("T", " ").slice(0, 19)} · ${d.toLocaleDateString(language, { weekday: "long" })}`])} />
+          <FactTable className="flex-1" title={t("toolbox.cron.next")} rows={runs.map((d, i) => [`${i + 1}`, `${utc ? d.toISOString().replace("T", " ").slice(0, 19) + " UTC" : toLocalIso(d).replace("T", " ").slice(0, 19)} · ${d.toLocaleDateString(language, { weekday: "long" })}`])} />
         </>
       ) : null}
     </>

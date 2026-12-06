@@ -4,15 +4,15 @@
 
 # CodeFlow
 
-### Tu cliente de Git de escritorio, con la IA que tú elijas.
+### Un espacio de trabajo de escritorio para todo el recorrido de un cambio, del requisito a lo que corre en producción, con la IA que tú elijas.
 
-Lee tu historial, revisa el pull request, mira la build que viene detrás, convierte un documento en
-un backlog y deja que la IA escriba tus commits, encuentre tus bugs y resuelva tus conflictos — en
-una sola app nativa y rápida. Después prueba el endpoint que acabas de cambiar, consulta la base de
-datos que hay detrás y entra por SSH a la máquina donde corre, sin salir de la ventana. **Tú decides
-qué modelo hace qué.**
+Escribe el requisito, diseña la pantalla, cambia el código, verifícalo, míralo correr y documéntalo
+en una sola app nativa. Catorce apps comparten un workspace con tus repositorios: revisa el pull
+request y mira su build; prueba el endpoint, consulta la base de datos, mira dentro del broker y
+entra a la máquina o al contenedor donde corre, sin salir de la ventana. **Tú decides qué modelo
+hace qué.**
 
-![versión](https://img.shields.io/badge/versión-2.9.27-6C5CE7)
+![versión](https://img.shields.io/badge/versión-3.0.0-6C5CE7)
 ![plataforma](https://img.shields.io/badge/plataforma-Windows%20%7C%20macOS-2D3436)
 ![proveedores](https://img.shields.io/badge/IA-7%20motores-00B894)
 ![idiomas](https://img.shields.io/badge/idiomas-EN%20%7C%20ES-0984E3)
@@ -27,31 +27,113 @@ qué modelo hace qué.**
 
 ---
 
-CodeFlow reúne en un solo sitio lo que normalmente está repartido entre tu cliente de Git, la web de
-GitHub/GitLab/Azure DevOps, tu tablero de Jira, monday o Azure, un cliente REST, una herramienta de
-bases de datos, un cliente SSH y una terminal aparte. Lees tu historial, preparas y confirmas
-cambios, abres y revisas pull requests, miras la build que viene detrás, escribes el backlog de lo
-que viene y trabajas con un asistente de IA que entiende tu repositorio.
+CodeFlow reúne en un solo sitio lo que normalmente está repartido entre un cliente de Git, la web de
+GitHub/GitLab/Azure DevOps, un tablero de Jira, monday o Azure, un cliente REST, una herramienta de
+bases de datos, un explorador de brokers, un cliente SSH, un panel de contenedores, un visor de
+métricas, logs y trazas, una herramienta de diseño, una app de notas y una terminal aparte. Un cambio suele pasar por todos: nace en un requisito o en una reunión, se
+vuelve una historia y un diseño, pasa a una rama y a un pull request, se verifica y termina
+documentado. CodeFlow le da a cada uno de esos pasos su propia app y lleva la cuenta de cómo se
+conectan entre sí.
 
-**Dos cosas que no vas a encontrar en otro cliente:** no te casa con un proveedor de IA — usa varios
-a la vez y dale cada tarea al modelo que le venga bien, incluido uno **local** si tu código no puede
-salir de tu máquina — y no es solo un cliente de Git. El rail del costado tiene una docena de
-herramientas que comparten un mismo workspace, y cualquiera puede sacarse a una ventana propia.
+**Dos cosas la distinguen.** No te casa con un proveedor de IA: usa varios a la vez y dale cada
+tarea al modelo que le venga bien, incluido uno **local** si tu código no puede salir de tu máquina.
+Y no es un cliente de Git con extras: Git es una de sus partes, no el centro. El rail del costado
+tiene catorce apps, casi todas del workspace y no de un repositorio en particular; cada
+repositorio suma sus propias pestañas, y cualquier app o repositorio puede sacarse a una ventana
+propia.
 
-## 🧩 Un workspace, una docena de herramientas
+## 🧩 Un workspace: las apps y las pestañas
 
-Cada icono del rail es una app completa, no un panel. Todas comparten el mismo **workspace**, así que
-cambiar de cliente cambia a la vez los repositorios, las colecciones, las conexiones, las notas y las
-credenciales — y ninguna se filtra a la ventana del cliente siguiente.
+Cada icono del rail es una app completa, no un panel. Casi todas pertenecen al **workspace**, así que
+cambiar de cliente cambia a la vez los repositorios, las colecciones, las conexiones, las notas y los
+diseños — y ninguna se filtra a la ventana del cliente siguiente. Cuatro son las mismas en cualquier
+workspace: Llavero, Chat, Contenedores y Herramientas.
 
-| | | |
-|---|---|---|
-| **Git** — grafo, diffs, ramas, stashes | **Pull requests** — GitHub · GitLab · Bitbucket · Azure DevOps | **Pipelines** — ejecuciones, aprobaciones, artefactos |
-| **Editor** — Monaco, LSP, notebooks, autocompletado local | **Terminal y servicios** — en orden de dependencias | **Agentes** — roles con su propio modelo |
-| **Cliente de API** — REST · GraphQL · WS · gRPC · MQTT · SSE | **Bases de datos** — 66 drivers, de SQLite a Snowflake | **Diagramas** — DBML y draw.io completo |
-| **Remoto** — SSH, SFTP, SMB, escritorios remotos, S3 y Azure | **Notas** — cuadernos Markdown con panel de IA | **Llavero** — bóveda de contraseñas cifrada |
-| **Historias** — un documento convertido en backlog | **Wiki** — documentación escrita desde el código | **Respaldos** — cifrados, programados, restaurables |
-| **Chat** — tus CLIs de IA, con o sin repo | **Nuevo proyecto** — veinte generadores, un formulario | **Pregunta rápida** — la IA desde cualquier app, con un atajo |
+**Las apps del rail**
+
+| App | Qué es |
+|---|---|
+| **Cliente de API** | Colecciones, entornos y peticiones — REST · GraphQL · WS · gRPC · MQTT · SSE |
+| **Bases de datos** | Conexiones, consolas y datos — 66 bases de datos, de SQLite a Snowflake — los brokers de mensajería (Kafka, RabbitMQ, NATS y Event Hubs) y archivos Parquet, CSV o JSON consultados con SQL |
+| **Agentes** | Roles con su propio modelo, y las tareas, cadenas y equipos en los que trabajan |
+| **Especificación** | Documentación, historias, criterios de aceptación y pruebas, escritas aquí y publicadas donde tu equipo las lee |
+| **Remoto** | Hosts SSH con sus shells, túneles, archivos y pantallas, más almacenamiento en S3 y Azure |
+| **Notas** | Cuadernos en Markdown con etiquetas, plantillas, panel de IA y reuniones grabadas |
+| **Diagramas** | Diagramas de flujo, ER y pizarras — DBML y draw.io completo |
+| **Llavero** | Contraseñas, claves, tarjetas y documentos, cifrados con una contraseña maestra |
+| **Chat** | Conversaciones con tus CLI de IA en una sola lista, con o sin repositorio |
+| **Flujos** | Automatizaciones con nodos: horarios, scripts, APIs e IA |
+| **Arquitectura** | La arquitectura de un sistema como documento: dibujada, revisada, simulada y explicada |
+| **Diseño** | Diseño UI/UX con IA: pantallas con layout real, tokens, componentes y prototipo, exportado a React (beta) |
+| **Contenedores** | Docker, Podman, Kubernetes y Azure en esta máquina |
+| **Herramientas** | Una caja de herramientas para desarrollo: codificadores, JWT, formateadores y generadores, todo local |
+
+**Las pestañas de un repositorio**
+
+| Pestaña | Qué muestra |
+|---|---|
+| **Grafo** | El historial de commits y lo que cambió cada uno |
+| **Cambios** | Preparar, confirmar y descartar, con una revisión de IA de lo que aún no está en un commit |
+| **Editor** | Monaco con servidores de lenguaje, notebooks, depuración, terminales y servicios |
+| **Revisor** | Qué se verificó en el commit en el que estás, y el pipeline de build, tests, SonarQube y Quality Gate corriendo en tu máquina |
+| **Mapa** | Los archivos y las declaraciones del repositorio, y quién usa qué |
+| **Variables** | Los archivos de variables del repositorio lado a lado: qué falta en cuál, qué está vacío y qué lee el código sin que ninguno lo declare |
+| **Pipelines** | Las ejecuciones de CI del host enlazado: grafo, logs, aprobaciones, artefactos |
+
+Pipelines aparece solo en los repositorios enlazados a un host que tiene CI, y la pestaña Revisor se
+enciende desde Ajustes. Alrededor de las apps y las pestañas está lo que no es ni una cosa ni la
+otra: los pull requests, el panel de terminal y servicios, la wiki escrita desde el código, veinte
+generadores de proyectos, los respaldos cifrados, la **Pregunta rápida** con un atajo y **Codi**, el
+asistente de voz.
+
+## 🧵 Hilo: qué está atado a qué
+
+Un cambio deja piezas en varias apps: la reunión donde se decidió, la historia, el diseño, la rama,
+el pull request, los controles, la documentación. **Hilo** muestra cómo se conectan esas piezas,
+partiendo desde cualquiera de ellas.
+
+- **Lo relacionado, en cada cosa.** Una nota, una historia, un diseño, un documento de arquitectura,
+  un ticket, una tarjeta del tablero y un pull request muestran lo que tienen ligado, sea del tipo
+  que sea: la reunión de la que salió una nota, el ticket con el que se publicó una historia, la
+  rama y el pull request donde se trabaja, su revisión, el entorno donde se probó, la tarea, la
+  cadena o el equipo que lo implementó, y los chats que lo citaron. Cada una se abre con un clic en
+  su app, aunque esté en otro workspace.
+- **«Ver recorrido» dibuja el camino completo** en columnas — Origen, Requisito, Diseño, Código,
+  Verificación y Documentación — hasta tres pasos de distancia. Una etapa sin nada se ve vacía, así
+  que una historia sin diseño, o código que nadie verificó, quedan a la vista.
+- **«Vincular» ata dos cosas a mano.** Busca por nombre entre las historias, diseños, tickets,
+  ramas, pull requests, notas, diagramas, tareas y chats del workspace, y también entre
+  repositorios, commits, corridas de pipeline, flujos, colecciones y peticiones del cliente de API
+  y conexiones de base de datos. El vínculo aparece en las dos cosas y se quita desde cualquiera. Lo que otra app ya guarda (la rama de un ticket, la reunión
+  de una nota) aparece solo.
+- **Solo se guardan hechos.** Un chat que cita una nota, una historia, un diseño, un documento de
+  arquitectura, otro chat o un artefacto deja registro de eso, y también uno que crea un diseño o propone cambios sobre él. No se adivina nada,
+  y un vínculo que descartas no vuelve a aparecer.
+- **Cita lo que quieres que el chat lea.** `@historia:` trae una historia por su clave del tablero
+  o por su título, con su descripción y sus criterios de aceptación, y `@arquitectura:` un documento
+  de Arquitectura con su contenido. «Implementa @historia:ABC-5 según @arquitectura:Citas» no
+  necesita una búsqueda previa.
+- **Los chats pueden seguir el hilo**, y en un turno que puede actuar también pueden vincular dos
+  cosas. Ese vínculo se marca «Vinculado por una IA» y lo puedes quitar. Lo de otro workspace y los
+  cuadernos «solo local» quedan fuera, igual que con las notas.
+- **«Copiar vínculo»** le da a cada cosa una dirección `codeflow://open?ref=…` para pegar en un
+  ticket, un documento o un mensaje. Al abrirla, CodeFlow muestra esa cosa en el workspace donde
+  esté.
+
+## 🧭 Tu espacio: el rail ordenado para tu trabajo
+
+Catorce apps son más de las que hacen falta en un día normal. **Ajustes › Apariencia › Tu espacio**
+ordena el rail para un tipo de trabajo, y nunca se desinstala nada.
+
+- **Nueve perfiles de trabajo**: Fullstack, Backend, Frontend, Arquitectura, DevOps / Plataforma,
+  QA, Diseño, Datos y Liderazgo técnico. Cada uno decide qué apps se ven y en qué orden.
+- **Un punto de partida, no un modo.** Si después mueves u ocultas algo, el perfil pasa a
+  «Personalizado».
+- **Oculta una app** con clic derecho › «Ocultar del riel». Las apps ocultas quedan a un clic bajo
+  «Más apps», y la paleta de comandos, los vínculos y los atajos las siguen abriendo.
+- **La paleta de comandos busca contenido, no solo comandos.** Desde dos letras encuentra por nombre
+  las notas, reuniones, diseños, diagramas, historias, tickets, tareas y chats del workspace, y los
+  abre.
 
 ## 🪟 Ventanas propias
 
@@ -65,8 +147,8 @@ de datos en otra, y el repositorio que estás editando en el medio.
 - **Cada ventana mantiene su propio workspace.** Cambiar de cliente en una no arrastra a las demás.
 - **Solo la ventana principal maneja los relojes** — el sondeo, la comprobación de actualizaciones, la
   agenda de respaldos — así que cuatro ventanas no significan cuatro de todo.
-- **Tú eliges cuántas** (0–8, cuatro por defecto), y Ajustes te dice lo que cuesta cada una en memoria
-  antes de decidir.
+- **Sin tope de cantidad**: abre las que tu máquina aguante. En macOS, el panel de CPU y memoria de
+  la barra de estado lista las ventanas abiertas con lo que ocupa cada una.
 
 ## ✨ Un vistazo
 
@@ -193,6 +275,29 @@ Todo lo que la IA arranca vive en segundo plano, no en la pantalla que lo lanzó
 - **Una ejecución que deja de responder se detiene** tras los minutos que elijas, y un aviso de cuota
   agotada te dice cuándo la renueva el proveedor.
 
+### El chat del repositorio y el del workspace
+
+El panel del asistente tiene dos chats — uno por repositorio y uno del workspace entero — con la
+misma caja para escribir.
+
+- **El chat de workspace ve el código**: recibe el archivo y la selección del editor, entiende
+  `@repo/símbolo`, `@repo:cambios`, `@repo:rama` y `@commit:`, y consulta el mapa de código de cada
+  repositorio a su alcance. «Aplicar al archivo» escribe en el repositorio que nombra el bloque.
+- **Cita lo que tengas**: escribir `@` muestra todas las categorías — archivos, notas, historias,
+  diseños, `@ticket:`, `@pr:`, `@pipeline:`, `@request:`. Una petición citada nunca lleva su
+  dirección ni sus credenciales.
+- **Contexto fijado**: un archivo, una nota o unas instrucciones que un chat tiene presentes sin
+  volver a pegarlas. Viajan una vez por sesión del motor, y de nuevo solo si cambian.
+- **Una aprobación dice qué chat la pide**, y aparece en la ventana donde está ese chat.
+- **«Preguntar al chat»** desde el árbol de archivos, Cambios, un log, un resultado de base de
+  datos, una respuesta del cliente de API o una nota. Deja el texto en la caja; nunca lo envía solo.
+- **Las referencias se abren**: un `ruta:línea` de una respuesta lleva al editor en esa línea.
+- **«Qué puede hacer este turno»** dice, junto al modelo, si puede leer el código, editar,
+  ejecutar comandos, usar las herramientas de la app y navegar. **«Ver lo enviado»** muestra lo
+  que CodeFlow puso alrededor de tu pregunta, y cuánto pesa cada parte.
+- **Cambia de proveedor a mitad de la conversación**, fija y archiva chats, y guarda una pregunta
+  como prompt para todo el workspace.
+
 ### Un chat propio
 
 La app **Chat** reúne tus conversaciones con los CLIs de IA en una sola lista — fijadas, con
@@ -302,6 +407,60 @@ datos, peticiones API y entradas del Llavero guardadas.
 Solo le responde a los shells que esta app abrió (llevan un token en su entorno) y escucha en loopback
 y en ningún otro sitio.
 
+## 📏 Estándares con los que programa la IA (HDP)
+
+Un modelo que escribe código en tu repositorio debería seguir las reglas del repositorio, no sus
+propias costumbres. **HDP** es opcional y viene apagado: se enciende en **Ajustes › Herramientas de
+IA › HDP**, para todo un workspace o para un repositorio, y el ajuste del repositorio manda.
+
+- **Estándares de ingeniería, según el stack**: código limpio, SOLID, arquitectura en capas,
+  patrones de diseño, manejo de errores, seguridad, testing, depuración, diseño de APIs,
+  dependencias y SQL, más guías de TypeScript, NestJS, React, Java y Python. La IA recibe un índice
+  corto y abre un estándar solo cuando va a escribir ese tipo de código, una vez por conversación.
+- **Las reglas del repositorio mandan.** `AGENTS.md`, `CLAUDE.md` y las skills del propio
+  repositorio (`.ai/skills/`) ganan sobre los estándares, y los estándares ganan sobre copiar código
+  existente con malas prácticas.
+- **Cada archivo en su lugar.** CodeFlow aprende del propio repositorio dónde vive cada tipo de
+  archivo y se lo dice a la IA. Si crea uno fuera de esa estructura, la detiene una vez y le dice
+  dónde van sus pares.
+- **Una revisión al terminar.** Antes de dar el cambio por listo, la IA lo revisa contra los puntos
+  «No hagas» y «Verifica» de los estándares que aplican a los archivos que tocó.
+- **Los checks que apruebas corren solos.** El lint, los tipos y los tests del repositorio corren en
+  una copia aislada después de cada turno que cambia archivos. Una tarjeta encima del chat muestra
+  lo que encontraron, y la IA lo recibe una sola vez, en su siguiente turno. El perfil de calidad lo
+  aprueba una persona y se guarda en CodeFlow y no en el repositorio, salvo que el repositorio ya
+  traiga su propio `.harness/quality.yaml`.
+- **Tus propios estándares.** La biblioteca permite ver, editar y restaurar cualquier estándar y
+  crear los de tu equipo, y en cada repositorio puedes apagar los que no quieras.
+- **Reglas de arquitectura que se comprueban solas**, sin IA: qué módulo no puede importar de
+  cuál, capas que solo miran hacia abajo, módulos que no deben importarse en círculo. Cada una con
+  su motivo, y bloquea o solo avisa. «Probar» muestra qué imports las rompen hoy y «Proponer desde
+  el código» sugiere las primeras. Corren con los demás controles, la IA las conoce mientras
+  programa, y solo una persona las guarda y las aprueba.
+
+## 🎙️ Codi: la app, por voz
+
+**Codi** es el asistente de voz: le dices lo que necesitas, lo hace en cualquier parte de la app y
+te responde en voz alta. Su ventana es pequeña y se queda encima de las demás. Muestra lo que
+escuchó, lo que hizo y lo que respondió, y también acepta órdenes escritas.
+
+- **Tres formas de escuchar**: por su nombre («Codi, abre flujos»), en conversación mientras su
+  ventana está abierta, o mientras mantienes una tecla.
+- **El audio no sale de tu máquina.** Escucha con un modelo que corre en tu equipo, Parakeet o
+  Whisper. Una orden clara se ejecuta al instante; una frase que hay que entender va al modelo
+  local y, si hace falta, al proveedor que elegiste para Codi, que solo puede usar las acciones de
+  CodeFlow. Con **Solo local**, nada sale del equipo.
+- **Órdenes y preguntas.** Abrir una app, cambiar de repositorio, hacer pull, reiniciar un
+  contenedor, sacar el chat a una ventana; o preguntar cuántos contenedores están corriendo y cómo
+  terminó el último pipeline de un repositorio. Lo que no se deshace, como un push, siempre te lo
+  confirma.
+- **Investiga en segundo plano.** Una pregunta sobre el código de un repositorio se busca dentro
+  del repositorio, con su mapa y sin cambiar nada, y te la responde cuando la tiene.
+- **Narra los tours guiados** y pasa de paso solo: dile «siguiente», «atrás», «pausa» o «termina el
+  tour».
+- **Obedece solo lo que dices o escribes en su ventana.** Lo que lee en pantallas, logs o código
+  son datos, no órdenes, y nunca dice una contraseña, un token ni una clave.
+
 ## 🌳 Git, visualmente
 
 <table>
@@ -405,6 +564,96 @@ panel que no tiene por qué ser un shell.
   salida a ese agente como el siguiente turno, que es el bucle que antes era un copiar y pegar.
 - **Un comando, todos los worktrees.** Desde una carrera, una línea escrita una vez abre un panel por
   worktree con el shell ya parado en él.
+
+## 🔬 Revisor: qué se verificó, y el pipeline de calidad en tu máquina
+
+La pestaña **Revisor** tiene dos mitades. **Estado del commit**, donde abre, responde si el commit
+en el que estás fue verificado. **Revisión** corre en tu máquina el pipeline de calidad del
+proyecto — build, tests, SonarQube y Quality Gate — tal como lo corre un servidor de CI.
+
+**Estado del commit**
+
+Los controles corren en muchos lugares, y casi todos sus resultados se mostraban una vez y se
+perdían. Aquí queda el último resultado de cada uno, lo haya corrido quien lo haya corrido.
+
+- **Todos los controles en un solo lugar**: los controles de HDP, la revisión, las pruebas, el
+  informe de dependencias, la revisión de secretos antes de un commit, la revisión de un pull
+  request, lo que un agente revisor dijo del trabajo de otro, la comparación de un diseño con la
+  página construida y los cambios en los contratos de API.
+- **Atado a un commit.** Una corrida en un commit anterior o en otra rama lo dice, y no cuenta ni a
+  favor ni en contra del actual. El repositorio queda «Verificado» solo cuando todos los controles
+  esperados corrieron en este commit y ninguno falló.
+- **Documentación al día**: un control encuentra lo que los documentos dicen y ya no es cierto —
+  enlaces e imágenes rotos, secciones que ya no existen, rutas y nombres de código que salieron
+  del código — en el Markdown del repositorio y en las notas y documentos de arquitectura que lo
+  citan. Sin IA y sin salir del equipo. Si git sabe a dónde se movió un archivo, «Aplicar» escribe
+  la ruta nueva.
+- **«Verificar todo»** corre los controles esperados que faltan — secretos, documentación,
+  controles de HDP, pruebas, revisión y dependencias — uno tras otro, con el progreso a la vista y sin impedir que
+  sigas trabajando. Cada control tiene además su «Correr ahora». Si uno no está configurado, lo
+  dice y lleva a donde se arregla; los que necesitan que elijas algo quedan listados como «Los
+  corres tú», con el camino a donde se inician.
+- **Una sola escala para todos los hallazgos**: Bloqueante, Alta, Media, Baja o Info, sin importar
+  la escala que use la herramienta que lo encontró. Los hallazgos se filtran por severidad y por
+  texto, y los que nombran un archivo lo abren en el editor.
+- **Un historial por control**: cada corrida queda guardada con su rama y su commit, para ver cuándo
+  empezó a fallar algo.
+- **A la vista antes de abrir un pull request.** El formulario muestra qué controles corrieron en
+  el commit que vas a publicar, cómo terminaron y cuáles faltan. Informa y no bloquea.
+- **«Workspace» lee lo mismo entre repositorios.** Junto a «Repositorio», muestra cada repositorio
+  del workspace con el resultado de sus controles y su último pipeline, los que tienen algo mal
+  primero, y las verificaciones que no pertenecen a un repositorio: corridas de colección del
+  cliente de API, escaneos de imágenes de contenedores y revisiones de diseño. No consulta la red:
+  lee lo que la app ya sabe.
+- **Un modelo puede leer los resultados, no escribirlos.** Un chat puede consultarlos, pero no
+  dejar anotado que algo pasó sin haberlo corrido.
+
+**Revisión**
+
+- **Etapas que se pueden leer**: Preparar, Compilar, Tests, SonarQube y Quality Gate, cada una con
+  su estado y su log. Puede seguir a SonarQube aunque fallen los tests, para que el informe salga
+  completo.
+- **Un SonarQube local**, que se descarga cuando lo pides y se verifica contra sumas fijadas. Solo
+  esta máquina puede acceder a él, y se detiene tras el tiempo de inactividad que elijas.
+- **Hallazgos, tests y cobertura**, cada uno en su pestaña: los hallazgos por severidad y con el
+  archivo a un clic, cada caso de prueba con su resultado, y los archivos con más líneas sin cubrir.
+- **Las reglas y el gate los eliges tú**: los perfiles por defecto de SonarQube, un conjunto más
+  estricto de CodeFlow, todas las reglas para una auditoría, o los perfiles de calidad copiados del
+  SonarQube Server de tu empresa o de SonarQube Cloud. Nunca se publica nada en ellos.
+- **Un informe de dependencias** en la misma pestaña: paquetes desactualizados, vulnerabilidades
+  conocidas y licencias por revisar, de un repositorio o de todo el workspace.
+- **Cada revisión queda guardada**, con el commit que analizó.
+
+## 🗺️ Mapa: el repositorio, por lo que declara
+
+La pestaña **Mapa** lee el repositorio y dibuja sus archivos y lo que declara cada uno, para
+orientarte en código que no escribiste.
+
+- **Todo el proyecto o carpeta por carpeta**, con cuántos archivos y declaraciones tiene cada una.
+- **Busca una función o una clase por su nombre.**
+- **Qué declara un archivo, qué importa y quién lo importa**, con los paquetes de los que depende.
+- **«Quién lo usa»** lista los usos de una declaración en todo el repositorio.
+- **Doble clic abre el archivo en el editor.**
+- **La IA puede tener el mismo mapa.** Un ajuste les entrega a los motores que trabajan en un
+  repositorio la búsqueda de símbolos, los usos y el esquema de cada archivo, servidos por CodeFlow
+  en esta máquina.
+
+## 🌱 Variables: los archivos de configuración, lado a lado
+
+La pestaña **Variables** encuentra los archivos de configuración del repositorio — `.env`,
+`appsettings`, `launchSettings`, Compose, Spring, YAML y JSON — y pone sus variables lado a lado, una
+columna por archivo.
+
+- **Los problemas, marcados en la variable**: falta en algunos archivos, no está en el ejemplo, está
+  solo en uno, o está vacía. Un filtro muestra solo esas.
+- **Lo que lee el código.** Una variable que el código lee y ningún archivo define, o que falta en
+  el archivo de ejemplo, aparece en la lista, y también las que nada en el código parece leer.
+- **Agrega una variable que falta** a un archivo desde esa lista, y abre cualquier archivo en el
+  editor.
+- **Mueve un secreto al Llavero.** El valor pasa al llavero y en el archivo queda una referencia en
+  su lugar. Cuando Servicios inicia el repositorio, lee el valor del Llavero y lo entrega como
+  variable de entorno.
+- **Tú eliges qué archivos se leen**: patrones, archivos agregados a mano y archivos que se ignoran.
 
 ## 🚦 La build que viene detrás del push
 
@@ -529,6 +778,22 @@ una rama:
   planificación en solo lectura; en Gemini, Open Code y Cline se le pide que lo haga.
 - Termina donde termina tu propio trabajo — en tu copia de trabajo, con un diff que leer.
 
+### Probar
+
+Cada historia lleva sus **casos de prueba** bajo los criterios, y de ahí sale la evidencia:
+
+- **Generar casos** propone casos por criterio — unitarios, de integración, de punta a punta o
+  manuales. Cada propuesta la aceptas, la editas o la descartas; también puedes escribir uno a mano.
+- **Escribir la prueba** le pasa un caso aceptado al chat del repositorio, que la escribe con
+  Playwright, Vitest o Jest siguiendo las convenciones del repositorio.
+- **Correr** ejecuta la prueba de un caso o las de toda la historia: pasa o falla por caso, con la
+  salida de lo que falló. Queda como evidencia de la historia y del commit, en el Hilo y en
+  Revisor › «Estado del commit». Los casos manuales los marca una persona, con una nota.
+- **Reportar defecto**, desde un caso que falla, crea el ticket en el tablero con la historia, el
+  criterio, los pasos, la salida y el commit.
+- **Cobertura por criterio**: cuántos pasan en este commit, cuántos fallan, cuántos no se probaron
+  aquí y cuántos no tienen caso. Un resultado solo vale para el commit en que corrió.
+
 ### Wiki
 
 La dirección contraria: lee el código y escribe la documentación técnica que las otras tres pestañas
@@ -541,6 +806,37 @@ dan por hecho que alguien escribió.
 
 Sale como Markdown editable, y se publica en tu wiki cuando dice lo que quieres decir — nunca encima
 de una edición que alguien hizo ahí mientras tanto: eso se vuelve una pregunta, no un cambio perdido.
+
+## 🖌️ Diseño: pantallas con layout real
+
+La app **Diseño** sirve para pantallas, flujos UX y un design system, hechos con IA o a mano. Lo
+que dibujas es layout real — flex, grid y tokens — así que el lienzo, el prototipo, la revisión de
+accesibilidad y el código exportado muestran lo mismo. Está en beta.
+
+- **Genera con tus propios modelos.** Describe una pantalla, un flujo o un cambio a lo
+  seleccionado, con una captura o un boceto de referencia si lo tienes. La propuesta llega como una
+  lista de cambios que ves en el lienzo y aceptas completa, en parte o nada.
+- **Un editor para dibujar**: frames, formas, texto, botones, campos, imágenes e íconos, con auto
+  layout, guías magnéticas, un inspector que muestra los tokens por su nombre, una variación por
+  ancho de pantalla, y deshacer para todo.
+- **Un design system**: tokens de color, tipografía, espaciado, radios y sombras con modo claro y
+  oscuro, que se pueden extraer de las variables CSS o del tema de Tailwind de un repositorio, y
+  componentes con variantes e instancias que siguen al original.
+- **Flujos UX y un prototipo** navegable con clics. El prototipo también se abre en una ventana
+  aparte, que se actualiza sola mientras sigues diseñando.
+- **Dos revisiones**: una de accesibilidad sin IA (contraste, tamaño de los objetivos táctiles,
+  tamaño de texto, campos sin etiqueta, imágenes sin texto alternativo) y una crítica UX con IA
+  cuyos arreglos llegan como propuesta.
+- **Comparar con lo construido.** «Comparar» toma la pantalla abierta y la dirección de la página
+  real — un servicio que levantaste, una vista previa, una página desplegada — y dibuja las dos al
+  mismo ancho. Lista dónde la página se aparta del diseño: textos que faltan, otra tipografía,
+  colores fuera de la paleta, tamaños fuera de la escala. Las capturas se ven lado a lado o
+  superpuestas, «Preguntar a la IA» suma lo que una medición no ve, y el resultado queda en Revisor › «Estado del
+  commit».
+- **Tres formas de llevarlo a un proyecto.** «Implementar» manda el diseño al chat del repositorio,
+  que lo construye con los componentes propios del repositorio; «Exportar código» genera React con
+  CSS Modules o Tailwind; «Adjuntar al repo» guarda el diseño como un archivo junto al código. Un
+  archivo o un frame de Figma se importa pegando su enlace. Nada se commitea por ti.
 
 ## 🛰️ Un cliente de API, integrado
 
@@ -563,6 +859,16 @@ cambió.
 - **Trae lo que ya tienes**: importa desde Postman, OpenAPI/Swagger, Insomnia (v4 y v5), Bruno, HAR o
   un comando cURL pelado. Exporta de vuelta a Postman, OpenAPI o al formato propio de CodeFlow.
 - **Ejecuta una colección entera** y lee el resultado como un informe.
+- **Compara dos versiones de un contrato.** «Comparar contrato…» lee OpenAPI o Swagger 2, GraphQL y
+  Protobuf, y clasifica cada cambio en «Rompe», «A saber» o «No rompe», según quién envía y quién
+  recibe. Compara dos versiones de un archivo del repositorio, un archivo contra lo que hoy sirve
+  una dirección, o dos textos pegados. Cuando algo se quita, busca quién lo sigue escribiendo en
+  los demás repositorios del workspace, y si una rama toca un contrato, el formulario del pull
+  request lo muestra.
+- **Verifica una colección contra un contrato.** El modo «Contra una colección» dice qué
+  solicitudes el contrato no describe, cuáles ya no lo cumplen y por qué, y qué operaciones no
+  ejercita ninguna solicitud. Al comparar dos versiones, cada cambio que rompe nombra las
+  solicitudes que alcanza.
 - **Genera el código** de una petición en el lenguaje en el que trabajas.
 - **Comparte una colección con tu equipo** a través de **tu propio** proyecto de Supabase. Los valores
   secretos nunca salen de tu máquina — solo viajan sus nombres — y tampoco tus valores actuales: tus
@@ -603,6 +909,46 @@ La consulta que necesitas comprobar está a una pestaña de la migración que ac
 - Las contraseñas van al **llavero del sistema** — también la que escribas dentro de una URL de
   conexión — nunca a la base de datos de la app.
 
+### Archivos de datos: SQL sobre un Parquet, un CSV o un JSON
+
+Al pie del explorador, **Archivos de datos** abre un Parquet, CSV/TSV o JSON/NDJSON (también `.gz`
+y `.zst`), o una carpeta de ellos como una sola tabla, y lo consulta con SQL sin importarlo a
+ninguna base.
+
+- **Vista previa, esquema y consola**: cada archivo abierto es una tabla, así que puedes unir
+  varios. La misma grilla, el mismo gráfico y el mismo editor que la consola de bases de datos.
+- **Perfilar** un archivo o el resultado de una consulta — nulos, distintos, mínimo y máximo, media
+  y cuartiles, valores más frecuentes e histograma por columna — y **exportar** el resultado a CSV,
+  Parquet o JSON.
+- **Funciona con DuckDB**: usa el que tengas instalado (1.2 o posterior) o, si lo pides, descarga
+  uno y lo verifica contra su huella SHA-256. Tus archivos no salen del equipo.
+- **Solo lee**, salvo que actives «Permitir cambios» para esa sesión: una sentencia de lectura, sin
+  abrir otros archivos, la red ni extensiones.
+
+## 📨 Mensajería: mirar dentro de un broker
+
+**Mensajería** muestra lo que viaja entre servicios cuando no es una petición. Es la otra mitad de
+Bases de datos: el selector «Datos | Mensajería» está arriba del explorador, y la paleta de
+comandos también la abre.
+
+- **Kafka, RabbitMQ, NATS (JetStream) y Azure Event Hubs**: temas, colas o streams, con cuántos
+  mensajes tiene cada uno, cuántos están entregados sin confirmar y cuántos consumidores hay.
+- **Los mensajes se leen sin sacarlos**: clave, cabeceras, hora y cuerpo, con el JSON ordenado.
+- **Colas muertas a la vista**: se marcan, suben al principio cuando tienen mensajes y se pueden
+  filtrar. Cada cola de RabbitMQ dice a dónde van los mensajes que rechaza.
+- **Consumidores**: en RabbitMQ, quién consume cada cola y desde qué conexión; en NATS, lo que a
+  cada consumidor le falta por recibir, lo que tiene sin confirmar y lo reentregado.
+- **Grupos de consumo y retraso en Kafka y Event Hubs**: cada grupo con su estado, sus miembros y
+  su retraso total, y por tema y partición el offset confirmado, el último y quién la lee. Un
+  grupo con retraso y sin miembros se marca «Nadie está leyendo»; uno cuyo retraso creció entre
+  dos lecturas, «Creciendo». Solo lectura: no se mueven offsets ni se borran grupos.
+- **Publicar, reenviar y vaciar.** «Reenviar» publica una copia del mensaje que estás viendo —
+  desde una cola muerta propone la cola de origen — y deja el original donde está. «Vaciar» pide
+  confirmación.
+- **La contraseña va al llavero del sistema, y cada conexión nace cerrada para los modelos.** En
+  «Leer», un chat puede listar canales y leer mensajes; publicar o vaciar exige «Leer y publicar»
+  y tu aprobación cada vez.
+
 ## 📐 Esquemas que puedes escribir, dibujar y probar
 
 Un esquema escrito en **DBML** se dibuja mientras tecleas — y el dibujo no es de solo lectura.
@@ -629,6 +975,48 @@ Junto a eso, el editor completo de **draw.io** va embebido en la app — todas l
 sin conexión — para los diagramas de flujo, C4 y secuencia que no son una base de datos. Exporta a PNG,
 SVG o PDF.
 
+## 🏛️ Arquitectura: el sistema como documento
+
+La app **Arquitectura** guarda la arquitectura de un sistema como un documento: lo dibujas, o lo
+generas desde lo que ya existe, y después lo revisas, lo simulas y le haces preguntas.
+
+- **Dibújala o genérala.** Arrastra componentes a un lienzo — genéricos y los de Azure, AWS y
+  Google Cloud, con zonas para agruparlos — o deja que la IA los proponga a partir de fuentes:
+  repositorios (Compose, Kubernetes, Terraform, OpenAPI, ADRs, sin leer nunca el `.env`),
+  documentos, un brief, o una cuenta cloud en solo lectura, donde nada se ejecuta hasta que
+  autorizas los comandos.
+- **Revisar** aplica reglas en cada cambio — puntos únicos de falla, datos expuestos, HTTP sin
+  cifrar — y dice cómo corregir cada una.
+- **Simular** sube el tráfico y apaga componentes para ver qué hace cola o falla. Las cifras que no
+  vienen de una fuente se marcan como estimadas.
+- **Preguntar** conversa con un modelo que lee el documento entero.
+- **Las decisiones y los riesgos viven junto al dibujo.** Un registro de decisión tiene su
+  contexto, las opciones puntuadas contra criterios con peso, la elegida y cuándo revisarla; los
+  riesgos se miden por impacto y probabilidad.
+- **Exporta** a SVG, PNG, PDF o `.arch.json`, o guarda el documento en un repositorio para que viaje
+  con su código.
+
+## 🔁 Flujos: automatizaciones como un grafo
+
+Un **flujo** es un grafo: lo arranca un disparador y cada nodo le pasa sus items al siguiente. Los
+nodos reutilizan el cliente de API y las conexiones de bases de datos del workspace, y los de IA
+corren con tus suscripciones o con un modelo local.
+
+- **Disparadores**: un horario, un webhook, una carpeta vigilada, un evento de un repositorio, o a
+  mano. Un flujo activo arranca solo mientras CodeFlow está abierto o en la bandeja, y una corrida
+  que necesita tu aprobación se puede responder desde el teléfono.
+- **Nodos en nueve familias**: disparadores, IA, código, red, datos, lógica, transformar, archivos
+  y el propio CodeFlow.
+- **Córrelo y míralo.** Cada nodo se marca cuando termina y los cables dicen cuántos items pasaron.
+  Un nodo se abre en tres columnas — lo que entró, lo que le dices, lo que salió — con datos reales
+  de la última ejecución, y «Probar paso» corre solo ese nodo.
+- **Cada ejecución queda guardada con sus datos**, las últimas 100 por flujo, con una cascada de
+  cuánto tardó cada nodo.
+- **Descríbelo y un modelo lo escribe.** La propuesta se dibuja sobre el lienzo, marcando lo nuevo,
+  lo cambiado y lo quitado, para que la aceptes o la descartes.
+- **Se comparte sin secretos.** Un flujo viaja como un archivo JSON con sus credenciales por nombre.
+  Uno que llega de afuera muestra lo que ejecutaría, y no se puede activar hasta que confíes en él.
+
 ## 🖥️ Las máquinas donde corre tu código
 
 Un cliente SSH que sabe que vive al lado de tus repositorios, en el mismo workspace que ellos.
@@ -648,6 +1036,49 @@ Un cliente SSH que sabe que vive al lado de tus repositorios, en el mismo worksp
   shares**, y **Amazon S3** — recorre buckets y contenedores, sube, descarga y borra, con la clave de la
   cuenta en el llavero del sistema y nunca en la conexión que guardaste.
 
+## 📦 Contenedores: los motores de esta máquina
+
+La app **Contenedores** trabaja con Docker, Podman, Kubernetes y Azure en esta máquina. Es la misma
+en cualquier workspace, porque un motor corre en el equipo y no en un proyecto.
+
+- **Contenedores, imágenes, volúmenes, redes y proyectos de Compose**, con el log, la terminal y la
+  inspección de cada contenedor. El detalle de un contenedor dice qué debilita su aislamiento y
+  cómo arreglarlo.
+- **Entornos por rama.** Corre varias ramas del mismo sistema a la vez, cada una con su propio
+  checkout, contenedores, red, volúmenes y puertos, a partir de un devcontainer o de un archivo
+  Compose.
+- **Un catálogo de servicios.** Con un clic levantas PostgreSQL, MySQL, SQL Server, MongoDB,
+  Valkey, Keycloak, Mailpit, MinIO, Azurite, RabbitMQ, Redpanda, WireMock, Qdrant, Jaeger o Grafana
+  LGTM. Las bases de datos aparecen solas como conexiones en Bases de datos, las contraseñas se
+  generan y quedan en el Llavero, y los puertos se publican solo en esta máquina.
+- **Sandboxes para agentes.** El trabajo de un agente corre en un contenedor aislado con su propio
+  worktree, usuario no root, raíz de solo lectura y la red que elijas, y guarda su evidencia:
+  comandos, pruebas, el diff final, el informe de política y el escaneo de la imagen.
+- **Políticas de seguridad por workspace**: prohibir contenedores privilegiados y el socket del
+  motor, exigir usuario no root y límites, bloquear imágenes con vulnerabilidades críticas. Los
+  escaneos de imágenes quedan guardados, y dos de ellos se pueden comparar.
+- **Kubernetes y Helm**: clústeres locales con kind, k3d o minikube, clústeres de Azure AKS a
+  través de Azure CLI, y releases de Helm con su historial, sus valores y la opción de revertir.
+
+## 🔭 Investigar: la telemetría de un servicio
+
+Desde un contenedor, una carga de Kubernetes o la paleta de comandos, **Investigar** muestra las
+métricas, los logs y las trazas de un servicio en un tramo de tiempo, de 15 minutos a 7 días. Lee
+de las fuentes que guardes en el workspace — Prometheus (o lo que hable su API), Loki, Tempo y
+Jaeger — y no es un tablero: no guarda paneles ni alertas.
+
+- **Métricas**: peticiones por segundo, proporción que falló y duración de las lentas (p95). Cada
+  gráfico muestra el PromQL con que se consultó, que puedes reescribir ahí mismo, y los mismos
+  valores se ven como tabla.
+- **Logs**: las líneas del servicio, las más nuevas primero, con su gravedad. Busca un texto,
+  quédate con una gravedad o escribe el LogQL.
+- **Trazas**: las más lentas primero y las fallidas marcadas. Al elegir una ves su cascada, cada
+  span bajo el que lo llamó.
+- **«Crear runbook»** deja una nota con lo que se vio y tres apartados para completar, que puedes
+  relacionar con la historia, el ticket o el pull request del incidente.
+- **Cada fuente guarda su token en el llavero del sistema y nace cerrada para los modelos.** Si la
+  abres, un chat solo lee.
+
 ## 📓 Notas, al lado del código que explican
 
 Cuadernos en Markdown para lo que se escribe *alrededor* del trabajo — la decisión, el runbook, el
@@ -656,6 +1087,26 @@ redacta y reescribe sin salir de la página. **Por workspace**, para que las not
 aparezcan en la ventana de otro. Las notas borradas esperan en una papelera de la que se pueden
 restaurar, renombrar una ofrece actualizar cada `[[enlace]]` hacia ella, y una nota o un cuaderno
 entero se exporta a HTML o PDF — mientras que los archivos `.md` se importan en sentido contrario.
+
+### Reuniones, grabadas en la nota
+
+Una reunión se puede grabar directo en una nota: la transcripción con quién dijo qué, y una IA que
+escribe el resumen o el acta.
+
+- **«Reunión ahora»** crea la nota, la abre y empieza a grabar en un solo paso, como videollamada o
+  presencial. La app también puede sugerir tomar notas cuando Teams, Zoom o una llamada en el
+  navegador empieza a usar el micrófono.
+- **El micrófono se cambia sin detener la grabación**: la barra de la reunión tiene la lista de
+  micrófonos, y al elegir otro la grabación sigue con ese sin corte.
+- **Se transcribe en este equipo**, con Whisper o Parakeet, salvo que elijas un servicio en la
+  nube. Los cuadernos marcados «solo local» siempre se transcriben aquí.
+- **Las voces se separan** en Persona 1, Persona 2…, y se reconocen las que guardaste.
+- **«Preparar reunión»** pregunta de qué trata y arma una nota con el objetivo, tus preguntas y las
+  decisiones que necesitas, completada con tus notas y reuniones anteriores sobre ese tema, cada
+  línea con un enlace a la nota de la que salió.
+- **Las reuniones que se continúan quedan relacionadas.** Una nota muestra qué reunión continúa,
+  qué se resolvió desde entonces y qué sigue pendiente.
+- **El audio se queda en este equipo.** Los respaldos llevan el texto.
 
 ## 🔑 Llavero, un gestor de contraseñas en la app
 
@@ -673,6 +1124,27 @@ texto en el escritorio.
 - **Tuyo para llevártelo**: expórtalo como un `.cfkeyring` cifrado, adjuntos incluidos, o como el JSON
   o CSV que importan Bitwarden y la mayoría de los gestores de contraseñas. Las exportaciones de
   Bitwarden y 1Password se importan en sentido contrario.
+
+## 🧰 Herramientas: utilidades de desarrollo, todo local
+
+Los trabajos chicos de un día cualquiera — decodificar un token, formatear un payload, generar un
+ID — resueltos dentro de la app. Todo corre en local y nada sale de la máquina.
+
+- **Una portada que te orienta**: pegas cualquier dato y te dice en qué herramienta abrirlo; debajo
+  están todas como tarjetas por categoría — codificar, JWT, formatear y convertir, texto,
+  generadores, tiempo, red y web, números, certificados y cifrado.
+- **Cada herramienta explica para qué sirve**: un encabezado con su descripción, «Cargar ejemplo»
+  para probarla sin datos a mano, paneles con una línea que dice qué va ahí y, donde ayuda a
+  elegir, una guía plegable «¿Cuál conviene usar?».
+- **Resultados con contexto**: tamaño, tiempo, copiar por fila o todos, y un aviso cuando un
+  algoritmo no sirve para seguridad.
+- **Pegar y detectar.** Un botón lee el portapapeles, reconoce qué hay — un JWT, un JSON, un
+  timestamp, un cron, Base64, un UUID, una URL, un certificado, un hash — y abre la herramienta
+  que corresponde con el contenido ya cargado.
+- **Envía la salida de una herramienta a otra**: un Base64 decodificado directo al formateador de
+  JSON.
+- **Las favoritas y las últimas que abriste** quedan arriba de la lista, y la búsqueda se recorre
+  con las flechas.
 
 ## 📱 Tu teléfono, cuando no estás en la máquina
 
@@ -723,10 +1195,10 @@ cuenta, sin nada publicado en internet.
 - **Escaneo de secretos antes de cada commit** — detecta API keys, tokens y llaves privadas, y te para
   a tiempo. Reglas deterministas, sin enviar nada a ningún sitio.
 - Tus **tokens y contraseñas viven en el llavero del sistema**, nunca en texto plano — los tokens de
-  hosting de Git, las contraseñas de bases de datos y cada credencial de API: campos de
-  autenticación, variables secretas, frases de paso de certificados y tokens OAuth. El almacén de
-  cookies del cliente de API se sella en reposo con una clave guardada ahí, y su historial se guarda
-  sin las credenciales que llevaba cada petición.
+  hosting de Git, las contraseñas de bases de datos, de brokers y de fuentes de telemetría, y cada
+  credencial de API: campos de autenticación, variables secretas, frases de paso de certificados y
+  tokens OAuth. El almacén de cookies del cliente de API se sella en reposo con una clave guardada
+  ahí, y su historial se guarda sin las credenciales que llevaba cada petición.
 - **Una Content-Security-Policy estricta** en las ventanas propias de la app: un script colado en una
   página no tiene dónde ejecutarse.
 - **Datos por usuario.** La base de datos, los ajustes y la bóveda viven en los datos de aplicación de
@@ -843,5 +1315,5 @@ Copyright © 2026 Sebastián Rodríguez Zapata. Todos los derechos reservados.
 ---
 
 <div align="center">
-<sub>Hecho para quien quiere Git, revisiones e IA en un solo flujo. 💜</sub>
+<sub>Hecho para quien quiere seguir un cambio de punta a punta sin cambiar de app. 💜</sub>
 </div>

@@ -522,7 +522,7 @@ pub fn scope_for_root(conn: &Connection, root: &str, cloud: bool) -> Option<Scop
 }
 
 /// The workspace's switch says its cloud engines may not search it.
-fn cloud_off(conn: &Connection, workspace_id: &str) -> bool {
+pub(crate) fn cloud_off(conn: &Connection, workspace_id: &str) -> bool {
     crate::db::queries::get_setting(conn, &cloud_key(workspace_id)).ok().flatten().is_some_and(|v| v == "0" || v == "false")
 }
 
@@ -1961,6 +1961,9 @@ pub fn read_note(conn: &Connection, workspace_id: Option<&str>, note_id: &str, c
     // whole story: the earlier meeting it continues, and what is still open between them.
     let (related, _) = crate::secret_scan::redact(&crate::note_relations::for_model(conn, workspace_id, id, cloud));
     let related = if related.is_empty() { String::new() } else { format!("\n\n---\n{related}") };
+    // And what it is tied to that is not a note (`crate::links`): its meeting, a story, a design.
+    let tied = crate::links::tools::for_model(conn, workspace_id, &crate::links::EntityRef::new(crate::links::Kind::Note, id), cloud);
+    let related = if tied.is_empty() { related } else { format!("{related}\n\n---\n{tied}") };
     Ok(wrap_untrusted(&format!("note:{id} — {title}{place} · updated {updated_at}\n\n{body}{related}")))
 }
 

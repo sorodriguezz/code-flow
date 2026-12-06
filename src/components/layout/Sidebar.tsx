@@ -1354,7 +1354,6 @@ function PullRequestsSection({ project }: { project: Project }) {
     return () => {
       cancelledRef.current = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project.id, activated]);
 
   useEffect(() => {
@@ -1399,7 +1398,6 @@ function PullRequestsSection({ project }: { project: Project }) {
     return () => {
       ref.current = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settingsOpen]);
 
   const onConnected = () => {
@@ -2706,6 +2704,8 @@ export function Sidebar() {
   // for and the animation carries the panel there; the full contents stay on screen for the whole
   // slide either way, and the chips only come in once a fold has landed.
   const asideRef = useRef<HTMLElement>(null);
+  /** The column inside the panel that carries the same width — see the comment where it renders. */
+  const asideBodyRef = useRef<HTMLDivElement>(null);
   const phase = useEdgeSlide(!collapsed, (opening) => slideSidebar(asideRef.current, sidebarWidth, opening));
   const folded = collapsed;
   const chips = phase === "closed";
@@ -2737,7 +2737,6 @@ export function Sidebar() {
         section.kind === "group" && section.group.collapsed && !needle ? [] : section.projects.filter(matches),
       ),
     // `matches` reads `needle`.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [sections, needle],
   );
   /** Every repository in panel order, folded groups included — what the folded rail shows. */
@@ -2977,7 +2976,7 @@ export function Sidebar() {
             way open, every project row spent the first frames laid out at 50px, wrapping its name
             and its hover actions onto three lines before snapping back. The AI panel gets this for
             free by unmounting; a panel that folds to a rail instead of vanishing has to say it. */}
-        <div style={{ width: chips ? SIDEBAR_COLLAPSED : sidebarWidth }} className="flex min-h-0 flex-1 flex-col">
+        <div ref={asideBodyRef} style={{ width: chips ? SIDEBAR_COLLAPSED : sidebarWidth }} className="flex min-h-0 flex-1 flex-col">
           {/* Above the first repository, and outside the scroller below it. Outside because the
               switcher names what that list *is* — a heading that scrolled away with the rows it
               heads would leave the panel unlabelled exactly when it is longest. Its menu escapes
@@ -3196,6 +3195,12 @@ export function Sidebar() {
           max={SIDEBAR_MAX}
           onChange={(w) => setSize("sidebarWidth", w)}
           onCommit={(w) => commitSize("sidebarWidth", w)}
+          // The drag moves the two widths in the DOM and tells the store once, when it ends: this
+          // component is the largest in the window and a render of it per frame was the drag's cost.
+          live={(w) => {
+            if (asideRef.current) asideRef.current.style.width = `${w}px`;
+            if (asideBodyRef.current) asideBodyRef.current.style.width = `${w}px`;
+          }}
           // Dragged well past the minimum it folds to its chips, as the fold button and the status
           // bar's toggle do — and unfolds at the width it had before the drag (user ask, 2026-11-23).
           onDragChange={(dragging) => {

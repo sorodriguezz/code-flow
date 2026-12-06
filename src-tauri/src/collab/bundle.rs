@@ -13,7 +13,7 @@
 //!
 //! An empty range (the start *is* the basis) needs no bundle at all: [`Pack::Nothing`].
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::git::cli;
 
@@ -131,15 +131,11 @@ pub fn fast_forward(worktree: &str, sha: &str) -> Result<(), String> {
     git_ok(worktree, &["merge", "--ff-only", "--quiet", sha]).map(|_| ())
 }
 
-/// Whether `path` exists as a directory with a git checkout in it.
-pub fn is_checkout(path: &str) -> bool {
-    Path::new(path).join(".git").exists()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+    use std::path::Path;
 
     fn commit(dir: &Path, file: &str, text: &str, message: &str) -> String {
         fs::write(dir.join(file), text).unwrap();

@@ -68,7 +68,6 @@ export function Base64Tool() {
         <TwoWayTool
           tool="base64"
           run={run}
-          sample="CodeFlow — herramientas locales ✓"
           options={<CheckLabel checked={urlSafe} onChange={setUrlSafe} label={t("toolbox.base64.urlSafe")} />}
         />
       ) : (
@@ -116,11 +115,11 @@ function Base64File() {
             </span>
           ) : null}
         </OptionsRow>
-        <TextPane label="Base64" value={file?.base64 ?? ""} error={error} />
-        <TextPane label="Data URI" value={dataUri} className="max-h-40" />
+        <TextPane label="Base64" hint={t("toolbox.base64.fileOut")} value={file?.base64 ?? ""} error={error} />
+        <TextPane compact label="Data URI" value={dataUri} className="max-h-40" />
       </div>
       <div className="flex min-h-0 flex-col gap-3">
-        <TextPane label={t("toolbox.base64.pasteDataUri")} value={pasted} onChange={setPasted} placeholder="data:image/png;base64,…" className="max-h-48" />
+        <TextPane compact label={t("toolbox.base64.pasteDataUri")} value={pasted} onChange={setPasted} placeholder="data:image/png;base64,…" className="max-h-48" />
         <div className={`${paneClass} flex-1`}>
           <PaneHead label={t("toolbox.preview")}>{data ? <CopyButton text={data.base64} /> : null}</PaneHead>
           <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-[repeating-conic-gradient(var(--cf-hover)_0%_25%,transparent_0%_50%)] bg-[length:16px_16px] p-3">
@@ -144,7 +143,6 @@ export function UrlTool() {
     <TwoWayTool
       tool="url"
       run={run}
-      sample="https://example.com/buscar?q=año nuevo&tag=c#"
       options={
         <>
           <CheckLabel checked={component} onChange={setComponent} label={t("toolbox.url.component")} />
@@ -163,7 +161,6 @@ export function HtmlTool() {
     <TwoWayTool
       tool="html"
       run={run}
-      sample={'<a href="/x?a=1&b=2">Ñandú «café»</a>'}
       options={<CheckLabel checked={nonAscii} onChange={setNonAscii} label={t("toolbox.html.nonAscii")} />}
     />
   );
@@ -182,7 +179,6 @@ export function UnicodeTool() {
       tool="unicode"
       run={run}
       labels={["toolbox.escape", "toolbox.unescape"]}
-      sample="Año 2026 — ¡listo! 🚀"
       options={
         <>
           <CheckLabel checked={braces} onChange={setBraces} label={t("toolbox.unicode.braces")} />
@@ -201,7 +197,6 @@ export function HexTool() {
     <TwoWayTool
       tool="hex"
       run={run}
-      sample="CodeFlow ñ"
       options={
         <Labeled label={t("toolbox.separator")}>
           <Select
@@ -222,17 +217,17 @@ export function HexTool() {
 
 export function BinaryTool() {
   const run = useCallback((input: string, d: Direction) => (d === "encode" ? textToBinary(input) : binaryToText(input)), []);
-  return <TwoWayTool tool="binary" run={run} sample="Hola" />;
+  return <TwoWayTool tool="binary" run={run} />;
 }
 
 export function PunycodeTool() {
   const run = useCallback((input: string, d: Direction) => input.split(/\r?\n/).map((l) => (d === "encode" ? domainToAscii(l.trim()) : domainToUnicode(l.trim()))).join("\n"), []);
-  return <TwoWayTool tool="punycode" run={run} labels={["toolbox.punycode.toAscii", "toolbox.punycode.toUnicode"]} sample="ñandú.cl" />;
+  return <TwoWayTool tool="punycode" run={run} labels={["toolbox.punycode.toAscii", "toolbox.punycode.toUnicode"]} />;
 }
 
 export function QuotedPrintableTool() {
   const run = useCallback((input: string, d: Direction) => (d === "encode" ? encodeQuotedPrintable(input) : decodeQuotedPrintable(input)), []);
-  return <TwoWayTool tool="qp" run={run} sample="Información confidencial: año 2026 = ✓" />;
+  return <TwoWayTool tool="qp" run={run} />;
 }
 
 export function GzipTool() {
@@ -244,7 +239,6 @@ export function GzipTool() {
       tool="gzip"
       run={run}
       labels={["toolbox.gzip.compress", "toolbox.gzip.decompress"]}
-      sample={'{"hello":"world","items":[1,2,3,4,5,6,7,8,9,10]}'}
       options={
         <Labeled label={t("toolbox.format")}>
           <Select

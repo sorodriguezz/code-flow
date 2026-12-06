@@ -3,6 +3,7 @@ import { Loader2 } from "lucide-react";
 import { Button } from "../common/Button";
 import { fieldClass } from "../common/recipes";
 import { Field, Sparkline, fmtPercent } from "./ui";
+import { useContainersOnScreen } from "./containerBits";
 import { fmtBinaryBytes as fmtBytes } from "./format";
 import { containersStats, containersUpdateLimits } from "../../lib/tauri/containersCommands";
 import { useT } from "../../state/languageStore";
@@ -43,9 +44,11 @@ export function ContainerStats({ runtime, context, id, running, memoryLimit, cpu
   const [series, setSeries] = useState<Series>(EMPTY);
   const [error, setError] = useState<string | null>(null);
   const last = useRef<{ at: number; rx: number; tx: number; disk: number } | null>(null);
+  // Left mounted when the user goes to another app: the sampling stops with the page off screen.
+  const onScreen = useContainersOnScreen();
 
   useEffect(() => {
-    if (!running) return;
+    if (!running || !onScreen) return;
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const tick = async () => {
@@ -92,7 +95,7 @@ export function ContainerStats({ runtime, context, id, running, memoryLimit, cpu
       alive = false;
       if (timer) clearTimeout(timer);
     };
-  }, [runtime, context, id, running]);
+  }, [runtime, context, id, running, onScreen]);
 
   if (!running) return <p className="p-4 text-[12px] text-[var(--cf-text-muted)]">{t("containers.notRunningContainer")}</p>;
   const latest = (values: number[]) => (values.length ? values[values.length - 1] : 0);

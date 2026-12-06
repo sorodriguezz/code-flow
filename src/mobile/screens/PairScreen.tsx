@@ -128,7 +128,6 @@ export function PairScreen({ onPaired }: { onPaired: () => void }) {
   // expired while the certificate warning was being read) falls back to the form with the reason.
   useEffect(() => {
     if (scanned) void submit(scanned);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scanned]);
 
   const probe =

@@ -18,6 +18,7 @@ import {
   Redo2,
   Shapes,
   SlidersHorizontal,
+  Link2,
   Sparkles,
   Sun,
   TextCursorInput,
@@ -32,6 +33,7 @@ import {
   Frame as FrameIcon,
   ScanLine,
   Rocket,
+  ScanEye,
   FileDown,
   AppWindow,
   MousePointer2,
@@ -66,6 +68,8 @@ import { FlowMap } from "./FlowMap";
 import { PrototypePlayer } from "./PrototypePlayer";
 import { ProjectDialog } from "./ProjectDialog";
 import { FigmaDialog } from "./FigmaDialog";
+import { CompareDialog } from "./CompareDialog";
+import { RelatedPanel } from "../links/RelatedPanel";
 
 /** Whether a side panel of the editor is open, remembered across designs and restarts. */
 function usePanelOpen(key: string): [boolean, (open: boolean) => void] {
@@ -249,14 +253,14 @@ function Editor() {
   const tool = useDesignStore((s) => s.tool);
   const setTool = useDesignStore((s) => s.setTool);
   const pending = useDesignStore((s) => s.proposals.filter((p) => p.status === "pending").length);
-  const [side, setSide] = useState<"inspect" | "tokens" | "ai">("inspect");
+  const [side, setSide] = useState<"inspect" | "tokens" | "ai" | "links">("inspect");
   const [leftOpen, setLeftOpen] = usePanelOpen("cf.design.leftPanel");
   const [rightOpen, setRightOpen] = usePanelOpen("cf.design.rightPanel");
-  const openSide = (next: "inspect" | "tokens" | "ai") => {
+  const openSide = (next: "inspect" | "tokens" | "ai" | "links") => {
     setSide(next);
     setRightOpen(true);
   };
-  const [dialog, setDialog] = useState<null | "implement" | "export" | "attach" | "figma">(null);
+  const [dialog, setDialog] = useState<null | "implement" | "export" | "attach" | "figma" | "compare">(null);
   const screen = activeScreen ? screenOf(current.doc, activeScreen) : null;
 
   // A new proposal from a chat brings the AI side forward.
@@ -467,6 +471,11 @@ function Editor() {
           <Button size="sm" variant="ghost" onClick={() => setDialog("figma")}>
             <FileDown size={13} /> Figma
           </Button>
+          <Tooltip label={t("design.compareHint")}>
+            <Button size="sm" variant="ghost" disabled={!screen} onClick={() => setDialog("compare")}>
+              <ScanEye size={13} /> {t("design.compare")}
+            </Button>
+          </Tooltip>
           <Button size="sm" variant="ghost" onClick={() => setDialog("export")}>
             {t("design.exportCode")}
           </Button>
@@ -501,6 +510,7 @@ function Editor() {
               ["inspect", SlidersHorizontal, "design.inspect"],
               ["tokens", Palette, "design.tokens"],
               ["ai", Sparkles, "design.ai"],
+              ["links", Link2, "links.title"],
             ] as const).map(([value, Icon, key]) => (
               <Tooltip key={value} label={t(key)} side="left">
                 <button type="button" className={`relative ${iconButtonClass({ size: "sm" })}`} onClick={() => openSide(value)} aria-label={t(key)}>
@@ -534,6 +544,18 @@ function Editor() {
               ]}
             />
             </div>
+            {/* «Hilo» beside the three, not among them: four labels do not fit this width. */}
+            <Tooltip label={t("links.title")}>
+              <button
+                type="button"
+                aria-pressed={side === "links"}
+                aria-label={t("links.title")}
+                onClick={() => setSide(side === "links" ? "inspect" : "links")}
+                className={`${iconButtonClass({ size: "sm" })} ${side === "links" ? "bg-[var(--cf-accent-soft)] !text-[var(--cf-accent)]" : ""}`}
+              >
+                <Link2 size={15} />
+              </button>
+            </Tooltip>
           </div>
           {preview && side !== "ai" && (
             <div className="border-b border-[var(--cf-border)] bg-[var(--cf-accent-soft)] px-3 py-1.5 text-[11.5px] text-[var(--cf-accent)]">
@@ -543,11 +565,14 @@ function Editor() {
           {side === "inspect" && <Inspector />}
           {side === "tokens" && <TokensPanel />}
           {side === "ai" && <DesignAiPanel />}
+          {/* «Hilo»: the story this design draws, the note it came from, the chat that made it. */}
+          {side === "links" && <RelatedPanel target={`design:${current.id}`} workspaceId={current.workspaceId} className="flex-1 pt-1" />}
         </div>
         )}
       </div>
       {dialog === "figma" && <FigmaDialog onClose={() => setDialog(null)} />}
-      {dialog && dialog !== "figma" && <ProjectDialog initial={dialog} onClose={() => setDialog(null)} />}
+      {dialog === "compare" && <CompareDialog onClose={() => setDialog(null)} />}
+      {dialog && dialog !== "figma" && dialog !== "compare" && <ProjectDialog initial={dialog} onClose={() => setDialog(null)} />}
     </>
   );
 }

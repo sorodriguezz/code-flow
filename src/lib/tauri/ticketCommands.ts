@@ -84,14 +84,6 @@ export interface TicketLink {
   updated_at: string;
 }
 
-export interface TicketStart {
-  link: TicketLink;
-  path: string;
-  branch: string;
-  prompt: string;
-  reused: boolean;
-}
-
 export interface TicketPrReference {
   ticket: Ticket;
   title_prefix: string;
@@ -107,16 +99,9 @@ export interface TicketAuto {
 
 export const ticketsList = () => invoke<TicketList>("tickets_list");
 
-/** The projects of each connected Azure organisation, for the «Proyectos» menu. */
-export const ticketsAzureProjects = () => invoke<{ account: string; projects: string[] }[]>("tickets_azure_projects");
 export const ticketsDetail = (ticket: Ticket) => invoke<TicketDetail>("tickets_detail", { ticket });
-export const ticketsStates = (ticket: Ticket) => invoke<TicketState[]>("tickets_states", { ticket });
 export const ticketsMove = (ticket: Ticket, state: string) => invoke<TicketMove>("tickets_move", { ticket, state });
 export const ticketsLinks = (workspaceId: string) => invoke<TicketLink[]>("tickets_links", { workspaceId });
-export const ticketsUnlink = (id: string) => invoke<void>("tickets_unlink", { id });
-export const ticketsBranchName = (ticket: Ticket) => invoke<string>("tickets_branch_name", { ticket });
-export const ticketsStart = (workspaceId: string, projectId: string, ticket: Ticket, branch: string | null) =>
-  invoke<TicketStart>("tickets_start", { workspaceId, projectId, ticket, branch });
 export const ticketsPrReference = (projectId: string, branch: string) =>
   invoke<TicketPrReference | null>("tickets_pr_reference", { projectId, branch });
 export const ticketsApplyReference = (title: string, body: string, titlePrefix: string, bodyLine: string) =>

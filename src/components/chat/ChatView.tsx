@@ -6,6 +6,7 @@ import { ChatWelcome } from "./ChatWelcome";
 import { ChatComposer } from "./ChatComposer";
 import { ContinueThreadDialog } from "./ContinueThreadDialog";
 import type { ContextReading } from "./ContextMeter";
+import type { PinScope } from "../ai/PinnedContext";
 import { ConversationSidebar } from "./ConversationSidebar";
 import { GroupView } from "./GroupView";
 import { COLUMN_GUTTER, READING_COLUMN } from "./chatChrome";
@@ -359,6 +360,14 @@ export function ChatView() {
     return null;
   }, [projectsByWorkspace, session.projectId]);
 
+  // What this conversation's pinned context may come from (`context::pinned`): its repository's
+  // files when it has one, the notes of its workspace, a few lines of instructions always.
+  const pinWorkspace = session.workspaceId || null;
+  const pinScope = useMemo<PinScope | undefined>(
+    () => (activeId ? { conversationId: activeId, workspaceId: pinWorkspace, projects: project ? [project] : [], spans: false } : undefined),
+    [activeId, pinWorkspace, project],
+  );
+
   const compacting = useConversationStore((s) => (activeId ? Boolean(s.compacting[activeId]) : false));
   const autoCompactEnabled = usePreferencesStore((s) => s.chatAutoCompactEnabled);
   const cavemanLevels = useConversationStore((s) => s.cavemanLevels);
@@ -451,6 +460,7 @@ export function ChatView() {
       compactedTurns: cut === null ? 0 : cut + 1,
       summary,
       compacting,
+      sentKey: activeId,
       onCompact: () => void compact(activeId),
       onUncompact: () => void uncompact(activeId),
     };
@@ -929,6 +939,7 @@ export function ChatView() {
               onAttachPath={activeId ? attachPath : undefined}
               onAttachBytes={activeId ? attachBytes : undefined}
               onRemoveAttachment={activeId ? (id) => void removeAttachment(activeId, id) : undefined}
+              pinScope={pinScope}
               sending={session.sending}
               turns={session.messages.length}
               draft={draft}

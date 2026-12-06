@@ -11,6 +11,7 @@ import type { Monaco } from "@monaco-editor/react";
 import { listDir } from "../../lib/tauri/commands";
 import { onLspDiagnostics, onLspExited, onLspRefresh, onLspSlept } from "../../lib/tauri/events";
 import { relPathFromModelUri } from "../../lib/editorModel";
+import { onEditorReturn } from "../../lib/editorReturn";
 import { LANGUAGE_SERVERS, NATIVE_TYPESCRIPT, lspLanguageOf, monacoLanguageOf } from "../../lib/lsp/servers";
 import { TS_LANGUAGES } from "../../lib/tsserver";
 import {
@@ -788,6 +789,11 @@ function installDiagnostics(monaco: Monaco): void {
   });
 
   void onLspSlept((event) => sleep(event.project_id));
+  // Closed for going unused, and the user is back in the editor: started again before the first
+  // hover goes unanswered, rather than on the first edit.
+  onEditorReturn(() => {
+    if (isAsleep()) wake();
+  });
   void onLspExited((event) => {
     forgetSession(event.session_id);
     // A server that is gone vouches for nothing it said.

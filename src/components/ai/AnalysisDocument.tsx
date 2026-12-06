@@ -120,7 +120,6 @@ export function AnalysisDocument({ tabKey, projectId, jobId }: { tabKey: string;
       const top = scrollRef.current?.scrollTop;
       if (top !== undefined) useAiPanelStore.getState().setView(tabKey, { scroll: top });
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tabKey]);
   const expanded = view.expanded ?? EMPTY_FLAGS;
   const split = width >= SPLIT_MIN_WIDTH && findings.length > 0 && !hydrating;

@@ -17,6 +17,7 @@ import {
   chatInflightTurns,
   chatListWorkspaceConversations,
   chatListStagedAttachments,
+  chatMcpSet,
   chatRemoveAttachment,
   chatUncompact,
   chatContinueInNewThread,
@@ -61,6 +62,7 @@ import {
   retractQueued,
   settleSteers,
   holdChatQueue,
+  queuedAttachmentIds,
   queuedMessages,
   releaseChatQueue,
   restoreChatQueue,
@@ -70,10 +72,13 @@ import {
   type QueuedChatMessage,
 } from "./chatQueueStore";
 import { traceOf } from "./conversationStore";
+import { useChatPinsStore } from "./chatPinsStore";
 import { translate } from "./languageStore";
 import { notify } from "./notificationStore";
 import { pushErrorToast, pushSuccessToast } from "./toastStore";
 import { useWorkspaceStore } from "./workspaceStore";
+import { useUiStore } from "./uiStore";
+import { workspaceEditorState } from "../lib/wsChatEditor";
 import { confirmAction } from "./confirmStore";
 import type { EditingTurn } from "./chatStore";
 import { learnedKey } from "../lib/memoryToast";
@@ -217,6 +222,9 @@ interface WsChatState {
   setCaveman: (conversationId: string, level: string) => Promise<void>;
   setPlan: (conversationId: string, on: boolean) => void;
   setPermissions: (conversationId: string, permissions: ChatPermissions) => void;
+  /** Starts a blank chat on what `parentId` runs on — engine, account, reasoning level, plan mode
+   *  and permissions. For a subchat; a chat that already has a row is left as it is. */
+  inherit: (conversationId: string, workspaceId: string, parentId: string) => void;
   /** Conversations whose summary is being written right now — the meter's spinner. */
   compacting: Record<string, boolean>;
   /**
@@ -261,6 +269,10 @@ interface WsChatState {
   /** «Descartar todo»: the whole queue, and the copies of the files its messages carried. */
   discardAllQueued: (conversationId: string) => void;
   editQueued: (conversationId: string, itemId: string) => QueuedChatMessage | null;
+  /** MCP switches picked in the composer of a chat with no row yet, written onto the row its first
+   *  question creates — until then there is nowhere else to keep them. */
+  pendingMcp: Record<string, Record<string, boolean>>;
+  setPendingMcp: (conversationId: string, server: string, enabled: boolean) => void;
   stop: (conversationId: string) => void;
   takeRestored: (conversationId: string) => string | null;
   /** A title the user chose, in the row, the open chat and the store. */
@@ -370,6 +382,32 @@ export function messageFromRow(row: ChatMessageRow): WsChatMessage {
     attachments: questionFiles(row.attachments),
     skill: row.skill || undefined,
   };
+}
+
+/** Puts files back on a conversation's composer — a queued message taken back into the box, or what
+ *  was staged when the app last ran — without doubling one that is already there. */
+function restageFiles(conversationId: string, files: ChatAttachment[]) {
+  useWorkspaceChatStore.setState((s) => {
+    const current = s.attachments[conversationId] ?? [];
+    const known = new Set(current.map((file) => file.id));
+    return { attachments: { ...s.attachments, [conversationId]: [...files.filter((file) => !known.has(file.id)), ...current] } };
+  });
+}
+
+/**
+ * Puts back the files a conversation had staged in the composer when the app last ran: the copies
+ * are on disk (`chat_attach_*`), only the chips lived in memory. The restored queue claims its own
+ * files first, and a file a question in memory already carries is not offered again — the backend
+ * counts as staged whatever no *saved* question names, which includes the one running right now.
+ */
+async function restoreStagedAttachments(conversationId: string): Promise<void> {
+  const listed = await chatListStagedAttachments(conversationId).catch(() => null);
+  await restoreChatQueue(wsChatQueueKey(conversationId), listed);
+  const carried = queuedAttachmentIds(wsChatQueueKey(conversationId));
+  for (const message of useWorkspaceChatStore.getState().byConversation[conversationId]?.messages ?? [])
+    for (const file of message.attachments ?? []) if ("id" in file && typeof file.id === "string") carried.add(file.id);
+  const files = (listed ?? []).filter((file) => !carried.has(file.id));
+  if (files.length > 0) restageFiles(conversationId, files);
 }
 
 /** Conversations with an edit being confirmed or cut right now: a second Enter must not open a second dialog. */
@@ -887,12 +925,7 @@ export const useWorkspaceChatStore = create<WsChatState>((set, get) => {
       listen();
       get().prepare(conversationId, workspaceId);
       // A queue that came back from a restart is checked against the files still on disk.
-      void chatListStagedAttachments(conversationId)
-        .catch(() => null)
-        .then((staged) =>
-          restoreChatQueue(wsChatQueueKey(conversationId), staged),
-        )
-        .catch(() => {});
+      void restoreStagedAttachments(conversationId);
       let loadFailure: string | null = null;
       const [rows, list, inflight, checkpoints] = await Promise.all([
         chatGetConversation(conversationId, false).catch((e: unknown) => {
@@ -996,7 +1029,10 @@ export const useWorkspaceChatStore = create<WsChatState>((set, get) => {
     setEngine: async (conversationId, provider, model, account) => {
       const session = get().byConversation[conversationId];
       if (!session) return;
-      patch(conversationId, (s) => ({ ...s, provider, model, accountId: account ?? s.accountId }));
+      // An account belongs to its provider: a move to another engine without one named does not
+      // carry the old login along (the backend resolves the new one for a chat it has a row for).
+      const moved = provider !== session.provider;
+      patch(conversationId, (s) => ({ ...s, provider, model, accountId: account ?? (moved ? null : s.accountId) }));
       if (!session.persisted) return;
       try {
         const accountId = await chatSetEngine(conversationId, provider, model, account ?? null);
@@ -1043,6 +1079,26 @@ export const useWorkspaceChatStore = create<WsChatState>((set, get) => {
 
     setPlan: (conversationId, on) => {
       patch(conversationId, (s) => ({ ...s, plan: on }));
+      rememberWsPrefs(conversationId);
+    },
+    inherit: (conversationId, workspaceId, parentId) => {
+      const parent = get().byConversation[parentId];
+      if (!parent) return;
+      get().prepare(conversationId, workspaceId, { fresh: true });
+      // Only a chat nobody has written in: one with a row already runs on what its row says.
+      patch(conversationId, (s) =>
+        s.persisted
+          ? s
+          : {
+              ...s,
+              provider: parent.provider,
+              model: parent.model,
+              accountId: parent.accountId,
+              effort: parent.effort,
+              plan: parent.plan,
+              permissions: parent.permissions,
+            },
+      );
       rememberWsPrefs(conversationId);
     },
     setPermissions: (conversationId, permissions) => {
@@ -1281,8 +1337,16 @@ export const useWorkspaceChatStore = create<WsChatState>((set, get) => {
 
     editQueued: (conversationId, itemId) => {
       retractOffered(wsChatQueueKey(conversationId), itemId);
-      return takeQueuedChatMessage(wsChatQueueKey(conversationId), itemId);
+      const taken = takeQueuedChatMessage(wsChatQueueKey(conversationId), itemId);
+      // Its files go back on the composer with its text, as the repository chat's do: they were
+      // part of that message, and left in limbo they were neither sent nor removable.
+      if (taken?.attachments?.length) restageFiles(conversationId, taken.attachments);
+      return taken;
     },
+
+    pendingMcp: {},
+    setPendingMcp: (conversationId, server, enabled) =>
+      set((s) => ({ pendingMcp: { ...s.pendingMcp, [conversationId]: { ...s.pendingMcp[conversationId], [server]: enabled } } })),
 
     stop: (conversationId) => {
       const runId = get().byConversation[conversationId]?.runId;
@@ -1317,6 +1381,8 @@ export const useWorkspaceChatStore = create<WsChatState>((set, get) => {
         return false;
       }
       dropChatQueue(wsChatQueueKey(conversationId));
+      // What was pinned to it (`chat_pins:<id>`) names nothing now.
+      useChatPinsStore.getState().forget(conversationId);
       forgetWsPrefs(conversationId);
       recent = recent.filter((id) => id !== conversationId);
       set((s) => {
@@ -1367,6 +1433,16 @@ export const useWorkspaceChatStore = create<WsChatState>((set, get) => {
       const plan = session.plan;
       // The repositories this question is limited to, read when the turn goes out.
       const scope = get().scopeFor(conversationId);
+      // What the Editor shows, when it is what is on screen — read as the question leaves.
+      const editorState = workspaceEditorState(
+        {
+          view: useUiStore.getState().activeView,
+          projectId: useWorkspaceStore.getState().activeProjectId,
+          workspaceProjects: (useWorkspaceStore.getState().projectsByWorkspace[workspaceId] ?? []).map((p) => p.id),
+          scope: scope ?? null,
+        },
+        trimmed,
+      );
       const questionId = `pending-user-${crypto.randomUUID()}`;
       patch(conversationId, (s) => ({
         ...s,
@@ -1409,6 +1485,14 @@ export const useWorkspaceChatStore = create<WsChatState>((set, get) => {
             await chatSetCaveman(conversationId, session.cavemanLevel).catch(
               () => {},
             );
+          const heldMcp = Object.entries(get().pendingMcp[conversationId] ?? {});
+          if (heldMcp.length > 0) {
+            await Promise.all(heldMcp.map(([server, enabled]) => chatMcpSet({ conversationId }, server, enabled).catch(() => {})));
+            set((s) => {
+              const { [conversationId]: _applied, ...pendingMcp } = s.pendingMcp;
+              return { pendingMcp };
+            });
+          }
           patch(conversationId, (s) => ({
             ...s,
             persisted: true,
@@ -1434,6 +1518,7 @@ export const useWorkspaceChatStore = create<WsChatState>((set, get) => {
               plan,
               scope,
               permissionsArg(get().byConversation[conversationId]?.permissions, plan),
+              editorState,
             );
           } catch (e) {
             if (!String(e).includes(WRITER_BUSY_MARKER)) throw e;

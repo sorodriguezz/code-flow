@@ -321,13 +321,50 @@ export function registerTabBusyProbe(probe: TabBusyProbe): void {
   busyProbes.push(probe);
 }
 
+/**
+ * Whether a tab shows a chat the user pinned. A pinned chat's tab is not counted toward
+ * [`MAX_TABS`] and is never the one closed to make room: pinning is saying «keep this at hand».
+ * Registered by the store that owns the pins (`chatMarksStore`), for the same reason as the busy
+ * probes. `ready` resolves once a workspace's pins have been read, so restoring the tabs of a
+ * restart does not cut one before knowing it was pinned.
+ */
+type TabPinnedProbe = (tab: PanelTab) => boolean;
+const pinnedProbes: TabPinnedProbe[] = [];
+const pinnedReady: ((workspaceId: string) => Promise<void>)[] = [];
+export function registerTabPinnedProbe(probe: TabPinnedProbe, ready?: (workspaceId: string) => Promise<void>): void {
+  pinnedProbes.push(probe);
+  if (ready) pinnedReady.push(ready);
+}
+const isPinnedTab = (tab: PanelTab) => pinnedProbes.some((pinned) => pinned(tab));
+
+/** The newest [`MAX_TABS`] of `tabs`, plus every pinned one, in their order. */
+export function capTabs(tabs: PanelTab[]): PanelTab[] {
+  let room = MAX_TABS;
+  const kept = new Set<string>();
+  for (let i = tabs.length - 1; i >= 0; i--) {
+    const tab = tabs[i];
+    if (isPinnedTab(tab)) kept.add(tab.key);
+    else if (room > 0) {
+      kept.add(tab.key);
+      room -= 1;
+    }
+  }
+  return tabs.filter((tab) => kept.has(tab.key));
+}
+
 /** Drops the least recently used idle tab while there are too many. The tab being opened, the one
- *  on screen, anything with unsent text and anything running or holding a queue are never candidates. */
+ *  on screen, anything with unsent text, anything running or holding a queue and a pinned chat are
+ *  never candidates — and a pinned chat's tab does not count toward the cap. */
 function trim(tabs: PanelTab[], keep: string, active: string, s: AiPanelState): PanelTab[] {
   let next = tabs;
-  while (next.length > MAX_TABS) {
+  while (next.filter((tab) => !isPinnedTab(tab)).length > MAX_TABS) {
     const candidates = next.filter(
-      (tab) => tab.key !== keep && tab.key !== active && !s.drafts[tab.key] && !busyProbes.some((busy) => busy(tab)),
+      (tab) =>
+        tab.key !== keep &&
+        tab.key !== active &&
+        !s.drafts[tab.key] &&
+        !isPinnedTab(tab) &&
+        !busyProbes.some((busy) => busy(tab)),
     );
     if (candidates.length === 0) break;
     const victim = candidates.reduce((oldest, tab) =>
@@ -634,6 +671,8 @@ export const useAiPanelStore = create<AiPanelState>((set, get) => ({
       if (workspaceId === NO_WORKSPACE) return;
       const raw = await getSetting(settingKey(workspaceId)).catch(() => null);
       if (!raw) return;
+      // The pins decide which restored tabs are outside the cap.
+      await Promise.all(pinnedReady.map((ready) => ready(workspaceId).catch(() => {})));
       let parsed: Partial<PersistedWorkspace>;
       try {
         parsed = JSON.parse(raw) as Partial<PersistedWorkspace>;
@@ -651,7 +690,7 @@ export const useAiPanelStore = create<AiPanelState>((set, get) => ({
         // in the order they were left.
         const live = s.tabsByWorkspace[workspaceId] ?? [];
         const liveKeys = new Set(live.map((t) => t.key));
-        const merged = [...stored.filter((t) => !liveKeys.has(t.key)), ...live].slice(-MAX_TABS);
+        const merged = capTabs([...stored.filter((t) => !liveKeys.has(t.key)), ...live]);
         const keys = new Set(merged.map((t) => t.key));
         const storedActive = typeof parsed.active === "string" ? parsed.active : INBOX_KEY;
         const active =

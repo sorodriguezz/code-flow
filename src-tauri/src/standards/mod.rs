@@ -11,6 +11,7 @@
 //!
 //! Turned on per workspace or per repository, as HDP was (`crate::harness::state_for`).
 
+pub mod architecture;
 pub mod structure;
 pub mod tools;
 
@@ -298,6 +299,9 @@ pub fn rule_files(root: &Path) -> Vec<&'static str> {
     ["AGENTS.md", "CLAUDE.md", ".github/copilot-instructions.md", "CONTRIBUTING.md"].into_iter().filter(|f| root.join(f).is_file()).collect()
 }
 
+/// Lines of a repository's architecture rules a run is told: the index is short on purpose.
+const MAX_RULES_TOLD: usize = 16;
+
 fn clip(text: &str, limit: usize) -> String {
     if text.chars().count() <= limit {
         text.to_string()
@@ -350,6 +354,12 @@ pub fn instructions(conn: &rusqlite::Connection, home: Option<&Project>, reposit
                     out.push_str(&summary);
                     out.push('\n');
                 }
+            }
+            let rules = crate::harness::architecture::status(conn, project);
+            if rules.approved && !rules.rules.rules.is_empty() {
+                out.push_str("\nArchitecture rules of this repository (which module may import which; verify_changes checks every import against them, and only a person changes them):\n");
+                out.push_str(&architecture::describe(&rules.rules).into_iter().take(MAX_RULES_TOLD).collect::<Vec<_>>().join("\n"));
+                out.push('\n');
             }
         }
         None if !repositories.is_empty() => {

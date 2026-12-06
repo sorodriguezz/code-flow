@@ -1,7 +1,7 @@
 /**
- * «Archivos detectados»: which files «Entorno» reads in this repository — the user's ask
+ * «Archivos detectados»: which files «Variables» reads in this repository — the user's ask
  * (2026-10-23: «que se puedan configurar los archivos que detecta»). The patterns are the app's
- * defaults (Settings › Workspaces y proyectos › Entorno) with this repository's changes on top: a
+ * defaults (Settings › Workspaces y proyectos › Variables) with this repository's changes on top: a
  * pattern added or one of the defaults switched off, a file added by hand, a file ignored. Every
  * change rescans at once.
  */
@@ -39,10 +39,14 @@ export function EnvFilesConfig({
     void useRepoEnvStore.getState().loadConfig(projectId);
   }, [projectId]);
 
-  // A popover: a press outside or Escape closes it.
+  // A popover: a press outside or Escape closes it. A press on one of its own switches (the
+  // toolbar button, the "Files" card, the empty state's button — `data-env-files-toggle`) is left
+  // to that switch: closing here first made its click open the panel again, so it never closed.
   useEffect(() => {
     const onDown = (event: PointerEvent) => {
-      if (panelRef.current && !panelRef.current.contains(event.target as Node)) onClose();
+      const target = event.target as Node;
+      if (target instanceof Element && target.closest("[data-env-files-toggle]")) return;
+      if (panelRef.current && !panelRef.current.contains(target)) onClose();
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {

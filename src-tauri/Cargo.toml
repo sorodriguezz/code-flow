@@ -1,7 +1,7 @@
 [package]
 name = "codeflow"
 version = "0.1.0"
-description = "CodeFlow — visual git client + AI PR reviewer"
+description = "CodeFlow — a desktop workbench for the whole path of a change, with the AI you choose"
 authors = ["you"]
 edition = "2021"
 license-file = "../LICENSE"
@@ -277,6 +277,8 @@ prost = "0.14"
 prost-types = "0.14"
 prost-reflect = { version = "0.16", features = ["serde"] }
 protox = "0.9"
+# The parser alone, for comparing two versions of one .proto file without resolving its imports.
+protox-parse = "0.9"
 
 # ---------------- Database client ----------------
 # One driver per engine, and five of the six are pure Rust: the app installs nothing on the user's
@@ -491,7 +493,12 @@ async-imap = { version = "0.12", default-features = false, features = ["runtime-
 mail-parser = "0.11"
 # Flujos — message queues (the Queue node): AMQP 0.9.1 for RabbitMQ, and Kafka's own protocol.
 lapin = { version = "4.12", default-features = false, features = ["tokio", "rustls--ring", "rustls-native-certs"] }
-rskafka = { version = "0.6", default-features = false, features = ["transport-tls"] }
+# `unstable-fuzzing` compiles nothing extra: it only makes the crate's `messenger` and `protocol`
+# modules public. «Mensajería» needs them to ask a broker about consumer groups (ListGroups,
+# DescribeGroups, FindCoordinator, OffsetFetch — `messaging/kafka_wire.rs`), which the crate's own
+# client does not send, over the crate's framing, version negotiation and SASL instead of a second
+# copy of them. The price is that those modules carry no semver promise, so the pin stays on 0.6.
+rskafka = { version = "0.6", default-features = false, features = ["transport-tls", "unstable-fuzzing"] }
 # Flujos — «Convertir a Markdown»: Word, PowerPoint, Excel, OpenDocument, RTF, EPUB, CSV and PDF
 # with text, in-process and with no network.
 anydoc = "0.2.4"

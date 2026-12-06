@@ -580,14 +580,25 @@ fn used(session_id: &str) {
 /// How long a project's servers may go unasked before battery saving at Máximo closes them.
 const SLEEP_AFTER: std::time::Duration = std::time::Duration::from_secs(300);
 
-/// The projects whose every server has gone [`SLEEP_AFTER`] unasked, by the project half of the
+/// The same at every other level. A server answers something on nearly every gesture in a file —
+/// hints for what scrolls into view, a hover, a keystroke — so half an hour without one question
+/// is a project nobody is looking at, and its servers are the largest idle memory the app holds
+/// (rust-analyzer alone runs to gigabytes). Coming back to the editor starts them again.
+const REST_AFTER: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// How long a server may go unasked at the saving level in force.
+pub(crate) fn idle_limit() -> std::time::Duration {
+    if crate::power::saving(3) { SLEEP_AFTER } else { REST_AFTER }
+}
+
+/// The projects whose every server has gone `after` unasked, by the project half of the
 /// session ids (`{projectId}:{serverId}`). A project with one server still in use keeps them all:
 /// the editor would otherwise lose half its answers for a file.
-fn sleepy(last: &HashMap<String, std::time::Instant>, now: std::time::Instant) -> Vec<String> {
+fn sleepy(last: &HashMap<String, std::time::Instant>, now: std::time::Instant, after: std::time::Duration) -> Vec<String> {
     let mut projects: HashMap<&str, bool> = HashMap::new();
     for (id, at) in last {
         let project = id.rsplit_once(':').map_or(id.as_str(), |(project, _)| project);
-        let idle = now.duration_since(*at) >= SLEEP_AFTER;
+        let idle = now.duration_since(*at) >= after;
         projects.entry(project).and_modify(|all| *all &= idle).or_insert(idle);
     }
     let mut out: Vec<String> = projects.into_iter().filter(|(_, idle)| *idle).map(|(p, _)| p.to_string()).collect();
@@ -595,10 +606,11 @@ fn sleepy(last: &HashMap<String, std::time::Instant>, now: std::time::Instant) -
     out
 }
 
-/// Battery saving at Máximo (`crate::power`): once a minute, a project whose servers have all gone
-/// 5 min unasked has them closed — `lsp:slept` first, so the editor knows to start them again the
-/// next time a file is typed in or opened, rather than taking it for a crash. Started with the first
-/// server; it sleeps through every level below Máximo.
+/// Once a minute, a project whose servers have all gone [`idle_limit`] unasked — 5 min with battery
+/// saving at Máximo (`crate::power`), half an hour otherwise — has them closed: `lsp:slept` first,
+/// so the editor knows to start them again rather than taking it for a crash. That is the next time
+/// a file is typed in or opened, and below Máximo also on coming back to the editor. Started with
+/// the first server.
 fn spawn_sleeper(app: AppHandle) {
     static STARTED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     if STARTED.set(()).is_err() {
@@ -607,10 +619,9 @@ fn spawn_sleeper(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-            if !crate::power::saving(3) {
-                continue;
-            }
-            let projects = last_used().lock().map(|last| sleepy(&last, std::time::Instant::now())).unwrap_or_default();
+            let after = idle_limit();
+            let projects =
+                last_used().lock().map(|last| sleepy(&last, std::time::Instant::now(), after)).unwrap_or_default();
             for project in projects {
                 let ids: Vec<String> = registry()
                     .lock()
@@ -620,7 +631,10 @@ fn spawn_sleeper(app: AppHandle) {
                 for id in ids {
                     stop(&id).await;
                 }
-                crate::applog::info(&format!("battery saving: language servers of {project} closed after 5 min idle"));
+                crate::applog::info(&format!(
+                    "language servers of {project} closed after {} min idle",
+                    after.as_secs() / 60
+                ));
             }
         }
     });
@@ -724,7 +738,9 @@ mod tests {
             ("b:ts".to_string(), just_now),
         ]
         .into();
-        assert_eq!(sleepy(&last, now), vec!["a".to_string()]);
+        assert_eq!(sleepy(&last, now, SLEEP_AFTER), vec!["a".to_string()]);
+        // The longer limit the levels below Máximo use: nothing has been idle that long.
+        assert!(sleepy(&last, now, REST_AFTER).is_empty());
     }
 
     #[test]

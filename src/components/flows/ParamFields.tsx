@@ -172,14 +172,12 @@ export function SmartInput({
     el.setSelectionRange(after.at, after.at);
     if (after.again) suggest(el.value, after.at);
     // `suggest` reads the render's own values; the text is what this waits for.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shown]);
 
   // A node's output arriving (asked for by `want`) sharpens a list that is open.
   useEffect(() => {
     const el = field.current;
     if (list && el) suggest(el.value, el.selectionStart ?? el.value.length);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [assist?.data]);
 
   // While a field is being dragged: light up under the pointer, and take it if let go here.

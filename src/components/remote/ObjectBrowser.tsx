@@ -330,13 +330,20 @@ export function ObjectBrowser({
   const { prefsFor, update: updatePrefs, version: prefsVersion } = useColumnPrefs(hostId);
 
   useEffect(() => {
+    // Unmounted before the subscription resolves, the cleanup had nothing to call yet and the
+    // listener stayed for the life of the window: it is dropped as soon as it arrives instead.
+    let disposed = false;
     let unlisten: (() => void) | undefined;
     void onRemoteTransfer((event) => {
       if (event.id === `${paneId}-${transferId.current}`) setProgress(event);
     }).then((fn) => {
-      unlisten = fn;
+      if (disposed) fn();
+      else unlisten = fn;
     });
-    return () => unlisten?.();
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   }, [paneId]);
 
   useEffect(() => {
@@ -508,12 +515,10 @@ export function ObjectBrowser({
       .filter((column): column is FileColumn => !!column);
     for (const column of available) if (!ordered.includes(column)) ordered.push(column);
     return ordered;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [declared, filled, prefsVersion, scope]);
 
   const columns = useMemo(
     () => allColumns.filter((column) => !settings.hidden.has(column.key)),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [allColumns, prefsVersion, scope],
   );
 
@@ -574,7 +579,6 @@ export function ObjectBrowser({
     const missing = columns.filter((column) => current.widths[column.key] === undefined);
     if (missing.length === 0) return;
     updatePrefs(scope, { widths: { ...current.widths, ...autoFitWidths(missing, rows) } });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scope, columns, rows]);
 
   // -------------------------------------------------------------------------

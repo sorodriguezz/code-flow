@@ -50,7 +50,8 @@ describe("palette aliases", () => {
 
   it("names only keys the builder makes", () => {
     const views = new Set(VIEW_ITEMS.map(({ id, workspace }) => `view:${id}:${workspace ?? ""}`));
-    const fixed = ["view:ai-panel", "view:terminal", "view:containers", "view:services"];
+    // «Mensajería» is a section of «Bases de datos»: a row of its own, built beside the views.
+    const fixed = ["view:ai-panel", "view:terminal", "view:containers", "view:services", "view:api:messaging"];
     for (const key of Object.keys(PALETTE_ALIASES)) {
       if (key.startsWith("view:")) expect(views.has(key) || fixed.includes(key), key).toBe(true);
     }

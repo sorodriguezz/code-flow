@@ -194,7 +194,6 @@ export function MultiDiffModal() {
     };
     // The working tree's list is taken once, when opened: a list that reshuffled under the reader
     // as the watcher fired would lose their place.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [request]);
 
   if (!request) return null;

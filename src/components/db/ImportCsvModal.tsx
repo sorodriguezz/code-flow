@@ -110,7 +110,6 @@ export function ImportCsvModal({
     if (opened.current) return;
     opened.current = true;
     void choose();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {

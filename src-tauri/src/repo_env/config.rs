@@ -1,4 +1,4 @@
-//! Which files «Entorno» reads: the patterns, the folders it never walks into, and a repository's
+//! Which files «Variables» reads: the patterns, the folders it never walks into, and a repository's
 //! own changes to both.
 //!
 //! The user asked for the list to be configurable (2026-10-23: «que se puedan configurar los

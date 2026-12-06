@@ -5,6 +5,7 @@ import {
   TS_LANGUAGES,
   TS_PREFERENCES,
   onTsEvent,
+  onTsSlept,
   partsToText,
   scriptKind,
   setTsRunning,
@@ -19,6 +20,7 @@ import {
   tsRelPath,
   tsRequest,
   tsRunningRoot,
+  tsServedProject,
   tsStart,
   tsSyncNotify,
   tsSynced,
@@ -36,6 +38,7 @@ import {
   type TsInlayHint,
 } from "../../lib/tsserver";
 import { modelPathForId } from "../../lib/editorModel";
+import { onEditorReturn } from "../../lib/editorReturn";
 import { isInstallableName } from "../../lib/packageScripts";
 import { planTsRename } from "../../lib/workspaceEdit";
 import type { TranslationKey } from "../../lib/i18n/translations";
@@ -257,6 +260,9 @@ function installDocumentSync(monaco: Monaco): void {
     listening.set(
       key,
       model.onDidChangeContent(() => {
+        // Typed into while the server was closed for going unused: it comes back, and its sweep
+        // hands it this buffer as it now is.
+        if (asleepRoot && fileOfServed(model)) wakeServer(monaco);
         sendChange(model);
         scheduleOpenFileDiagnostics();
       }),
@@ -288,6 +294,102 @@ function installDocumentSync(monaco: Monaco): void {
  *  models created before it came up were never told about. */
 function sweep(monaco: Monaco): void {
   for (const model of monaco.editor.getModels()) openInServer(model);
+}
+
+// ---------------------------------------------------------------------------
+// Starting the server, and starting it again
+// ---------------------------------------------------------------------------
+
+/**
+ * The repository whose server was closed for going unused (`tsserver:slept`), until it is started
+ * again. Half an hour without a single question — five minutes with battery saving at Máximo — and
+ * the backend lets the process go: it holds the whole project's types for an editor nobody is in.
+ */
+let asleepRoot: string | null = null;
+
+/** Whether a model is a script file of the project on screen — one the server would be handed. */
+function fileOfServed(model: MonacoEditorNS.ITextModel): boolean {
+  const file = tsCandidateFile(model.uri);
+  return file !== null && scriptKind(file) !== null;
+}
+
+/**
+ * Starts the server for a repository — or finds the one already serving it — and hands it every
+ * open model. `alive` says whether whoever asked still wants the answer.
+ */
+function bringUp(monaco: Monaco, repoPath: string, projectId: string, alive: () => boolean): void {
+  if (asleepRoot === repoPath) asleepRoot = null;
+  void tsStart(repoPath)
+    .then((started) => {
+      if (!alive()) return;
+      if (started.kind === "native") {
+        // TypeScript 7: no tsserver to run. Its own executable is a language server, started
+        // beside the others (`lib/lsp/client`), and the LSP providers answer for its files. The
+        // providers here stay silent — they ask a server that is not running. What it cannot do
+        // is check the whole project on request, so that button is not offered.
+        setTsRunning(null);
+        const panel = useEditorPanelStore.getState();
+        void startNativeTypeScript(projectId, repoPath, started.executable).then(
+          () => panel.setProjectCheck({ canCheckProject: false, checkingProject: false, tsUnavailable: null }),
+          (e: unknown) =>
+            panel.setProjectCheck({
+              canCheckProject: false,
+              checkingProject: false,
+              tsUnavailable: `TypeScript ${started.version}: ${String(e)}`,
+            }),
+        );
+        return;
+      }
+      // `ts_start` hands back the running server when it already serves this repository, so only
+      // a server that is new to this window invalidates what the previous one was told.
+      const fresh = tsRunningRoot() !== repoPath;
+      setTsRunning(repoPath);
+      if (fresh) {
+        tsOpenFiles.clear();
+        sentEnd.clear();
+        void tsRequest("configure", { preferences: TS_PREFERENCES }).catch(() => undefined);
+      }
+      sweep(monaco);
+      // Every editor already on screen asked for hints before there was a server to answer.
+      if (fresh) refreshInlayHints?.();
+      scheduleOpenFileDiagnostics();
+      useEditorPanelStore.getState().setProjectCheck({ canCheckProject: true, tsUnavailable: null });
+    })
+    .catch((e: unknown) => {
+      // No compiler for this project — which is the ordinary state of a repo that is not a
+      // TypeScript one, so it is not a toast. It is kept, though, and shown in the Problems
+      // toolbar: without a server there are no type diagnostics at all, and the only thing that
+      // tells "this file is clean" apart from "nothing is checking it" is this sentence.
+      // Not gated on `alive`: `ts_start` stopped whatever server was running before it failed.
+      setTsRunning(null);
+      useEditorPanelStore
+        .getState()
+        .setProjectCheck({ canCheckProject: false, checkingProject: false, tsUnavailable: String(e) });
+    });
+}
+
+/** Starts a server that was closed for going unused, if it is the one of the project on screen. */
+function wakeServer(monaco: Monaco): void {
+  const project = tsServedProject();
+  if (!asleepRoot || !project || project.repoPath !== asleepRoot) return;
+  bringUp(monaco, project.repoPath, project.projectId, () => tsServedProject()?.repoPath === project.repoPath);
+}
+
+let sleepInstalled = false;
+
+function installSleep(monaco: Monaco): void {
+  if (sleepInstalled) return;
+  sleepInstalled = true;
+  void onTsSlept(({ root }) => {
+    // Another window's server, or one this window had already left.
+    if (tsRunningRoot() !== root) return;
+    setTsRunning(null);
+    asleepRoot = root;
+    // The next server knows none of what this one was told.
+    tsOpenFiles.clear();
+    sentEnd.clear();
+  });
+  onEditorReturn(() => wakeServer(monaco));
 }
 
 // ---------------------------------------------------------------------------
@@ -1150,59 +1252,14 @@ export function useTypeScript(
     installProviders(monaco);
     installDocumentSync(monaco);
     installDiagnosticEvents();
+    installSleep(monaco);
   }, [monaco]);
 
   // One server per repository, started when a file that needs it is first shown.
   useEffect(() => {
     if (!monaco || !repoPath || !activePath || !scriptKind(activePath)) return;
     let alive = true;
-    void tsStart(repoPath)
-      .then((started) => {
-        if (!alive) return;
-        if (started.kind === "native") {
-          // TypeScript 7: no tsserver to run. Its own executable is a language server, started
-          // beside the others (`lib/lsp/client`), and the LSP providers answer for its files. The
-          // providers here stay silent — they ask a server that is not running. What it cannot do
-          // is check the whole project on request, so that button is not offered.
-          setTsRunning(null);
-          const panel = useEditorPanelStore.getState();
-          void startNativeTypeScript(projectId, repoPath, started.executable).then(
-            () => panel.setProjectCheck({ canCheckProject: false, checkingProject: false, tsUnavailable: null }),
-            (e: unknown) =>
-              panel.setProjectCheck({
-                canCheckProject: false,
-                checkingProject: false,
-                tsUnavailable: `TypeScript ${started.version}: ${String(e)}`,
-              }),
-          );
-          return;
-        }
-        // `ts_start` hands back the running server when it already serves this repository, so only
-        // a server that is new to this window invalidates what the previous one was told.
-        const fresh = tsRunningRoot() !== repoPath;
-        setTsRunning(repoPath);
-        if (fresh) {
-          tsOpenFiles.clear();
-          sentEnd.clear();
-          void tsRequest("configure", { preferences: TS_PREFERENCES }).catch(() => undefined);
-        }
-        sweep(monaco);
-        // Every editor already on screen asked for hints before there was a server to answer.
-        if (fresh) refreshInlayHints?.();
-        scheduleOpenFileDiagnostics();
-        useEditorPanelStore.getState().setProjectCheck({ canCheckProject: true, tsUnavailable: null });
-      })
-      .catch((e: unknown) => {
-        // No compiler for this project — which is the ordinary state of a repo that is not a
-        // TypeScript one, so it is not a toast. It is kept, though, and shown in the Problems
-        // toolbar: without a server there are no type diagnostics at all, and the only thing that
-        // tells "this file is clean" apart from "nothing is checking it" is this sentence.
-        // Not gated on `alive`: `ts_start` stopped whatever server was running before it failed.
-        setTsRunning(null);
-        useEditorPanelStore
-          .getState()
-          .setProjectCheck({ canCheckProject: false, checkingProject: false, tsUnavailable: String(e) });
-      });
+    bringUp(monaco, repoPath, projectId, () => alive);
     return () => {
       alive = false;
     };

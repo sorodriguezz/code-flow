@@ -89,6 +89,21 @@ pub fn ai_usage_stats(
     crate::db::queries::ai_usage_stats(&conn, window_hours, account.as_deref()).map_err(|e| e.to_string())
 }
 
+/// What CodeFlow itself added to the runs of the last `days` days, by engine, task and kind of
+/// block, in characters (`crate::ai_sent`) — the part of the spend above that the app decides.
+#[tauri::command]
+pub fn ai_sent_stats(db: State<Db>, days: i64) -> Result<Vec<crate::ai_sent::Total>, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    crate::ai_sent::summary(&conn, days).map_err(|e| e.to_string())
+}
+
+/// The last turn a conversation sent to its engine since the app started — every block with its
+/// size, and the text as it went: the chat's «Ver lo enviado». `None` when no turn has run yet.
+#[tauri::command]
+pub fn ai_sent_last(conversation_id: String) -> Option<crate::ai_sent::Sent> {
+    crate::ai_sent::last(&conversation_id)
+}
+
 /// How much of each provider's plan is left — the counterpart to [`ai_usage_stats`], read from
 /// the providers themselves rather than from this app's own records.
 ///

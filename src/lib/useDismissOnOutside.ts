@@ -78,6 +78,5 @@ export function useDismissOnOutside(
     };
     // The ref objects are stable for the life of the component; spreading them into the dependency
     // list would re-subscribe on every render for an array literal that is new each time.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, onDismiss, ownsPortal]);
 }

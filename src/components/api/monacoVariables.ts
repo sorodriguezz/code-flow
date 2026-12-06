@@ -225,7 +225,7 @@ export function useVariableContext(collectionId: string | null): VariableContext
   const activeEnvironmentId = useApiStore((s) => s.activeEnvironmentId);
   return useMemo(
     () => useApiStore.getState().variableContext(collectionId),
-    [collectionId, collections, environments, activeEnvironmentId], // eslint-disable-line react-hooks/exhaustive-deps
+    [collectionId, collections, environments, activeEnvironmentId],
   );
 }
 

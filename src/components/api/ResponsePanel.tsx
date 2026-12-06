@@ -10,6 +10,7 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  MessageSquareText,
   Download,
   Eraser,
   FileWarning,
@@ -34,7 +35,10 @@ import { apiSaveFile } from "../../lib/tauri/apiCommands";
 import { renderVisualizerTemplate } from "../../lib/api/visualizer";
 import { JsonPathError, pathToJsonPath, queryJsonPath } from "../../lib/api/jsonPath";
 import { jsonValueAt, type JsonHit } from "../../lib/api/jsonAt";
-import { exchangeForAi, secretValues } from "../../lib/api/aiPayload";
+import { bodyForAi, exchangeForAi, maskUrl, secretValues } from "../../lib/api/aiPayload";
+import { askInWorkspaceChat } from "../../lib/aiPanelNav";
+import { askAboutResponse } from "../../lib/askChat";
+import { useWorkspaceStore } from "../../state/workspaceStore";
 import { newAssertion } from "../../lib/api/assertions";
 import { explanationRunning, useApiAiStore } from "../../state/apiAiStore";
 import { AiSparkles } from "../common/AiGlyph";
@@ -112,6 +116,7 @@ export function ResponsePanel({ tabId }: { tabId: string }) {
   const updateDraft = useApiStore((s) => s.updateDraft);
   const setRequestExamples = useApiStore((s) => s.setRequestExamples);
   const t = useT();
+  const workspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
 
   // Two axes now, and they're independent on purpose: tabbing to Headers and back leaves the body
   // on whichever rendering you were reading it in.
@@ -227,6 +232,26 @@ export function ResponsePanel({ tabId }: { tabId: string }) {
     void useApiAiStore.getState().explain(tabId, payload, tab?.name || `${response.sent.method} ${response.sent.url}`);
   };
 
+  /** «Preguntar al chat»: what was asked for, how it answered and the start of the body land in the
+   *  workspace chat's draft, masked the way the client's own assistant reads an exchange — and
+   *  without the headers or the query string, which is where keys travel. */
+  const askChat = () => {
+    if (!workspaceId) return;
+    const store = useApiStore.getState();
+    const tab = store.openTabs.find((candidate) => candidate.id === tabId);
+    const ctx = store.variableContext(tab?.collectionId ?? null);
+    const secrets = secretValues([ctx.environment, ctx.collection, ctx.global]);
+    askInWorkspaceChat(
+      workspaceId,
+      askAboutResponse(t("chat.askApiResponse"), {
+        method: response.sent.method,
+        url: maskUrl(response.sent.url, secrets),
+        status: response.error ? response.error.slice(0, 300) : `${response.status} ${response.status_text}`.trim(),
+        body: binary ? "" : bodyForAi(bodyText, secrets),
+      }),
+    );
+  };
+
   /** «Añadir assert» from a value: equal to it when it is a plain value, present when it is not. */
   const addAssertion = (hit: JsonHit) => {
     const tab = useApiStore.getState().openTabs.find((candidate) => candidate.id === tabId);
@@ -296,6 +321,7 @@ export function ResponsePanel({ tabId }: { tabId: string }) {
             active={copied}
           />
           <IconButton icon={Download} title={t("api.response.save")} onClick={() => void saveToFile()} />
+          {workspaceId && <IconButton icon={MessageSquareText} title={t("chat.askAboutThis")} onClick={askChat} />}
           {isJson && <IconButton icon={Braces} title={t("api.types.title")} onClick={() => setTyping(true)} />}
           {/* Capturing and clearing act on the live response; neither means anything while an
               example is what's on screen, and the banner's own button is the way out. */}

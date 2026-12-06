@@ -399,6 +399,11 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
   const treeWidth = useLayoutStore((s) => s.sizes.editorTreeWidth);
   const changesWidth = useLayoutStore((s) => s.sizes.editorChangesWidth);
   const panelHeight = useLayoutStore((s) => s.sizes.editorPanelHeight);
+  // The three sized columns, for `ResizeHandle`'s `live`: a drag writes their size here and reaches
+  // the store — and so a render of this component — once, when it ends.
+  const treeColRef = useRef<HTMLDivElement>(null);
+  const panelBoxRef = useRef<HTMLDivElement>(null);
+  const changesColRef = useRef<HTMLDivElement>(null);
   const panelOpen = useEditorPanelStore((s) => s.open);
   const setSize = useLayoutStore((s) => s.setSize);
   const commitSize = useLayoutStore((s) => s.commitSize);
@@ -2023,7 +2028,6 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
       project.local_path,
       editorShape({ tabs: tabsRef.current, groups, activeGroupId }, (path) => !isScratchPath(path)),
     );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project?.local_path, islandPath, shapeKey, groups, activeGroupId]);
 
   // The diff cache is per repository by key, so once the project has changed nothing in it can be
@@ -2638,7 +2642,6 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
         tabCommand(editorCommand.command);
         break;
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editorCommand, splitGroup]);
 
   /**
@@ -2888,7 +2891,6 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
     }
     setGroupHeights(next);
     // `columns` is rebuilt on every group change; `stacking` is the part of it this cares about.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stacking]);
 
   /** The tab width Monaco resolved for the file being snapped, so an indented snapshot lines up
@@ -3118,6 +3120,7 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
           </Tooltip>
         </div>
         <div
+          ref={treeColRef}
           // Put away with `display`, not unmounted — see `sideHidden`. A class would have to win
           // against whatever `display` `explorerClass` sets, and an inline style simply does.
           style={{ width: treeWidth, display: sideHidden ? "none" : undefined }}
@@ -3194,6 +3197,9 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
             max={TREE_MAX}
             onChange={(w) => setSize("editorTreeWidth", w)}
             onCommit={(w) => commitSize("editorTreeWidth", w)}
+            live={(w) => {
+              if (treeColRef.current) treeColRef.current.style.width = `${w}px`;
+            }}
             seamless
           />
         )}
@@ -3279,8 +3285,11 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
                 invert
                 onChange={(h) => setSize("editorPanelHeight", h)}
                 onCommit={(h) => commitSize("editorPanelHeight", h)}
+                live={(h) => {
+                  if (panelBoxRef.current) panelBoxRef.current.style.height = `${h}px`;
+                }}
               />
-              <div style={{ height: panelHeight }} className="flex min-h-0 shrink-0 flex-col">
+              <div ref={panelBoxRef} style={{ height: panelHeight }} className="flex min-h-0 shrink-0 flex-col">
                 <EditorBottomPanel onOpen={openHit} repoPath={project.local_path} projectId={project.id} activeFile={activePath} />
               </div>
             </>
@@ -3312,11 +3321,14 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
               invert
               onChange={(w) => setSize("editorChangesWidth", w)}
               onCommit={(w) => commitSize("editorChangesWidth", w)}
+              live={(w) => {
+                if (changesColRef.current) changesColRef.current.style.width = `${w}px`;
+              }}
               // The inspector draws its own hairline on the left; a second one here, a pixel away,
               // read as a doubled edge.
               seamless
             />
-            <div style={{ width: changesWidth }} className={`${inspectorClass} overflow-hidden`}>
+            <div ref={changesColRef} style={{ width: changesWidth }} className={`${inspectorClass} overflow-hidden`}>
               <ChangesPanel
                 onOpenFile={openChangedFile}
                 onOpenDiff={(path) => void openDiffTab(path)}

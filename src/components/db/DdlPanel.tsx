@@ -68,7 +68,6 @@ export function DdlPanel({ tab }: { tab: DbDdlTab }) {
     if (!request) return;
     useDbCommandStore.getState().consume();
     if (request.command === "refresh") void store.openDdl(tab.connectionId, tab.node, tab.name);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [request?.nonce]);
 
   return (

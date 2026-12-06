@@ -19,7 +19,7 @@ pub const INSTRUCTIONS: &str = "\n\nDesigns (CodeFlow «Diseño»): the workspac
 
 /// Whether the run's workspace has any design, so the instructions mention them only then.
 pub fn has_designs(root: &str, session: &str) -> bool {
-    let caller = Caller { root: root.to_string(), session: session.to_string(), acts: false };
+    let caller = Caller { root: root.to_string(), session: session.to_string(), acts: false, conversation: None };
     let Ok(workspace) = workspace_of(&caller) else { return false };
     crate::ai_usage::with_conn(|conn| {
         conn.query_row("SELECT EXISTS(SELECT 1 FROM design_docs WHERE workspace_id = ?1)", [&workspace], |r| r.get::<_, bool>(0)).unwrap_or(false)
@@ -86,6 +86,26 @@ pub struct Caller {
     pub root: String,
     pub session: String,
     pub acts: bool,
+    /// The chat whose turn this is, when it is one: what a design it creates or proposes on is
+    /// filed under (`links::capture`).
+    pub conversation: Option<String>,
+}
+
+/// «This chat made that design» (`crate::links`), when the turn is a chat's. Never an error: a
+/// link that could not be written is not a reason to fail the proposal.
+fn made_here(caller: &Caller, workspace: &str, design_id: &str) {
+    let Some(conversation) = caller.conversation.as_deref() else { return };
+    let Some(app) = crate::ai_usage::app() else { return };
+    let project = crate::agentcli::place::of(app, &caller.root, &caller.session).project.map(|p| p.id);
+    let design = crate::links::EntityRef::new(crate::links::Kind::Design, design_id);
+    let chat = crate::ai_usage::with_conn(|conn| {
+        let chat = crate::links::capture::chat_of_conversation(conn, conversation, project.as_deref())?;
+        crate::links::capture::record_produced(conn, workspace, &chat, &design).then_some(chat)
+    })
+    .flatten();
+    if let Some(chat) = chat {
+        let _ = app.emit(crate::commands::links_cmd::CHANGED_EVENT, json!({ "refs": [chat.to_string(), design.to_string()] }));
+    }
 }
 
 fn workspace_of(caller: &Caller) -> Result<String, String> {
@@ -162,6 +182,15 @@ pub async fn call(caller: &Caller, name: &str, args: &Value) -> Result<String, S
                     json!({ "id": row.id, "name": row.name, "screen": screen, "tokens": doc.tokens, "components": components, "flows": flows, "allScreens": names })
                 }
             };
+            // What it is tied to (`crate::links`): the story it draws, the chat it was made in.
+            let mut out = out;
+            let tied = with_conn(|conn| {
+                Ok(crate::links::tools::for_model(conn, Some(&workspace), &crate::links::EntityRef::new(crate::links::Kind::Design, row.id.as_str()), true))
+            })
+            .unwrap_or_default();
+            if !tied.is_empty() {
+                out["related"] = Value::String(tied);
+            }
             Ok(serde_json::to_string(&out).unwrap_or_default())
         }
         "design_export" => {
@@ -222,6 +251,7 @@ pub async fn call(caller: &Caller, name: &str, args: &Value) -> Result<String, S
             }
             let p = with_conn(|conn| store::add_proposal(conn, &row.id, "chat", "", &summary, &ops))?;
             changed(&row.workspace_id, &row.id);
+            made_here(caller, &row.workspace_id, &row.id);
             let mut text = format!("Proposed {} changes to «{}». They wait for the user's review in «Diseño» (proposal {}).", ops.len(), row.name, p.id);
             if !failed.is_empty() {
                 text.push_str(&format!("\nThese would not apply as the design is now:\n{}", failed.join("\n")));
@@ -239,6 +269,7 @@ pub async fn call(caller: &Caller, name: &str, args: &Value) -> Result<String, S
             doc.pages[0].screens[0].height = Some(if width >= 1024 { 900 } else { 844 });
             let row = with_conn(|conn| store::create(conn, &workspace, &name, &doc))?;
             changed(&row.workspace_id, &row.id);
+            made_here(caller, &row.workspace_id, &row.id);
             let s = &row.doc.pages[0].screens[0];
             Ok(format!(
                 "Created the design «{}» (id {}). Page {}; screen «{}» (id {}, root frame {}). Fill it with design_propose.",

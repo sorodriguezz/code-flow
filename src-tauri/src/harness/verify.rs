@@ -11,6 +11,7 @@
 //! | `TECH-DEPS` | G0 | every dependency the change adds was admitted ([`super::admission`]) |
 //! | `TEST-004` | G0 | the protected acceptance files are exactly the ones fixed when the task opened |
 //! | *profile ids* | G1–G5 | the profile's checks: exit code, legacy ratchet, boundary mutation |
+//! | `ARCH-RULES` | G2 | no import breaks the repository's architecture rules ([`super::architecture`]) |
 //! | `DONE-001` | G6 | every mandatory acceptance criterion has a passing check providing what it needs |
 //!
 //! A failed mandatory result fails the verification; one that could not be evaluated (a timeout,
@@ -179,6 +180,12 @@ pub trait Support: Send + Sync {
     fn set_baseline(&self, project_id: &str, commit: &str, check: &str, digest: &str, metric: f64);
     /// `TECH-DEPS` for a repository whose manifests changed: `None` when no manifest changed.
     fn dependencies(&self, repository: &RepositoryInput, changed: &[String], candidate: &Path) -> Option<PolicyResult>;
+    /// The repository's architecture rules ([`super::architecture`]), judged on its files as they
+    /// are: `ARCH-RULES` for the rules that fail a change, `ARCH-ADVISORY` for the ones that only
+    /// report. Nothing for a repository without rules.
+    fn architecture(&self, _repository: &RepositoryInput) -> Vec<PolicyResult> {
+        Vec::new()
+    }
 }
 
 pub async fn verify(input: &Input, support: &dyn Support) -> Report {
@@ -309,6 +316,8 @@ async fn verify_repository(repository: &RepositoryInput, input: &Input, support:
         result.provides = check.provides.clone();
         results.push(result);
     }
+
+    results.extend(support.architecture(repository));
 
     // The files changed while their checks ran: what was verified is not what is there now.
     if candidate::digest(root).ok().as_deref() != Some(digest.as_str()) {

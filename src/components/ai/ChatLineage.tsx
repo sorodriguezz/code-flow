@@ -1,14 +1,15 @@
 import { useEffect, useMemo } from "react";
-import { CornerLeftUp, GitBranch, MessageSquarePlus, PictureInPicture2 } from "lucide-react";
+import { CornerLeftUp, GitBranch, MessageSquarePlus, PictureInPicture2, Pin, PinOff } from "lucide-react";
 import { WINDOW } from "../../lib/windowIdentity";
 import { openChatIsland } from "../../lib/chatIslands";
 import { putChatDraft } from "../../lib/aiPanelNav";
 import { chatTabKey, newConversationId, useAiPanelStore, wsChatTabKey, type PanelTab } from "../../state/aiPanelStore";
 import { EMPTY_LINKS, useChatLineageStore } from "../../state/chatLineageStore";
 import { useChatHistoryStore } from "../../state/activityStore";
-import { useChatStore } from "../../state/chatStore";
+import { engineFor, useChatStore } from "../../state/chatStore";
 import { useWorkspaceChatStore } from "../../state/workspaceChatStore";
 import { useT } from "../../state/languageStore";
+import { useChatMarksStore } from "../../state/chatMarksStore";
 import type { ChatLink } from "../../lib/tauri/chatLineage";
 
 /**
@@ -25,6 +26,8 @@ export interface LineageScope {
   workspaceId: string | null;
   conversationId: string;
 }
+
+const NO_PINS: Record<string, number> = {};
 
 const headerButton =
   "flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)] disabled:opacity-40 disabled:hover:bg-transparent";
@@ -44,11 +47,24 @@ export async function startSubchat(scope: LineageScope, draft?: string): Promise
     kind: "new",
     scopeId: scope.scopeId,
   });
+  // A subchat is a side question of the same work: it runs as its parent does — the same engine
+  // and account, the same reasoning level, plan mode and permissions — until it is told otherwise.
   if (scope.surface === "ws") {
     // The repositories the parent was narrowed to come along: same workspace, same selection.
     const ws = useWorkspaceChatStore.getState();
     const narrowed = ws.scopeFor(scope.conversationId);
     if (narrowed) ws.setScope(id, narrowed);
+    ws.inherit(id, scope.scopeId, scope.conversationId);
+  } else {
+    const chat = useChatStore.getState();
+    const parent = scope.conversationId;
+    const engine = engineFor(chat.byConversation[parent], chat.engineByConversation[parent]);
+    if (engine) chat.setEngine(id, engine);
+    const effort = chat.effortByConversation[parent];
+    if (effort) chat.setEffort(id, effort);
+    if (chat.planByConversation[parent]) chat.setPlan(id, true);
+    const permissions = chat.permissionsByConversation[parent];
+    if (permissions) chat.setPermissions(id, permissions);
   }
   const key = useAiPanelStore
     .getState()
@@ -77,8 +93,27 @@ export function ChatLineageButtons({
     scope.surface === "panel"
       ? { kind: "chat", key: chatTabKey(scope.conversationId), projectId: scope.scopeId, conversationId: scope.conversationId }
       : { kind: "wsChat", key: wsChatTabKey(scope.conversationId), workspaceId: scope.scopeId, conversationId: scope.conversationId };
+  const pinned = useChatMarksStore((s) =>
+    scope.workspaceId ? scope.conversationId in (s.byWorkspace[scope.workspaceId]?.pinned ?? NO_PINS) : false,
+  );
+  useEffect(() => {
+    if (scope.workspaceId) void useChatMarksStore.getState().ensureLoaded(scope.workspaceId);
+  }, [scope.workspaceId]);
   return (
     <>
+      {/* Pinned: first in the Inbox, and its tab is never the one closed to make room. */}
+      {scope.workspaceId && (
+        <button
+          type="button"
+          onClick={() => useChatMarksStore.getState().pin(scope.workspaceId!, scope.conversationId, !pinned)}
+          aria-pressed={pinned}
+          title={pinned ? t("chat.unpin") : t("assistant.pinHint")}
+          aria-label={pinned ? t("chat.unpin") : t("chat.pin")}
+          className={`${headerButton} ${pinned ? "text-[var(--cf-accent)]" : ""}`}
+        >
+          {pinned ? <PinOff size={12} /> : <Pin size={12} />}
+        </button>
+      )}
       <button
         type="button"
         onClick={() => void startSubchat(scope)}

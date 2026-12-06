@@ -3,9 +3,9 @@
  *
  * # Why not `src/lib/i18n/translations.ts`
  *
- * That table is ~5,300 keys and its own header explains that English alone is ~325 KB parsed at
- * startup. Almost none of it names anything this client can show: there is no editor here, no
- * database workspace, no diagram gallery. Importing it would mean a phone on a weak connection
+ * That table is over 20,000 keys, and English alone is more than a megabyte of string literals
+ * parsed at startup. Almost none of it names anything this client can show: there is no editor
+ * here, no database workspace, no diagram gallery. Importing it would mean a phone on a weak connection
  * downloading and parsing the vocabulary of eleven screens it does not have, to use a hundred
  * strings.
  *
@@ -119,7 +119,6 @@ const es = {
   "chat.send": "Enviar",
   "chat.new": "Conversación nueva",
   "chat.thinking": "Pensando…",
-  "chat.failed": "No se pudo enviar. Tu mensaje sigue escrito abajo.",
   "chat.loadFailed": "No se pudo leer la conversación de este proyecto.",
   "engine.title": "Modelo del chat",
   "engine.change": "Cambiar el modelo del chat",
@@ -142,8 +141,6 @@ const es = {
   "terminal.reopen": "Abrir otra vez",
   "terminal.retry": "Reintentar",
   "terminal.revoked": "El escritorio apagó los terminales remotos.",
-  "terminal.profile": "Perfil de shell",
-  "terminal.profileDefault": "Por defecto",
   "terminal.keyboard": "Teclado",
 
   // ── Estado de la conexión ───────────────────────────────────────────────────
@@ -153,7 +150,6 @@ const es = {
   "status.unpairedHint":
     "El escritorio ya no reconoce este teléfono. Pide un código nuevo para volver a entrar.",
   "status.repoFailed": "No se pudo leer el repositorio.",
-  "status.offline": "Sin conexión con el escritorio",
 
   // ── Errores ─────────────────────────────────────────────────────────────────
   "error.crashed": "Algo se rompió al dibujar esta pantalla.",
@@ -166,10 +162,8 @@ const es = {
   "diff.noText": "Este archivo no tiene cambios de texto para mostrar.",
   "diff.binary": "Archivo binario: no hay diff que mostrar.",
   "diff.more": "Ver {n} línea(s) más",
-  "diff.textSize": "Tamaño del texto",
   "diff.smaller": "Achicar el texto",
   "diff.bigger": "Agrandar el texto",
-  "diff.stats": "+{added} −{removed}",
   "diff.staged": "En stage",
   "diff.unstaged": "Sin stage",
 
@@ -196,20 +190,15 @@ const es = {
   "common.loading": "Cargando…",
   "common.empty": "Nada por aquí.",
   "common.cancel": "Cancelar",
-  "common.confirm": "Confirmar",
   "common.back": "Atrás",
   "common.dismiss": "Descartar",
-  "common.copy": "Copiar",
   "common.copied": "Copiado.",
   "common.refresh": "Actualizar",
-  "common.workspace": "Espacio",
   "common.project": "Proyecto",
 
   // ── Repositorio ─────────────────────────────────────────────────────────────
-  "repo.branch": "Rama",
   "repo.staged": "En stage",
   "repo.unstaged": "Sin stage",
-  "repo.untracked": "Sin seguimiento",
   "repo.conflicted": "En conflicto",
   "repo.clean": "El árbol de trabajo está limpio.",
   "repo.cleanHint": "No hay nada que enviar. Abajo está lo último que se commiteó.",
@@ -222,25 +211,21 @@ const es = {
   "repo.commit": "Commit",
   "repo.commitMessage": "Mensaje del commit",
   "repo.commitPlaceholder": "Qué cambió y por qué",
-  "repo.committing": "Haciendo commit…",
   "repo.push": "Push",
   "repo.pull": "Pull",
   "repo.fetch": "Fetch",
   "repo.unpushed": "{count} sin enviar",
   "repo.noProject": "Elige un proyecto arriba.",
   "repo.noProjectHint": "Toca el nombre del proyecto en la barra de arriba para elegir uno.",
-  "repo.busy": "Trabajando…",
   "repo.changes": "Cambios",
   "repo.openDiff": "Ver los cambios de {file}",
 
   // ── Corridas ────────────────────────────────────────────────────────────────
-  "runs.title": "Corridas",
   "runs.none": "Ninguna corrida activa.",
   "runs.noneHint":
     "Lo que corra el escritorio aparece aquí en vivo, línea por línea, mientras esta pantalla esté conectada.",
   "runs.live": "En vivo",
   "runs.cancel": "Cancelar corrida",
-  "runs.output": "Salida",
   "runs.waiting": "Esperando salida…",
   "runs.finished": "Terminada",
   "runs.dismiss": "Quitar esta corrida",
@@ -252,7 +237,6 @@ const es = {
   "runs.jobFailed": "No se pudo leer el resultado.",
 
   // ── Cadenas ─────────────────────────────────────────────────────────────────
-  "chains.title": "Cadenas",
   "chains.none": "No hay cadenas en este espacio.",
   "chains.noneHint": "Las cadenas se arman en el escritorio; desde aquí se responden y se retoman.",
   "chains.step": "Paso {current} de {total}",
@@ -269,9 +253,7 @@ const es = {
   "chains.failed": "No se pudo leer esta cadena.",
   "chains.steps": "Pasos",
   "chains.repos": "Repositorios",
-  "chains.output": "Lo que devolvió",
   "chains.handoff": "Lo que se le pasa al siguiente paso",
-  "chains.onlyWaiting": "Solo las que esperan",
   "chains.waitingCount": "{n} esperando",
 
   "chainStatus.queued": "En cola",
@@ -762,7 +744,6 @@ const en: Record<MobileKey, string> = {
   "chat.send": "Send",
   "chat.new": "New conversation",
   "chat.thinking": "Thinking…",
-  "chat.failed": "Could not send. Your message is still in the box below.",
   "chat.loadFailed": "This project's conversation could not be read.",
   "engine.title": "Chat model",
   "engine.change": "Change the chat model",
@@ -784,8 +765,6 @@ const en: Record<MobileKey, string> = {
   "terminal.reopen": "Open again",
   "terminal.retry": "Try again",
   "terminal.revoked": "The desktop switched remote terminals off.",
-  "terminal.profile": "Shell profile",
-  "terminal.profileDefault": "Default",
   "terminal.keyboard": "Keyboard",
 
   "status.reconnecting": "Reconnecting…",
@@ -794,7 +773,6 @@ const en: Record<MobileKey, string> = {
   "status.unpairedHint":
     "The desktop no longer recognises this phone. Ask for a new code to get back in.",
   "status.repoFailed": "The repository could not be read.",
-  "status.offline": "No connection to the desktop",
 
   "error.crashed": "Something broke while drawing this screen.",
   "error.reload": "Reload",
@@ -805,10 +783,8 @@ const en: Record<MobileKey, string> = {
   "diff.noText": "This file has no text changes to show.",
   "diff.binary": "Binary file: there is no diff to show.",
   "diff.more": "Show {n} more line(s)",
-  "diff.textSize": "Text size",
   "diff.smaller": "Smaller text",
   "diff.bigger": "Larger text",
-  "diff.stats": "+{added} −{removed}",
   "diff.staged": "Staged",
   "diff.unstaged": "Not staged",
 
@@ -832,19 +808,14 @@ const en: Record<MobileKey, string> = {
   "common.loading": "Loading…",
   "common.empty": "Nothing here.",
   "common.cancel": "Cancel",
-  "common.confirm": "Confirm",
   "common.back": "Back",
   "common.dismiss": "Dismiss",
-  "common.copy": "Copy",
   "common.copied": "Copied.",
   "common.refresh": "Refresh",
-  "common.workspace": "Workspace",
   "common.project": "Project",
 
-  "repo.branch": "Branch",
   "repo.staged": "Staged",
   "repo.unstaged": "Not staged",
-  "repo.untracked": "Untracked",
   "repo.conflicted": "Conflicted",
   "repo.clean": "The working tree is clean.",
   "repo.cleanHint": "Nothing to send. What was committed last is below.",
@@ -857,24 +828,20 @@ const en: Record<MobileKey, string> = {
   "repo.commit": "Commit",
   "repo.commitMessage": "Commit message",
   "repo.commitPlaceholder": "What changed, and why",
-  "repo.committing": "Committing…",
   "repo.push": "Push",
   "repo.pull": "Pull",
   "repo.fetch": "Fetch",
   "repo.unpushed": "{count} unpushed",
   "repo.noProject": "Pick a project above.",
   "repo.noProjectHint": "Tap the project name in the top bar to choose one.",
-  "repo.busy": "Working…",
   "repo.changes": "Changes",
   "repo.openDiff": "See what changed in {file}",
 
-  "runs.title": "Runs",
   "runs.none": "No run is active.",
   "runs.noneHint":
     "Whatever the desktop runs shows up here live, line by line, for as long as this screen is connected.",
   "runs.live": "Live",
   "runs.cancel": "Cancel run",
-  "runs.output": "Output",
   "runs.waiting": "Waiting for output…",
   "runs.finished": "Finished",
   "runs.dismiss": "Remove this run",
@@ -885,7 +852,6 @@ const en: Record<MobileKey, string> = {
   "runs.jobResult": "Result",
   "runs.jobFailed": "The result could not be read.",
 
-  "chains.title": "Chains",
   "chains.none": "No chains in this workspace.",
   "chains.noneHint": "Chains are built at the desk; from here you answer them and restart them.",
   "chains.step": "Step {current} of {total}",
@@ -902,9 +868,7 @@ const en: Record<MobileKey, string> = {
   "chains.failed": "This chain could not be read.",
   "chains.steps": "Steps",
   "chains.repos": "Repositories",
-  "chains.output": "What it returned",
   "chains.handoff": "What the next step is given",
-  "chains.onlyWaiting": "Only the waiting ones",
   "chains.waitingCount": "{n} waiting",
 
   "chainStatus.queued": "Queued",

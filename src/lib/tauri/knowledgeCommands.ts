@@ -119,7 +119,6 @@ export interface KnowledgeVectorizing {
   /** Held by the user: no batch runs and the embedder is let go. */
   paused: boolean;
 }
-export const knowledgeVectorizing = () => invoke<KnowledgeVectorizing | null>("knowledge_vectorizing");
 /** Pauses or resumes vectorizing, for this session. */
 export const knowledgePauseVectorizing = (paused: boolean) => invoke<void>("knowledge_pause_vectorizing", { paused });
 /** Embeds the workspace's backlog in the background (paused by battery saving). */

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight, ExternalLink, LoaderCircle, Plus, Trash2, TriangleAlert, UploadCloud } from "lucide-react";
 import { PRIORITIES, STORY_POINTS, STORY_STATUS } from "./storyStatus";
 import {
@@ -21,6 +21,13 @@ import { Tooltip } from "../common/Tooltip";
 import type { StoryDraft } from "../../types/domain";
 import { fieldClass } from "../common/recipes";
 import { StoryEnvironment } from "./StoryEnvironment";
+import { RelatedChips } from "../links/RelatedChips";
+import { takeStoryFocus } from "../../lib/links/openRef";
+import { HIDE } from "../links/RelatedPanel";
+import { StoryTestCases } from "./StoryTestCases";
+import { coverageBadge } from "../../lib/stories/testCases";
+import { useStoryTestsStore } from "../../state/storyTestsStore";
+import { chipClass } from "../common/recipes";
 
 function sameEdits(a: StoryEdits, b: StoryEdits): boolean {
   return (
@@ -62,6 +69,13 @@ export function StoryCard({
   const t = useT();
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState<StoryEdits>(() => editsFrom(story));
+  // Reached from «Hilo» (a link that named this story): it opens and comes into view, once.
+  const card = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (!takeStoryFocus(batchId, story.id)) return;
+    setOpen(true);
+    card.current?.scrollIntoView({ block: "center" });
+  }, [batchId, story.id]);
   const [updatingBoard, setUpdatingBoard] = useState(false);
   const board = t(boardLabelKey(useStoriesStore((s) => s.batches.find((b) => b.id === batchId)?.board_provider)));
   const batchWorkspace = useStoriesStore((s) => s.batches.find((b) => b.id === batchId)?.workspace_id ?? "");
@@ -105,6 +119,9 @@ export function StoryCard({
   // the text that was actually sent, and the backend drops them the moment that text changes.
   const verdicts = useMemo(() => parseVerdicts(story.verify_criteria), [story.verify_criteria]);
 
+  // How many of its criteria a test proves on the commit in view — nothing while it has no case.
+  const tested = coverageBadge(useStoryTestsStore((s) => s.overview[batchId]?.[story.id]));
+
   const commit = () => {
     if (sameEdits(draft, editsFrom(story))) return;
     void useStoriesStore.getState().saveStory(batchId, story.id, draft);
@@ -130,6 +147,7 @@ export function StoryCard({
 
   return (
     <article
+      ref={card}
       // Selection is a rail on the left edge, not a fill. Every story in a batch starts selected,
       // so a filled card marked the default state rather than a choice — eight of them turned the
       // list into a block of accent colour that the scores and the open-questions box then had to
@@ -186,6 +204,11 @@ export function StoryCard({
         <span className="flex shrink-0 items-center gap-1.5 pt-[2px]">
           <VerdictBadge status={story.verify_status} at={story.verified_at} />
           <QualityBadge quality={quality} />
+          {tested && (
+            <span title={t("stories.tests.badgeHint")} className={chipClass(tested.tone, "tabular-nums")}>
+              {t("stories.tests.badge", { passing: tested.passing, criteria: tested.criteria })}
+            </span>
+          )}
           <span className="rounded-full bg-[var(--cf-press)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--cf-text-muted)]">
             {t("stories.criteriaCount", { n: draft.acceptanceCriteria.length })}
           </span>
@@ -251,6 +274,9 @@ export function StoryCard({
 
           {/* «Crear ambiente de ingeniería»: a branch, a worktree and an agent sandbox for this story. */}
           {batchWorkspace && <StoryEnvironment storyId={story.id} title={draft.title} workspaceId={batchWorkspace} projectId={batchProject} />}
+
+          {/* «Hilo»: the note it came from, its design, its ticket, the branch and pull request. */}
+          {batchWorkspace && <RelatedChips target={`story:${story.id}`} workspaceId={batchWorkspace} hide={HIDE.storySandbox} />}
 
           {/* What is wrong with the story *as a story* — INVEST, not Gherkin. First, because it is
               the part a refinement session argues about, and because a story that fails "valuable"
@@ -353,6 +379,10 @@ export function StoryCard({
               ))}
             </div>
           </CardField>
+
+          {/* «De la historia a la prueba»: the cases that prove each criterion above, the tests
+              written from them and what they said on the commit in view. */}
+          <StoryTestCases batchId={batchId} story={story} />
 
           <div className="grid grid-cols-4 gap-2">
             <CardField label={t("stories.fieldPriority")}>

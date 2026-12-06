@@ -66,6 +66,7 @@ pub async fn deps_analyze(app: AppHandle, db: State<'_, Db>, project_id: String)
     seen.absorb(&project_id, advisory_keys(&report));
     alerts::save(&seen);
     analysis::save(&report)?;
+    crate::quality::keep_for_project(crate::quality::model::source::DEPS, &project_id, None, crate::quality::adapt::deps(&report));
     Ok(report)
 }
 

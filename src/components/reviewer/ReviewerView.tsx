@@ -1,7 +1,13 @@
 /**
- * The Revisor tab: one repository's quality pipeline — prepare, build, tests, SonarQube, Quality
- * Gate — run on this machine the way a company's CI runs it, and its report.
+ * The Revisor tab, in two screens.
  *
+ * «Estado del commit» comes first: where the commit that is checked out stands across every check
+ * the app runs, and the button that runs the ones that are missing (`CommitStatus`). It was a tab
+ * of its own, «Calidad», until the person it was built for found it added nothing as one
+ * (2026-12-05): the question it answers is the one this tab is opened to ask.
+ *
+ * «Revisión» is the tab as it was: one repository's quality pipeline — prepare, build, tests,
+ * SonarQube, Quality Gate — run on this machine the way a company's CI runs it, and its report.
  * Laid out like the report a pipeline leaves: the stages, the verdict and why, the numbers, then what
  * to work through — the issues, the failing tests, the uncovered code, the log. A review runs in the
  * background (the backend owns it) and survives switching repository; this screen only draws it.
@@ -10,7 +16,7 @@
  * the way in (the app's rule for empty states — see `terse-in-app-copy`).
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ToolInstallationLink } from "../common/ToolInstallationLink";
 import {
   Ban,
@@ -59,6 +65,9 @@ import { ContextMenu } from "../common/ContextMenu";
 import { HotspotsPanel, IssueDetail, exportReviewReport, onNewCode, useChangedLines, useHotspotsToReview } from "./ReviewerFindings";
 import { DepsPanel } from "../deps/DepsPanel";
 import { useDepsStore } from "../../state/depsStore";
+import { Segmented } from "../common/Segmented";
+import { CommitStatus } from "../quality/CommitStatus";
+import { useReviewerViewStore, type ReviewTab } from "../../state/reviewerViewStore";
 
 const STAGE_LABEL: Record<ReviewerStageId, TranslationKey> = {
   prepare: "reviewer.stagePrepare",
@@ -159,9 +168,34 @@ function StageIcon({ status }: { status: ReviewerStage["status"] }) {
   }
 }
 
-type SubTab = "issues" | "hotspots" | "tests" | "coverage" | "deps" | "log";
-
 export function ReviewerView() {
+  const t = useT();
+  const project = useWorkspaceStore((s) => s.activeProject());
+  const section = useReviewerViewStore((s) => s.section);
+  if (!project) return null;
+  // One switch, handed to whichever screen is up: each draws it first in its own toolbar, so it
+  // sits in the same place on both and costs no row of its own.
+  const lead = (
+    <Segmented
+      size="sm"
+      layoutId="cf-reviewer-section"
+      ariaLabel={t("reviewer.section.label")}
+      value={section}
+      onChange={(next) => useReviewerViewStore.getState().setSection(next)}
+      options={[
+        { value: "status", label: t("reviewer.section.status") },
+        { value: "review", label: t("reviewer.section.review") },
+      ]}
+    />
+  );
+  return (
+    <div className="h-full min-h-0 bg-[var(--cf-surface)]" data-tour="reviewer">
+      {section === "status" ? <CommitStatus project={project} lead={lead} /> : <ReviewScreen lead={lead} />}
+    </div>
+  );
+}
+
+function ReviewScreen({ lead }: { lead: ReactNode }) {
   const t = useT();
   const project = useWorkspaceStore((s) => s.activeProject());
   const projectsByWorkspace = useWorkspaceStore((s) => s.projectsByWorkspace);
@@ -176,9 +210,13 @@ export function ReviewerView() {
   const loadProject = useReviewerStore((s) => s.loadProject);
   const startRun = useReviewerStore((s) => s.run);
   const cancel = useReviewerStore((s) => s.cancel);
-  const [tab, setTab] = useState<SubTab>("issues");
+  // The open tab and the stages panel live in the tab's store: «Estado del commit» sends people
+  // to «Dependencias», or to the stages when a repository has no test command.
+  const tab = useReviewerViewStore((s) => s.tab);
+  const setTab = useReviewerViewStore((s) => s.setTab);
+  const configOpen = useReviewerViewStore((s) => s.configOpen);
+  const setConfigOpen = useReviewerViewStore((s) => s.setConfigOpen);
   const [stageFilter, setStageFilter] = useState<ReviewerStageId | null>(null);
-  const [configOpen, setConfigOpen] = useState(false);
   const [exportAt, setExportAt] = useState<{ x: number; y: number } | null>(null);
   // «Dependencias» rides with the quality tabs (user, 2026-10-23); its count is what needs action.
   const depsVulnerable = useDepsStore((s) => (project ? s.reports[project.id]?.rows.filter((r) => r.advisories.length > 0).length : undefined));
@@ -192,7 +230,6 @@ export function ReviewerView() {
   useEffect(() => {
     if (project) void loadProject(project).catch((e: unknown) => pushErrorToast(String(e)));
     // Only when the repository changes; the store keeps it current afterwards through events.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project?.id]);
 
   const running = !!run && !run.summary && activeProjectId === project?.id;
@@ -245,6 +282,7 @@ export function ReviewerView() {
   return (
     <div className="flex h-full min-h-0 flex-col bg-[var(--cf-surface)]">
       <div className="flex h-11 shrink-0 items-center gap-2 border-b border-[var(--cf-border)] px-3">
+        {lead}
         <ServerChip />
         {status && (
           <Tooltip label={t("reviewer.rulesLabel")} description={status.rules ? `Quality Gate: ${status.rules.gate}` : undefined}>
@@ -270,7 +308,7 @@ export function ReviewerView() {
         <Tooltip label={t("reviewer.configure")}>
           <button
             type="button"
-            onClick={() => setConfigOpen((open) => !open)}
+            onClick={() => setConfigOpen(!configOpen)}
             aria-pressed={configOpen}
             className={buttonClass({ variant: configOpen ? "secondary" : "ghost", size: "sm" })}
           >
@@ -595,9 +633,9 @@ function SubTabButton({
   label,
   count,
 }: {
-  id: SubTab;
-  active: SubTab;
-  onSelect: (id: SubTab) => void;
+  id: ReviewTab;
+  active: ReviewTab;
+  onSelect: (id: ReviewTab) => void;
   label: string;
   count?: number;
 }) {

@@ -321,7 +321,7 @@ export function KubeOverviewPage({ runtime, onAddCluster }: { runtime: RuntimeIn
     if (fresh.length === 0) return;
     lastSeen.current = Math.max(...fresh.map((past) => past.at));
     for (const past of fresh) if (past.meta.context) retry(past.meta.context);
-  }, [history]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [history]);
   /** `az aks start` for a cluster Azure says is stopped — minutes of work, and costs again once it
    *  runs, so it asks first. */
   const startAks = async (context: string, status: AksStatus) => {

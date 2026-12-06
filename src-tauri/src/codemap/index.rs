@@ -34,6 +34,10 @@ pub struct Snapshot {
     knows: Vec<bool>,
     /// Imports from outside the project, per file.
     external: Vec<Vec<String>>,
+    /// Each file's own imports that name a file of the project: `(target, which specifier)`, the
+    /// specifier counted through `imports` and then `reexports`. Not followed through re-exports:
+    /// this is what the file itself wrote.
+    written: Vec<Vec<(u32, u32)>>,
 }
 
 /// One declaration, as every query answers it.
@@ -134,23 +138,31 @@ impl Snapshot {
         let mut reexports: Vec<Vec<u32>> = Vec::with_capacity(rows.len());
         let mut knows = Vec::with_capacity(rows.len());
         let mut external = Vec::with_capacity(rows.len());
+        let mut written = Vec::with_capacity(rows.len());
         for (file, row) in rows.iter().enumerate() {
             let file = file as u32;
             let mut missing = Vec::new();
             let mut outside = Vec::new();
-            let mut collect = |specs: &[String], into: &mut Vec<u32>| {
-                for spec in specs {
+            let mut named: Vec<(u32, u32)> = Vec::new();
+            let mut collect = |specs: &[String], offset: usize, into: &mut Vec<u32>| {
+                for (position, spec) in specs.iter().enumerate() {
                     match resolver.resolve(file, &row.facts, spec) {
-                        Resolution::Files(found) => into.extend(found.into_iter().filter(|f| *f != file)),
+                        Resolution::Files(found) => {
+                            for target in found.into_iter().filter(|f| *f != file) {
+                                into.push(target);
+                                named.push((target, (offset + position) as u32));
+                            }
+                        }
                         Resolution::Unresolved => missing.push(spec.clone()),
                         Resolution::External => outside.push(spec.clone()),
                     }
                 }
             };
             let mut imports = Vec::new();
-            collect(&row.facts.imports, &mut imports);
+            collect(&row.facts.imports, 0, &mut imports);
             let mut exported = Vec::new();
-            collect(&row.facts.reexports, &mut exported);
+            collect(&row.facts.reexports, row.facts.imports.len(), &mut exported);
+            written.push(named);
             imports.extend(exported.iter().copied());
             imports.sort_unstable();
             imports.dedup();
@@ -192,7 +204,7 @@ impl Snapshot {
             }
         }
 
-        Snapshot { files: rows, by_path, decls, users, edges, imported_by, knows, external }
+        Snapshot { files: rows, by_path, decls, users, edges, imported_by, knows, external, written }
     }
 
     pub fn file_count(&self) -> usize {
@@ -231,6 +243,23 @@ impl Snapshot {
 
     pub fn imported_by(&self, file: u32) -> &[u32] {
         &self.imported_by[file as usize]
+    }
+
+    /// The imports `file` itself wrote that name a file of the project, each with its specifier as
+    /// written (`./cart`, `crate::db::queries`). A specifier that names several files (a namespace,
+    /// a wildcard) is listed once per file.
+    pub fn written_imports(&self, file: u32) -> impl Iterator<Item = (&str, u32)> + '_ {
+        let facts = self.facts(file);
+        self.written[file as usize].iter().filter_map(move |(target, position)| {
+            let position = *position as usize;
+            let spec = facts.imports.get(position).or_else(|| facts.reexports.get(position.checked_sub(facts.imports.len())?))?;
+            Some((spec.as_str(), *target))
+        })
+    }
+
+    /// Whether any file of the project mentions `name` in its code.
+    pub fn mentioned(&self, name: &str) -> bool {
+        self.users.contains_key(name)
     }
 
     fn sym(&self, file: u32, sym: u32) -> &Sym {

@@ -38,6 +38,16 @@ describe("insertNoteMention", () => {
   });
 });
 
+describe("storyCitation", () => {
+  it("cites a story by its board key, by its title while a draft, and by its id when the title was cut", async () => {
+    const { storyCitation } = await import("./MentionMenu");
+    expect(storyCitation("historia:", { id: "s1", title: "Agendar una cita", key: "ABC-5" })).toBe("historia:ABC-5");
+    expect(storyCitation("story:", { id: "s2", title: "Agendar una cita", key: "" })).toBe('story:"Agendar una cita"');
+    expect(storyCitation("historia:", { id: "s3", title: "Login", key: "" })).toBe("historia:Login");
+    expect(storyCitation("historia:", { id: "s4", title: "Como paciente quiero…", key: "" })).toBe("historia:s4");
+  });
+});
+
 describe("chatCitation", () => {
   it("cites by title, quoted with spaces, by id when the title repeats", async () => {
     const { chatCitation } = await import("./MentionMenu");

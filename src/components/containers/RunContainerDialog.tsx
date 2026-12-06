@@ -225,7 +225,7 @@ export function RunContainerDialog({ runtime, context, initialImage = "", onClos
       alive = false;
       clearTimeout(timer);
     };
-  }, [specKey, workspaceId, runtime.id, context]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [specKey, workspaceId, runtime.id, context]);
   const blocked = !!policy?.blocked;
   const hardenedCount = [readOnly, noNewPrivileges, !!user.trim(), words(capDrop).length > 0, !!number(pidsLimit)].filter(Boolean).length;
 
@@ -269,7 +269,7 @@ export function RunContainerDialog({ runtime, context, initialImage = "", onClos
     parts.push(spec.image || "<imagen>");
     if (spec.command) parts.push(spec.command);
     return parts.join(" ");
-  }, [program, contextFlag, context, runtime.currentContext, JSON.stringify(spec)]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [program, contextFlag, context, runtime.currentContext, JSON.stringify(spec)]);
 
   const submit = async () => {
     if (!spec.image || running || blocked) return;

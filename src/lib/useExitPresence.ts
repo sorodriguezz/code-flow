@@ -28,7 +28,6 @@ export function useExitPresence(open: boolean, exitMs: () => number): boolean {
     const timer = window.setTimeout(() => setShown(false), ms);
     return () => window.clearTimeout(timer);
     // `exitMs` is read once per close; a new function identity each render must not restart it.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, shown]);
 
   return open || shown;

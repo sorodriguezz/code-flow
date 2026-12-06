@@ -1291,17 +1291,14 @@ export function EditorPane({
   const stagedKey = stagedEntry ? diffSignature(stagedEntry.file) : null;
   const workingSide = useMemo(
     () => changeBlocksOf(workingEntry?.file),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [workingKey],
   );
   const stagedSide = useMemo(
     () => changeBlocksOf(stagedEntry?.file),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [stagedKey],
   );
   const stagedBlocks = useMemo(
     () => inBufferLines(stagedSide.blocks, workingEntry?.file),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [stagedSide, workingKey],
   );
   const { blocks, marks } = workingEntry ? workingSide : stagedSide;
@@ -1340,7 +1337,6 @@ export function EditorPane({
       cancelled = true;
     };
     // Keyed on the string, which already names every input that can change the answer.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [liveBaseKey]);
   const liveBaseText = liveBase && liveBase.path === activePath ? liveBase.text : null;
 

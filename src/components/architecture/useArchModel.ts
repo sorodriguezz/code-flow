@@ -51,7 +51,7 @@ export function useArchModel(): ArchModel | null {
 
   // Edits re-derive at the deferred pace: parse, layout and routing never block a gesture. The id
   // travels with the text, so a document switch is seen only once its own text has arrived.
-  const current = useMemo(() => (draft ? { id: draft.id, text: draft.text } : null), [draft?.id, draft?.text]); // eslint-disable-line react-hooks/exhaustive-deps
+  const current = useMemo(() => (draft ? { id: draft.id, text: draft.text } : null), [draft?.id, draft?.text]);
   const deferred = useDeferredValue(current);
   const text = deferred?.text ?? "";
   const docId = deferred?.id ?? "";

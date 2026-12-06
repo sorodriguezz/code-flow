@@ -99,7 +99,6 @@ export function usePrChecks(target: PrTarget, prId: number, prKey: string, visib
         if (request.current === token) setLoading(false);
       });
     // `target` is rebuilt by the caller on every render; what matters is the pull request it names.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prKey]);
 
   useEffect(() => {

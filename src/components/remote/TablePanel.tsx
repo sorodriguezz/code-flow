@@ -296,12 +296,10 @@ export function TablePanel({ hostId }: { hostId: string }) {
     const ordered = settings.order.filter((column) => available.includes(column));
     for (const column of available) if (!ordered.includes(column)) ordered.push(column);
     return ordered;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [known, prefsVersion, selected]);
 
   const columns = useMemo(
     () => allColumns.filter((column) => !settings.hidden.has(column)),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [allColumns, prefsVersion, selected],
   );
 
@@ -362,7 +360,6 @@ export function TablePanel({ hostId }: { hostId: string }) {
     if (missing.length === 0) return;
     const fitted = autoFitWidths(missing, rows);
     updatePrefs(selected, { widths: { ...current.widths, ...fitted } });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected, gridColumns, rows]);
 
   // -------------------------------------------------------------------------
@@ -387,7 +384,6 @@ export function TablePanel({ hostId }: { hostId: string }) {
       if (pickedKeys.has(identify(row))) indices.add(index);
     });
     return indices;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view, pickedKeys]);
 
   const keysOf = (indices: Iterable<number>) => {
@@ -436,7 +432,6 @@ export function TablePanel({ hostId }: { hostId: string }) {
 
   const pickedRows = useMemo(
     () => view.filter((row) => pickedKeys.has(identify(row))),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [view, pickedKeys],
   );
   const one = pickedRows.length === 1 ? pickedRows[0] : null;

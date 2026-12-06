@@ -22,6 +22,7 @@ import {
   Maximize2,
   MessageSquare,
   Minimize2,
+  Pin,
   Plus,
   RotateCcw,
   ShieldCheck,
@@ -55,6 +56,7 @@ import { pushErrorToast } from "../../state/toastStore";
 import { useUiStore } from "../../state/uiStore";
 import { useWorkspaceStore } from "../../state/workspaceStore";
 import { useT } from "../../state/languageStore";
+import { useChatMarksStore } from "../../state/chatMarksStore";
 import type { Project, PullRequestSummary } from "../../types/domain";
 
 const EMPTY_PRS: PullRequestSummary[] = [];
@@ -362,6 +364,8 @@ export function nestTabs(tabs: readonly PanelTab[], links: readonly ChatLink[]) 
   return nestByLineage(tabs, (tab) => (tab.kind === "chat" || tab.kind === "wsChat" ? tab.conversationId : tab.key), parents);
 }
 
+const NO_PINS: Record<string, number> = {};
+
 function TabButton({
   tab,
   workspaceId,
@@ -388,6 +392,10 @@ function TabButton({
     projectId ? (Object.values(s.projectsByWorkspace).flat().find((p) => p.id === projectId)?.name ?? "") : "",
   );
   const status = useTabStatus(tab);
+  // A pinned chat's tab says so: it is the one the tab limit never closes.
+  const pinned = useChatMarksStore((s) =>
+    tab.kind === "chat" || tab.kind === "wsChat" ? tab.conversationId in (s.byWorkspace[workspaceId]?.pinned ?? NO_PINS) : false,
+  );
 
   const base = useTabTitle(tab);
   // Another repository's tab says which one, since the panel no longer follows the repository.
@@ -434,6 +442,7 @@ function TabButton({
       icon={icon}
       label={label}
       dot={mark && status === "idle" ? (mark.status === "error" ? "error" : "unread") : null}
+      trailing={pinned ? <Pin size={10} role="img" aria-label={t("chat.pinnedGroup")} className="shrink-0 text-[var(--cf-text-faint)]" /> : undefined}
       onPointerDown={tear.onPointerDown}
       tearing={tear.state}
     />

@@ -1318,6 +1318,9 @@ pub fn move_from_panel(conn: &Connection, moving: &PanelMove) -> rusqlite::Resul
     )?;
     tx.execute("DELETE FROM conversation_titles WHERE session_id = ?1", params![moving.conversation_id])?;
     tx.execute("DELETE FROM conversation_resets WHERE session_id = ?1", params![moving.conversation_id])?;
+    // Its compaction is the panel's own and does not travel: the thread is told in full where it
+    // lands, and compacts there by that chat's rules.
+    tx.execute("DELETE FROM conversation_compactions WHERE session_id = ?1", params![moving.conversation_id])?;
     // `append_message` stamped every row's own moment; the thread arrived now.
     tx.execute(
         "UPDATE chat_conversations SET updated_at = ?2 WHERE id = ?1",

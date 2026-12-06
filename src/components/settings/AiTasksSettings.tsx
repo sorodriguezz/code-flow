@@ -179,7 +179,6 @@ export function AiTasksSettings({ area }: { area?: AiTaskArea } = {}) {
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [routingSignature]);
 
   // Every prompt is loaded up front rather than on expand, for two reasons the UI depends on: the
@@ -293,7 +292,6 @@ export function AiTasksSettings({ area }: { area?: AiTaskArea } = {}) {
       if (!taskHit && matched.length === 0) return null;
       return { task, prompts: taskPrompts, matched };
     }).filter((entry): entry is { task: AiTaskDef; prompts: PromptDef[]; matched: PromptDef[] } => entry !== null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [query, onlyCustom, prompts, t]);
 
   const customCount = useMemo(() => AI_PROMPTS.filter(isCustom).length, [prompts]);

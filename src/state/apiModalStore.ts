@@ -42,6 +42,9 @@ export type ApiModal =
   | { kind: "aiRequest" }
   /** «Desde el código del repositorio»: the routes a workspace repository declares. */
   | { kind: "repoRoutes" }
+  /** «Comparar contrato»: two versions of an OpenAPI, GraphQL or Protobuf contract — or, opened
+   *  from a collection, that collection's requests against one. */
+  | { kind: "contract"; collectionId?: string }
   /** «Prueba de carga» of one request tab. */
   | { kind: "loadTest"; tabId: string };
 

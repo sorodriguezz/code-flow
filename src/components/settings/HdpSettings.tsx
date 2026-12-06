@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { AlertTriangle, CheckCircle2, CircleDashed, XCircle } from "lucide-react";
 import {
@@ -27,6 +27,8 @@ import { confirmAction } from "../../state/confirmStore";
 import { Checkbox } from "../common/Checkbox";
 import { Select } from "../common/Select";
 import { buttonClass } from "../common/Button";
+import { takeArchRulesRequest } from "../../lib/quality/archRules";
+import { ArchRulesEditor } from "./ArchRulesEditor";
 
 const fail = (e: unknown) => pushErrorToast(String(e));
 
@@ -93,14 +95,22 @@ export function HdpSettings() {
   );
 }
 
-type RepoTab = "standards" | "structure" | "checks";
+type RepoTab = "standards" | "structure" | "checks" | "architecture";
+
+const TAB_LABEL = { standards: "hdp.tabStandards", structure: "hdp.tabStructure", checks: "hdp.tabChecks", architecture: "hdp.tabArchitecture" } as const;
 
 function RepositoryRow({ workspaceId, repo }: { workspaceId: string; repo: HdpRepositoryStatus }) {
   const t = useT();
-  const [tab, setTab] = useState<RepoTab | null>(null);
+  const row = useRef<HTMLDivElement>(null);
+  // «Reglas de este repositorio» in Arquitectura leads here, onto this repository's rules.
+  const [tab, setTab] = useState<RepoTab | null>(() => (takeArchRulesRequest(repo.projectId) ? "architecture" : null));
+  useEffect(() => {
+    if (tab === "architecture") row.current?.scrollIntoView({ block: "nearest" });
+    // Only where the row opened on its rules: a tab the person picks must not move the page.
+  }, []);
   const own = repo.source === "repository" ? (repo.enabled ? "on" : "off") : "inherit";
   return (
-    <div className="rounded-md border border-[var(--cf-border)] p-3">
+    <div ref={row} className="rounded-md border border-[var(--cf-border)] p-3">
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-[13px] font-medium text-[var(--cf-text)]">{repo.repository}</span>
         <span className="text-[11px] text-[var(--cf-text-muted)]">{repo.enabled ? t("hdp.stateOn") : t("hdp.stateOff")}</span>
@@ -128,18 +138,27 @@ function RepositoryRow({ workspaceId, repo }: { workspaceId: string; repo: HdpRe
       {repo.enabled && (
         <>
           <div className="mt-2 flex gap-1">
-            {(["standards", "structure", "checks"] as const).map((id) => (
+            {(["standards", "structure", "checks", "architecture"] as const).map((id) => (
               <button
                 key={id}
                 className={buttonClass({ size: "sm", variant: tab === id ? "secondary" : "ghost" })}
+                aria-expanded={tab === id}
                 onClick={() => setTab(tab === id ? null : id)}
               >
-                {t(id === "standards" ? "hdp.tabStandards" : id === "structure" ? "hdp.tabStructure" : "hdp.tabChecks")}
+                {t(TAB_LABEL[id])}
+                {id === "architecture" && repo.architectureRules > 0 ? ` · ${repo.architectureRules}` : ""}
               </button>
             ))}
           </div>
           {tab === "standards" || tab === "structure" ? <RepoStandardsView projectId={repo.projectId} tab={tab} /> : null}
           {tab === "checks" && <ChecksView repo={repo} />}
+          {tab === "architecture" && <ArchRulesEditor projectId={repo.projectId} repository={repo.repository} />}
+        </>
+      )}
+      {!repo.enabled && tab === "architecture" && (
+        <>
+          <p className={`mt-2 ${muted}`}>{t("hdp.arch.offHint")}</p>
+          <ArchRulesEditor projectId={repo.projectId} repository={repo.repository} />
         </>
       )}
     </div>

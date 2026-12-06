@@ -1,6 +1,9 @@
 /**
  * The shape most encoders share: text in, a direction (encode / decode), text out, live — and a
  * swap that moves the output into the input and flips the direction, for round-tripping.
+ *
+ * What to try it with is not here: each tool's example lives in `lib/toolbox/help` and is loaded
+ * from the tool's header, like every other tool's.
  */
 import type { ReactNode } from "react";
 import { ArrowDownUp } from "lucide-react";
@@ -19,15 +22,12 @@ export function TwoWayTool({
   options,
   labels = ["toolbox.encode", "toolbox.decode"],
   placeholder,
-  sample,
 }: {
   tool: string;
   run: (input: string, direction: Direction) => string | Promise<string>;
   options?: ReactNode;
   labels?: [TranslationKey, TranslationKey];
   placeholder?: string;
-  /** Filled in by "Ejemplo", so the tool can be tried without hunting for input. */
-  sample?: string;
 }) {
   const t = useT();
   const [input, setInput] = useToolField(tool, "input", "");
@@ -48,11 +48,6 @@ export function TwoWayTool({
         />
         {options}
         <span className="flex-1" />
-        {sample && !input ? (
-          <button type="button" className={buttonClass({ variant: "ghost", size: "sm" })} onClick={() => setInput(sample)}>
-            {t("toolbox.sample")}
-          </button>
-        ) : null}
         <button
           type="button"
           className={buttonClass({ variant: "ghost", size: "sm" })}
@@ -68,7 +63,7 @@ export function TwoWayTool({
       </OptionsRow>
       <Split>
         <TextPane label={t("toolbox.input")} value={input} onChange={setInput} placeholder={placeholder} />
-        <TextPane label={t("toolbox.output")} value={result.value ?? ""} error={result.error} />
+        <TextPane label={t("toolbox.output")} value={result.value ?? ""} error={result.error} elapsedMs={result.ms} />
       </Split>
     </>
   );

@@ -247,7 +247,7 @@ function AzureTab() {
 export function useNav() {
   const prefsNav = useContainersStore((s) => s.prefs.nav);
   const runtimes = useContainersStore((s) => s.runtimes);
-  return useMemo(() => useContainersStore.getState().nav(), [prefsNav, runtimes]); // eslint-disable-line react-hooks/exhaustive-deps
+  return useMemo(() => useContainersStore.getState().nav(), [prefsNav, runtimes]);
 }
 
 function NavRow({ icon: Icon, label, count, selected, onClick, dim }: { icon: LucideIcon; label: string; count?: ReactNode; selected: boolean; onClick: () => void; dim?: boolean }) {

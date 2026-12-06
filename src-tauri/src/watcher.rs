@@ -77,6 +77,78 @@ pub struct WatcherRegistry(Mutex<HashMap<String, Watched>>);
 #[derive(Clone, Serialize)]
 struct RepoChangedEvent {
     repo_path: String,
+    /// Whether anything under `.git` changed since the last emit (or what changed is not known).
+    /// A reader that only shows the working tree has nothing to reload when this is `false`: the
+    /// commits, branches, stashes and remotes are where they were.
+    git_meta: bool,
+}
+
+/// Whether `path` is inside the repository's `.git`.
+fn is_git_meta(root: &Path, path: &Path) -> bool {
+    path.strip_prefix(root).unwrap_or(path).components().any(|c| matches!(c, Component::Normal(s) if s == ".git"))
+}
+
+/// What the repository's own ignore rules say about a path that changed.
+///
+/// [`IGNORED_DIRS`] is seven names. A build that writes `bin/`, `obj/`, `out/`, `.gradle/` or
+/// `coverage/` went straight past it, and each burst was a refresh of the repository views for
+/// files git itself does not look at. The repository already says what it does not care about —
+/// its `.gitignore` files and `.git/info/exclude` — so that is asked, through libgit2, which reads
+/// only the rule files for it (no file under the working tree is opened or hashed).
+///
+/// Held by the emitter thread alone. Answers are remembered per directory, since a build writes
+/// thousands of files into a handful of them, and forgotten when a rule file changes.
+struct IgnoreRules {
+    repo: Option<git2::Repository>,
+    dirs: HashMap<PathBuf, bool>,
+}
+
+impl IgnoreRules {
+    fn new(repo_path: &str) -> Self {
+        Self { repo: crate::git::repo::open(repo_path).ok(), dirs: HashMap::new() }
+    }
+
+    /// Whether every path of a change is one git ignores. An empty list is "not known": no.
+    fn covers(&mut self, root: &Path, paths: &[PathBuf]) -> bool {
+        if paths.is_empty() {
+            return false;
+        }
+        let rule_file = |p: &PathBuf| {
+            p.file_name().is_some_and(|n| n == ".gitignore") || p.ends_with(Path::new("info").join("exclude"))
+        };
+        if paths.iter().any(rule_file) {
+            self.dirs.clear();
+            return false;
+        }
+        paths.iter().all(|p| self.ignored(root, p))
+    }
+
+    fn ignored(&mut self, root: &Path, path: &Path) -> bool {
+        let Some(repo) = &self.repo else { return false };
+        // A path the root does not prefix (FSEvents reporting `/private/var/…` for `/var/…`) is
+        // simply not judged: it is refreshed for, as before.
+        let Ok(relative) = path.strip_prefix(root) else { return false };
+        if relative.as_os_str().is_empty() || is_git_meta(root, path) {
+            return false;
+        }
+        if let Some(dir) = relative.parent().filter(|d| !d.as_os_str().is_empty()) {
+            if self.dirs.len() > 4096 {
+                self.dirs.clear();
+            }
+            let known = match self.dirs.get(dir) {
+                Some(known) => *known,
+                None => {
+                    let ignored = repo.is_path_ignored(dir).unwrap_or(false);
+                    self.dirs.insert(dir.to_path_buf(), ignored);
+                    ignored
+                }
+            };
+            if known {
+                return true;
+            }
+        }
+        repo.is_path_ignored(relative).unwrap_or(false)
+    }
 }
 
 /// Directory names that are never part of what the repo view shows: dependency trees and
@@ -343,6 +415,9 @@ pub fn start_watching(
         // silently ignored — we don't know what changed, so the safe move is to refresh.
         let mut last_emit = Instant::now() - Duration::from_secs(10);
         let mut pending = false;
+        // Whether what is pending touched `.git` — see `RepoChangedEvent::git_meta`.
+        let mut pending_git = false;
+        let mut ignore = IgnoreRules::new(&repo_path);
         // The repository map trusts this thread's reports while it runs — see `codemap`.
         crate::codemap::set_watched(&repo_path, true);
 
@@ -374,13 +449,15 @@ pub fn start_watching(
             };
             match received {
                 Ok(Ok(event)) => {
-                    if !is_noise(&root, &event) {
+                    if !is_noise(&root, &event) && !ignore.covers(&root, &event.paths) {
                         pending = true;
+                        pending_git |= event.paths.is_empty() || event.paths.iter().any(|p| is_git_meta(&root, p));
                         crate::codemap::changed_paths(&repo_path, &event.paths);
                     }
                 }
                 Ok(Err(_)) => {
                     pending = true;
+                    pending_git = true;
                     crate::codemap::invalidate(&repo_path);
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
@@ -401,7 +478,8 @@ pub fn start_watching(
             if pending && watched(&app, &repo_path) && last_emit.elapsed() >= Duration::from_millis(400) {
                 pending = false;
                 last_emit = Instant::now();
-                let _ = app.emit("repo:fs-changed", RepoChangedEvent { repo_path: repo_path.clone() });
+                let _ = app.emit("repo:fs-changed", RepoChangedEvent { repo_path: repo_path.clone(), git_meta: pending_git });
+                pending_git = false;
             }
         }
     });
@@ -666,5 +744,29 @@ mod tests {
         let registry = WatcherRegistry::default();
         claim(&registry, "/repos/api", DESKTOP_HOLDER);
         assert!(!watched_by_a_device(&registry, "/repos/api"));
+    }
+    /// A build writing into a folder the repository ignores is not a change to show; a source file,
+    /// a rule file and anything under `.git` still are.
+    #[test]
+    fn what_git_ignores_is_not_a_change() {
+        let dir = std::env::temp_dir().join(format!("cf-watch-ignore-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("bin/Debug")).unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        git2::Repository::init(&dir).unwrap();
+        std::fs::write(dir.join(".gitignore"), "bin/\n*.log\n").unwrap();
+        let root = dir.clone();
+        let mut rules = IgnoreRules::new(root.to_str().unwrap());
+
+        assert!(rules.covers(&root, &[root.join("bin/Debug/app.dll")]), "inside an ignored folder");
+        assert!(rules.covers(&root, &[root.join("src/trace.log")]), "an ignored file by its name");
+        assert!(!rules.covers(&root, &[root.join("src/main.rs")]), "a source file is a change");
+        assert!(!rules.covers(&root, &[root.join("bin/Debug/app.dll"), root.join("src/main.rs")]), "one real change is enough");
+        assert!(!rules.covers(&root, &[root.join(".git/HEAD")]), "git's own files are never judged");
+        assert!(!rules.covers(&root, &[root.join(".gitignore")]), "a rule file is a change, and resets what was remembered");
+        assert!(!rules.covers(&root, &[]), "an event without paths is not known to be ignorable");
+        assert!(is_git_meta(&root, &root.join(".git/refs/heads/main")));
+        assert!(!is_git_meta(&root, &root.join("src/main.rs")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

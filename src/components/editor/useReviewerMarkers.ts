@@ -57,7 +57,6 @@ export function useReviewerMarkers(monaco: Monaco | null, project: Project): voi
   useEffect(() => {
     if (!enabled || useReviewerStore.getState().runs[project.id]) return;
     void useReviewerStore.getState().loadProject(project).catch(() => {});
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled, project.id]);
 
   useEffect(() => {

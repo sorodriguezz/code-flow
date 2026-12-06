@@ -1003,7 +1003,6 @@ const CommitTable = memo(function CommitTable() {
     }
     if (id !== selectedCommitId) void selectCommit(id);
     requestAnimationFrame(() => revealRow(index, true));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [jumpNonce]);
 
   /**

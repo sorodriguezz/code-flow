@@ -203,7 +203,6 @@ export function ImportConnectionDialog({
         }
       })
       .catch(() => {});
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const shared = useMemo(() => decodeShareLink(text), [text]);

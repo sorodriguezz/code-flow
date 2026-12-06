@@ -133,7 +133,6 @@ export function WorkspaceSwitcher({ collapsed = false }: { collapsed?: boolean }
     dismiss();
     // Deliberately keyed on `collapsed` alone — this is "the fold happened", not a subscription to
     // everything that could ever reposition it.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [collapsed]);
 
   useEffect(() => {

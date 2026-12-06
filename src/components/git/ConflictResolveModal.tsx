@@ -196,7 +196,6 @@ export function ConflictResolveModal({
       cancelled = true;
     };
     // `t` is stable for a language; the file is what this is about.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [repoPath, filePath]);
 
   useEffect(() => {

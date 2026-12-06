@@ -12,7 +12,8 @@ import { getSetting, setSetting } from "./tauri/commands";
  * This is deliberately **not** autosave. Nothing is ever written to the user's file: the drafts go
  * into the app's own settings row, they are offered back on the next launch, and the buffer stays
  * dirty until the user saves it themselves. A tool that silently wrote to disk on a timer would be
- * a different, larger promise — one that a git client, of all things, should not make quietly.
+ * a different, larger promise — one that an app trusted with your repositories should not make
+ * quietly.
  */
 
 /** One row per repository, so opening a different project cannot resurrect another one's drafts. */

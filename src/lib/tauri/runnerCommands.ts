@@ -16,7 +16,6 @@ export interface GovernorStatus {
 
 export const governorStatus = () => invoke<GovernorStatus>("governor_status");
 export const governorSet = (config: GovernorConfig) => invoke<GovernorStatus>("governor_set", { config });
-export const teamPump = (runId: string) => invoke<void>("team_pump", { runId });
 
 /** The decision layer's settings (`src-tauri/src/decide`). */
 export interface DeciderConfig {

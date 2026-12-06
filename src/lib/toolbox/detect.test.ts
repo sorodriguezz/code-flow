@@ -33,6 +33,14 @@ describe("detectTools", () => {
     expect(detectTools("SG9sYSBtdW5kbywgZXN0byBlcyB1biB0ZXh0bw==")[0].extra).toEqual({ direction: "decode" });
   });
 
+  it("sends a pasted digest to the hash tool's comparison, not to its input", () => {
+    const sha256 = "9f86d081884c7d659a2feaf0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+    expect(detectTools(sha256)).toEqual([{ tool: "hash", kind: "hash", extra: undefined, field: "compare" }]);
+    expect(first("d41d8cd98f00b204e9800998ecf8427e")).toBe("hash");
+    // Eight hex digits are a CRC32 and a hundred other things.
+    expect(detectTools("cbf43926")).toEqual([]);
+  });
+
   it("leaves prose and tool names alone", () => {
     expect(detectTools("")).toEqual([]);
     expect(detectTools("base64")).toEqual([]);

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { ArrowUpRight, Layers } from "lucide-react";
+import { ArrowUpRight, Ellipsis, Eye, EyeOff, Layers, SlidersHorizontal } from "lucide-react";
 import { showBrowser } from "../../lib/webPreview";
 import { HOLD_REVEAL_MS, HOLD_SLOP, HoldProgress, HoldScrim, slotShift, useHoldReorder } from "../../lib/holdReorder";
 import { openCodi } from "../codi/openCodi";
@@ -10,6 +10,7 @@ import { useWorkspaceStore } from "../../state/workspaceStore";
 import { useWindowStore } from "../../state/windowStore";
 import { useT } from "../../state/languageStore";
 import { Tooltip } from "../common/Tooltip";
+import { ContextMenu, type MenuItem } from "../common/ContextMenu";
 import { ThinkingOrb } from "../common/ThinkingOrb";
 import { ActiveMarker } from "../common/ActivePill";
 import { StageChip } from "../common/StageChip";
@@ -115,7 +116,10 @@ export function AppRail() {
   const workspaces = useWorkspaceStore((s) => s.workspaces);
   const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
   const railOrder = useLayoutStore((s) => s.railOrder);
+  const railHidden = useLayoutStore((s) => s.railHidden);
   const setRailOrder = useLayoutStore((s) => s.setRailOrder);
+  const setRailAppHidden = useLayoutStore((s) => s.setRailAppHidden);
+  const setRailHidden = useLayoutStore((s) => s.setRailHidden);
   // Which of these apps are showing in windows of their own. Read as the whole list rather than a
   // hook per button: this is six buttons rendered together, and six subscriptions for one answer
   // they share would re-render all of them on every change anyway.
@@ -130,12 +134,27 @@ export function AppRail() {
   const unsaved = useParkedDrafts();
   const scroll = useScrollEdges();
 
-  const apps = ordered(railOrder);
+  // What the rail shows and what it has put away (`railHidden`, a work profile's doing or the
+  // user's). An app that is put away still shows while it is the one on screen or sits in a window
+  // of its own: the rail is how you see where you are and get back to that window, and an app that
+  // vanished from it the moment it was opened from the palette would answer neither.
+  const everyApp = ordered(railOrder);
+  const away = new Set(railHidden);
+  const inUse = (app: WorkspaceApp) =>
+    (app.id === activeView && (app.workspace ?? apiWorkspace) === apiWorkspace) ||
+    satellites.some((s) => s.kind === "app" && s.ref_id === appKey(app));
+  const apps = everyApp.filter((app) => !away.has(appKey(app)) || inUse(app));
+  const stowed = everyApp.filter((app) => away.has(appKey(app)) && !inUse(app));
+  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[]; heading?: string } | null>(null);
   // The gesture is shared with the sidebar's repositories; the preview below is not. This rail is
   // six identical squares, so it can afford to slide its neighbours out of the way to show where
   // the held one is going — which the sidebar, whose open repository is unfolded to a list of
   // branches, cannot.
-  const reorder = useHoldReorder((from, to) => setRailOrder(move(apps, from, to).map(appKey)));
+  // The put-away apps keep their place after the shown ones, so bringing one back does not
+  // rearrange the rest.
+  const reorder = useHoldReorder((from, to) =>
+    setRailOrder([...move(apps, from, to), ...stowed].map(appKey)),
+  );
   const drag = reorder.drag;
 
   // Keyboard: a vertical toolbar with a roving tab stop. One app button is tabbable (the one last
@@ -186,6 +205,35 @@ export function AppRail() {
   const sendOut = async (app: WorkspaceApp) => {
     await sendRailAppOut(app);
   };
+
+  const customize: MenuItem = {
+    label: t("rail.customize"),
+    icon: SlidersHorizontal,
+    separated: true,
+    onClick: () => useUiStore.getState().openSettingsAt("appearance", "rail"),
+  };
+
+  /** What a right click on an app offers: its own window, and putting it away or keeping it. */
+  const appMenu = (app: WorkspaceApp): MenuItem[] => {
+    const key = appKey(app);
+    const items: MenuItem[] = [];
+    if (!windowFor(app)) {
+      items.push({ label: t("windows.openInWindow"), icon: ArrowUpRight, onClick: () => void sendOut(app) });
+    }
+    items.push(
+      away.has(key)
+        ? { label: t("rail.keep"), icon: Eye, onClick: () => setRailAppHidden(key, false) }
+        : { label: t("rail.hide"), icon: EyeOff, onClick: () => setRailAppHidden(key, true) },
+    );
+    return [...items, customize];
+  };
+
+  /** «Más»: the apps put away, each one press from open, and the way to bring them all back. */
+  const moreMenu = (): MenuItem[] => [
+    ...stowed.map((app) => ({ label: t(app.labelKey), icon: app.icon, onClick: () => open(app) })),
+    { label: t("rail.showAll"), icon: Eye, separated: true, onClick: () => setRailHidden([]) },
+    { ...customize, separated: false },
+  ];
 
   return (
     <aside
@@ -358,6 +406,10 @@ export function AppRail() {
                 if (reorder.swallowsClick()) return;
                 open(app);
               }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setMenu({ x: e.clientX, y: e.clientY, heading: name, items: appMenu(app) });
+              }}
               aria-current={isActive ? "page" : undefined}
               aria-label={detachedTo ? `${name} — ${t("windows.inOtherWindow")}` : name}
               // The tooltip's description is drawn in a portal on hover and focus; a screen reader
@@ -477,6 +529,25 @@ export function AppRail() {
           );
         })}
 
+        {/* The apps put away, one press off. Only there when something is: a rail with every app
+            on it has nothing behind a «Más», and a button that opens an empty menu is a dead end. */}
+        {stowed.length > 0 && (
+          <Tooltip side="left" label={t("rail.more")} description={t("rail.moreHint", { count: String(stowed.length) })}>
+            <button
+              type="button"
+              data-tour="rail-more"
+              aria-label={t("rail.more")}
+              aria-haspopup="menu"
+              onClick={(e) => {
+                const box = e.currentTarget.getBoundingClientRect();
+                setMenu({ x: box.left, y: box.top, heading: t("rail.more"), items: moreMenu() });
+              }}
+              className="flex h-7 w-9 shrink-0 items-center justify-center rounded-lg text-[var(--cf-text-muted)] transition-colors hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)]"
+            >
+              <Ellipsis size={16} />
+            </button>
+          </Tooltip>
+        )}
       </div>
       </div>
 
@@ -501,6 +572,9 @@ export function AppRail() {
         <span className="my-1 h-px w-5 bg-[var(--cf-border)]" />
         <TourLauncher />
       </div>
+      {menu && (
+        <ContextMenu x={menu.x} y={menu.y} heading={menu.heading} items={menu.items} onClose={() => setMenu(null)} />
+      )}
     </aside>
   );
 }

@@ -223,7 +223,6 @@ export function RunPipelineModal({
     };
     // `currentBranch` is read once, as the starting ref — a checkout while the dialog is open must
     // not move the ref the user may already have picked.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId, localPath]);
 
   const provider = context?.provider ?? "github";
@@ -284,7 +283,6 @@ export function RunPipelineModal({
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [context]);
 
   const definitions = useMemo(
@@ -347,7 +345,6 @@ export function RunPipelineModal({
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [definition, ref]);
 
   const choices = useMemo(

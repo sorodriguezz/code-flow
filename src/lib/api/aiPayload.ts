@@ -87,6 +87,12 @@ function maskBody(text: string, secrets: string[]): string {
   return maskText(shown, secrets);
 }
 
+/** A response body as a model may read it: sensitive keys and every secret variable's value masked.
+ *  For what leaves the API client by another door than its own assistant («Preguntar al chat»). */
+export function bodyForAi(text: string, secrets: string[]): string {
+  return maskBody(text, secrets);
+}
+
 function requestSection(sent: SentRequestSummary, secrets: string[]): string {
   const lines = [`${sent.method} ${maskUrl(sent.url, secrets)}`];
   if (sent.headers.length > 0) lines.push(maskHeaders(sent.headers, secrets));

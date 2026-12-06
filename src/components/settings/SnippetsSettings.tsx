@@ -238,7 +238,6 @@ function SnippetRow({
     cardRef.current?.scrollIntoView({ block: "nearest" });
     prefixRef.current?.focus();
     onFocused();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoFocus]);
 
   const preview = expandedText(snippet.body);

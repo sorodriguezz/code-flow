@@ -335,6 +335,18 @@ pub async fn state(app: &AppHandle) -> Value {
     json!({ "windows": shown, "summary": summary.join("\n") })
 }
 
+/// The view the main window shows (`pipelines`, `api:database`, `notes`…), or `None` when it has not
+/// registered or does not say within a moment — what `app_commands` lists first. A chat's tool call
+/// must not wait on a window that is busy drawing, so the wait is short and the answer optional.
+pub async fn main_view(app: &AppHandle) -> Option<String> {
+    const MOMENT: std::time::Duration = std::time::Duration::from_millis(700);
+    if !catalogue().lock().map(|held| held.contains_key("main")).unwrap_or(false) {
+        return None;
+    }
+    let answered = tokio::time::timeout(MOMENT, send(app, "main", "ui.state", &json!({}))).await.ok()?.ok()?;
+    answered.result?.get("view")?.as_str().map(str::to_string)
+}
+
 /// The compact summary alone — what Codi's prompts end with.
 pub async fn summary(app: &AppHandle) -> String {
     state(app).await.get("summary").and_then(Value::as_str).unwrap_or_default().to_string()

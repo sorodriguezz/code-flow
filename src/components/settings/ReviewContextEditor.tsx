@@ -9,6 +9,16 @@ import { Checkbox } from "../common/Checkbox";
 import { Segmented } from "../common/Segmented";
 import { buttonClass } from "../common/Button";
 import { fieldClass } from "../common/recipes";
+import { estimateTokens } from "../../lib/contextWindow";
+
+/** From this size on, a context that goes whole is worth a second look: about 1,500 tokens opening
+ *  every chat session. */
+const HEAVY_CONTEXT_CHARS = 6_000;
+
+/** Tokens to the nearest hundred: the figure is an estimate and should read as one. */
+function formatTokens(tokens: number): string {
+  return tokens < 1_000 ? String(Math.max(100, Math.round(tokens / 100) * 100)) : `${(tokens / 1_000).toFixed(1).replace(/\.0$/, "")}k`;
+}
 
 /**
  * The workspace's PR review context — a list of named, toggleable text blocks fed to the reviewer
@@ -138,8 +148,26 @@ export function ReviewContextEditor() {
                     { value: "onDemand", label: t("settings.contextOnDemand") },
                   ]}
                 />
+                {selected.content.trim() && (
+                  <span className="text-[11px] tabular-nums text-[var(--cf-text-faint)]">{t("settings.contextWeight", { n: formatTokens(estimateTokens(selected.content)) })}</span>
+                )}
                 {selected.on_demand && (
                   <span className="basis-full text-[11px] leading-snug text-[var(--cf-text-muted)]">{t("settings.contextOnDemandHint")}</span>
+                )}
+                {/* A long context that goes whole is paid for by every session, whatever is asked
+                    in it. Said here, with the way out one press away — never switched for them:
+                    what a chat is told changes only when the person says so. */}
+                {selected.enabled && !selected.on_demand && selected.content.length > HEAVY_CONTEXT_CHARS && (
+                  <span className="flex basis-full flex-wrap items-center gap-x-2 gap-y-1 text-[11px] leading-snug text-[var(--cf-text-muted)]">
+                    {t("settings.contextHeavy", { n: formatTokens(estimateTokens(selected.content)) })}
+                    <button
+                      type="button"
+                      onClick={() => update(selected, { on_demand: true })}
+                      className="rounded px-1 font-medium text-[var(--cf-accent)] hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--cf-accent)]"
+                    >
+                      {t("settings.contextMakeOnDemand")}
+                    </button>
+                  </span>
                 )}
               </div>
               <textarea

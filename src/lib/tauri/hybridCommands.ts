@@ -119,15 +119,6 @@ export interface HybridView {
   max_fix_rounds: number;
 }
 
-/** Whether a task can go straight to the local model. Mirrors `hybrid::triage::Triage`. */
-export interface HybridTriage {
-  direct: boolean;
-  /** `multi-repo` | `not-ready` | `no-files` | `not-found` | `ambiguous` | `too-many-files` |
-   *  `too-long` | `file-too-big`; empty when it can. */
-  reason: string;
-  files: { path: string; tokens: number }[];
-}
-
 /** A file a run changed, in one of its repositories. */
 export interface RunFile {
   project_id: string;
@@ -145,17 +136,9 @@ export interface HybridItemEdit {
   enabled: boolean;
 }
 
-/** What `create_hybrid_task` rejects with when the local model cannot run: a translation key. A wire
- *  constant — it must match `hybrid_cmd::NOT_READY`. */
-export const LOCAL_NOT_READY = "localexec.notReady";
-
 /** What `create_hybrid_task` rejects with when the planner's CLI cannot be given several working
  *  copies: a translation key. Matches `hybrid_cmd::MULTI_REPO_UNSUPPORTED`. */
 export const MULTI_REPO_UNSUPPORTED = "chain.multiRepoUnsupported";
-
-/** The providers whose CLI takes more than one working copy — one plan across several
- *  repositories. Mirrors `AiEngine::supports_extra_dirs`. */
-export const SPANS_REPOS = new Set(["claude", "codex", "gemini"]);
 
 /** Creates a run, frozen with the local model as Settings resolve it now. Several repositories make
  *  one plan across them; `direct_files` makes it a direct run (checked again on the way in). */
@@ -170,10 +153,6 @@ export const createHybridTask = (task: {
   direct_files?: string[] | null;
   overrides?: { review_mode?: string; delegate?: string; checks?: string[] } | null;
 }) => invoke<ChainDetail>("create_hybrid_task", { task });
-
-/** Whether the objective names a change small enough for the local model alone. */
-export const hybridTriage = (projectIds: string[], goal: string) =>
-  invoke<HybridTriage>("hybrid_triage", { projectIds, goal });
 
 export const hybridView = (chainId: string) => invoke<HybridView | null>("hybrid_view", { chainId });
 

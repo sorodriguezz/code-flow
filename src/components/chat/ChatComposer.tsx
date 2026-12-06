@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { ArrowUp, ListPlus, Paperclip, Puzzle, Square, X } from "lucide-react";
+import { ArrowUp, ListPlus, Paperclip, Pin, Puzzle, Square, X } from "lucide-react";
 import { ChatModelPicker } from "../ai/ChatModelPicker";
+import { PinContextDialog, PinnedChips, type PinScope } from "../ai/PinnedContext";
 import { FlowAssistantPicker } from "./FlowAssistantPicker";
 import { EffortPicker } from "./EffortPicker";
 import { useTextMenu } from "../common/TextMenu";
@@ -66,6 +67,7 @@ export function ChatComposer({
   onAttachPath,
   onAttachBytes,
   onRemoveAttachment,
+  pinScope,
   onPickEngine,
   onPickFlow,
   onNewChatOn,
@@ -112,6 +114,10 @@ export function ChatComposer({
   /** Stores bytes with no file behind them, which is what a pasted screenshot is. */
   onAttachBytes?: (name: string, data: Uint8Array) => Promise<void>;
   onRemoveAttachment?: (attachmentId: string) => void;
+  /** What this conversation's pinned context may be chosen from. Absent where there is no
+   *  conversation to pin to yet (the empty state) or none at all (the ask box): the pin is then not
+   *  drawn, as the paperclip is not. */
+  pinScope?: PinScope;
   /** Re-points the conversation. Absent until there is a conversation to re-point: before that the
    *  chip writes the workspace's chat routing itself, which is what the next question will run on.
    *  `account` is passed only when one was picked. */
@@ -169,6 +175,7 @@ export function ChatComposer({
   const boxRef = useRef<HTMLTextAreaElement>(null);
   const composerRef = useRef<HTMLDivElement>(null);
   const [imageNotice, setImageNotice] = useState<string | null>(null);
+  const [pinsOpen, setPinsOpen] = useState(false);
   // The skill staged for the next message. Dropped when the engine changes: a skill is one CLI's,
   // and carrying it across would tell the next engine to use something it may not have.
   const [skill, setSkill] = useState<SkillPick | null>(null);
@@ -344,6 +351,7 @@ export function ChatComposer({
 
   return (
     <div className="shrink-0 pb-4 pt-1">
+      {pinsOpen && pinScope && <PinContextDialog scope={pinScope} onClose={() => setPinsOpen(false)} />}
       <div className={`${READING_COLUMN} ${COLUMN_GUTTER}`}>
         {menuOpen && (
           <CommandMenu
@@ -411,6 +419,7 @@ export function ChatComposer({
         >
           {/* Above the input, not below it: the chips are context for what is about to be sent, and a
               row that appears under the send button reads as a result rather than as an ingredient. */}
+          {pinScope && <PinnedChips scope={pinScope} onOpen={() => setPinsOpen(true)} />}
           <AttachmentBar
             files={attachments}
             canSeeImages={caps.acceptsImages}
@@ -556,6 +565,19 @@ export function ChatComposer({
                 className="flex h-[26px] w-[26px] items-center justify-center rounded-md text-[var(--cf-text-muted)] transition-colors hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)] disabled:cursor-not-allowed disabled:opacity-30"
               >
                 <Paperclip size={15} />
+              </button>
+            )}
+            {/* Beside the paperclip: both put something in front of the engine. A file is for the
+                next message; a pin stays for the whole conversation. */}
+            {pinScope && (
+              <button
+                type="button"
+                onClick={() => setPinsOpen(true)}
+                title={t("chatPins.menu")}
+                aria-label={t("chatPins.menu")}
+                className="flex h-[26px] w-[26px] items-center justify-center rounded-md text-[var(--cf-text-muted)] transition-colors hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)]"
+              >
+                <Pin size={14} />
               </button>
             )}
 

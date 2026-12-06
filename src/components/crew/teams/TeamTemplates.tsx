@@ -63,7 +63,7 @@ export function TeamTemplatesDialog() {
   const crew = useCrewStore();
   const saved = useLibraryStore((s) => s.saved);
   const lang = useLanguageStore((s) => s.language);
-  const all = useMemo(() => useLibraryStore.getState().all(), [saved, lang]); // eslint-disable-line react-hooks/exhaustive-deps
+  const all = useMemo(() => useLibraryStore.getState().all(), [saved, lang]);
   const teams = all.filter((t) => t.kind === "team");
   const roster = useAgentsStore((s) => s.roster);
   const workspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);

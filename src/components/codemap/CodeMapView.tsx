@@ -929,7 +929,6 @@ function useAsync<T>(run: () => Promise<T>, deps: unknown[]): Async<T> {
     return () => {
       live = false;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
   return state.key === key ? state : PENDING;
 }

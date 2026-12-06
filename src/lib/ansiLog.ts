@@ -136,7 +136,6 @@ function sgr(style: Style, params: number[]): Style {
   return next;
 }
 
-// eslint-disable-next-line no-control-regex -- the point of this module is control characters
 const ANSI = /\u001b\[([0-9;]*)([A-Za-z])/g;
 
 /**

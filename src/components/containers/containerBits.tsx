@@ -1,3 +1,4 @@
+import { useUiStore } from "../../state/uiStore";
 import { useEffect, useRef, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import Editor from "@monaco-editor/react";
 import type { editor as MonacoEditorNS } from "monaco-editor";
@@ -239,16 +240,30 @@ export function SectionTitle({ children }: { children: ReactNode }) {
   return <h4 className="mb-1.5 mt-4 text-[11px] font-medium uppercase tracking-wide text-[var(--cf-text-muted)] first:mt-0">{children}</h4>;
 }
 
-/** Re-runs `tick` every `ms` while `active`, and once at once. */
+/**
+ * Whether Contenedores is the app on screen. A view the user has left stays mounted (its state is
+ * kept for the way back), so «the window is visible» is not «this page is»: every poll here spawns
+ * a `docker`, `kubectl` or `helm` process, and none of them is worth spawning for a page nobody is
+ * looking at. A satellite's `activeView` is the app it holds, so the same test covers an island.
+ */
+export function useContainersOnScreen(): boolean {
+  return useUiStore((s) => s.activeView === "containers");
+}
+
+/**
+ * Re-runs `tick` every `ms` while `active` and Contenedores is on screen, and once at once — which
+ * is also what brings a page up to date the moment the user comes back to it.
+ */
 export function useInterval(tick: () => void, ms: number, active: boolean) {
   const ref = useRef(tick);
   ref.current = tick;
+  const live = useContainersOnScreen() && active;
   useEffect(() => {
-    if (!active) return;
+    if (!live) return;
     ref.current();
     const id = window.setInterval(() => {
       if (document.visibilityState === "visible") ref.current();
     }, ms);
     return () => window.clearInterval(id);
-  }, [ms, active]);
+  }, [ms, live]);
 }

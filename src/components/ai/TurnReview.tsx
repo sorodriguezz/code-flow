@@ -360,7 +360,6 @@ function TurnRepoSection({
   useEffect(() => {
     onStats(totals);
     // `onStats` is a fresh closure each render of the card; what it reports is `totals`.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [totals]);
 
   // One flat list, sorted by path so a folder's files sit together — each row names its folder in
@@ -533,7 +532,6 @@ function TurnFileRow({
       cancelled = true;
     };
     // `onGone` is a fresh closure each render of the parent; the read only depends on the file.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [repoPath, checkpointId, path, version]);
 
   const hunks = useMemo<LineHunk[]>(
@@ -548,7 +546,6 @@ function TurnFileRow({
   useEffect(() => {
     if (file) onLoaded(file, { added, removed });
     // `onLoaded` is a fresh closure each render of the parent; what it reports is the file read.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [file, added, removed]);
   const name = baseName(path);
   const dir = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";

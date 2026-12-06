@@ -67,7 +67,6 @@ export function GraphFilterButton() {
     window.addEventListener("mousedown", onDown);
     return () => window.removeEventListener("mousedown", onDown);
     // Re-seeded on opening only: the draft is what is being typed.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
   const apply = (next: CommitFilter) => {

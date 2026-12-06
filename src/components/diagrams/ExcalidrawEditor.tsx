@@ -107,7 +107,6 @@ export function ExcalidrawEditor({
     },
     // Once per diagram, and only once the document has arrived: `doc` itself changes on every
     // edit, and re-reading it would hand the editor a new initial scene it ignores anyway.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [diagramId, doc === null],
   );
 

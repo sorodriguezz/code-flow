@@ -87,10 +87,6 @@ export function liveFilesOf(sessionId: string): LiveFile[] {
   return sessions.get(sessionId)?.liveFiles() ?? [];
 }
 
-export function isLiveProject(projectId: string): boolean {
-  return targets.has(projectId);
-}
-
 /** The session project of a repository in a session, for «Seguir». */
 export function projectOf(sessionId: string, repoKey: string): string | null {
   for (const [projectId, target] of targets) if (target.sessionId === sessionId && target.repoKey === repoKey) return projectId;

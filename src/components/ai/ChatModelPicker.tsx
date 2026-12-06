@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown, ChevronLeft, ChevronRight, Forward, Loader2, Lock, Settings2 } from "lucide-react";
+import { ArrowLeftRight, Check, ChevronDown, ChevronLeft, ChevronRight, Forward, Loader2, Lock, Settings2 } from "lucide-react";
 import { AI_PROVIDERS, isAgenticProvider, isLegacyModel, modelDisplayLabel, opencodeSource, opencodeSourceHeading } from "../../lib/aiProviders";
 import { ProviderGlyph } from "./ProviderGlyph";
 import { modelOptionsFor } from "../settings/modelPicker";
@@ -9,6 +9,7 @@ import { useAiProviderStore, useTaskProvider } from "../../state/aiProviderStore
 import { isProviderReady, useProviderStatusStore } from "../../state/providerStatusStore";
 import { useUiStore } from "../../state/uiStore";
 import { useT } from "../../state/languageStore";
+import { useToastStore } from "../../state/toastStore";
 import { useAccountName, useAiAccountsStore } from "../../state/aiAccountsStore";
 import { useWorkspaceStore } from "../../state/workspaceStore";
 import { SYSTEM_ACCOUNT, resolveAccount, validPreference } from "../../lib/aiAccounts";
@@ -56,12 +57,17 @@ const EDGE = 8;
  * with the chevron's half split off by a rule.
  *
  * While a conversation is open (`chatActive`) only the *current* provider's versions can be picked.
- * Switching provider mid-chat can't work: each CLI keeps its own session store, so the turns so far
- * live somewhere the next engine can't read, and its resume token means nothing there. Rather than
- * silently dropping the thread, the other providers are locked behind "new chat" — or, where the
- * caller can open one (`onLockedPick`, the chat workspace), the lock is that door: the row stays
- * pickable, and its version goes to "continuar en un hilo nuevo" with that engine instead of to
- * this thread.
+ * Each CLI keeps its own session store, so the turns so far live somewhere the next engine can't
+ * read, and its resume token means nothing there. Rather than silently dropping the thread, the
+ * other providers are locked behind "new chat" — or, where the caller can open one (`onLockedPick`,
+ * the chat workspace), the lock is that door: the row stays pickable, and its version goes to
+ * "continuar en un hilo nuevo" with that engine instead of to this thread.
+ *
+ * `allowSwitch` lifts the lock for a chat whose backend replays the transcript into a fresh session
+ * of the engine it lands on (the assistant panel's two chats: a quota that runs out mid-task should
+ * not cost the thread). The other providers are then ordinary rows, and their version list opens
+ * with what the move means — the new engine is told the conversation so far, and the session the
+ * previous one kept is not carried — because that is the one thing the pick cannot show.
  *
  * # Bound mode (`bound` + `onPick`)
  *
@@ -99,6 +105,7 @@ export function ChatModelPicker({
   action,
   tour,
   onLockedPick,
+  allowSwitch = false,
 }: {
   liveModel: string | null;
   chatActive: boolean;
@@ -130,6 +137,9 @@ export function ChatModelPicker({
   /** With `chatActive`: where a version of a *locked* provider goes — the chat workspace's
    *  "continuar en un hilo nuevo" on that engine. Without it, locked rows cannot be picked. */
   onLockedPick?: (provider: string, model: string, account?: string) => void;
+  /** With `chatActive`: the conversation may move to another provider — its backend replays the
+   *  transcript — so nothing is locked and the move is explained where it is made. */
+  allowSwitch?: boolean;
 }) {
   const t = useT();
   const routedProvider = useTaskProvider(task);
@@ -311,7 +321,7 @@ export function ChatModelPicker({
   const pick = async (nextProvider: string, model: string) => {
     setOpen(false);
     // A provider this thread cannot move to: the version picked is the engine of a new thread.
-    if (chatActive && nextProvider !== providerId && onLockedPick) {
+    if (chatActive && !allowSwitch && nextProvider !== providerId && onLockedPick) {
       onLockedPick(nextProvider, model, accountChoice ?? undefined);
       return;
     }
@@ -319,7 +329,11 @@ export function ChatModelPicker({
     // routing as well would change what every *future* chat starts on because someone re-pointed
     // one thread. The two are deliberately not kept in step.
     if (onPick) {
+      const moves = chatActive && allowSwitch && nextProvider !== providerId;
       await onPick(nextProvider, model, accountChoice ?? undefined);
+      // Said once more after the pick, where the chip has just changed: the menu that explained it
+      // is gone, and the next turn will be longer than the ones before it.
+      if (moves) useToastStore.getState().pushToast(t("chat.switchedEngine", { engine: labelOf(nextProvider) }), "info");
       return;
     }
     await setTaskRouting(task, nextProvider, model);
@@ -495,7 +509,8 @@ export function ChatModelPicker({
                 <div className="min-h-0 flex-1 overflow-auto p-1 pt-0">
                   {selectable.map((p) => {
                     const unavailable = statuses[p.id]?.available === false;
-                    const locked = chatActive && p.id !== providerId;
+                    const locked = chatActive && !allowSwitch && p.id !== providerId;
+                    const switches = chatActive && allowSwitch && p.id !== providerId;
                     // Locked with somewhere to go: pickable, and said so on the row.
                     const continues = locked && !!onLockedPick;
                     return (
@@ -508,7 +523,9 @@ export function ChatModelPicker({
                             ? t("chat.continueWith", { engine: p.label ?? labelOf(p.id) })
                             : locked
                               ? t("chat.providerLocked")
-                              : undefined
+                              : switches
+                                ? t("chat.switchEngineHint", { engine: p.label ?? labelOf(p.id) })
+                                : undefined
                         }
                         className={`flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[12px] disabled:opacity-40 ${
                           p.id === providerId
@@ -526,6 +543,8 @@ export function ChatModelPicker({
                           <Forward size={12} className="shrink-0 opacity-60" />
                         ) : locked ? (
                           <Lock size={11} className="shrink-0 opacity-60" />
+                        ) : switches ? (
+                          <ArrowLeftRight size={12} className="shrink-0 opacity-60" />
                         ) : (
                           <ChevronRight size={12} className="shrink-0 opacity-60" />
                         )}
@@ -592,6 +611,11 @@ export function ChatModelPicker({
                       );
                     })}
                   </div>
+                )}
+                {chatActive && allowSwitch && browsing !== providerId && (
+                  <p className="shrink-0 border-b border-[var(--cf-border)] px-2.5 py-1.5 text-[10.5px] leading-snug text-[var(--cf-text-muted)]">
+                    {t("chat.switchEngineNote", { from: labelOf(providerId), to: labelOf(browsing) })}
+                  </p>
                 )}
                 <div className="min-h-0 flex-1 overflow-auto p-1">
                   {versions === undefined ? (

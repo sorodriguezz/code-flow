@@ -2,6 +2,7 @@ import { useCallback, useEffect } from "react";
 import { Boxes, Download, Plus, Users, type LucideIcon } from "lucide-react";
 import { ApiSidebar } from "./ApiSidebar";
 import { DatabaseView } from "../db/DatabaseView";
+import { MessagingView } from "../messaging/MessagingView";
 import { RequestTabs } from "./RequestTabs";
 import { RequestBuilder } from "./RequestBuilder";
 import { EntitySettingsView } from "./EntitySettingsView";
@@ -17,6 +18,7 @@ import { ConflictModal } from "./ConflictModal";
 import { ScriptTrustHost } from "./ScriptTrustModal";
 import { AiRequestModal } from "./AiRequestModal";
 import { RepoRoutesModal } from "./RepoRoutesModal";
+import { ContractModal } from "./ContractModal";
 import { LoadTestModal } from "./LoadTestModal";
 import { tabActions } from "./tabActions";
 import { CARD } from "./panelChrome";
@@ -99,6 +101,7 @@ export function ApiView() {
   const tabOrder = useApiStore((s) => s.tabOrder);
   const activeTabId = useApiStore((s) => s.activeTabId);
   const apiWorkspace = useUiStore((s) => s.apiWorkspace);
+  const databasePart = useUiStore((s) => s.databasePart);
   const modal = useApiModalStore((s) => s.modal);
   const closeModal = useApiModalStore((s) => s.closeApiModal);
 
@@ -198,7 +201,9 @@ export function ApiView() {
             {activeTab && <CodeSnippetPanel tabId={activeTab.id} />}
           </div>
 
-          {apiWorkspace === "database" && <DatabaseView />}
+          {/* «Mensajería» is a section of the databases explorer, not a workspace of its own: the
+              switch at the head of either explorer goes from one to the other. */}
+          {apiWorkspace === "database" && (databasePart === "messaging" ? <MessagingView /> : <DatabaseView />)}
         </div>
       </div>
 
@@ -216,6 +221,7 @@ export function ApiView() {
       {modal?.kind === "conflicts" && <ConflictModal onClose={closeModal} />}
       {modal?.kind === "aiRequest" && <AiRequestModal onClose={closeModal} />}
       {modal?.kind === "repoRoutes" && <RepoRoutesModal onClose={closeModal} />}
+      {modal?.kind === "contract" && <ContractModal collectionId={modal.collectionId} onClose={closeModal} />}
       {modal?.kind === "loadTest" && <LoadTestModal tabId={modal.tabId} onClose={closeModal} />}
       {/* Outside the `modal` switch: the runner asks it while its own dialog stays open. */}
       <ScriptTrustHost />

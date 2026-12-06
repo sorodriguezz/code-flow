@@ -3179,6 +3179,19 @@ fn finalize_review(
     ) {
         eprintln!("failed to save review memory: {e}");
     }
+    // With the rest of what was verified («Estado del commit»), tied to the pull request and to the commit
+    // that was reviewed — what the form of the next pull request and the thread read.
+    {
+        let verdict = crate::quality::adapt::pr_review(&remembered, meta.quality_gate);
+        let subject = project_id.map(|project| crate::links::EntityRef::pr(project, pr.id).to_string()).unwrap_or_default();
+        let mut run = crate::quality::NewRun::new(crate::quality::model::source::PR_REVIEW, workspace_id, project_id.unwrap_or_default())
+            .about(subject)
+            .on(meta.source_branch.clone(), head_sha)
+            .summary(format!("#{} · {level} · {iter}", pr.id))
+            .findings(verdict.findings);
+        run.status = verdict.status;
+        crate::quality::keep_on(conn, run);
+    }
     settle_foreign_debt(conn, foreign_debt, &outcome.prior_verdicts, pr.id);
 
     text

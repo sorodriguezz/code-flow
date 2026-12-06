@@ -189,7 +189,6 @@ export function InboxBoard({ query }: { query: string }) {
   const pulse = useMemo(() => runs.map((run) => `${run.id}:${run.status}:${run.gate}:${run.updated_at}`).join("|"), [runs]);
   useEffect(() => {
     if (inboxes !== null) void load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pulse]);
 
   const shown = useMemo(() => {

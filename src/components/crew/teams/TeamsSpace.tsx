@@ -108,7 +108,7 @@ function Palette({ team, width }: { team: Team; width: number }) {
   const roster = useAgentsStore((s) => s.roster);
   const saved = useLibraryStore((s) => s.saved);
   const lang = useLanguageStore((s) => s.language);
-  const templates = useMemo(() => useLibraryStore.getState().all().filter((t) => t.kind === "agent"), [saved, lang]); // eslint-disable-line react-hooks/exhaustive-deps
+  const templates = useMemo(() => useLibraryStore.getState().all().filter((t) => t.kind === "agent"), [saved, lang]);
   const [q, setQ] = useState("");
   const match = (s: string) => s.toLowerCase().includes(q.trim().toLowerCase());
   const personalAgents = roster.filter(isPersonalAgent);

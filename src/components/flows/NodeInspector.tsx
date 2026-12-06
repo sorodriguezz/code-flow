@@ -213,7 +213,6 @@ export default function NodeInspector({ nodeId, onClose }: { nodeId: string; onC
       alive = false;
     };
     // `parentKey` captures everything the fetch depends on.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [parentKey, descriptor, record?.status]);
 
   const inputs: unknown[][] =

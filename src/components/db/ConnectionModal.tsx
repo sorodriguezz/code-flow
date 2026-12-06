@@ -259,7 +259,6 @@ export function ConnectionModal({
   const first = useMemo(
     () => editorState(connections.find((c) => c.id === selected) ?? null, draftDriver),
     // Once, for the initial selection. Every later load goes through `load`.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
   const [name, setName] = useState(first.name);
@@ -312,7 +311,6 @@ export function ConnectionModal({
       .then(setHasStored)
       .catch(() => setHasStored(false));
     // Only for the connection the dialog opened on; `load` handles every later selection.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const patch = (partial: Partial<DbConnectionConfig>) => {

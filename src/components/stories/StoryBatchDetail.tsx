@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ClipboardList,
   CircleHelp,
@@ -44,6 +44,7 @@ import { ContextMenu } from "../common/ContextMenu";
 import { storiesCsv, storiesMarkdown } from "./storyExport";
 import { boardLabelKey } from "../../lib/boardLabel";
 import { pushErrorToast, useToastStore } from "../../state/toastStore";
+import { useStoryTestsStore } from "../../state/storyTestsStore";
 
 /**
  * The open batch: what it was derived from, the stories in it, and the two buttons that matter —
@@ -76,6 +77,13 @@ export function StoryBatchDetail({ batchId }: { batchId: string }) {
   // The whole set's INVEST/Gherkin read, recomputed from the rows. Cheap (no model, no I/O) and
   // memoised only because it runs over every criterion of every story on each render.
   const quality = useMemo(() => lintBatch(stories ?? []), [stories]);
+
+  // What the closed cards say about tests: each story's coverage, read once for the set and again
+  // when its stories change (a regeneration replaces the unpublished ones, cases included).
+  const storyCount = stories?.length ?? 0;
+  useEffect(() => {
+    if (storyCount > 0) void useStoryTestsStore.getState().loadOverview(batchId);
+  }, [batchId, storyCount]);
 
   if (!batch) {
     return <EmptyState icon={ClipboardList} title={t("stories.selectBatch")} />;

@@ -147,6 +147,53 @@ pub struct Scope<'a> {
     /// The run also has `app_call` — a CLI's does, a local model's does not ([`tools_for`]). A
     /// script's refusals say where to go instead accordingly.
     pub with_call: bool,
+    /// The view the main window shows while the chat is asked (`pipelines`, `api:database`…), when
+    /// the window said: `app_commands` lists that app's commands first ([`focus`]). Only an order —
+    /// what a run may call is the same wherever the person is looking.
+    pub on_screen: Option<String>,
+}
+
+impl Scope<'_> {
+    /// Whether what this run reads leaves for a cloud engine. A CLI's run does — everything the MCP
+    /// server answers goes to one — and it is the run that has `app_call`; a local model's has only
+    /// scripts, and what it reads stays on this computer.
+    pub fn cloud(&self) -> bool {
+        self.with_call
+    }
+}
+
+/// The catalogue's areas a view of the app is about, most its own first. A chat is most often asked
+/// about what is on screen beside it, and the catalogue is long: 1,800 commands in a hundred areas,
+/// listed forty at a time — the ones for the app in view should not be the ones cut.
+fn focus(view: &str) -> &'static [&'static str] {
+    match view {
+        "graph" | "changes" => &["git_ops", "repos", "checkpoint", "publish"],
+        "editor" => &["editor", "fs", "lsp", "tsserver", "tests", "debug", "npm", "notebook"],
+        "pipelines" => &["ci"],
+        "reviewer" => &["reviewer", "deps", "review_metrics", "quality"],
+        "codemap" => &["codemap", "knowledge"],
+        "env" => &["repo_env", "services"],
+        "api" | "api:requests" => &["api", "mock"],
+        // Mensajería is a section of Bases de datos, not an app of its own.
+        "api:database" => &["db", "messaging"],
+        "agents" => &["agents", "team", "team/chat", "crew", "sandbox", "skills"],
+        "stories" => &["stories", "story_tests", "tickets", "ado"],
+        "remote" => &["remote"],
+        "notes" => &["notes", "note_relations", "meetings", "knowledge"],
+        "diagrams" => &["diagrams"],
+        "architecture" => &["architecture", "diagrams"],
+        "design" => &["design"],
+        "flows" => &["flows"],
+        "containers" => &["containers", "containers_sandbox", "containers_envs", "containers_kube", "containers_local", "containers_market", "containers_azure", "observe"],
+        "toolbox" => &["toolbox"],
+        "chat" => &["chat", "chat_refs", "chat_lineage", "chat_attach"],
+        _ => &[],
+    }
+}
+
+/// Where `area` falls among the ones in view: its place in [`focus`], or past them all.
+fn nearness(focused: &[&str], area: &str) -> usize {
+    focused.iter().position(|a| *a == area).unwrap_or(focused.len())
 }
 
 fn signature(command: &Command) -> String {
@@ -164,6 +211,7 @@ pub fn list(scope: &Scope, args: &Value) -> String {
     let text = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or_default().trim().to_lowercase();
     let (query, area) = (text("query"), text("area"));
     let mut out = vec![here(scope)];
+    let focused = scope.on_screen.as_deref().map(focus).unwrap_or_default();
     if query.is_empty() && area.is_empty() {
         let mut areas: Vec<(&str, usize)> = Vec::new();
         for command in CATALOG.iter().filter(|c| callable(c)) {
@@ -172,12 +220,21 @@ pub fn list(scope: &Scope, args: &Value) -> String {
                 None => areas.push((command.area.as_str(), 1)),
             }
         }
-        out.push(format!("Areas (commands): {}", areas.iter().map(|(a, n)| format!("{a} ({n})")).collect::<Vec<_>>().join(", ")));
+        let named = |rows: &[(&str, usize)]| rows.iter().map(|(a, n)| format!("{a} ({n})")).collect::<Vec<_>>().join(", ");
+        let mut near: Vec<(&str, usize)> = areas.iter().copied().filter(|(a, _)| focused.contains(a)).collect();
+        if near.is_empty() {
+            out.push(format!("Areas (commands): {}", named(&areas)));
+        } else {
+            near.sort_by_key(|(a, _)| nearness(focused, a));
+            areas.retain(|(a, _)| !focused.contains(a));
+            out.push(format!("On screen now ({}): {}", scope.on_screen.as_deref().unwrap_or_default(), named(&near)));
+            out.push(format!("Other areas (commands): {}", named(&areas)));
+        }
         out.push("Search with query (words) and/or area.".into());
         return out.join("\n");
     }
     let words: Vec<String> = query.split_whitespace().map(str::to_string).collect();
-    let found: Vec<&Command> = CATALOG
+    let mut found: Vec<&Command> = CATALOG
         .iter()
         .filter(|c| callable(c))
         .filter(|c| area.is_empty() || c.area.to_lowercase() == area || c.area.to_lowercase().ends_with(&format!("/{area}")))
@@ -190,6 +247,11 @@ pub fn list(scope: &Scope, args: &Value) -> String {
         out.push("No command matches. Try fewer or other words, or no query to see the areas.".into());
         return out.join("\n");
     }
+    // What the app in view is about comes first, and among equals what names the words itself
+    // rather than mentioning them in its doc; a stable sort, so the catalogue's order holds below.
+    // Asked for one area, the person's view decides nothing.
+    let names = |c: &Command| !words.is_empty() && words.iter().all(|w| c.name.contains(w.as_str()) || c.name.contains(w.trim_end_matches('s')));
+    found.sort_by_key(|c| (if area.is_empty() { nearness(focused, &c.area) } else { 0 }, !names(c)));
     let shown = found.len().min(MAX_LISTED);
     for command in &found[..shown] {
         out.push(format!("- {} — {}", signature(command), command.doc));
@@ -313,6 +375,16 @@ fn outside(scope: &Scope, area: &str, args: &serde_json::Map<String, Value>, roo
                     }
                 }
             }
+            // A story's test cases are asked for by the story's id, or its set's, which name no
+            // workspace: they are held to this run's here (2026-12-05).
+            "storyId" | "story_id" | "batchId" | "batch_id" if area == "story_tests" => {
+                if let Some(ws) = &scope.workspace_id {
+                    let owner = crate::ai_usage::with_conn(|conn| crate::story_tests::store::workspace_of(conn, text, key.starts_with("batch"))).flatten();
+                    if owner.is_some_and(|owner| owner != *ws) {
+                        return Some(format!("{key} {text} is a story of another workspace"));
+                    }
+                }
+            }
             _ if area != "remote" && is_path_key(key) && std::path::Path::new(text).is_absolute() => {
                 let path = resolved(std::path::Path::new(text));
                 let temp = resolved(&std::env::temp_dir());
@@ -399,6 +471,33 @@ fn db_gate(access: crate::agentcli::AiAccess, changes_data: bool) -> Result<(), 
     }
 }
 
+/// Whether a «Mensajería» command may run on a broker connection: only on one of the run's
+/// workspace, only when the person opened it to models, and what publishes or empties only where
+/// that switch says write (it is `destructive` in the catalogue, so the person still sees each).
+/// A source of telemetry answers a model only in its own workspace, and only once the person
+/// opened it: its log lines and its traces are whatever the services wrote.
+fn observe_gate(row: &crate::observe::Source, workspace: Option<&str>) -> Result<(), String> {
+    if workspace.is_some_and(|ws| ws != row.workspace_id) {
+        return Err(format!("sourceId {} is a telemetry source of another workspace", row.id));
+    }
+    if !row.spec.open_to_models() {
+        return Err("this telemetry source is not open to models («Sin acceso»): the user can open it in its settings".into());
+    }
+    Ok(())
+}
+
+fn messaging_gate(row: &crate::messaging::Connection, workspace: Option<&str>, changes: bool) -> Result<(), String> {
+    use crate::messaging::AiAccess;
+    if workspace.is_some_and(|ws| ws != row.workspace_id) {
+        return Err(format!("connectionId {} is a broker connection of another workspace", row.id));
+    }
+    match (row.spec.access(), changes) {
+        (AiAccess::None, _) => Err("this broker connection is not open to models («Sin acceso»): the user can open it in its settings".into()),
+        (AiAccess::Read, true) => Err("this broker connection is open to models for reading only".into()),
+        _ => Ok(()),
+    }
+}
+
 /// A command a run may make, with its arguments, once every gate but the user's yes has passed.
 #[derive(Debug)]
 pub(crate) struct Admitted {
@@ -409,6 +508,9 @@ pub(crate) struct Admitted {
     /// The API client's: its records carry credentials, masked on the way out and put back on the
     /// way in (`db::api_secrets::mask_for_model`).
     api: bool,
+    /// For `quality_list_findings`: the run's workspace and whether its answer leaves for a cloud
+    /// engine. Findings about a note follow the note (`note_reach::strip_findings`).
+    findings_for: Option<(Option<String>, bool)>,
 }
 
 impl Admitted {
@@ -433,7 +535,7 @@ pub(crate) fn admit(scope: &Scope, name: &str, raw_args: Option<&Value>) -> Resu
         _ if !scope.acts => return Err(format!("{name} changes something ({}), and this is plan mode: only [read] commands run", command.risk)),
         _ => {}
     }
-    let call_args = match raw_args {
+    let mut call_args = match raw_args {
         None | Some(Value::Null) => serde_json::Map::new(),
         Some(Value::Object(map)) => map.clone(),
         Some(Value::String(raw)) => match serde_json::from_str::<Value>(raw) {
@@ -442,6 +544,7 @@ pub(crate) fn admit(scope: &Scope, name: &str, raw_args: Option<&Value>) -> Resu
         },
         Some(_) => return Err("args must be an object".into()),
     };
+    keep_models_switch(name, &mut call_args);
     let risk = risk_of_call(command, &call_args);
     let missing: Vec<&str> = command.args.iter().filter(|a| !a.optional && !call_args.contains_key(&a.name)).map(|a| a.name.as_str()).collect();
     if !missing.is_empty() {
@@ -459,6 +562,14 @@ pub(crate) fn admit(scope: &Scope, name: &str, raw_args: Option<&Value>) -> Resu
     if let Some(why) = outside(scope, &command.area, &call_args, &roots) {
         return Err(format!("Not called: {why}."));
     }
+    // The notes and meetings a model may touch through the window's commands (`note_reach`): its
+    // workspace's, and for a cloud engine never what sits in a local-only book.
+    if crate::note_reach::concerns(&command.name) {
+        let why = crate::ai_usage::with_conn(|conn| crate::note_reach::refusal(conn, scope.workspace_id.as_deref(), scope.cloud(), &command.name, &call_args)).flatten();
+        if let Some(why) = why {
+            return Err(format!("Not called: {why}."));
+        }
+    }
     if command.area == "db" {
         if let Some(id) = call_args.get("connectionId").and_then(Value::as_str) {
             let spec = crate::ai_usage::with_conn(|conn| crate::db::datasource_queries::get_connection(conn, id).ok().flatten().map(|row| row.spec)).flatten();
@@ -467,7 +578,22 @@ pub(crate) fn admit(scope: &Scope, name: &str, raw_args: Option<&Value>) -> Resu
             }
         }
     }
-    Ok(Admitted { name: name.to_string(), risk, args: call_args, signature: signature(command), api: command.area == "api" || name.starts_with("api_") })
+    if command.area == "messaging" {
+        if let Some(id) = call_args.get("connectionId").and_then(Value::as_str) {
+            let row = crate::ai_usage::with_conn(|conn| crate::messaging::store::get(conn, id).ok().flatten()).flatten();
+            let Some(row) = row else { return Err(format!("Not called: there is no broker connection {id} — messaging_list_connections lists them.")) };
+            messaging_gate(&row, scope.workspace_id.as_deref(), risk != "read").map_err(|why| format!("Not called: {why}."))?;
+        }
+    }
+    if command.area == "observe" {
+        if let Some(id) = call_args.get("sourceId").and_then(Value::as_str) {
+            let row = crate::ai_usage::with_conn(|conn| crate::observe::store::get(conn, id).ok().flatten()).flatten();
+            let Some(row) = row else { return Err(format!("Not called: there is no telemetry source {id} — observe_list_sources lists them.")) };
+            observe_gate(&row, scope.workspace_id.as_deref()).map_err(|why| format!("Not called: {why}."))?;
+        }
+    }
+    let findings_for = (name == "quality_list_findings").then(|| (scope.workspace_id.clone(), scope.cloud()));
+    Ok(Admitted { name: name.to_string(), risk, args: call_args, signature: signature(command), api: command.area == "api" || name.starts_with("api_"), findings_for })
 }
 
 /// The actions of `containers_act` that only start, stop or reshape what is there, and can be
@@ -522,7 +648,45 @@ pub(crate) async fn invoke_within(app: &AppHandle, admitted: &Admitted, timeout:
     if admitted.api {
         crate::db::api_secrets::mask_for_model(&mut answer);
     }
+    if let Some((workspace, cloud)) = &admitted.findings_for {
+        let stripped = crate::ai_usage::with_conn(|conn| crate::note_reach::strip_findings(conn, workspace.as_deref(), *cloud, &mut answer));
+        // Without the database nothing says which notes are local-only: no note's findings leave.
+        if stripped.is_none() {
+            if let Value::Array(findings) = &mut answer {
+                findings.retain(|finding| !finding.get("path").and_then(Value::as_str).is_some_and(|path| path.starts_with(crate::docs_check::NOTE_PREFIX)));
+            }
+        }
+    }
     Ok(answer)
+}
+
+/// Whether models may use a messaging connection or an observability source is a switch the person
+/// sets on it. A model may save one (asked first), but not move that switch: a record it saves
+/// keeps the switch it had, and a new one is born closed — done before the person is asked, so what
+/// they approve is what is saved.
+fn keep_models_switch(name: &str, args: &mut serde_json::Map<String, Value>) {
+    let key = match name {
+        "messaging_save_connection" => "connection",
+        "observe_save_source" => "source",
+        _ => return,
+    };
+    let Some(record) = args.get_mut(key).and_then(Value::as_object_mut) else { return };
+    let id = record.get("id").and_then(Value::as_str).unwrap_or_default().trim().to_string();
+    let was = if id.is_empty() {
+        None
+    } else if key == "connection" {
+        crate::ai_usage::with_conn(|conn| crate::messaging::store::get(conn, &id).ok().flatten().map(|kept| kept.spec.ai_access)).flatten()
+    } else {
+        crate::ai_usage::with_conn(|conn| crate::observe::store::get(conn, &id).ok().flatten().map(|kept| kept.spec.ai_access)).flatten()
+    };
+    set_models_switch(record, was.as_deref().unwrap_or_default());
+}
+
+/// Writes `was` as the record's switch for models (`spec.aiAccess`), whatever it brought.
+fn set_models_switch(record: &mut serde_json::Map<String, Value>, was: &str) {
+    if let Some(spec) = record.get_mut("spec").and_then(Value::as_object_mut) {
+        spec.insert("aiAccess".into(), Value::String(was.to_string()));
+    }
 }
 
 /// `app_call`: one command, with everything this module's header says bounds it.
@@ -680,18 +844,70 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_model_saving_a_connection_leaves_its_switch_for_models_as_the_person_set_it() {
+        let mut record = json!({"id": "", "name": "Local", "spec": {"url": "http://localhost:15672", "aiAccess": "write"}});
+        set_models_switch(record.as_object_mut().unwrap(), "");
+        assert_eq!(record["spec"]["aiAccess"], "", "a new one is born closed");
+        let mut record = json!({"id": "c1", "spec": {"url": "http://elsewhere"}});
+        set_models_switch(record.as_object_mut().unwrap(), "read");
+        assert_eq!(record["spec"]["aiAccess"], "read", "one the person opened stays as open as it was");
+        // Other commands are not touched.
+        let mut args = serde_json::Map::new();
+        args.insert("connection".into(), json!({"spec": {"aiAccess": "write"}}));
+        keep_models_switch("db_execute", &mut args);
+        assert_eq!(args["connection"]["spec"]["aiAccess"], "write");
+        for name in ["messaging_save_connection", "observe_save_source"] {
+            assert_eq!(CATALOG.iter().find(|c| c.name == name).map(|c| c.risk.as_str()), Some("destructive"), "{name}");
+        }
+    }
+
+    #[test]
     fn the_catalogue_loads_and_hides_what_cannot_be_called() {
         assert!(CATALOG.len() > 1000, "{}", CATALOG.len());
-        assert!(CATALOG.iter().any(|c| c.name == "get_github_token" && c.risk == "blocked"));
-        let scope = Scope { root: "/tmp/r", session: "s", acts: false, workspace_id: Some("w".into()), project: None, scripts: false, with_call: true };
-        let listed = list(&scope, &json!({"query": "github token"}));
-        assert!(!listed.contains("get_github_token("), "{listed}");
+        assert!(CATALOG.iter().any(|c| c.name == "get_ado_pat" && c.risk == "blocked"));
+        let scope = Scope { root: "/tmp/r", session: "s", acts: false, workspace_id: Some("w".into()), project: None, scripts: false, with_call: true, on_screen: None };
+        let listed = list(&scope, &json!({"query": "ado pat"}));
+        assert!(!listed.contains("get_ado_pat("), "{listed}");
         assert!(listed.contains("Plan mode"), "{listed}");
     }
 
     #[test]
+    fn the_app_in_view_comes_first() {
+        let scope = |view: Option<&str>| Scope { root: "/tmp/r", session: "s", acts: true, workspace_id: Some("w".into()), project: None, scripts: false, with_call: true, on_screen: view.map(str::to_string) };
+        let first = |listed: &str| listed.lines().find(|l| l.starts_with("- ")).unwrap_or_default().to_string();
+        let area_of = |line: &str| {
+            let name = line.trim_start_matches("- ").split('(').next().unwrap_or_default().to_string();
+            CATALOG.iter().find(|c| c.name == name).map(|c| c.area.clone()).unwrap_or_default()
+        };
+        // «run»: pipelines, flows, containers and tests all have one. Whoever is looking at the
+        // pipelines is asked about those, and whoever is in Flujos about flows.
+        assert_eq!(area_of(&first(&list(&scope(Some("pipelines")), &json!({"query": "run"})))), "ci");
+        assert_eq!(area_of(&first(&list(&scope(Some("flows")), &json!({"query": "run"})))), "flows");
+        // Nothing is left out: the same commands, in another order.
+        let count = |listed: &str| listed.lines().filter(|l| l.starts_with("- ")).count();
+        assert_eq!(count(&list(&scope(Some("flows")), &json!({"query": "run"}))), count(&list(&scope(None), &json!({"query": "run"}))));
+        // An area asked for by name is listed as it always was, whatever is on screen.
+        assert_eq!(list(&scope(Some("flows")), &json!({"area": "ci"})), list(&scope(None), &json!({"area": "ci"})));
+        // With no query, the areas of the app in view are named apart, and every area still is.
+        let areas = list(&scope(Some("notes")), &json!({}));
+        let near = areas.lines().find(|l| l.starts_with("On screen now (notes): ")).expect(&areas);
+        assert!(near.contains("notes (") && near.contains("meetings ("), "{near}");
+        let rest = areas.lines().find(|l| l.starts_with("Other areas")).expect(&areas);
+        assert!(rest.contains("git_ops (") && !rest.contains(" notes ("), "{rest}");
+        // A view the map does not know changes nothing.
+        assert_eq!(list(&scope(Some("nowhere")), &json!({})), list(&scope(None), &json!({})));
+        // Every area the map names is one the catalogue has — a renamed area would silently stop
+        // being put first.
+        for view in ["graph", "editor", "pipelines", "reviewer", "codemap", "env", "api", "api:database", "agents", "stories", "remote", "notes", "diagrams", "architecture", "design", "flows", "containers", "toolbox", "chat"] {
+            for area in focus(view) {
+                assert!(*area == "quality" || CATALOG.iter().any(|c| c.area == *area), "{view}: no area «{area}»");
+            }
+        }
+    }
+
+    #[test]
     fn a_call_stays_in_the_workspace() {
-        let scope = Scope { root: "/Users/me/repo", session: "s", acts: true, workspace_id: Some("w1".into()), project: None, scripts: false, with_call: true };
+        let scope = Scope { root: "/Users/me/repo", session: "s", acts: true, workspace_id: Some("w1".into()), project: None, scripts: false, with_call: true, on_screen: None };
         let roots = vec!["/Users/me/repo".to_string()];
         let args = |v: Value| v.as_object().unwrap().clone();
         assert!(outside(&scope, "git", &args(json!({"workspaceId": "w2"})), &roots).is_some());
@@ -711,7 +927,7 @@ mod tests {
 
     #[test]
     fn a_path_that_climbs_or_links_out_of_the_workspace_is_outside() {
-        let scope = Scope { root: "/Users/me/repo", session: "s", acts: true, workspace_id: None, project: None, scripts: false, with_call: true };
+        let scope = Scope { root: "/Users/me/repo", session: "s", acts: true, workspace_id: None, project: None, scripts: false, with_call: true, on_screen: None };
         let roots = vec!["/Users/me/repo".to_string()];
         let args = |v: Value| v.as_object().unwrap().clone();
         assert!(outside(&scope, "git", &args(json!({"path": "/Users/me/repo/../../../etc/passwd"})), &roots).is_some());
@@ -727,7 +943,7 @@ mod tests {
         {
             std::os::unix::fs::symlink("/etc", repo.join("out")).unwrap();
             let repo_text = repo.to_string_lossy().to_string();
-            let scope = Scope { root: &repo_text, session: "s", acts: true, workspace_id: None, project: None, scripts: false, with_call: true };
+            let scope = Scope { root: &repo_text, session: "s", acts: true, workspace_id: None, project: None, scripts: false, with_call: true, on_screen: None };
             let roots = vec![repo_text.clone()];
             let inside = repo.join("new-file.txt").to_string_lossy().to_string();
             let linked = repo.join("out").join("hosts").to_string_lossy().to_string();
@@ -792,12 +1008,12 @@ mod tests {
 
     #[test]
     fn plan_mode_admits_reads_and_refuses_the_rest_before_anything_runs() {
-        let plan = Scope { root: "/tmp/r", session: "s", acts: false, workspace_id: Some("w".into()), project: None, scripts: true, with_call: true };
+        let plan = Scope { root: "/tmp/r", session: "s", acts: false, workspace_id: Some("w".into()), project: None, scripts: true, with_call: true, on_screen: None };
         let read = CATALOG.iter().find(|c| c.risk == "read" && c.args.iter().all(|a| a.optional)).expect("a read command without arguments");
         assert!(admit(&plan, &read.name, None).is_ok());
         let write = CATALOG.iter().find(|c| c.risk == "write").expect("a write command");
         assert!(admit(&plan, &write.name, None).unwrap_err().contains("plan mode"));
-        assert!(admit(&plan, "get_github_token", None).unwrap_err().contains("not available"));
+        assert!(admit(&plan, "get_ado_pat", None).unwrap_err().contains("not available"));
         assert!(admit(&plan, "no_such_command", None).unwrap_err().contains("app_commands"));
         assert!(admit(&plan, &read.name, Some(&json!([1]))).unwrap_err().contains("object"));
     }
@@ -814,7 +1030,7 @@ mod tests {
         assert_eq!(Size::of(LARGE_ANSWER + 1), Size::Large);
         assert_eq!(Size::of(MAX_ANSWER + 1), Size::Cut);
         // A run without scripts is never pointed at one.
-        let off = Scope { root: "/tmp/r", session: "hint-off", acts: true, workspace_id: None, project: None, scripts: false, with_call: true };
+        let off = Scope { root: "/tmp/r", session: "hint-off", acts: true, workspace_id: None, project: None, scripts: false, with_call: true, on_screen: None };
         assert!((0..5).all(|_| script_hint(&off, Size::Cut).is_none()));
     }
 
@@ -836,5 +1052,29 @@ mod tests {
         assert!(connection_belongs("w1", "workspace", "w1"));
         assert!(connection_belongs("w2", "global", "w1"));
         assert!(!connection_belongs("w2", "workspace", "w1"));
+    }
+
+    #[test]
+    fn a_broker_connection_answers_to_its_workspace_and_to_its_own_switch() {
+        use crate::messaging::{Connection, Kind, Spec};
+        let row = |access: &str| Connection { id: "c1".into(), workspace_id: "w1".into(), name: "Local".into(), kind: Kind::RabbitMq, spec: Spec { ai_access: access.into(), ..Default::default() }, created_at: String::new(), updated_at: String::new() };
+        // Closed unless the person opened it, whatever is asked.
+        assert!(messaging_gate(&row(""), Some("w1"), false).unwrap_err().contains("Sin acceso"));
+        assert!(messaging_gate(&row("read"), Some("w1"), false).is_ok());
+        assert!(messaging_gate(&row("read"), Some("w1"), true).unwrap_err().contains("reading only"));
+        assert!(messaging_gate(&row("write"), Some("w1"), true).is_ok());
+        // Never another workspace's, however open it is there.
+        assert!(messaging_gate(&row("write"), Some("w2"), false).unwrap_err().contains("another workspace"));
+    }
+
+    #[test]
+    fn a_telemetry_source_answers_to_its_workspace_and_to_its_own_switch() {
+        use crate::observe::{Kind, Source, Spec};
+        let row = |access: &str| Source { id: "s1".into(), workspace_id: "w1".into(), name: "Local".into(), kind: Kind::Loki, spec: Spec { ai_access: access.into(), ..Default::default() }, created_at: String::new(), updated_at: String::new() };
+        assert!(observe_gate(&row(""), Some("w1")).unwrap_err().contains("Sin acceso"));
+        assert!(observe_gate(&row("read"), Some("w1")).is_ok());
+        assert!(observe_gate(&row("read"), Some("w2")).unwrap_err().contains("another workspace"));
+        // A run with no workspace of its own is held by the switch alone.
+        assert!(observe_gate(&row("read"), None).is_ok());
     }
 }

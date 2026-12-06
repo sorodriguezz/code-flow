@@ -111,7 +111,6 @@ function ProjectPane() {
       if (age >= RECHECK_AFTER_MS) void store().verify(connection.url, true);
     }
     // Network calls, keyed on what actually means "something new to ask" (see the API pane).
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connections.length, keyFingerprint]);
 
   const copySql = async (url?: string) => {

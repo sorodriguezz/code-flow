@@ -237,6 +237,8 @@ interface PendingOutput {
   chunks: Array<{ data: string; seq?: number }>;
   bytes: number;
   exited: boolean;
+  /** When the first chunk was held — see `PENDING_MAX_AGE_MS`. */
+  since: number;
 }
 const pending = new Map<string, PendingOutput>();
 /** Sessions that have had a pane at some point, and so are past the window `pending` covers. */
@@ -250,12 +252,25 @@ const introduced = new Set<string>();
  */
 const PENDING_LIMIT_BYTES = 512 * 1024;
 
+/**
+ * How long a session may wait for its first pane before this window stops keeping its output.
+ *
+ * `terminal:output` reaches every window, so each one was holding up to `PENDING_LIMIT_BYTES` for
+ * every session opened *in another window* — a pane it will never mount — and kept it for as long
+ * as the window lived: an island beside six agent sessions carried their output a second time. The
+ * hold exists for the moment between a shell starting and its pane mounting, which is a frame or
+ * two; a session still without a pane after this long is not one of this window's.
+ */
+const PENDING_MAX_AGE_MS = 2 * 60_000;
+/** How long the last output of a session that ended without a pane is kept, in case one mounts. */
+const PENDING_AFTER_EXIT_MS = 60_000;
+
 /** The buffer for a session still waiting on its first pane, or `null` once it has had one. */
 function holdForLater(id: string): PendingOutput | null {
   if (introduced.has(id)) return null;
   let held = pending.get(id);
   if (!held) {
-    held = { chunks: [], bytes: 0, exited: false };
+    held = { chunks: [], bytes: 0, exited: false, since: Date.now() };
     pending.set(id, held);
   }
   return held;
@@ -282,6 +297,10 @@ export function startTerminalRouter(): void {
     }
     const held = holdForLater(e.id);
     if (!held) return;
+    if (Date.now() - held.since > PENDING_MAX_AGE_MS) {
+      disownTerminalBacklog(e.id);
+      return;
+    }
     held.chunks.push({ data: e.data, seq: e.seq });
     held.bytes += e.data.length;
     while (held.bytes > PENDING_LIMIT_BYTES && held.chunks.length > 1) {
@@ -290,11 +309,17 @@ export function startTerminalRouter(): void {
   });
   void onTerminalExit((e) => {
     const sink = sinks.get(e.id);
-    if (sink) sink.exit();
-    else {
-      const held = holdForLater(e.id);
-      if (held) held.exited = true;
+    if (sink) {
+      sink.exit();
+      return;
     }
+    const held = holdForLater(e.id);
+    if (held) held.exited = true;
+    // Gone for good and still without a pane here: its bytes and its name go too, once a pane
+    // that was about to mount has had its chance.
+    window.setTimeout(() => {
+      if (!sinks.has(e.id)) forgetTerminal(e.id);
+    }, PENDING_AFTER_EXIT_MS);
   });
 }
 

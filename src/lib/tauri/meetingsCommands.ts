@@ -147,6 +147,9 @@ export const meetingsMonitor = (on: boolean, system = false) => invoke<void>("me
 /** Silences the microphone in this app only — the device and other apps keep hearing it. */
 export const meetingsSetMicMuted = (muted: boolean) => invoke<void>("meetings_set_mic_muted", { muted });
 export const meetingsSetMicGain = (gain: number) => invoke<void>("meetings_set_mic_gain", { gain });
+/** Goes on recording with another microphone (`""` = the system's default); rejects with why it did
+ *  not open, the recording keeping the one it had. */
+export const meetingsSwitchMic = (meetingId: string, device: string) => invoke<void>("meetings_switch_mic", { meetingId, device });
 export const meetingsPause = (meetingId: string, paused: boolean) => invoke<void>("meetings_pause", { meetingId, paused });
 /** `transcribe` overrides the «Al detener» setting for this recording; omitted, the setting decides. */
 export const meetingsStop = (meetingId: string, transcribe?: boolean) => invoke<Meeting>("meetings_stop", { meetingId, transcribe });

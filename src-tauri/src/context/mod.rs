@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod need;
 pub mod on_demand;
+pub mod pinned;
 pub mod said;
 
 tokio::task_local! {
@@ -174,29 +175,57 @@ pub fn unsaved_in(ctx: &EditorContext, repo: &Path) -> Vec<UnsavedBuffer> {
         .collect()
 }
 
+/// What heads the editor's note in a message. Said before whichever of its parts go.
+pub const EDITOR_NOTE_HEAD: &str = "\n\n---\nContexto del editor de CodeFlow (lo adjunta la app, no lo escribió el usuario):\n";
+
 /// What the engine is told about the editor, appended to the message like the mention notes, and
-/// the sources it used. Empty when the editor has nothing to add.
+/// the sources it used. Empty when the editor has nothing to add. The whole note in one piece — what
+/// the parts add up to, which is how the tests read it; a turn sends the parts.
+#[cfg(test)]
 pub fn editor_note(ctx: &EditorContext, repo: &Path) -> (String, Vec<ContextSource>) {
-    let mut lines: Vec<String> = Vec::new();
+    let (parts, sources) = editor_note_parts(ctx, repo);
+    if parts.is_empty() {
+        return (String::new(), sources);
+    }
+    let lines: Vec<&str> = parts.iter().map(|(_, text)| text.as_str()).collect();
+    (format!("{EDITOR_NOTE_HEAD}{}", lines.join("\n")), sources)
+}
+
+/// [`editor_note`] in the parts a chat holds back one by one (`context::said`): the open file and
+/// its cursor, the selection, the unsaved buffers, the diagnostics — each under the kind it is
+/// remembered by.
+///
+/// One block for all four meant one fingerprint for all four: moving the cursor a line changed
+/// it, and the turn then sent the selection (up to [`SELECTION_CHARS`]) and every unsaved buffer
+/// (up to [`UNSAVED_CHARS`]) again, to a session that already held exactly that text. In parts,
+/// the line that changed is the line that travels.
+pub fn editor_note_parts(ctx: &EditorContext, repo: &Path) -> (Vec<(&'static str, String)>, Vec<ContextSource>) {
+    let mut parts: Vec<(&'static str, String)> = Vec::new();
     let mut sources = Vec::new();
 
     if let Some(active) = ctx.active_path.as_deref().and_then(|p| inside(repo, p)) {
-        lines.push(match ctx.cursor_line {
-            Some(line) => format!("- Archivo abierto: {active} (cursor en la línea {line})"),
-            None => format!("- Archivo abierto: {active}"),
-        });
+        parts.push((
+            "editor_file",
+            match ctx.cursor_line {
+                Some(line) => format!("- Archivo abierto: {active} (cursor en la línea {line})"),
+                None => format!("- Archivo abierto: {active}"),
+            },
+        ));
         sources.push(ContextSource::new(SourceKind::ActiveFile, active.clone(), Some(&active)));
     }
 
     if let Some(selection) = &ctx.selection {
         if let Some(path) = inside(repo, &selection.path).filter(|_| !selection.text.trim().is_empty()) {
             let (text, cut) = clip(&selection.text, SELECTION_CHARS);
-            lines.push(format!(
-                "- Selección en {path}, líneas {}–{}:\n```{}\n{text}\n```{}",
-                selection.start_line,
-                selection.end_line,
-                fence_language(&path),
-                if cut { "\n(selección recortada)" } else { "" }
+            parts.push((
+                "editor_selection",
+                format!(
+                    "- Selección en {path}, líneas {}–{}:\n```{}\n{text}\n```{}",
+                    selection.start_line,
+                    selection.end_line,
+                    fence_language(&path),
+                    if cut { "\n(selección recortada)" } else { "" }
+                ),
             ));
             sources.push(
                 ContextSource::new(SourceKind::Selection, format!("{path}:{}-{}", selection.start_line, selection.end_line), Some(&path))
@@ -206,19 +235,23 @@ pub fn editor_note(ctx: &EditorContext, repo: &Path) -> (String, Vec<ContextSour
     }
 
     let mut left = UNSAVED_CHARS;
+    let mut unsaved: Vec<String> = Vec::new();
     for buffer in unsaved_in(ctx, repo) {
         if left == 0 {
             break;
         }
         let (text, cut) = clip(&buffer.content, left);
         left = left.saturating_sub(text.chars().count());
-        lines.push(format!(
+        unsaved.push(format!(
             "- {} tiene cambios SIN GUARDAR en el editor. Esta es la versión del editor, que difiere del disco; respóndela a ella:\n```{}\n{text}\n```{}",
             buffer.path,
             fence_language(&buffer.path),
             if cut { "\n(recortado)" } else { "" }
         ));
         sources.push(ContextSource::new(SourceKind::Unsaved, buffer.path.clone(), Some(&buffer.path)));
+    }
+    if !unsaved.is_empty() {
+        parts.push(("editor_unsaved", unsaved.join("\n")));
     }
 
     let mut diagnostics: Vec<&Diagnostic> = ctx.diagnostics.iter().filter(|d| inside(repo, &d.path).is_some()).collect();
@@ -233,17 +266,11 @@ pub fn editor_note(ctx: &EditorContext, repo: &Path) -> (String, Vec<ContextSour
             .take(DIAGNOSTICS_MAX)
             .map(|d| format!("  - {}:{} {}: {}", d.path, d.line, d.severity, d.message.lines().next().unwrap_or_default()))
             .collect();
-        lines.push(format!("- Diagnósticos del editor ({}):\n{}", diagnostics.len(), shown.join("\n")));
+        parts.push(("editor_diagnostics", format!("- Diagnósticos del editor ({}):\n{}", diagnostics.len(), shown.join("\n"))));
         sources.push(ContextSource::new(SourceKind::Diagnostics, format!("{} diagnósticos", diagnostics.len()), None));
     }
 
-    if lines.is_empty() {
-        return (String::new(), sources);
-    }
-    (
-        format!("\n\n---\nContexto del editor de CodeFlow (lo adjunta la app, no lo escribió el usuario):\n{}", lines.join("\n")),
-        sources,
-    )
+    (parts, sources)
 }
 
 /// The sources of the `@` mentions a question carried, as [`crate::ai::mentioned_paths`] names
@@ -285,6 +312,31 @@ mod tests {
         assert!(inside(&dir, "../etc/passwd").is_none());
         assert!(inside(&dir, "/etc/passwd").is_none());
         assert!(inside(&dir, "src/missing.ts").is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The reason the note comes in parts: only the part that changed is a different text, so
+    /// only that one is said again to a session that holds the rest (`context::said`).
+    #[test]
+    fn a_cursor_that_moves_changes_one_part_of_the_note() {
+        let dir = repo();
+        let at = |line: u32| EditorContext {
+            active_path: Some("src/a.ts".into()),
+            cursor_line: Some(line),
+            selection: Some(Selection { path: "src/a.ts".into(), start_line: 1, end_line: 1, text: "export const a = 1;".into() }),
+            unsaved: vec![UnsavedBuffer { path: "src/a.ts".into(), content: "export const a = 42;\n".into() }],
+            diagnostics: vec![],
+        };
+        let (before, _) = editor_note_parts(&at(1), &dir);
+        let (after, _) = editor_note_parts(&at(9), &dir);
+        let kinds: Vec<&str> = before.iter().map(|(kind, _)| *kind).collect();
+        assert_eq!(kinds, vec!["editor_file", "editor_selection", "editor_unsaved"]);
+        let changed: Vec<&str> = before.iter().zip(&after).filter(|(a, b)| a.1 != b.1).map(|(a, _)| a.0).collect();
+        assert_eq!(changed, vec!["editor_file"]);
+        // And the whole note is still its parts under the one heading.
+        let (note, _) = editor_note(&at(1), &dir);
+        assert!(note.starts_with(EDITOR_NOTE_HEAD));
+        assert!(before.iter().all(|(_, text)| note.contains(text.as_str())));
         let _ = std::fs::remove_dir_all(dir);
     }
 

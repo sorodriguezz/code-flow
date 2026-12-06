@@ -27,6 +27,20 @@ pub async fn containers_list(runtime: String, context: Option<String>, namespace
     engine::list(&target, &what).await
 }
 
+/// Follows an engine's events so the panel reads its lists when something happens instead of every
+/// few seconds (`containers::watch`). `false` for what has no stream to follow — `ctr`, Kubernetes.
+#[tauri::command]
+pub fn containers_watch(app: AppHandle, window: tauri::Window, runtime: String, context: Option<String>) -> bool {
+    containers::watch::start(app, engine::Target { runtime, context }, window.label())
+}
+
+/// The panel is no longer on screen in this window: it stops following. A stream no other window
+/// follows ends.
+#[tauri::command]
+pub fn containers_unwatch(window: tauri::Window) {
+    containers::watch::leave(window.label());
+}
+
 /// Does `action` to `ids` — containers, images, volumes, networks or Compose projects of an engine,
 /// or Kubernetes objects of a kind (`object` is the kind there).
 #[tauri::command]
@@ -288,6 +302,12 @@ pub async fn containers_image_scan(db: State<'_, Db>, runtime: String, context: 
     if let Err(e) = containers::scan::record(&conn, image.trim(), &mut result) {
         crate::applog::error(&format!("containers: could not keep the scan of {image}: {e}"));
     }
+    // And with the rest of what was verified («Estado del commit»): an image belongs to no repository, so
+    // it is kept by its name.
+    let verdict = crate::quality::adapt::image(&result);
+    let mut run = crate::quality::NewRun::new(crate::quality::model::source::IMAGES, "", "").about(format!("image:{}", image.trim())).summary(verdict.summary).findings(verdict.findings);
+    run.status = verdict.status;
+    crate::quality::keep_on(&conn, run);
     Ok(result)
 }
 

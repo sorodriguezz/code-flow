@@ -12,7 +12,7 @@ import {
 import { GLOBAL_KEY, parseGlobalConfig, parseRepoConfig, repoKey } from "../lib/env/config";
 
 /**
- * «Entorno»'s state: each repository's last scan and code reads, and the two settings rows that say
+ * «Variables»'s state: each repository's last scan and code reads, and the two settings rows that say
  * which files are read. **No value is ever held here** — a scan carries keys only, and a revealed
  * value lives in the one cell that asked for it (`EnvView`), gone with it.
  */

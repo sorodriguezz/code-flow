@@ -41,8 +41,17 @@ fn shell(command: &str) -> tokio::process::Command {
 
 #[tauri::command]
 pub async fn run_test_command(repo_path: String, cwd: String, command: String) -> Result<TestRunResult, String> {
-    let root = std::path::Path::new(&repo_path);
-    let dir = if cwd.is_empty() { root.to_path_buf() } else { root.join(&cwd) };
+    let result = run_shell(&repo_path, &cwd, &command).await?;
+    keep(&repo_path, &command, &result);
+    Ok(result)
+}
+
+/// Runs `command` in `cwd` (inside the repository) to the end and hands back how it ended. Keeping
+/// the result as a check is the caller's: the editor keeps it about the branch, a story's cases
+/// about the story (`story_tests_cmd`).
+pub(crate) async fn run_shell(repo_path: &str, cwd: &str, command: &str) -> Result<TestRunResult, String> {
+    let root = std::path::Path::new(repo_path);
+    let dir = if cwd.is_empty() { root.to_path_buf() } else { root.join(cwd) };
     // The working directory must stay inside the repository.
     let canonical = dir.canonicalize().map_err(|e| format!("{cwd}: {e}"))?;
     let base = root.canonicalize().map_err(|e| e.to_string())?;
@@ -50,7 +59,7 @@ pub async fn run_test_command(repo_path: String, cwd: String, command: String) -
         return Err("the test folder is outside the repository".to_string());
     }
     let path = tokio::task::spawn_blocking(crate::shell_env::fresh_path).await.ok().flatten();
-    let mut cmd = shell(&command);
+    let mut cmd = shell(command);
     cmd.current_dir(&canonical)
         // What a CI sets: runners stop watching and prompting, and leave colour out.
         .env("CI", "true")
@@ -89,4 +98,15 @@ pub async fn run_test_command(repo_path: String, cwd: String, command: String) -
         Ok(Err(e)) => Err(e.to_string()),
         Err(_) => Ok(TestRunResult { code: None, output: format!("Stopped after {} minutes.", TIMEOUT.as_secs() / 60), millis }),
     }
+}
+
+/// Keeps how the run ended with the rest of what was verified («Estado del commit»), tied to the branch and
+/// commit the repository was on: until 3.0 it lived in the editor's tab and was gone with it.
+fn keep(repo_path: &str, command: &str, result: &TestRunResult) {
+    let verdict = crate::quality::adapt::tests(command, result.code, &result.output, result.millis);
+    let repo_path = repo_path.to_string();
+    std::thread::spawn(move || {
+        let Some(project) = crate::ai_usage::with_conn(|conn| crate::quality::project_at(conn, &repo_path)).flatten() else { return };
+        crate::quality::keep(crate::quality::run_in(crate::quality::model::source::TESTS, &project, &repo_path, verdict));
+    });
 }

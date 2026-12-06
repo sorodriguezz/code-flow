@@ -168,7 +168,6 @@ export function ChatScreen() {
         setListState("error");
       });
     // `attempt` is the retry button; bumping it re-runs the read.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId, attempt]);
 
   // The routing, for the chip of a conversation nothing has answered yet.
@@ -194,7 +193,6 @@ export function ChatScreen() {
     useChatEngine.getState().takeFresh();
     startNew(fresh.engine);
     // `startNew` only touches setters and a ref.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fresh, projectId]);
 
   // The draft follows the conversation it belongs to, so starting a new one does not inherit a

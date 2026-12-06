@@ -171,4 +171,3 @@ export const learningPublish = (id: string, force?: boolean) => invoke<void>("le
 export const learningRollback = (id: string) => invoke<string | null>("learning_rollback", { id });
 export const learningRenameAdapter = (id: string, name: string) => invoke<void>("learning_rename_adapter", { id, name });
 export const learningDeleteAdapter = (id: string) => invoke<void>("learning_delete_adapter", { id });
-export const learningStopServing = () => invoke<void>("learning_stop_serving");

@@ -44,7 +44,7 @@ const FLUSH_INTERVAL: Duration = Duration::from_millis(16);
 const FLUSH_MAX_BYTES: usize = 32 * 1024;
 
 /// How often a session's own process is asked whether it has exited. See [`watch_exit`].
-const EXIT_POLL: Duration = Duration::from_millis(200);
+const EXIT_POLL: Duration = Duration::from_secs(1);
 
 /// Once the process has exited and its pty has been closed from this side, how long the reader is
 /// given to reach EOF on its own before the session is ended without it. Generous against the
@@ -746,8 +746,10 @@ pub fn open_pty<R: Runtime>(
 /// what ending a session means.
 ///
 /// Polled rather than waited on: the only handle to the child is the one in the registry, with no
-/// waitable clone to be had from it, and a `waitpid(WNOHANG)` every 200ms per live session costs
-/// nothing anyone can measure. The loop ends by itself once the session leaves the registry by any
+/// waitable clone to be had from it. Once a second: a shell that simply ends is seen
+/// at once by the reader's EOF, so this only bounds how long a session whose pty an orphan kept open
+/// takes to be called ended — and five wakeups a second per session, with a dozen sessions open, was
+/// most of what an idle app asked of the processor. The loop ends by itself once the session leaves the registry by any
 /// other route — closed from this side, or the reader's own EOF.
 fn watch_exit<R: Runtime>(app: AppHandle<R>, id: &str, outbox: &(Mutex<Outbox>, Condvar)) {
     let Some(registry) = app.try_state::<TerminalRegistry>() else { return };

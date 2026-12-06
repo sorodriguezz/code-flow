@@ -215,11 +215,6 @@ export function useChatQueueHold(key: string | null): QueueHold | null {
   return useChatQueueStore((s) => (key ? (s.held[key] ?? null) : null));
 }
 
-/** Drops a queue and the messages in it, whether it was restored or not — the strip's "Descartar". */
-export function discardChatQueue(key: string): void {
-  dropChatQueue(key);
-}
-
 // --- Mid-turn messages (`steer.rs`) -----------------------------------------------------------
 //
 // A message queued while a turn runs is also *offered* to that turn. An engine that can read a

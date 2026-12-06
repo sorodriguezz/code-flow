@@ -57,6 +57,7 @@ export type ShortcutId =
   | "view.editor"
   | "view.api"
   | "view.database"
+  | "view.messaging"
   | "view.agents"
   | "view.stories"
   | "view.notes"
@@ -67,6 +68,10 @@ export type ShortcutId =
   | "view.architecture"
   | "view.design"
   | "chat.focusComposer"
+  | "assistant.newChat"
+  | "assistant.nextTab"
+  | "assistant.prevTab"
+  | "assistant.planMode"
   | "view.remote"
   | "view.pipelines"
   | "view.reviewer"
@@ -492,6 +497,15 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
     run: () => useUiStore.getState().openApiWorkspace("database"),
   },
   {
+    // A section of «Bases de datos», not an app. No default chord: ⌘1–⌘9 are taken, and the
+    // palette and the switch at the head of the databases explorer reach it.
+    id: "view.messaging",
+    group: "views",
+    labelKey: "tabbar.messaging",
+    defaultChord: "",
+    run: () => useUiStore.getState().openMessaging(),
+  },
+  {
     id: "view.agents",
     group: "views",
     labelKey: "tabbar.agents",
@@ -597,7 +611,45 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
     group: "chat",
     labelKey: "shortcuts.cmdFocusChatComposer",
     defaultChord: "Mod+L",
-    run: () => useUiStore.getState().focusChatComposer(),
+    // By context: the Chat app's composer inside the Chat app (and when the assistant shows no
+    // chat), the assistant's own chat — a repository's or the workspace's — when one is on screen
+    // beside another view. See `focusComposerByContext`.
+    run: () => void import("./assistantKeys").then((keys) => keys.focusComposerByContext()),
+  },
+  /*
+   * The assistant's chats from the keyboard. One family — ⌘⌥⇧ and a letter or Page Up/Down — on
+   * chords nothing else in this registry, Monaco's table or the system claims: A is the
+   * assistant's letter (⌘⇧A shows it, ⌘⌥A asks it from the editor), P is plan mode's, and the
+   * Page keys walk tabs everywhere else here (editor tabs, projects, workspaces). The module is
+   * loaded on first use: it reaches the chat stores, which the boot path has no need of.
+   */
+  {
+    id: "assistant.newChat",
+    group: "chat",
+    labelKey: "shortcuts.cmdAssistantNewChat",
+    defaultChord: "Mod+Alt+Shift+A",
+    run: () => void import("./assistantKeys").then((keys) => keys.newAssistantChat()),
+  },
+  {
+    id: "assistant.nextTab",
+    group: "chat",
+    labelKey: "shortcuts.cmdAssistantNextTab",
+    defaultChord: "Mod+Alt+Shift+PageDown",
+    run: () => void import("./assistantKeys").then((keys) => keys.cycleAssistantTab(1)),
+  },
+  {
+    id: "assistant.prevTab",
+    group: "chat",
+    labelKey: "shortcuts.cmdAssistantPrevTab",
+    defaultChord: "Mod+Alt+Shift+PageUp",
+    run: () => void import("./assistantKeys").then((keys) => keys.cycleAssistantTab(-1)),
+  },
+  {
+    id: "assistant.planMode",
+    group: "chat",
+    labelKey: "shortcuts.cmdAssistantPlanMode",
+    defaultChord: "Mod+Alt+Shift+P",
+    run: () => void import("./assistantKeys").then((keys) => keys.toggleAssistantPlan()),
   },
   {
     // Conditional, unlike every other view: the tab only exists on a repository linked to a host

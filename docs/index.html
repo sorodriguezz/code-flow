@@ -3,16 +3,16 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>CodeFlow — Tu cliente Git de escritorio, con la IA que tú eliges</title>
-<meta name="description" content="Git, pull requests, pipelines, API client, bases de datos, SSH y agentes de IA en una sola app nativa para Windows y macOS. Tú decides qué modelo hace cada tarea.">
+<title>CodeFlow — Del requisito a producción, con la IA que tú eliges</title>
+<meta name="description" content="Un espacio de trabajo de escritorio para todo el recorrido de un cambio: requisito, diseño, código, verificación, contenedores y documentación en una sola app nativa para Windows y macOS. Tú decides qué modelo hace cada tarea.">
 <meta name="theme-color" content="#05070C">
 <meta name="color-scheme" content="dark">
 <link rel="canonical" href="https://sorodriguezz.github.io/code-flow/">
 
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="CodeFlow">
-<meta property="og:title" content="CodeFlow — Tu cliente Git de escritorio, con la IA que tú eliges">
-<meta property="og:description" content="Git, pull requests, pipelines, API client, bases de datos, SSH y agentes de IA en una sola app nativa. Windows y macOS.">
+<meta property="og:title" content="CodeFlow — Del requisito a producción, con la IA que tú eliges">
+<meta property="og:description" content="Catorce apps que comparten un workspace con tus repositorios: Git, pull requests, pipelines, API client, bases de datos, contenedores, diseño y agentes de IA. Windows y macOS.">
 <meta property="og:image" content="https://sorodriguezz.github.io/code-flow/screenshots/windows.png">
 <meta property="og:url" content="https://sorodriguezz.github.io/code-flow/">
 <meta name="twitter:card" content="summary_large_image">
@@ -30,10 +30,10 @@
   "@type": "SoftwareApplication",
   "name": "CodeFlow",
   "applicationCategory": "DeveloperApplication",
-  "applicationSubCategory": "Version Control / Git client",
+  "applicationSubCategory": "Developer workbench",
   "operatingSystem": "Windows 10, Windows 11, macOS 11+ (Apple Silicon)",
-  "softwareVersion": "1.20.1",
-  "description": "Cliente Git de escritorio con revisión de pull requests por IA, pipelines, API client, bases de datos, SSH y agentes. Windows y macOS.",
+  "softwareVersion": "3.0.0",
+  "description": "Espacio de trabajo de escritorio para todo el recorrido de un cambio, del requisito a lo que corre en producción: Git, pull requests, pipelines, API client, bases de datos, contenedores, diseño y agentes de IA. Windows y macOS.",
   "url": "https://sorodriguezz.github.io/code-flow/",
   "downloadUrl": "https://github.com/sorodriguezz/code-flow/releases/latest",
   "installUrl": "https://github.com/sorodriguezz/code-flow/releases/latest",
@@ -44,12 +44,17 @@
   "author": { "@type": "Person", "name": "Sebastián Rodríguez Zapata", "url": "https://github.com/sorodriguezz" },
   "featureList": [
     "Grafo de commits, diffs y stashes",
-    "Revisión de pull requests con IA en GitHub, GitLab y Azure DevOps",
+    "Revisión de pull requests con IA en GitHub, GitLab, Bitbucket y Azure DevOps",
     "Pipelines de CI con logs en la app",
     "Editor Monaco con LSP y autocompletado local sin red",
-    "API client REST, GraphQL, WebSocket, gRPC y MQTT",
-    "Bases de datos PostgreSQL, SQL Server, IRIS, MongoDB y Redis",
+    "API client REST, GraphQL, WebSocket, gRPC, MQTT y SSE",
+    "66 bases de datos, de SQLite a Snowflake, y brokers Kafka, RabbitMQ, NATS y Event Hubs",
     "SSH, SFTP, port forwarding y almacenamiento en la nube",
+    "Contenedores: Docker, Podman, Kubernetes y Azure",
+    "Diseño UI/UX con IA, exportado a React",
+    "Arquitectura de un sistema como documento",
+    "Flujos de automatización con nodos",
+    "Agentes, cadenas y equipos con el modelo que elijas",
     "Gestor de contraseñas cifrado con Argon2id y AES-256-GCM"
   ]
 }
@@ -116,6 +121,24 @@
   </symbol>
   <symbol id="i-wiki" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
     <path d="M4 5.6A2.6 2.6 0 0 1 6.6 3H20v14.2H6.6A2.6 2.6 0 0 0 4 19.8z"/><path d="M4 19.8A2.6 2.6 0 0 1 6.6 17.2H20V21H6.6"/>
+  </symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 5.2h16v10.6h-9.2l-4.4 3.6v-3.6H4z"/><path d="M8 9.2h8M8 12.2h5"/>
+  </symbol>
+  <symbol id="i-flow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="5.2" cy="6" r="2.3"/><circle cx="5.2" cy="18" r="2.3"/><circle cx="18.8" cy="12" r="2.3"/><path d="M7.5 6h2.6c3 0 2.6 6 6.4 6M7.5 18h2.6c3 0 2.6-6 6.4-6"/>
+  </symbol>
+  <symbol id="i-arch" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 3 21 7.6 12 12.2 3 7.6z"/><path d="M3 12l9 4.6 9-4.6M3 16.4 12 21l9-4.6"/>
+  </symbol>
+  <symbol id="i-design" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="3.2" y="3.6" width="17.6" height="16.8" rx="2.4"/><path d="M3.2 9h17.6M9.4 9v11.4"/>
+  </symbol>
+  <symbol id="i-box" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 2.8 20.4 7.4v9.2L12 21.2 3.6 16.6V7.4z"/><path d="M3.6 7.4 12 12l8.4-4.6M12 12v9.2"/>
+  </symbol>
+  <symbol id="i-tools" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M14.8 6.1a4.3 4.3 0 0 0-5.6 5.6l-5.8 5.8 3.1 3.1 5.8-5.8a4.3 4.3 0 0 0 5.6-5.6l-2.8 2.8-2.5-.6-.6-2.5z"/>
   </symbol>
   <symbol id="i-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
     <path d="M12 2.8 19.4 5.8v6.1c0 4.7-3.1 8.4-7.4 9.7-4.3-1.3-7.4-5-7.4-9.7V5.8z"/><path d="M9 12.2 11.2 14.4 15.4 9.8"/>
@@ -226,18 +249,18 @@
   <div class="wrap hero__in">
     <span class="pill" data-reveal>
       <span class="pill__dot" aria-hidden="true"></span>
-      <span data-i18n="hero.pill">v<span class="num" data-version>1.20.1</span> · Windows y macOS · Gratis</span>
+      <span data-i18n="hero.pill">v<span class="num" data-version>3.0.0</span> · Windows y macOS · Gratis</span>
     </span>
 
     <h1 class="h-hero hero__title" data-reveal style="--d:60ms" data-i18n-html="hero.title">
-      Tu cliente Git,<br>con la IA que <em class="ser">tú</em> eliges
+      Del requisito a producción,<br>con la IA que <em class="ser">tú</em> eliges
     </h1>
 
     <p class="lede hero__lede" data-reveal style="--d:120ms" data-i18n="hero.lede">
-      Lee tu historial, revisa el pull request, mira el build que viene detrás y deja que la IA
-      escriba tus commits, encuentre tus bugs y resuelva tus conflictos. Después prueba el endpoint
-      que acabas de tocar, consulta la base de datos que hay debajo y entra por SSH a la máquina
-      donde corre — sin salir de la ventana.
+      Escribe el requisito, diseña la pantalla, cambia el código, verifícalo, míralo correr y
+      documéntalo en una sola app nativa. Revisa el pull request y mira su build; prueba el
+      endpoint, consulta la base de datos, mira dentro del broker y entra a la máquina o al
+      contenedor donde corre — sin salir de la ventana.
     </p>
 
     <div class="hero__cta" data-reveal style="--d:180ms">
@@ -246,7 +269,7 @@
         <svg class="dl__os" aria-hidden="true"><use href="#i-win"/></svg>
         <span>
           <span class="dl__t" data-i18n="hero.win">Descargar para Windows</span>
-          <span class="dl__s" data-dl-meta>.exe · x64 · 73 MB</span>
+          <span class="dl__s" data-dl-meta>.exe · x64</span>
         </span>
         <svg class="dl__arrow" aria-hidden="true"><use href="#i-dl"/></svg>
       </a>
@@ -255,7 +278,7 @@
         <svg class="dl__os" aria-hidden="true"><use href="#i-apple"/></svg>
         <span>
           <span class="dl__t" data-i18n="hero.mac">Descargar para macOS</span>
-          <span class="dl__s" data-dl-meta>.dmg · Apple Silicon · 80 MB</span>
+          <span class="dl__s" data-dl-meta>.dmg · Apple Silicon</span>
         </span>
         <svg class="dl__arrow" aria-hidden="true"><use href="#i-dl"/></svg>
       </a>
@@ -312,8 +335,8 @@
   <div class="wrap">
     <div class="stats" data-reveal>
       <div class="stat">
-        <span class="stat__n" data-count="15">15</span>
-        <span class="stat__l" data-i18n="stats.1">herramientas en una sola ventana</span>
+        <span class="stat__n" data-count="14">14</span>
+        <span class="stat__l" data-i18n="stats.1">apps en una sola ventana</span>
       </div>
       <div class="stat">
         <span class="stat__n" data-count="7">7</span>
@@ -324,7 +347,7 @@
         <span class="stat__l" data-i18n="stats.3">protocolos en el API client</span>
       </div>
       <div class="stat">
-        <span class="stat__n" data-count="3">3</span>
+        <span class="stat__n" data-count="4">4</span>
         <span class="stat__l" data-i18n="stats.4">plataformas Git a la vez</span>
       </div>
     </div>
@@ -339,11 +362,11 @@
         <span class="eyebrow" data-i18n="a1.eyebrow">El workspace</span>
         <span class="sec-ix">01 / 06</span>
       </div>
-      <h2 class="h-1" data-i18n-html="a1.title">Una ventana.<br><em class="ser">Quince</em> aplicaciones.</h2>
+      <h2 class="h-1" data-i18n-html="a1.title">Una ventana.<br><em class="ser">Catorce</em> aplicaciones.</h2>
       <p class="lede" data-i18n="a1.lede">
-        Cada icono del riel es una app completa, no un panel. Todas comparten el mismo workspace:
+        Cada icono del riel es una app completa, no un panel. Casi todas pertenecen al workspace:
         cambiar de cliente cambia a la vez los repositorios, las colecciones, las conexiones, las
-        notas y las credenciales. Y ninguna se filtra a la ventana del siguiente cliente.
+        notas y los diseños. Y ninguna se filtra a la ventana del siguiente cliente.
       </p>
     </div>
 
@@ -449,32 +472,37 @@
           <span class="eyebrow eyebrow--vl" data-i18n="tools.eyebrow">El riel completo</span>
           <span class="sec-ix">02 / 06</span>
         </div>
-        <h2 class="h-1" data-i18n-html="tools.title">Quince apps que comparten <em class="ser">un</em> workspace</h2>
+        <h2 class="h-1" data-i18n-html="tools.title">Catorce apps, y las pestañas de <em class="ser">cada</em> repositorio</h2>
       </div>
     </div>
 
     <div class="hs__track" id="hsTrack">
+      <article class="tool"><span class="tool__ico"><svg aria-hidden="true"><use href="#i-api"/></svg></span><h3 class="tool__n" data-i18n="t.api.n">API client</h3><p class="tool__d" data-i18n="t.api.d">Seis protocolos, colecciones, entornos, scripts de pre-request y tests en JavaScript.</p><span class="tool__meta">rest · graphql · grpc · mqtt</span></article>
+      <article class="tool"><span class="tool__ico"><svg aria-hidden="true"><use href="#i-db"/></svg></span><h3 class="tool__n" data-i18n="t.db.n">Bases de datos</h3><p class="tool__d" data-i18n="t.db.d">66 bases de datos, de SQLite a Snowflake: consola SQL con EXPLAIN, edición de filas en grilla y túnel SSH. Y los brokers: Kafka, RabbitMQ, NATS y Event Hubs.</p><span class="tool__meta">postgres · mongo · redis · kafka</span></article>
+      <article class="tool"><span class="tool__ico"><svg aria-hidden="true"><use href="#i-agent"/></svg></span><h3 class="tool__n" data-i18n="t.ag.n">Agentes</h3><p class="tool__d" data-i18n="t.ag.d">Un rol con su propio modelo e instrucciones. Tareas, cadenas y equipos, con una compuerta humana donde tú digas.</p><span class="tool__meta">tareas · cadenas · equipos</span></article>
+      <article class="tool"><span class="tool__ico"><svg aria-hidden="true"><use href="#i-story"/></svg></span><h3 class="tool__n" data-i18n="t.spec.n">Especificación</h3><p class="tool__d" data-i18n="t.spec.d">De un documento a un backlog: historias y criterios en Gherkin verificados contra tu código, y la wiki técnica, publicadas donde tu equipo las lee.</p><span class="tool__meta">gherkin · wiki · tablero</span></article>
+      <article class="tool"><span class="tool__ico"><svg aria-hidden="true"><use href="#i-remote"/></svg></span><h3 class="tool__n" data-i18n="t.rem.n">Remoto</h3><p class="tool__d" data-i18n="t.rem.d">Sesiones SSH con tus llaves, SFTP y FTP en ambos sentidos, port forwarding y almacenamiento en la nube.</p><span class="tool__meta">ssh · sftp · s3 · azure</span></article>
+      <article class="tool"><span class="tool__ico"><svg aria-hidden="true"><use href="#i-note"/></svg></span><h3 class="tool__n" data-i18n="t.note.n">Notas</h3><p class="tool__d" data-i18n="t.note.d">Cuadernos Markdown para la decisión, el runbook y el postmortem, con panel de IA, plantillas y reuniones grabadas.</p><span class="tool__meta">markdown · plantillas · reuniones</span></article>
+      <article class="tool"><span class="tool__ico"><svg aria-hidden="true"><use href="#i-diagram"/></svg></span><h3 class="tool__n" data-i18n="t.dia.n">Diagramas</h3><p class="tool__d" data-i18n="t.dia.d">DBML dibujado mientras escribes, editable desde el lienzo — y el draw.io completo, offline.</p><span class="tool__meta">dbml · draw.io · sql</span></article>
+      <article class="tool"><span class="tool__ico"><svg aria-hidden="true"><use href="#i-key"/></svg></span><h3 class="tool__n" data-i18n="t.key.n">Llavero</h3><p class="tool__d" data-i18n="t.key.d">Bóveda con una contraseña maestra estirada con Argon2id y cada elemento sellado con AES-256-GCM.</p><span class="tool__meta">argon2id · aes-256-gcm</span></article>
+      <article class="tool"><span class="tool__ico"><svg aria-hidden="true"><use href="#i-chat"/></svg></span><h3 class="tool__n" data-i18n="t.chat.n">Chat</h3><p class="tool__d" data-i18n="t.chat.d">Tus conversaciones con los CLI de IA en una sola lista, con o sin repositorio: fijadas, con búsqueda y agrupadas en proyectos.</p><span class="tool__meta">proyectos · búsqueda · exportar</span></article>
+      <article class="tool"><span class="tool__ico"><svg aria-hidden="true"><use href="#i-flow"/></svg></span><h3 class="tool__n" data-i18n="t.flow.n">Flujos</h3><p class="tool__d" data-i18n="t.flow.d">Automatizaciones con nodos: horarios, scripts, APIs e IA.</p><span class="tool__meta">nodos · horarios · scripts</span></article>
+      <article class="tool"><span class="tool__ico"><svg aria-hidden="true"><use href="#i-arch"/></svg></span><h3 class="tool__n" data-i18n="t.arch.n">Arquitectura</h3><p class="tool__d" data-i18n="t.arch.d">La arquitectura de un sistema como documento: dibujada, revisada, simulada y explicada.</p><span class="tool__meta">dibujar · revisar · simular</span></article>
+      <article class="tool"><span class="tool__ico"><svg aria-hidden="true"><use href="#i-design"/></svg></span><h3 class="tool__n" data-i18n="t.des.n">Diseño</h3><p class="tool__d" data-i18n="t.des.d">Diseño UI/UX con IA: pantallas con layout real, tokens, componentes y prototipo, exportado a React. En beta.</p><span class="tool__meta">tokens · prototipo · react</span></article>
+      <article class="tool"><span class="tool__ico"><svg aria-hidden="true"><use href="#i-box"/></svg></span><h3 class="tool__n" data-i18n="t.box.n">Contenedores</h3><p class="tool__d" data-i18n="t.box.d">Docker, Podman, Kubernetes y Azure en esta máquina: contenedores, imágenes, volúmenes, redes y Compose, con su log y su terminal.</p><span class="tool__meta">docker · podman · kubernetes</span></article>
+      <article class="tool"><span class="tool__ico"><svg aria-hidden="true"><use href="#i-tools"/></svg></span><h3 class="tool__n" data-i18n="t.kit.n">Herramientas</h3><p class="tool__d" data-i18n="t.kit.d">Una caja de herramientas para desarrollo: codificadores, JWT, formateadores y generadores. Todo local.</p><span class="tool__meta">jwt · hashes · formato</span></article>
       <article class="tool"><span class="tool__ico"><svg aria-hidden="true"><use href="#i-git"/></svg></span><h3 class="tool__n" data-i18n="t.git.n">Git</h3><p class="tool__d" data-i18n="t.git.d">Grafo, diffs, ramas, stashes, deshacer commit y escaneo de secretos antes de cada commit.</p><span class="tool__meta">graph · diff · stash</span></article>
-      <article class="tool"><span class="tool__ico"><svg aria-hidden="true"><use href="#i-pr"/></svg></span><h3 class="tool__n" data-i18n="t.pr.n">Pull requests</h3><p class="tool__d" data-i18n="t.pr.d">Lista, revisa, comenta, aprueba y cierra. Varias cuentas por host, y revisión pegando solo el enlace.</p><span class="tool__meta">github · gitlab · azure</span></article>
-      <article class="tool"><span class="tool__ico"><svg aria-hidden="true"><use href="#i-pipe"/></svg></span><h3 class="tool__n" data-i18n="t.ci.n">Pipelines</h3><p class="tool__d" data-i18n="t.ci.d">La ejecución como cascada, con logs ANSI dentro de la app y refresco en vivo mientras corre.</p><span class="tool__meta">actions · gitlab ci · azure</span></article>
+      <article class="tool"><span class="tool__ico"><svg aria-hidden="true"><use href="#i-pr"/></svg></span><h3 class="tool__n" data-i18n="t.pr.n">Pull requests</h3><p class="tool__d" data-i18n="t.pr.d">Lista, revisa, comenta, aprueba y cierra. Varias cuentas por host, y revisión pegando solo el enlace.</p><span class="tool__meta">github · gitlab · bitbucket · azure</span></article>
       <article class="tool"><span class="tool__ico"><svg aria-hidden="true"><use href="#i-code"/></svg></span><h3 class="tool__n" data-i18n="t.ed.n">Editor</h3><p class="tool__d" data-i18n="t.ed.d">Monaco con LSP, blame en línea, editores divididos, previsualización Markdown y debug por DAP.</p><span class="tool__meta">monaco · lsp · dap</span></article>
       <article class="tool"><span class="tool__ico"><svg aria-hidden="true"><use href="#i-term"/></svg></span><h3 class="tool__n" data-i18n="t.term.n">Terminal y servicios</h3><p class="tool__d" data-i18n="t.term.d">Los servicios arrancan en orden de dependencias y cada uno espera una puerta real: un puerto, un probe HTTP, una línea en el log.</p><span class="tool__meta">deps · health gates</span></article>
-      <article class="tool"><span class="tool__ico"><svg aria-hidden="true"><use href="#i-agent"/></svg></span><h3 class="tool__n" data-i18n="t.ag.n">Agentes</h3><p class="tool__d" data-i18n="t.ag.d">Un rol con su propio modelo e instrucciones. Tareas y cadenas con una compuerta humana donde tú digas.</p><span class="tool__meta">tareas · cadenas · gates</span></article>
-      <article class="tool"><span class="tool__ico"><svg aria-hidden="true"><use href="#i-api"/></svg></span><h3 class="tool__n" data-i18n="t.api.n">API client</h3><p class="tool__d" data-i18n="t.api.d">Seis protocolos, colecciones, entornos, scripts de pre-request y tests en JavaScript.</p><span class="tool__meta">rest · graphql · grpc · mqtt</span></article>
-      <article class="tool"><span class="tool__ico"><svg aria-hidden="true"><use href="#i-db"/></svg></span><h3 class="tool__n" data-i18n="t.db.n">Bases de datos</h3><p class="tool__d" data-i18n="t.db.d">Árbol completo, consola SQL con EXPLAIN, edición de filas en grilla y túnel SSH cuando hay bastión.</p><span class="tool__meta">postgres · mssql · mongo · redis</span></article>
-      <article class="tool"><span class="tool__ico"><svg aria-hidden="true"><use href="#i-diagram"/></svg></span><h3 class="tool__n" data-i18n="t.dia.n">Diagramas</h3><p class="tool__d" data-i18n="t.dia.d">DBML dibujado mientras escribes, editable desde el lienzo — y el draw.io completo, offline.</p><span class="tool__meta">dbml · draw.io · sql</span></article>
-      <article class="tool"><span class="tool__ico"><svg aria-hidden="true"><use href="#i-remote"/></svg></span><h3 class="tool__n" data-i18n="t.rem.n">Remote</h3><p class="tool__d" data-i18n="t.rem.d">Sesiones SSH con tus llaves, SFTP y FTP en ambos sentidos, port forwarding y almacenamiento en la nube.</p><span class="tool__meta">ssh · sftp · s3 · azure</span></article>
-      <article class="tool"><span class="tool__ico"><svg aria-hidden="true"><use href="#i-note"/></svg></span><h3 class="tool__n" data-i18n="t.note.n">Notas</h3><p class="tool__d" data-i18n="t.note.d">Cuadernos Markdown para la decisión, el runbook y el postmortem, con panel de IA y plantillas.</p><span class="tool__meta">markdown · plantillas</span></article>
-      <article class="tool"><span class="tool__ico"><svg aria-hidden="true"><use href="#i-key"/></svg></span><h3 class="tool__n" data-i18n="t.key.n">Llavero</h3><p class="tool__d" data-i18n="t.key.d">Bóveda con una contraseña maestra estirada con Argon2id y cada elemento sellado con AES-256-GCM.</p><span class="tool__meta">argon2id · aes-256-gcm</span></article>
-      <article class="tool"><span class="tool__ico"><svg aria-hidden="true"><use href="#i-story"/></svg></span><h3 class="tool__n" data-i18n="t.story.n">Historias</h3><p class="tool__d" data-i18n="t.story.d">De un documento a un backlog: criterios en Gherkin, verificados contra tu código y publicados en tu tablero.</p><span class="tool__meta">gherkin · jira · monday</span></article>
-      <article class="tool"><span class="tool__ico"><svg aria-hidden="true"><use href="#i-wiki"/></svg></span><h3 class="tool__n" data-i18n="t.wiki.n">Wiki</h3><p class="tool__d" data-i18n="t.wiki.d">Lee el código y escribe la documentación técnica: por repositorio y por workspace, como sistema.</p><span class="tool__meta">markdown · publicable</span></article>
-      <article class="tool"><span class="tool__ico"><svg aria-hidden="true"><use href="#i-backup"/></svg></span><h3 class="tool__n" data-i18n="t.bk.n">Backups</h3><p class="tool__d" data-i18n="t.bk.d">Cifrados con tu frase, programados y restaurables. En una carpeta, en Google Drive o en OneDrive.</p><span class="tool__meta">cifrado · programado</span></article>
+      <article class="tool"><span class="tool__ico"><svg aria-hidden="true"><use href="#i-shield"/></svg></span><h3 class="tool__n" data-i18n="t.rev.n">Revisor</h3><p class="tool__d" data-i18n="t.rev.d">Qué se verificó en el commit en el que estás, y el pipeline de build, tests, SonarQube y Quality Gate corriendo en tu máquina.</p><span class="tool__meta">tests · sonarqube · quality gate</span></article>
+      <article class="tool"><span class="tool__ico"><svg aria-hidden="true"><use href="#i-pipe"/></svg></span><h3 class="tool__n" data-i18n="t.ci.n">Pipelines</h3><p class="tool__d" data-i18n="t.ci.d">La ejecución como cascada, con logs ANSI dentro de la app y refresco en vivo mientras corre.</p><span class="tool__meta">actions · gitlab ci · azure · bitbucket</span></article>
     </div>
 
     <div class="hs__hint">
       <span data-i18n="tools.hint">Sigue bajando</span>
       <span class="hs__bar"><i id="hsBar"></i></span>
-      <span class="num" id="hsCount">01 / 15</span>
+      <span class="num" id="hsCount">01 / 20</span>
     </div>
   </div>
 </section>
@@ -888,7 +916,7 @@
           <svg class="dl__os" aria-hidden="true"><use href="#i-win"/></svg>
           <span>
             <span class="dl__t" data-i18n="get.win">Windows · Instalador</span>
-            <span class="dl__s" data-dl-meta>.exe · x64 · 73 MB</span>
+            <span class="dl__s" data-dl-meta>.exe · x64</span>
           </span>
           <svg class="dl__arrow" aria-hidden="true"><use href="#i-dl"/></svg>
         </a>
@@ -897,7 +925,7 @@
           <svg class="dl__os" aria-hidden="true"><use href="#i-apple"/></svg>
           <span>
             <span class="dl__t" data-i18n="get.mac">macOS · Apple Silicon</span>
-            <span class="dl__s" data-dl-meta>.dmg · aarch64 · 80 MB</span>
+            <span class="dl__s" data-dl-meta>.dmg · Apple Silicon</span>
           </span>
           <svg class="dl__arrow" aria-hidden="true"><use href="#i-dl"/></svg>
         </a>
@@ -906,7 +934,7 @@
       <div class="get__meta">
         <div class="get__mi">
           <span class="get__mk" data-i18n="get.k1">Versión</span>
-          <span class="get__mv"><span data-version>1.20.1</span> · <span data-published>—</span></span>
+          <span class="get__mv"><span data-version>3.0.0</span> · <span data-published>—</span></span>
         </div>
         <div class="get__mi">
           <span class="get__mk" data-i18n="get.k2">Windows</span>

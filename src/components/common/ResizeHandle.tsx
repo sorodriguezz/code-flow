@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { beginEdgeResize } from "../../lib/useEdgeSlide";
 
 /** How far the glow reaches along the seam before it has faded to nothing, in pixels. */
 const GLOW_REACH = 60;
@@ -50,6 +51,17 @@ interface ResizeHandleProps {
    */
   collapseBeyond?: number;
   onCollapse?: () => void;
+  /**
+   * Writes a size straight onto the element being resized, for a seam whose owner is expensive to
+   * render (the projects sidebar, the editor). With it, a drag never calls `onChange` on the way:
+   * each frame's size goes to the DOM through this, and `onChange` is called once, with the size
+   * the drag ended on, just before `onCommit`. Without it every frame was a store write and a
+   * render of the whole owner — thousands of lines of component for one changed `width`.
+   *
+   * The owner's own inline size stays the source of truth: nothing renders it during the drag, so
+   * nothing overwrites what this wrote, and the render after `onChange` writes the same number.
+   */
+  live?: (value: number) => void;
 }
 
 export function ResizeHandle({
@@ -66,9 +78,14 @@ export function ResizeHandle({
   gripOffset = 0,
   collapseBeyond,
   onCollapse,
+  live,
 }: ResizeHandleProps) {
   const valueRef = useRef(value);
   valueRef.current = value;
+  const liveRef = useRef(live);
+  liveRef.current = live;
+  /** The size a `live` drag has on screen now — `value` does not move until it ends. */
+  const shown = useRef<number | null>(null);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
   const dragStart = useRef<{ pos: number; value: number } | null>(null);
@@ -84,9 +101,21 @@ export function ResizeHandle({
    */
   const pending = useRef<{ glow: number; value: number | null } | null>(null);
   const frame = useRef(0);
+  /**
+   * Lands the edge this drag is moving. While it is held, a terminal beside the seam does not fit
+   * itself to each frame's width: a fit is a reflow of its whole scrollback and a resize of its
+   * pty, which a shell or an agent's TUI answers by redrawing its screen. It fits once, to the size
+   * the drag ends on (`edgeMoving` in `useEdgeSlide`, the same wait the sliding panels ask for).
+   */
+  const land = useRef<(() => void) | null>(null);
+  const endDrag = () => {
+    delete document.documentElement.dataset.cfResizing;
+    land.current?.();
+    land.current = null;
+  };
   useEffect(() => () => {
     cancelAnimationFrame(frame.current);
-    delete document.documentElement.dataset.cfResizing;
+    endDrag();
   }, []);
 
   const posOf = (e: React.PointerEvent) => (axis === "x" ? e.clientX : e.clientY);
@@ -103,7 +132,14 @@ export function ResizeHandle({
     pending.current = null;
     if (!next) return;
     setGlow(next.glow);
-    if (next.value !== null && next.value !== valueRef.current) onChangeRef.current(next.value);
+    if (next.value === null) return;
+    if (liveRef.current) {
+      if (next.value === (shown.current ?? valueRef.current)) return;
+      shown.current = next.value;
+      liveRef.current(next.value);
+    } else if (next.value !== valueRef.current) {
+      onChangeRef.current(next.value);
+    }
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -113,6 +149,8 @@ export function ResizeHandle({
     // The whole window drags with the seam: its cursor everywhere, no transitions easing what is
     // being relaid out every frame, no text selected along the way (`index.css`).
     document.documentElement.dataset.cfResizing = axis;
+    land.current?.();
+    land.current = beginEdgeResize();
     onDragChange?.(true);
   };
 
@@ -132,7 +170,10 @@ export function ResizeHandle({
         pending.current = null;
         dragStart.current = null;
         e.currentTarget.releasePointerCapture?.(e.pointerId);
-        delete document.documentElement.dataset.cfResizing;
+        // What `live` wrote goes back to the size the owner still holds, which is the one it renders.
+        if (shown.current !== null) liveRef.current?.(valueRef.current);
+        shown.current = null;
+        endDrag();
         onDragChange?.(false);
         setGlow(null);
         onCollapse();
@@ -151,9 +192,14 @@ export function ResizeHandle({
     cancelAnimationFrame(frame.current);
     flush();
     dragStart.current = null;
-    delete document.documentElement.dataset.cfResizing;
     onDragChange?.(false);
-    onCommit(last ?? valueRef.current);
+    const landed = last ?? shown.current ?? valueRef.current;
+    // A `live` drag reaches its owner here, once.
+    if (shown.current !== null && landed !== valueRef.current) onChangeRef.current(landed);
+    shown.current = null;
+    onCommit(landed);
+    // After the commit, so what waited for the edge measures the size it landed on.
+    endDrag();
   };
 
   return (

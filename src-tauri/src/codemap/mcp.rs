@@ -219,6 +219,12 @@ impl Grant {
         }
     }
 
+    /// What this token's tools ask the user with ([`Access::session`]) — how a question is traced
+    /// back to the chat turn that holds the grant (`agentcli::origin`).
+    pub fn session(&self) -> String {
+        format!("mcp:{}", &self.token[..self.token.len().min(16)])
+    }
+
     /// Says which provider's CLI the token is for — see [`Access::provider`].
     pub fn for_provider(&self, provider: &str) {
         if let Ok(mut runs) = RUNS.lock() {
@@ -1106,13 +1112,67 @@ async fn reference_named(root: &str, wanted: &str, cloud: bool) -> Result<crate:
     crate::refrepos::find(&references_of(root, cloud).await, wanted)
 }
 
+/// The map's queries for a workspace chat: it has no repository of its own, so each call names one
+/// of the workspace's — by the name its message lists it under («Repositorios») — in `repo`.
+/// Without these the workspace chat could search the knowledge index and read files, but could not
+/// ask where a function is declared or who calls it without grepping every repository.
+fn workspace_map_tools() -> Vec<Value> {
+    self::tools()
+        .into_iter()
+        .filter(|t| t["name"].as_str().is_some_and(|n| MAP_TOOLS.contains(&n)))
+        .map(|mut tool| {
+            tool["inputSchema"]["properties"]["repo"] =
+                json!({"type": "string", "description": "The name of one of this workspace's repositories, as your message lists them under «Repositorios» — or of a reference repository, where the workspace has them."});
+            let mut required: Vec<Value> = tool["inputSchema"]["required"].as_array().cloned().unwrap_or_default();
+            required.push(json!("repo"));
+            tool["inputSchema"]["required"] = Value::Array(required);
+            let description = tool["description"].as_str().unwrap_or_default().replace("this repository", "the repository named in repo").replace("The repository", "The repository named in repo");
+            tool["description"] = json!(description);
+            tool
+        })
+        .collect()
+}
+
+/// The working tree of the workspace chat's repository called `wanted`: `None` when the workspace
+/// has none by that name (a reference repository may), `Err` when it has one this turn may not
+/// reach — left out of the turn's scope, or not on disk.
+async fn workspace_repo_named(access: &Access, wanted: &str) -> Option<Result<String, String>> {
+    let root = access.root.clone();
+    let wanted = wanted.trim().to_string();
+    let excluded = access.excluded_projects.clone();
+    tokio::task::spawn_blocking(move || {
+        crate::ai_usage::with_conn(|conn| {
+            let workspace = crate::workspace_chat::workspace_of_dir(conn, &root)?;
+            let project = crate::db::queries::list_projects(conn, &workspace)
+                .ok()?
+                .into_iter()
+                .find(|p| p.name.trim().eq_ignore_ascii_case(&wanted) || crate::ai::mention_name(&p.name).eq_ignore_ascii_case(&wanted))?;
+            Some(if excluded.contains(&project.id) {
+                Err(format!("{wanted} was left out of this turn by the user (the repositories picker): ask them to include it"))
+            } else if !std::path::Path::new(&project.local_path).is_dir() {
+                Err(format!("{wanted} is not on disk"))
+            } else {
+                Ok(project.local_path)
+            })
+        })
+        .flatten()
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 /// The two reference tools, and the map's queries taught the `repo` argument — what a run whose
 /// workspace has reference repositories gets on top of its own list. `map_required`: the run has no
 /// repository of its own (the workspace chat), so the map's queries are only for a reference one and
 /// `repo` is required.
 fn with_references(mut tools: Vec<Value>, map_required: bool) -> Vec<Value> {
     let repo = json!({"type": "string", "description": "The name of a reference repository (see reference_repos) to look in instead of this repository. Optional."});
-    if map_required {
+    // A workspace chat already lists the map's queries with `repo` ([`workspace_map_tools`]), which
+    // names a reference repository as well as one of its own.
+    let listed = tools.iter().any(|t| t["name"].as_str().is_some_and(|n| MAP_TOOLS.contains(&n)));
+    if map_required && listed {
+    } else if map_required {
         for mut tool in self::tools().into_iter().filter(|t| t["name"].as_str().is_some_and(|n| MAP_TOOLS.contains(&n))) {
             tool["inputSchema"]["properties"]["repo"] = json!({"type": "string", "description": "The name of the reference repository to look in (see reference_repos)."});
             let mut required: Vec<Value> = tool["inputSchema"]["required"].as_array().cloned().unwrap_or_default();
@@ -1817,6 +1877,8 @@ async fn app_tool(access: &Access, name: &str, args: &Value) -> Option<Result<St
             project: place.project.clone(),
             scripts: access.scripts(),
             with_call: true,
+            // Asked only when listing: the one call whose answer the view changes.
+            on_screen: if name == crate::app_gateway::LIST_TOOL { crate::codi::ui::main_view(app).await } else { None },
         };
         return Some(if name == crate::app_gateway::LIST_TOOL {
             Ok(crate::app_gateway::list(&scope, args))
@@ -2053,6 +2115,7 @@ async fn answer(access: &Access, message: Value) -> Option<Value> {
         "tools/list" => {
             let mut own = if access.workspace {
                 let mut own = workspace_tools();
+                own.extend(workspace_map_tools());
                 own.extend(crate::ai_memory::tools::schemas(access.acts));
                 own.extend(workspace_app_tools(access.acts));
                 own.extend(crate::browser_tools::schemas(access.acts));
@@ -2113,6 +2176,11 @@ async fn answer(access: &Access, message: Value) -> Option<Value> {
             if !access.grounding {
                 tools.extend(crate::design::tools::schemas(access.acts));
             }
+            // «Hilo» (`crate::links`): what a note, a story, a design, a ticket or a pull request
+            // is tied to — read under the rules for what leaves the computer.
+            if !access.grounding {
+                tools.extend(crate::links::tools::schemas(access.acts));
+            }
             // A run whose working tree is a running sandbox's checkout gets that sandbox's tools
             // (`containers::agent_sandbox::tools`) — and no other sandbox's.
             if access.sandbox_reach() && crate::containers::agent_sandbox::tools::bound(&access.root).is_some() {
@@ -2160,8 +2228,23 @@ async fn answer(access: &Access, message: Value) -> Option<Value> {
                 if access.grounding {
                     return Some(text_result(id, format!("{name} is not available to this run"), true));
                 }
-                let caller = crate::design::tools::Caller { root: access.root.clone(), session: access.session.clone(), acts: access.acts };
+                let caller = crate::design::tools::Caller {
+                    root: access.root.clone(),
+                    session: access.session.clone(),
+                    acts: access.acts,
+                    conversation: access.run.as_deref().and_then(crate::chat_refs::delegate::conversation_of_run).map(|(conv, _)| conv),
+                };
                 return Some(match crate::design::tools::call(&caller, name, &args).await {
+                    Ok(text) => text_result(id, text, false),
+                    Err(error) => text_result(id, error, true),
+                });
+            }
+            if crate::links::tools::is_tool(name) {
+                if access.grounding {
+                    return Some(text_result(id, format!("{name} is not available to this run"), true));
+                }
+                let caller = crate::links::tools::Caller { root: access.root.clone(), session: access.session.clone(), acts: access.acts };
+                return Some(match crate::links::tools::call(&caller, name, &args) {
                     Ok(text) => text_result(id, text, false),
                     Err(error) => text_result(id, error, true),
                 });
@@ -2178,7 +2261,7 @@ async fn answer(access: &Access, message: Value) -> Option<Value> {
             let about_a_reference = REFERENCE_TOOLS.contains(&name) || (MAP_TOOLS.contains(&name) && args.get("repo").and_then(Value::as_str).is_some_and(|r| !r.trim().is_empty()));
             let workspace_app_tool = is_workspace_app_tool(name) || crate::app_gateway::is_tool(name) || crate::browser_tools::is_tool(name) || crate::team::designer::is_tool(name) || crate::crew::board_tools::is_tool(name);
             if access.workspace && !WORKSPACE_TOOLS.contains(&name) && !DB_TOOLS.contains(&name) && !workspace_app_tool && !about_a_reference {
-                let why = if MAP_TOOLS.contains(&name) { "name a reference repository in repo — there is no single repository of its own here" } else { "there is no single repository here" };
+                let why = if MAP_TOOLS.contains(&name) { "name one of the workspace's repositories in repo — there is no single repository of its own here" } else { "there is no single repository here" };
                 return Some(text_result(id, format!("{name} is not available in the workspace chat: {why}"), true));
             }
             if access.grounding && !GROUNDING_TOOLS.contains(&name) && !REFERENCE_TOOLS.contains(&name) {
@@ -2240,6 +2323,21 @@ async fn answer(access: &Access, message: Value) -> Option<Value> {
                     Ok(text) => text_result(id, text, false),
                     Err(error) => text_result(id, error, true),
                 });
+            }
+            // A workspace chat's map query names one of its own repositories in `repo`; a name that
+            // is none of them is left to the reference repositories below.
+            if access.workspace && MAP_TOOLS.contains(&name) {
+                let wanted = args.get("repo").and_then(Value::as_str).unwrap_or_default();
+                match workspace_repo_named(&access, wanted).await {
+                    Some(Ok(path)) => {
+                        return Some(match call_tool(&path, name, &args).await {
+                            Ok(text) => text_result(id, text, false),
+                            Err(error) => text_result(id, error, true),
+                        });
+                    }
+                    Some(Err(why)) => return Some(text_result(id, why, true)),
+                    None => {}
+                }
             }
             match call_tool_as(&access.root, name, &args, true).await {
                 Ok(text) => text_result(id, text, false),
@@ -2430,10 +2528,19 @@ mod tests {
         // so does the whole app (`app_gateway`).
         let own: Vec<String> = tool_names(&reply)
             .into_iter()
-            .filter(|n| !INFRA_TOOLS.contains(&n.as_str()) && !crate::chat_refs::is_tool(n) && !crate::app_gateway::is_tool(n) && !crate::browser_tools::is_tool(n) && !crate::team::designer::is_tool(n) && !crate::crew::board_tools::is_tool(n) && !crate::design::tools::is_tool(n) && n != PERMISSION_PROMPT_TOOL)
+            .filter(|n| !INFRA_TOOLS.contains(&n.as_str()) && !crate::chat_refs::is_tool(n) && !crate::app_gateway::is_tool(n) && !crate::browser_tools::is_tool(n) && !crate::team::designer::is_tool(n) && !crate::crew::board_tools::is_tool(n) && !crate::design::tools::is_tool(n) && !crate::links::tools::is_tool(n) && n != PERMISSION_PROMPT_TOOL)
             .collect();
-        let expected: Vec<&str> = ["search_knowledge", "recall", "read_note", "memory_list", "read_memory"].into_iter().chain(WORKSPACE_APP_READ_TOOLS.iter().copied()).collect();
+        // The map's queries are there too, each naming one of the workspace's repositories in `repo`.
+        let expected: Vec<&str> = ["search_knowledge", "recall", "read_note"]
+            .into_iter()
+            .chain(MAP_TOOLS.iter().copied())
+            .chain(["memory_list", "read_memory"])
+            .chain(WORKSPACE_APP_READ_TOOLS.iter().copied())
+            .collect();
         assert_eq!(own, expected);
+        for tool in reply["result"]["tools"].as_array().unwrap().iter().filter(|t| MAP_TOOLS.contains(&t["name"].as_str().unwrap())) {
+            assert!(tool["inputSchema"]["required"].as_array().unwrap().iter().any(|r| r == "repo"), "{tool}");
+        }
         assert!(tool_names(&reply).iter().any(|n| n == "chat_read") && !tool_names(&reply).iter().any(|n| n == "chat_send"));
         // The browser rides it too (`browser_tools`): reading a page, never showing one, for this token.
         assert!(tool_names(&reply).iter().any(|n| n == "browser_read") && !tool_names(&reply).iter().any(|n| n == "browser_open"));
@@ -2541,7 +2648,7 @@ mod tests {
         // as in the workspace chat's test. This counted them as they were added and went stale.
         let own: Vec<String> = tool_names(&reply)
             .into_iter()
-            .filter(|n| !INFRA_TOOLS.contains(&n.as_str()) && !crate::chat_refs::is_tool(n) && !crate::app_gateway::is_tool(n) && !crate::browser_tools::is_tool(n) && !crate::team::designer::is_tool(n) && !crate::crew::board_tools::is_tool(n) && !crate::design::tools::is_tool(n) && n != PERMISSION_PROMPT_TOOL)
+            .filter(|n| !INFRA_TOOLS.contains(&n.as_str()) && !crate::chat_refs::is_tool(n) && !crate::app_gateway::is_tool(n) && !crate::browser_tools::is_tool(n) && !crate::team::designer::is_tool(n) && !crate::crew::board_tools::is_tool(n) && !crate::design::tools::is_tool(n) && !crate::links::tools::is_tool(n) && n != PERMISSION_PROMPT_TOOL)
             .collect();
         let expected: Vec<&str> = MAP_TOOLS
             .iter()

@@ -37,7 +37,9 @@ pub(crate) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             updated_at     TEXT NOT NULL,
             UNIQUE (project_id, branch)
         );
-        CREATE INDEX IF NOT EXISTS idx_ticket_links_workspace ON ticket_links(workspace_id);",
+        CREATE INDEX IF NOT EXISTS idx_ticket_links_workspace ON ticket_links(workspace_id);
+        -- «Hilo» asks the other way round: which branches and pull requests a ticket has (`links::derived`).
+        CREATE INDEX IF NOT EXISTS idx_ticket_links_uid ON ticket_links(ticket_uid);",
     )
 }
 

@@ -15,6 +15,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  FileDiff,
   FilePlus,
   FileText,
   Folder,
@@ -1176,6 +1177,11 @@ export function CollectionTree() {
         label: t("api.docs.generate"),
         icon: FileText,
         onClick: () => openModal({ kind: "docs", collectionId: node.id }),
+      });
+      items.push({
+        label: t("contract.menu.collection"),
+        icon: FileDiff,
+        onClick: () => openModal({ kind: "contract", collectionId: node.id }),
       });
       // The mock's switch, beside the other things made *from* the collection (user, 2026-10-23:
       // «con un botón «Levantar mock»»).

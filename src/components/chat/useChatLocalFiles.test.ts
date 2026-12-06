@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useChatLocalFiles } from "./useChatLocalFiles";
+import { useChatLocalFiles, type ChatFileOpener } from "./useChatLocalFiles";
 import { readChatImage } from "../../lib/chatLocalFiles";
 import { openInDefaultApp } from "../../lib/tauri/commands";
 import { focusEditorOn } from "../../lib/editorIslands";
@@ -107,9 +107,9 @@ let host: TestElement;
 let img: TestElement;
 let cleanups: (() => void)[];
 
-function mount(repoRoot: string | null = null) {
+function mount(repoRoot: string | null = null, opener?: ChatFileOpener) {
   const ref = { current: host as unknown as HTMLElement };
-  useChatLocalFiles(ref, MARKUP, repoRoot, LABELS);
+  useChatLocalFiles(ref, MARKUP, repoRoot, LABELS, opener);
   const effect = hooks.effects.pop();
   const cleanup = effect?.();
   if (cleanup) cleanups.push(cleanup);
@@ -242,6 +242,52 @@ describe("passive local files in chat bubbles", () => {
     const event = dispatch(code);
     expect(event.preventDefault).toHaveBeenCalledTimes(ONE);
     expect(event.stopPropagation).toHaveBeenCalledTimes(ONE);
+  });
+
+  it("opens a repository file reference in the editor, at its line", () => {
+    const code = new TestElement();
+    code.tag = CODE_TAG;
+    code.setAttribute(LOCAL_REFERENCE, SOURCE_PATH);
+    code.setAttribute("data-line", "84");
+    code.title = RESOLVED_SOURCE_PATH;
+    const opener = { can: vi.fn().mockReturnValue(true), open: vi.fn() };
+    mount(REPO, opener);
+    const event = dispatch(code);
+    expect(event.preventDefault).toHaveBeenCalledTimes(ONE);
+    expect(opener.open).toHaveBeenCalledWith(RESOLVED_SOURCE_PATH, 84);
+  });
+
+  it("opens a local link to a repository file, and only on a click or Enter", () => {
+    const link = createLink(SOURCE_LINK);
+    const opener = { can: vi.fn().mockReturnValue(true), open: vi.fn() };
+    mount(REPO, opener);
+    expect(link.getAttribute(ROLE)).toBe("link");
+    dispatch(link, AUXCLICK);
+    dispatch(link, DRAGSTART);
+    expect(opener.open).not.toHaveBeenCalled();
+    dispatch(link, KEYDOWN, ENTER_KEY);
+    expect(opener.open).toHaveBeenCalledWith(RESOLVED_SOURCE_PATH, 84);
+  });
+
+  it("leaves a reference outside every repository passive", () => {
+    const link = createLink(PAGE_PATH);
+    const opener = { can: vi.fn().mockReturnValue(false), open: vi.fn() };
+    mount(REPO, opener);
+    expect(link.getAttribute(ROLE)).toBeNull();
+    const event = dispatch(link);
+    expect(event.preventDefault).toHaveBeenCalledTimes(ONE);
+    expect(opener.open).not.toHaveBeenCalled();
+  });
+
+  it("does not open a reference while text is selected", () => {
+    const code = new TestElement();
+    code.tag = CODE_TAG;
+    code.setAttribute(LOCAL_REFERENCE, SOURCE_PATH);
+    const opener = { can: vi.fn().mockReturnValue(true), open: vi.fn() };
+    vi.stubGlobal("getSelection", () => ({ isCollapsed: false }));
+    mount(REPO, opener);
+    dispatch(code);
+    expect(opener.open).not.toHaveBeenCalled();
   });
 
   it("preserves copy shortcuts on references", () => {

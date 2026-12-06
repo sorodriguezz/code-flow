@@ -35,7 +35,6 @@ function useRows(key: string, load: (workspaceId: string) => Promise<Option[]>):
       alive = false;
     };
     // `load` is a module-level function per picker; `key` names it.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workspaceId, key]);
   return { options, problem };
 }

@@ -1079,7 +1079,7 @@ pub async fn db_create(request: &Request, app: &AppHandle) -> Reply {
     if connections_here(app, request).iter().any(|(row, _)| row.name.eq_ignore_ascii_case(&planned.name)) {
         return Reply::no(format!("a connection named «{}» already exists here — pick another name", planned.name));
     }
-    let mut event = AskEvent::new("db", format!("Create the database connection «{}»", planned.name), &request.cwd);
+    let mut event = AskEvent::new("db", format!("Create the database connection «{}»", planned.name), &request.cwd).asked_by(request);
     let group = if planned.group.is_empty() { String::new() } else { format!("Group: {}\n", planned.group) };
     event.detail = format!("{group}{}\nNo password is saved: you type it in the app.", planned.summary.join("\n"));
     event.always = false;

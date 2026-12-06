@@ -25,6 +25,23 @@ const ACTIVATION_EVENTS = ["click", "auxclick", "keydown", "dragstart"];
 const KEYDOWN_EVENT = "keydown";
 const ACTIVATION_KEYS = new Set(["Enter", " "]);
 const CAPTURE_EVENTS = true;
+const CLICK_EVENT = "click";
+const REFERENCE_ATTRIBUTE = "data-ref";
+const LINE_ATTRIBUTE = "data-line";
+const LINK_ROLE = "link";
+const FOCUSABLE = "0";
+const OPEN_CURSOR = "pointer";
+
+/**
+ * What a reference to a file of one of the app's repositories does when activated: opens it in the
+ * editor. Without one, every local reference stays passive — the Chat app's free conversations have
+ * no repository to open a file in. Never the system's default app, and never a path outside a
+ * repository: `can` is what says a reference is a link at all.
+ */
+export interface ChatFileOpener {
+  can: (path: string) => boolean;
+  open: (path: string, line?: number) => void;
+}
 
 interface LocalFileLabels {
   loading: string;
@@ -36,6 +53,7 @@ export function useChatLocalFiles(
   markup: { __html: string } | null,
   repoRoot: string | null,
   labels: LocalFileLabels,
+  opener?: ChatFileOpener,
 ) {
   const { loading, failed } = labels;
 
@@ -58,6 +76,11 @@ export function useChatLocalFiles(
       link.removeAttribute(TAB_ATTRIBUTE);
       link.removeAttribute(ROLE_ATTRIBUTE);
       link.style.cursor = PASSIVE_CURSOR;
+      if (file && opener?.can(file.path)) {
+        link.setAttribute(ROLE_ATTRIBUTE, LINK_ROLE);
+        link.setAttribute(TAB_ATTRIBUTE, FOCUSABLE);
+        link.style.cursor = OPEN_CURSOR;
+      }
     }
     const images = host.querySelectorAll<HTMLImageElement>(IMAGE_SELECTOR);
     for (const img of images) {
@@ -119,6 +142,22 @@ export function useChatLocalFiles(
       }
       event.preventDefault();
       event.stopPropagation();
+      // A click or Enter on a reference to a repository's file opens it in the editor. A drag that
+      // selected text is reading, not pointing: it is left alone.
+      const activation = event.type === CLICK_EVENT || keyEvent;
+      if (!opener || !passive || !activation) return;
+      const selection = globalThis.getSelection?.();
+      if (selection && !selection.isCollapsed) return;
+      const reference = passive.getAttribute(REFERENCE_ATTRIBUTE);
+      if (reference) {
+        const path = (passive as HTMLElement).title || reference;
+        const line = Number(passive.getAttribute(LINE_ATTRIBUTE)) || undefined;
+        if (opener.can(path)) opener.open(path, line);
+        return;
+      }
+      const href = passive.getAttribute(LOCAL_LINK_ATTRIBUTE);
+      const file = href ? chatLocalFile(href, repoRoot) : null;
+      if (file && opener.can(file.path)) opener.open(file.path, file.line);
     };
     for (const eventName of ACTIVATION_EVENTS) {
       host.addEventListener(eventName, blockActivation, CAPTURE_EVENTS);
@@ -131,5 +170,5 @@ export function useChatLocalFiles(
       for (const cleanup of cleanups) cleanup();
       for (const url of urls) URL.revokeObjectURL(url);
     };
-  }, [ref, markup, repoRoot, loading, failed]);
+  }, [ref, markup, repoRoot, loading, failed, opener]);
 }

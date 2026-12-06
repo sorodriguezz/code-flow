@@ -146,6 +146,8 @@ fn cleanup_steps(app: &AppHandle) {
     // process holding an index of the repository, and a reparented `rust-analyzer`
     // keeps several hundred megabytes that nothing is left to reap.
     tauri::async_runtime::block_on(crate::lsp::stop_all());
+    // The Contenedores panel's `events` streams: one `docker events` per engine it was following.
+    crate::containers::watch::stop_all();
     // The editor's tsserver is a `node` of its own, outside the LSP registry.
     tauri::async_runtime::block_on(crate::tsserver::ts_stop());
     // Every notebook's Jupyter kernel: asked to shut down, then its process group killed if it

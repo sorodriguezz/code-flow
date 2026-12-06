@@ -65,6 +65,27 @@ interface PowerSaveState {
 
 let watching: (() => void) | null = null;
 
+let awayWatched = false;
+/**
+ * Stamps `data-window-away` on the root while this window is not the one in front (hidden, or
+ * another app or window has the keyboard). The loops that run at rest — the unread bell, the
+ * charging battery — are for someone looking at them; `index.css` pauses them under this mark, on
+ * mains as much as on battery, and they pick up where they were when the window comes back.
+ */
+function watchWindowAway() {
+  if (awayWatched || typeof document === "undefined") return;
+  awayWatched = true;
+  const stamp = () => {
+    const away = document.visibilityState !== "visible" || !document.hasFocus();
+    if (away) document.documentElement.dataset.windowAway = "";
+    else delete document.documentElement.dataset.windowAway;
+  };
+  window.addEventListener("focus", stamp);
+  window.addEventListener("blur", stamp);
+  document.addEventListener("visibilitychange", stamp);
+  stamp();
+}
+
 /** Stamps the level on the root for CSS (`data-power-save`, absent at 0) and tells the backend. */
 function apply(level: SaveLevel) {
   if (typeof document !== "undefined") {
@@ -83,6 +104,7 @@ export const usePowerSaveStore = create<PowerSaveState>((set) => ({
   level: 0,
 
   init: async () => {
+    watchWindowAway();
     // The battery is read in every window, not only where the status bar draws it: a repository
     // window has to save too. Reference-counted, so this adds no second timer to the main window.
     if (!watching) watching = usePowerStore.getState().watch();

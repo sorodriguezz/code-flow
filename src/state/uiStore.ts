@@ -21,7 +21,8 @@ export type MainView =
    * that is **conditional**: it exists only while the repository is linked to a host that is
    * connected. See `pipelinesAvailable` and the guard in `App.tsx`. */
   | "pipelines"
-  /** The project's quality pipeline — build, tests, SonarQube, Quality Gate. Repository-scoped and
+  /** The Revisor: where the commit in view stands across every check («Estado del commit»), and
+   * the project's quality pipeline — build, tests, SonarQube, Quality Gate. Repository-scoped and
    * conditional like Pipelines, for another reason: it exists only while the user has switched it on
    * in Settings › Revisor. See `reviewerEnabled` and the guard in `App.tsx`. */
   | "reviewer"
@@ -79,6 +80,21 @@ export type MainView =
 /** The views that are the open repository's — its tabs — as against the workspace's apps. */
 export const REPO_VIEWS: MainView[] = ["graph", "changes", "editor", "reviewer", "codemap", "env", "pipelines"];
 
+/**
+ * Views that were retired, and where what they showed lives now. A view's name also arrives from
+ * outside the type system — a flow's «open a view» node saved earlier, a notification kept from
+ * another run, a link — and one that names nothing mounted would leave the window blank.
+ *
+ * `quality` was «Calidad», a tab of its own in the first days of 3.0: it is the Revisor's first
+ * screen now, «Estado del commit».
+ */
+const RETIRED_VIEWS: Record<string, MainView> = { quality: "reviewer" };
+
+/** The view a name stands for today. */
+export function liveView(view: string): MainView {
+  return RETIRED_VIEWS[view] ?? (view as MainView);
+}
+
 /** The three directions the stories section works in. Its own sub-tab, one level under the view. */
 export type StoriesMode = "batches" | "review" | "wiki";
 
@@ -130,6 +146,15 @@ export type SettingsSectionId =
  * two main tabs would put a workspace-scoped tab next to three repo-scoped ones twice over.
  */
 export type ApiWorkspace = "requests" | "database";
+
+/**
+ * Which half of «Bases de datos» is on screen: the data sources, or the brokers («Mensajería»).
+ *
+ * Not a third `ApiWorkspace`: a workspace is a rail app with a window of its own, and the person who
+ * asked for the broker explorer did not ask for one more of those (2026-12-05). It is a section of
+ * the databases explorer, chosen from the same switch as «Explorador» and «Historial».
+ */
+export type DatabasePart = "data" | "messaging";
 
 /** Which group the command palette lists. Scoped openings come from the keyboard shortcuts —
  * "switch repository" wants a list of repositories, not everything the app can do. */
@@ -209,6 +234,8 @@ interface UiState {
   apiSettingsTab: ApiSettingsTab | undefined;
   /** Which of the API tab's two workspaces is on screen. */
   apiWorkspace: ApiWorkspace;
+  /** Inside «Bases de datos»: the data sources or the brokers. */
+  databasePart: DatabasePart;
   /**
    * A nonce bumped every time something asks for the chat composer to take the caret.
    *
@@ -253,6 +280,9 @@ interface UiState {
   /** Opens the API tab straight onto one of its workspaces — for the command palette and shortcuts,
    * which have to both switch view and pick a side. */
   openApiWorkspace: (workspace: ApiWorkspace) => void;
+  setDatabasePart: (part: DatabasePart) => void;
+  /** Opens «Bases de datos» on its «Mensajería» section — for the palette, the shortcut and Codi. */
+  openMessaging: () => void;
   /**
    * Opens the chat workspace and asks its composer for the caret, in one move.
    *
@@ -301,6 +331,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   settingsTab: null,
   apiSettingsTab: undefined,
   apiWorkspace: "requests",
+  databasePart: "data",
   chatComposerFocus: 0,
   pendingEditorPath: null,
   pendingEditorLine: null,
@@ -315,7 +346,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   prLinkModalUrl: null,
   cloneModalOpen: false,
   projectInitOpen: false,
-  setActiveView: (view) => set({ activeView: view, settingsOpen: false }),
+  setActiveView: (view) => set({ activeView: liveView(view), settingsOpen: false }),
   setStoriesMode: (mode) => set({ storiesMode: mode }),
   // Settings closed too: it covers the whole app, and landing behind it looks like nothing
   // happened. Same reason `setActiveView` does it.
@@ -337,6 +368,9 @@ export const useUiStore = create<UiState>((set, get) => ({
   setApiWorkspace: (apiWorkspace) => set({ apiWorkspace }),
   openApiWorkspace: (apiWorkspace) =>
     set({ activeView: "api", apiWorkspace, settingsOpen: false }),
+  setDatabasePart: (databasePart) => set({ databasePart }),
+  openMessaging: () =>
+    set({ activeView: "api", apiWorkspace: "database", databasePart: "messaging", settingsOpen: false }),
   // Settings closed for the same reason `setActiveView` closes it: it covers the whole app, and a
   // composer focused behind it takes the keystrokes nobody can see the effect of.
   focusChatComposer: () =>
@@ -392,6 +426,11 @@ export const useUiStore = create<UiState>((set, get) => ({
 
 // Every way the view changes — an action, a shortcut, the tour's direct `setState` — passes here.
 useUiStore.subscribe((state, previous) => {
+  // A retired view written straight onto the store is sent on, like one `setActiveView` is handed.
+  if (liveView(state.activeView) !== state.activeView) {
+    useUiStore.setState({ activeView: liveView(state.activeView) });
+    return;
+  }
   if (state.activeView !== previous.activeView && REPO_VIEWS.includes(state.activeView) && state.lastRepoView !== state.activeView) {
     useUiStore.setState({ lastRepoView: state.activeView });
   }

@@ -1292,6 +1292,15 @@ pub fn save_last(summary: &RunSummary) -> Result<(), String> {
 }
 
 fn save(summary: &RunSummary) -> Result<(), String> {
+    // With the rest of what was verified («Estado del commit»), tied to the branch and commit it
+    // analysed — and its tests as the check «Pruebas», which they are: the same command, run here.
+    if let Some(verdict) = crate::quality::adapt::reviewer(summary) {
+        let (branch, commit) = (summary.branch.as_deref().unwrap_or_default(), summary.commit.as_deref().unwrap_or_default());
+        crate::quality::keep_for_commit(crate::quality::model::source::REVIEWER, &summary.project_id, branch, commit, verdict);
+        if let Some(tests) = summary.tests.as_ref().and_then(crate::quality::adapt::review_tests) {
+            crate::quality::keep_for_commit(crate::quality::model::source::TESTS, &summary.project_id, branch, commit, tests);
+        }
+    }
     save_last(summary)?;
     let dir = install::runs_dir(&summary.project_key);
     let mut history = history(&summary.project_key);

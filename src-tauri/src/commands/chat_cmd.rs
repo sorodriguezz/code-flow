@@ -562,10 +562,15 @@ pub fn chat_set_engine(
     let conversation = chat_queries::get_conversation(&conn, &conversation_id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "conversation not found".to_string())?;
-    // A thread that has answered on one provider stays on it — the picker locks the others, and so
-    // does this, for whatever else might ask. Its history lives in that CLI's session store and its
-    // answers were that provider's: carrying them to another is a new chat, not this one.
+    // A free chat that has answered on one provider stays on it — its picker locks the others
+    // behind «continuar en un hilo nuevo», and so does this, for whatever else might ask.
+    //
+    // A workspace chat may move: quota runs out mid-task, and the thread is the work. Nothing of
+    // the old engine travels — its session lives in that CLI's own store — so `set_engine` drops
+    // the resume token and the next turn is told the conversation so far from this app's rows
+    // (`chat_send`'s replay path, the one a `/clear`-less fresh session already takes).
     if provider != conversation.provider
+        && !conversation.workspace_scope
         && chat_queries::has_messages(&conn, &conversation_id).map_err(|e| e.to_string())?
     {
         return Err(format!(
@@ -1475,6 +1480,9 @@ pub async fn chat_send(
     // anything — see `ai::AiInvocation::full_access`. Anything else, or none, is «Restringido»: the
     // destructive command, the saved credential and the destructive app action are each asked.
     permissions: Option<String>,
+    // The workspace chat, with the Editor on screen: which repository it shows and what is open in
+    // it — see `workspace_chat_code`. Ignored by every other conversation.
+    editor: Option<crate::workspace_chat_code::EditorAt>,
 ) -> Result<ChatReply, String> {
     let plan = plan.unwrap_or(false);
     let full_access = !plan && permissions.as_deref() == Some(FULL_PERMISSIONS);
@@ -2066,6 +2074,19 @@ pub async fn chat_send(
     // How long to answer, and how to ask the user something back — `ai::chat_turn_rules`.
     if let Ok(conn) = db.0.lock() {
         engine_message.push_str(said.say("rules", &ai::chat_turn_rules(&conn)));
+        // What the user pinned to this conversation (`context::pinned`): a file of a repository the
+        // turn reaches, a note, a few lines of instructions — each said once to a session.
+        let pins = crate::context::pinned::load(&conn, &conversation_id);
+        if !pins.is_empty() {
+            let roots: Vec<crate::context::pinned::Root<'_>> = if workspace_scope {
+                ws_repos.iter().filter(|repo| repo.on_disk).map(|repo| crate::context::pinned::Root { id: &repo.id, name: &repo.name, path: &repo.path }).collect()
+            } else {
+                project.iter().map(|p| crate::context::pinned::Root { id: &p.id, name: &p.name, path: &p.local_path }).collect()
+            };
+            let cloud = config.provider != crate::local_agent::PROVIDER_ID;
+            let blocks = crate::context::pinned::blocks(&conn, &conversation.workspace_id, &roots, &pins, cloud, workspace_scope);
+            context_sources.extend(crate::context::pinned::append(&mut engine_message, &mut said, blocks));
+        }
     }
     // A skill picked in the composer, said to the engine and not to the transcript — the same split
     // as the style rules above. An app skill is pointed at the copy synced into this very folder,
@@ -2087,11 +2108,20 @@ pub async fn chat_send(
             noted = true;
         }
         // Other chats and artifacts cited as `@chat:` / `@artefacto:` (`chat_refs::refs`).
-        let cited = crate::chat_refs::refs::mention_notes(&conn, &conversation.workspace_id, &asked, Some(&conversation_id));
+        let cited = crate::chat_refs::refs::mention_notes(&conn, &conversation.workspace_id, &asked, Some(&conversation_id), reaches_tools);
         if !cited.is_empty() {
             let cited = if cloud { crate::secret_scan::redact(&cited).0 } else { cited };
             context_sources.push(crate::context::ContextSource::new(crate::context::SourceKind::Mention, "@chat / @artefacto", None));
             engine_message.push_str(&cited);
+            noted = true;
+        }
+        // Tickets, pull requests, pipeline runs and saved requests cited with `@` (`links::cite`),
+        // read as this engine may read them.
+        let linked = crate::links::cite::notes(&conn, &conversation.workspace_id, &asked, cloud);
+        if !linked.is_empty() {
+            let linked = if cloud { crate::secret_scan::redact(&linked).0 } else { linked };
+            context_sources.push(crate::context::ContextSource::new(crate::context::SourceKind::Mention, "@ticket / @pr / @pipeline / @request", None));
+            engine_message.push_str(&linked);
             noted = true;
         }
     }
@@ -2123,6 +2153,34 @@ pub async fn chat_send(
         if let Some(note) = ai::workspace_mention_note(&mentioned) {
             engine_message.push_str(&note);
         }
+        // The code this turn was pointed at (`workspace_chat_code`): the diffs the question names
+        // (`@repo:cambios`, `@repo:rama`, `@commit:<hash>`) and the editor's state, part by part —
+        // each part said when the session does not hold that exact text. What leaves for a cloud
+        // engine leaves without the keys in it, as in the repository chat.
+        let code_cloud = config.provider != crate::local_agent::PROVIDER_ID;
+        let code_scrub = |text: String| if code_cloud { crate::secret_scan::redact(&text).0 } else { text };
+        let code_diffs = code_scrub(crate::workspace_chat_code::diff_notes(&asked, &ws_repos));
+        let mut code_pointed = !code_diffs.is_empty();
+        if code_pointed {
+            context_sources.push(crate::context::ContextSource::new(crate::context::SourceKind::Diff, "diff", None));
+            engine_message.push_str(&code_diffs);
+        }
+        if let Some(editor) = editor.as_ref() {
+            let (editor_parts, editor_sources) = crate::workspace_chat_code::editor_parts(editor, &ws_repos);
+            let mut editor_note = String::new();
+            for (kind, text) in editor_parts {
+                let text = code_scrub(text);
+                let fresh = said.say(kind, &text);
+                if !fresh.is_empty() {
+                    editor_note.push_str(if editor_note.is_empty() { crate::context::EDITOR_NOTE_HEAD } else { "\n" });
+                    editor_note.push_str(fresh);
+                }
+            }
+            engine_message.push_str(&editor_note);
+            context_sources.extend(editor_sources);
+            // A selection is the user pointing at code: the turn is about it.
+            code_pointed |= editor.context.selection.as_ref().is_some_and(|selection| !selection.text.trim().is_empty());
+        }
         // What the knowledge search may look at, read once under a short lock: the search itself
         // (the index, the map) runs with none held, so a slow one never stalls the commands that
         // need the connection. Only the vetting of private notes goes back under it, for a few rows.
@@ -2137,7 +2195,7 @@ pub async fn chat_send(
         // Whether this question needs the workspace attached at all (`context::need`): a follow-up
         // or a general question goes with the standing rules alone.
         if !is_cli_command {
-            let pointed = !mentioned.is_empty() || noted || !attachments.is_empty();
+            let pointed = !mentioned.is_empty() || noted || !attachments.is_empty() || code_pointed;
             let mode = db.0.lock().ok().map(|conn| crate::context::need::Mode::read(&conn));
             judgement = mode.map(|mode| {
                 let maps: Vec<_> = named.iter().filter_map(|(_, path)| crate::codemap::snapshot_if_built(path)).collect();
@@ -2291,12 +2349,28 @@ pub async fn chat_send(
         .map(|run| crate::chat_refs::delegate::mark_run(run, &conversation_id, &conversation.workspace_id));
     // Boxed for the reason the repository chat's is (`send_chat_message`): the wrappers' by-value
     // moves are stack copies in a debug build.
+    // Which chat a question of this turn comes from (`agentcli::origin`), so an approval names it and
+    // is shown where it is. A workspace's chats share one folder: the session of this turn's own
+    // grant is what tells them apart.
+    let asking_session = ws_knowledge.as_ref().map(|(_, grant)| grant.session());
+    let _asking = crate::agentcli::origin::Asking::turn(
+        &cwd,
+        asking_session.as_deref(),
+        crate::agentcli::origin::AskChat {
+            kind: if workspace_scope { "workspace" } else { "chat" },
+            conversation_id: conversation_id.clone(),
+            workspace_id: conversation.workspace_id.clone(),
+            project_id: project.as_ref().map(|p| p.id.clone()),
+        },
+    );
+    // What this turn carries besides the question, for «Ver lo enviado» (`ai_sent`).
+    let ledger = crate::ai_sent::Ledger { conversation: conversation_id.clone(), asked_chars: asked.chars().count(), said: said.tally() };
     let (result, trace) = ai_runs::scoped_with_trace(app, run_id, crate::context::need::within(judgement, async {
         // The token was made before the run began: from here its `app_run` steps land in this turn's log.
         if let Some((_, grant)) = &ws_knowledge {
             grant.attach_current_run();
         }
-        Box::pin(ai::chat_turn(
+        crate::ai_sent::with_ledger(ledger, Box::pin(ai::chat_turn(
             &*config.engine,
             &config.binary,
             &config.model,
@@ -2326,7 +2400,7 @@ pub async fn chat_send(
                 // A turn that may not write keeps every question it has.
                 full_access: full_access && write_access,
             },
-        ))
+        )))
         .await
     }))
     .await;
@@ -2492,6 +2566,19 @@ pub async fn chat_send(
                     },
                     &run.text,
                 );
+                // What the question cited (`links::capture`): «this chat mentions that».
+                crate::links::capture::record_and_announce(
+                    &title_app,
+                    &conn,
+                    &crate::chat_refs::artifacts::Origin {
+                        workspace_id: &conversation.workspace_id,
+                        surface: if conversation.workspace_scope { "ws" } else { "chat" },
+                        conversation_id: &conversation_id,
+                        project_id: conversation.project_id.as_deref(),
+                        message_id: &assistant_message_id,
+                    },
+                    &asked,
+                );
                 if let Some(checkpoints) = turn_checkpoints.as_deref() {
                     let _ = chat_queries::set_turn_checkpoints(&conn, &assistant_message_id, &conversation_id, checkpoints);
                 }
@@ -2622,6 +2709,8 @@ async fn flow_turn(
     })?;
     let (turn, history) = {
         let conn = db.0.lock().map_err(|e| e.to_string())?;
+        // The whole thread, every message whole: a flow keeps no session, and what it is not handed
+        // here it does not know.
         let history: Vec<serde_json::Value> = chat_queries::list_messages(&conn, &conversation_id, false)
             .map_err(|e| e.to_string())?
             .into_iter()
@@ -3073,7 +3162,7 @@ async fn auto_compact_if_full(
 
     let full = {
         let Ok(conn) = db.0.lock() else { return false };
-        needs_compacting(&conn, conversation, &config.model, resuming)
+        needs_compacting(&conn, conversation, &config.model, resuming, REPLAY_CHAR_BUDGET)
     };
     if !full {
         return false;
@@ -3133,6 +3222,8 @@ fn needs_compacting(
     conversation: &ChatConversation,
     model: &str,
     resuming: bool,
+    // What a replayed prefix may weigh: [`REPLAY_CHAR_BUDGET`], whatever the engine.
+    budget: usize,
 ) -> bool {
     // Unset is on; a database that will not answer also reads as on, which is the direction that
     // keeps a broken read from silently removing a protection the user configured.
@@ -3166,10 +3257,11 @@ fn needs_compacting(
         // The prefix this turn would carry, counted. An already-compacted thread counts its summary
         // rather than the turns it replaced, which is what stops a conversation re-triggering the
         // moment after it was compacted.
+        //
+        // Read at the widest budget and measured against this engine's: what matters is how much
+        // conversation there is, not how much of it survives the cut.
         replayed_prefix(conn, &conversation.id)
-            .map(|prefix| {
-                prefix.chars().count() as f64 >= REPLAY_CHAR_BUDGET as f64 * AUTO_COMPACT_AT
-            })
+            .map(|prefix| prefix.chars().count() as f64 >= budget as f64 * AUTO_COMPACT_AT)
             .unwrap_or(false)
     }
 }
@@ -3210,7 +3302,7 @@ async fn run_compaction(
     run_id: Option<String>,
 ) -> Result<ChatCompaction, String> {
     let Summary { text: summary, through_turn, before_chars } =
-        summarize(app, db, conversation_id, config, guidance, run_id).await?;
+        summarize(app, db, conversation_id, config, guidance, run_id, true).await?;
 
     let conn = db.0.lock().map_err(|e| e.to_string())?;
     chat_queries::set_compaction(&conn, conversation_id, &summary, through_turn)
@@ -3236,6 +3328,13 @@ struct Summary {
 /// session, and files it nowhere: [`run_compaction`] files it on the conversation itself,
 /// [`chat_continue_in_new_thread`] on the thread it opens. No lease of its own — both callers hold
 /// the conversation's.
+///
+/// The conversation's own model writes it: the summary is all the chat will know of those turns
+/// from then on, and a weaker model's précis is a chat that knows less (it ran on the engine's fast
+/// model first for a day, 2026-12-05, to cost less — the same tokens, a cheaper reader). `fast`
+/// keeps that model (`AiEngine::commit_message_model`: Haiku on Claude) as the second try, so a
+/// compaction the conversation's model could not write is still written. Continuing in a new
+/// thread does not ask for it.
 async fn summarize(
     app: AppHandle,
     db: &State<'_, Db>,
@@ -3243,6 +3342,7 @@ async fn summarize(
     config: &crate::commands::claude_cmd::AiConfig,
     guidance: Option<&str>,
     run_id: Option<String>,
+    fast: bool,
 ) -> Result<Summary, String> {
     let (material, through_turn) = {
         let conn = db.0.lock().map_err(|e| e.to_string())?;
@@ -3264,7 +3364,25 @@ async fn summarize(
     // a paragraph; it has no business in a working copy even when the conversation has one, and
     // this directory is the one the app already owns for this thread.
     let cwd = crate::paths::chat_conversation_outputs_dir(conversation_id);
-    std::fs::create_dir_all(&cwd)
+    let before_chars = material.chars().count() as i64;
+    let text = summarize_material(app, config, material, &cwd, guidance, run_id, fast).await?;
+    Ok(Summary { text, through_turn, before_chars })
+}
+
+/// The summary of `material` — a conversation as its next fresh session would be told it — written
+/// by `config`'s engine in a session of its own, in `cwd`. What [`summarize`] is made of, and what
+/// the repository chat compacts with (`claude_cmd::repo_chat_compact`): the same instructions and
+/// the same model order, whichever transcript it is.
+pub(crate) async fn summarize_material(
+    app: AppHandle,
+    config: &crate::commands::claude_cmd::AiConfig,
+    material: String,
+    cwd: &std::path::Path,
+    guidance: Option<&str>,
+    run_id: Option<String>,
+    fast: bool,
+) -> Result<String, String> {
+    std::fs::create_dir_all(cwd)
         .map_err(|e| format!("could not create the chat working directory: {e}"))?;
 
     // What the user typed after `/compact`, if anything. Appended rather than substituted: the
@@ -3280,14 +3398,20 @@ async fn summarize(
         None => COMPACT_PROMPT.to_string(),
     };
 
-    let before_chars = material.chars().count() as i64;
-    let (result, _trace) = ai_runs::scoped_with_trace(app, run_id, async {
+    let quick = config.engine.commit_message_model();
+    let models: Vec<&str> =
+        if fast && !quick.is_empty() && quick != config.model { vec![&config.model, quick] } else { vec![&config.model] };
+    let contexts = [("Conversación a compactar".to_string(), material)];
+    let mut result = Err("no model to compact with".to_string());
+    for (index, model) in models.iter().enumerate() {
+        let last = index + 1 == models.len();
+        let (attempt, _trace) = ai_runs::scoped_with_trace(app.clone(), run_id.clone(), async {
         ai::chat_turn(
             &*config.engine,
             &config.binary,
-            &config.model,
+            model,
             ai::ChatTurn {
-                contexts: &[("Conversación a compactar".to_string(), material)],
+                contexts: &contexts,
                 message: &instructions,
                 // Always a fresh session. Resuming the one being compacted would hand the model
                 // the full conversation *and* ask it to summarise a copy of the same conversation
@@ -3319,8 +3443,17 @@ async fn summarize(
             },
         )
         .await
-    })
-    .await;
+        })
+        .await;
+        // An answer with nothing in it is no summary either: the next model is asked.
+        let usable = attempt.as_ref().is_ok_and(|run| !run.text.trim().is_empty());
+        // Stopped by the user: not a reason to start it again on another model.
+        let stopped = attempt.as_ref().is_err_and(|error| error.contains(ai_runs::CANCELLED_MARKER));
+        result = attempt;
+        if usable || stopped || last {
+            break;
+        }
+    }
 
     let text = result?.text.trim().to_string();
     if text.is_empty() {
@@ -3329,7 +3462,7 @@ async fn summarize(
         // stand in for them.
         return Err("the model returned an empty summary".to_string());
     }
-    Ok(Summary { text, through_turn, before_chars })
+    Ok(text)
 }
 
 /// Starts a new thread from the whole of this one — the way to go on with another engine, since a
@@ -3383,7 +3516,7 @@ pub async fn chat_continue_in_new_thread(
         let conn = db.0.lock().map_err(|e| e.to_string())?;
         conversation_config(&conn, &origin, None, None)?
     };
-    let summary = summarize(app, &db, &conversation_id, &config, guidance.as_deref(), run_id).await?;
+    let summary = summarize(app, &db, &conversation_id, &config, guidance.as_deref(), run_id, false).await?;
 
     let conn = db.0.lock().map_err(|e| e.to_string())?;
     // Settled now and stamped, as for any new thread (see `chat_create_conversation`): the account
@@ -3457,6 +3590,11 @@ const COMPACT_PROMPT: &str = "Resume la conversación anterior para que otra ins
 /// context is the correct thing to do when its history cannot be read, and failing the turn over it
 /// would refuse to answer a question the engine is perfectly able to answer.
 fn replayed_prefix(conn: &Connection, conversation_id: &str) -> Option<String> {
+    replayed_prefix_within(conn, conversation_id, REPLAY_CHAR_BUDGET)
+}
+
+/// [`replayed_prefix`] cut to `budget` characters.
+fn replayed_prefix_within(conn: &Connection, conversation_id: &str, budget: usize) -> Option<String> {
     let conversation = chat_queries::get_conversation(conn, conversation_id).ok().flatten();
     // Read first, because it decides which of the messages below are eligible at all. A
     // conversation nobody has compacted — almost all of them — comes back `None` here, and
@@ -3534,13 +3672,13 @@ fn replayed_prefix(conn: &Connection, conversation_id: &str) -> Option<String> {
             if lines.is_empty() {
                 return None;
             }
-            return Some(keep_tail(lines.join("\n\n"), REPLAY_CHAR_BUDGET));
+            return Some(keep_tail(lines.join("\n\n"), budget));
         }
     };
     if lines.is_empty() {
-        return Some(keep_tail(header, REPLAY_CHAR_BUDGET));
+        return Some(keep_tail(header, budget));
     }
-    let room = REPLAY_CHAR_BUDGET.saturating_sub(header.chars().count());
+    let room = budget.saturating_sub(header.chars().count());
     let rest = keep_tail(lines.join("\n\n"), room);
     Some(format!("{header}\n\nMensajes posteriores al resumen, literales:\n\n{rest}"))
 }
@@ -4654,42 +4792,42 @@ mod tests {
         // Comfortably short. Nothing to do.
         say(&conn, &c.id, 0, "user", "hola");
         let short = chat_queries::get_conversation(&conn, &c.id).unwrap().unwrap();
-        assert!(!needs_compacting(&conn, &short, "claude-sonnet-4-5", false));
+        assert!(!needs_compacting(&conn, &short, "claude-sonnet-4-5", false, REPLAY_CHAR_BUDGET));
 
         // Past four fifths of the budget the next turn would start losing its own beginning.
         let big = "ñ".repeat((REPLAY_CHAR_BUDGET as f64 * 0.9) as usize);
         say(&conn, &c.id, 1, "user", &big);
         let full = chat_queries::get_conversation(&conn, &c.id).unwrap().unwrap();
-        assert!(needs_compacting(&conn, &full, "claude-sonnet-4-5", false));
+        assert!(needs_compacting(&conn, &full, "claude-sonnet-4-5", false, REPLAY_CHAR_BUDGET));
 
         // ---- the resume path: only where both halves of a percentage exist ----
         // The same over-long conversation, resuming: the prefix is irrelevant now, because the
         // turn will not send it. With no reported occupancy there is nothing to compare.
         assert!(
-            !needs_compacting(&conn, &full, "claude-sonnet-4-5", true),
+            !needs_compacting(&conn, &full, "claude-sonnet-4-5", true, REPLAY_CHAR_BUDGET),
             "an unmeasured session must not be compacted on a guess"
         );
 
         chat_queries::update_session(&conn, &c.id, Some("s-1"), "claude", None, "m", Some(190_000)).unwrap();
         let measured = chat_queries::get_conversation(&conn, &c.id).unwrap().unwrap();
         assert!(
-            needs_compacting(&conn, &measured, "claude-sonnet-4-5", true),
+            needs_compacting(&conn, &measured, "claude-sonnet-4-5", true, REPLAY_CHAR_BUDGET),
             "190k of a 200k window is full"
         );
         assert!(
-            !needs_compacting(&conn, &measured, "ollama/llama3.3", true),
+            !needs_compacting(&conn, &measured, "ollama/llama3.3", true, REPLAY_CHAR_BUDGET),
             "the same 190k against a window nobody can name is not a percentage"
         );
 
         // A quarter full is a quarter full.
         chat_queries::update_session(&conn, &c.id, Some("s-1"), "claude", None, "m", Some(50_000)).unwrap();
         let roomy = chat_queries::get_conversation(&conn, &c.id).unwrap().unwrap();
-        assert!(!needs_compacting(&conn, &roomy, "claude-sonnet-4-5", true));
+        assert!(!needs_compacting(&conn, &roomy, "claude-sonnet-4-5", true, REPLAY_CHAR_BUDGET));
 
         // ---- and the switch stops all of it ----
         queries::set_setting(&conn, CHAT_AUTO_COMPACT_KEY, "false").unwrap();
-        assert!(!needs_compacting(&conn, &full, "claude-sonnet-4-5", false));
-        assert!(!needs_compacting(&conn, &measured, "claude-sonnet-4-5", true));
+        assert!(!needs_compacting(&conn, &full, "claude-sonnet-4-5", false, REPLAY_CHAR_BUDGET));
+        assert!(!needs_compacting(&conn, &measured, "claude-sonnet-4-5", true, REPLAY_CHAR_BUDGET));
     }
 
     /// A conversation that was just compacted must not compact again on the next turn.
@@ -4708,12 +4846,12 @@ mod tests {
             say(&conn, &c.id, turn, "assistant", "vale");
         }
         let before = chat_queries::get_conversation(&conn, &c.id).unwrap().unwrap();
-        assert!(needs_compacting(&conn, &before, "claude-sonnet-4-5", false));
+        assert!(needs_compacting(&conn, &before, "claude-sonnet-4-5", false, REPLAY_CHAR_BUDGET));
 
         chat_queries::set_compaction(&conn, &c.id, "hablamos de muchas cosas", 39).unwrap();
         let after = chat_queries::get_conversation(&conn, &c.id).unwrap().unwrap();
         assert!(
-            !needs_compacting(&conn, &after, "claude-sonnet-4-5", false),
+            !needs_compacting(&conn, &after, "claude-sonnet-4-5", false, REPLAY_CHAR_BUDGET),
             "the transcript is still long; what gets sent is not"
         );
     }

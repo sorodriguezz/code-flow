@@ -4,6 +4,8 @@ import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState } from "
 import { useCrewPanel } from "../crew/panel/useCrewPanel";
 import {
   AlertCircle,
+  Archive,
+  ArchiveRestore,
   Ban,
   ChevronDown,
   ChevronRight,
@@ -16,6 +18,8 @@ import {
   Loader2,
   MessageSquare,
   Pencil,
+  Pin,
+  PinOff,
   Search,
   ShieldCheck,
   Square,
@@ -79,6 +83,10 @@ import type { ChatConversationSummary, Project } from "../../types/domain";
 import { searchAssistantChats, type AssistantChatHit } from "../../lib/tauri/commands";
 import { useRemovedProjects, useRemovedProjectsStore } from "../../state/removedProjectsStore";
 import { activitySearchMatch } from "../../lib/activitySearch";
+import { requestChatFind } from "../../lib/chatFindRequest";
+import { EMPTY_MARKS, splitByMarks, type ChatMarks } from "../../lib/chatMarks";
+import { useChatMarksStore } from "../../state/chatMarksStore";
+import { useChatPinsStore } from "../../state/chatPinsStore";
 
 type Filter = "all" | "chat" | "artifacts" | "pr" | "analysis" | "crew";
 
@@ -237,7 +245,6 @@ export function AssistantInbox({ workspaceId }: { workspaceId: string }) {
     }
     return rows;
     // `projectName` and `t` read state that the other dependencies already cover.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [unread, tracked, jobsByBucket, historyByProject, byConversation, workspaceId, projects, workspaceChats]);
 
   // Running: the same registry the status bar reads, narrowed to this workspace's assistant work.
@@ -265,7 +272,6 @@ export function AssistantInbox({ workspaceId }: { workspaceId: string }) {
     }, 250);
     return () => { cancelled = true; clearTimeout(timer); };
     // The key includes query and scope; changes to the loaded history re-run a live search too.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchKey, entries, searchRetry]);
   const searching = !!query.trim() && (search.key !== searchKey || search.pending);
   const searchError = query.trim() && search.key === searchKey ? search.error : null;
@@ -279,6 +285,15 @@ export function AssistantInbox({ workspaceId }: { workspaceId: string }) {
       return matches.get(entryKey(entry)) !== null;
     });
   }, [entries, filter, matches]);
+  // Pinned chats lead the list and archived ones leave it (`lib/chatMarks`). A search reaches the
+  // archived too — archiving is «not now», not «gone» — and so does «Ver archivados».
+  const marks = useChatMarksStore((s) => s.byWorkspace[workspaceId] ?? EMPTY_MARKS);
+  useEffect(() => {
+    if (workspaceId) void useChatMarksStore.getState().ensureLoaded(workspaceId);
+  }, [workspaceId]);
+  const [showArchived, setShowArchived] = useState(false);
+  const withArchived = showArchived || !!query.trim();
+  const split = useMemo(() => splitByMarks(recent, markIdOf, marks, withArchived), [recent, marks, withArchived]);
 
   // A workspace with artifacts and no activity left still has something under «Artefactos».
   const artifactCount = useChatArtifactsStore((s) => (workspaceId ? (s.byWorkspace[workspaceId]?.length ?? 0) : 0));
@@ -287,10 +302,13 @@ export function AssistantInbox({ workspaceId }: { workspaceId: string }) {
     const out: Record<Filter, number> = { all: 0, chat: 0, pr: 0, analysis: 0, artifacts: artifactCount, crew: 0 };
     for (const entry of entries) {
       if (entryIsRunning(entry) || matches.get(entryKey(entry)) === null) continue;
+      // The tabs count what the list shows: an archived chat only while the archived are listed.
+      const id = markIdOf(entry);
+      if (!withArchived && id && id in marks.archived) continue;
       out[kindOf(entry)] += 1;
     }
     return out;
-  }, [entries, matches, artifactCount]);
+  }, [entries, matches, artifactCount, marks, withArchived]);
 
   useEffect(() => {
     if (workspaceId) void useChatArtifactsStore.getState().loadWorkspace(workspaceId);
@@ -461,7 +479,23 @@ export function AssistantInbox({ workspaceId }: { workspaceId: string }) {
                 <button onClick={() => setSearchRetry((n) => n + 1)} className="shrink-0 text-[var(--cf-accent)]">{t("turnReview.retry")}</button>
               </div>
             )}
-            <RecentList entries={recent} showRepo={showRepo} projectName={projectName} snippets={query.trim() ? matches : undefined} workspaceId={workspaceId} />
+            {split.pinned.length > 0 && (
+              <RecentList heading={t("chat.pinnedGroup")} entries={split.pinned} showRepo={showRepo} projectName={projectName} snippets={query.trim() ? matches : undefined} findQuery={query.trim() || undefined} workspaceId={workspaceId} marks={marks} />
+            )}
+            <RecentList entries={split.rest} showRepo={showRepo} projectName={projectName} snippets={query.trim() ? matches : undefined} findQuery={query.trim() || undefined} workspaceId={workspaceId} marks={marks} />
+            {split.archived > 0 && !query.trim() && (
+              <p className="flex justify-center py-2">
+                <button
+                  type="button"
+                  onClick={() => setShowArchived((on) => !on)}
+                  aria-expanded={showArchived}
+                  className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[12px] text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)]"
+                >
+                  <Archive size={12} />
+                  {showArchived ? t("assistant.hideArchived") : t("assistant.showArchived", { n: split.archived })}
+                </button>
+              </p>
+            )}
             {recent.length === 0 && !searching && !searchError && (
               // Nothing asked of the assistant yet is not a search that found nothing.
               <p className="px-1 py-3 text-center text-[12px] text-[var(--cf-text-faint)]">{noHistory && !query.trim() ? t("assistant.inboxEmpty") : t("ai.noMatches")}</p>
@@ -720,13 +754,23 @@ function RecentList({
   showRepo,
   projectName,
   snippets,
+  findQuery,
   workspaceId,
+  marks,
+  heading,
 }: {
   entries: ActivityEntry[];
   showRepo: boolean;
   projectName: (id: string) => string;
   snippets?: Map<string, string | null>;
+  /** What was searched: a chat found by its text opens with its find bar on these words. */
+  findQuery?: string;
   workspaceId: string;
+  /** The workspace's pinned and archived chats: what a chat row's pin and archive buttons show. */
+  marks: ChatMarks;
+  /** One heading for the whole list instead of a heading per day — the pinned chats, which are
+   *  ordered by when they were pinned and not by when they were last used. */
+  heading?: string;
 }) {
   const t = useT();
   // The app's language, not the OS's — a Spanish UI prints Spanish dates.
@@ -755,7 +799,6 @@ function RecentList({
     for (const entry of entries) out.set(entryKey(entry), sourceOf(entry, showRepo, projectName));
     return out;
     // `projectName` reads the projects `showRepo` already follows.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [entries, showRepo]);
   const short = useMemo(() => shortRepoNames([...sources.values()].filter((name): name is string => !!name)), [sources]);
   // What is drawn: everything but the rows inside a folded parent.
@@ -790,9 +833,11 @@ function RecentList({
       {visible.map(({ item: entry, depth, hasChildren, isFolded }, index) => {
         const id = entry.type === "chat" ? entry.conv.session_id : "";
         // A subchat sits under its parent, wherever its own day falls.
-        const label = depth === 0 ? dayLabel(entryTimestamp(entry), t, locale) : null;
+        const label =
+          depth !== 0 ? null : heading ? { day: heading, weekday: "" } : dayLabel(entryTimestamp(entry), t, locale);
         const header = label && label.day !== lastDay ? label : null;
         if (label) lastDay = label.day;
+        const markId = markIdOf(entry);
         const ancestors: number[] = [];
         for (let level = 1; level < depth; level++) if (continues(index, level)) ancestors.push(guideX(level));
         const source = sources.get(entryKey(entry)) ?? null;
@@ -814,6 +859,12 @@ function RecentList({
                 unread={!!unreadKeyOf(entry) && !!unread[unreadKeyOf(entry)!]}
                 locale={locale}
                 snippet={snippets?.get(entryKey(entry)) ?? undefined}
+                findQuery={findQuery}
+                mark={
+                  markId
+                    ? { workspaceId, pinned: markId in marks.pinned, archived: markId in marks.archived }
+                    : undefined
+                }
                 subchats={
                   hasChildren
                     ? {
@@ -851,6 +902,11 @@ function sourceOf(entry: ActivityEntry, showRepo: boolean, projectName: (id: str
   return entryIsGlobal(entry) ? null : projectName(entry.job.projectId) || null;
 }
 
+/** The id a row is pinned or archived under: a chat's conversation — reviews and analyses have none. */
+function markIdOf(entry: ActivityEntry): string | null {
+  return entry.type === "chat" ? entry.conv.session_id : null;
+}
+
 /** The tab key an unread mark for this row would be filed under. */
 function unreadKeyOf(entry: ActivityEntry): string | null {
   if (entry.type === "chat") return isWorkspaceChat(entry) ? wsChatTabKey(entry.conv.session_id) : chatTabKey(entry.conv.session_id);
@@ -876,6 +932,8 @@ function RecentRow({
   unread,
   locale,
   snippet,
+  findQuery,
+  mark,
   subchats,
 }: {
   entry: ActivityEntry;
@@ -883,6 +941,9 @@ function RecentRow({
   unread: boolean;
   locale: string;
   snippet?: string;
+  findQuery?: string;
+  /** On a chat: whether it is pinned or archived, and the workspace that keeps the mark. */
+  mark?: { workspaceId: string; pinned: boolean; archived: boolean };
   /** The row's subchats, when it has any: how many, and the fold. */
   subchats?: { count: number; open: boolean; toggle: () => void };
 }) {
@@ -926,11 +987,14 @@ function RecentRow({
 
   const remove = async () => {
     setMode("idle");
+    if (entry.type === "chat" && mark) useChatMarksStore.getState().forget(mark.workspaceId, entry.conv.session_id);
     if (entry.type === "chat") {
       if (workspaceChat) {
         // Its own store owns the row, the tab and the transcript.
         if (await useWorkspaceChatStore.getState().remove(entry.conv.session_id)) {
           useChatLineageStore.getState().dropLocal(entry.conv.session_id);
+          // Its pinned context (`lib/chatPins`) is filed under the conversation: it goes with it.
+          useChatPinsStore.getState().forget(entry.conv.session_id);
         }
         return;
       }
@@ -939,6 +1003,7 @@ function RecentRow({
       useChatStore.getState().discard(entry.conv.session_id);
       useAiPanelStore.getState().close(chatTabKey(entry.conv.session_id));
       await useChatHistoryStore.getState().remove(bucket, entry.conv.session_id);
+      useChatPinsStore.getState().forget(entry.conv.session_id);
       // The backend moved its subchats up a level; so does the copy here.
       useChatLineageStore.getState().dropLocal(entry.conv.session_id);
       return;
@@ -999,7 +1064,12 @@ function RecentRow({
         <span className="flex min-w-0 items-center gap-1.5">
           {pr && <span className="shrink-0 font-mono text-[11px] text-[var(--cf-text-muted)]">#{pr.id}</span>}
           <button
-            onClick={() => void openActivityEntry(entry)}
+            onClick={() => {
+              // Found by what was said in it (the snippet under the title), not by its title: the
+              // chat opens at the match, its find bar on the words searched.
+              if (entry.type === "chat" && snippet && findQuery) requestChatFind(entry.conv.session_id, findQuery);
+              void openActivityEntry(entry);
+            }}
             // Stretched over the whole row: a click anywhere on it opens the activity.
             className="min-w-0 truncate text-left text-[13px] text-[var(--cf-text)] after:absolute after:inset-0 after:rounded-lg after:content-['']"
           >
@@ -1035,6 +1105,7 @@ function RecentRow({
           )}
         </span>
         {snippet && <span className="block truncate text-[11px] text-[var(--cf-text-muted)]" title={snippet}>{snippet}</span>}
+        {mark?.archived && <span className="block text-[11px] text-[var(--cf-text-faint)]">{t("assistant.archivedTag")}</span>}
       </span>
       {source ? (
         <span
@@ -1054,7 +1125,28 @@ function RecentRow({
       <span className="col-start-3 row-start-1 text-right text-[11px] tabular-nums text-[var(--cf-text-faint)] group-hover:invisible @[34rem]:col-start-4">
         {time}
       </span>
-      <span className="absolute right-1.5 top-1/2 z-[1] hidden -translate-y-1/2 items-center gap-0.5 rounded-md bg-[var(--cf-surface-raised)] p-0.5 shadow-[0_0_0_1px_var(--cf-border)] group-hover:flex">
+      <span className="absolute right-1.5 top-1/2 z-[1] hidden -translate-y-1/2 items-center gap-0.5 rounded-md bg-[var(--cf-surface-raised)] p-0.5 shadow-[0_0_0_1px_var(--cf-border)] group-focus-within:flex group-hover:flex">
+        {mark && entry.type === "chat" && (
+          <>
+            <button
+              onClick={() => useChatMarksStore.getState().pin(mark.workspaceId, entry.conv.session_id, !mark.pinned)}
+              aria-pressed={mark.pinned}
+              title={mark.pinned ? t("chat.unpin") : t("assistant.pinHint")}
+              aria-label={mark.pinned ? t("chat.unpin") : t("chat.pin")}
+              className={`${action} hover:text-[var(--cf-accent)]`}
+            >
+              {mark.pinned ? <PinOff size={13} /> : <Pin size={13} />}
+            </button>
+            <button
+              onClick={() => useChatMarksStore.getState().archive(mark.workspaceId, entry.conv.session_id, !mark.archived)}
+              title={mark.archived ? t("chat.unarchive") : t("assistant.archiveHint")}
+              aria-label={mark.archived ? t("chat.unarchive") : t("chat.archive")}
+              className={`${action} hover:text-[var(--cf-accent)]`}
+            >
+              {mark.archived ? <ArchiveRestore size={13} /> : <Archive size={13} />}
+            </button>
+          </>
+        )}
         <button
           onClick={() => {
             setValue(title);

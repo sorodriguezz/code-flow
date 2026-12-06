@@ -77,6 +77,8 @@ pub const TABLES: &[&str] = &[
     // Authored content: things the user wrote and edited, as opposed to things the app recorded.
     "story_batches",
     "story_drafts",
+    // A story's test cases, after the stories they hang off (`story_tests`).
+    "story_test_cases",
     "doc_pages",
     "work_item_reviews",
     // Which ticket each branch was started from (`boards::ticket_links`) — what moves it on a PR.
@@ -195,6 +197,9 @@ pub const TABLES: &[&str] = &[
     "conversation_titles",
     // The assistant panel's `/clear`s, beside the titles they are keyed like.
     "conversation_resets",
+    // What a compacted repository conversation was summarised to (`repo_chat_compact`), keyed
+    // like them: without it a restored long conversation would be replayed whole again.
+    "conversation_compactions",
     // The repositories removed from a workspace whose chats are still kept, beside those chats.
     "removed_projects",
     // Which assistant conversation is a subchat of which (`chat_lineage`), beside them too.
@@ -212,6 +217,8 @@ pub const TABLES: &[&str] = &[
     // project, and beside the transcripts they were lifted out of.
     "chat_artifacts",
     "review_runs",
+    "quality_runs",
+    "quality_findings",
     "agent_tasks",
     "agent_team_chats",
     "agent_team_chat_messages",
@@ -251,9 +258,21 @@ pub const TABLES: &[&str] = &[
     // HDP's approved quality checks per repository: an approval is a decision the user took, and a
     // restore that dropped it would have every repository's checks waiting to be approved again.
     "harness_profiles",
+    // The same for a repository's architecture rules.
+    "harness_architecture",
     // Design documents and the AI's proposals on them: drawn by hand, like the diagrams.
     "design_docs",
     "design_proposals",
+    // «Hilo»: the links a person made between things of different kinds, and what a ticket or a
+    // pull request was called when it was linked. A link whose other end did not come along in the
+    // backup is swept the next time the app starts (`links::store::sweep`).
+    "entity_links",
+    "entity_labels",
+    // «Mensajería»: the saved connections to brokers. Their passwords are in the keychain and do
+    // not travel, like a database connection's.
+    "messaging_connections",
+    // «Investigar»: the saved sources of metrics, logs and traces. Their tokens are in the keychain.
+    "observe_sources",
 ];
 
 /// Tables that are deliberately *not* in a backup, and the only sanctioned way to be absent from
@@ -332,6 +351,9 @@ pub const NEVER_BACKED_UP: &[&str] = &[
     "flow_waits",
     "flow_run_days",
     "chat_turn_checkpoints",
+    // How many characters the app put around the questions, per day (`ai_sent`): a measurement of
+    // this machine's last thirty days that the next runs make again, and no word of what was sent.
+    "ai_sent_daily",
     // The memories' search index and its shadow tables: derived from `ai_memories` by triggers.
     "ai_memories_fts",
     "ai_memories_fts_data",
@@ -376,14 +398,6 @@ pub const NEVER_BACKED_UP: &[&str] = &[
     // Quality-check measurements per commit (`harness_baselines`): taken on this machine's
     // toolchain and redone by the next check run.
     "harness_baselines",
-    // HDP's governed tasks, their verifications, token ledger, contract versions and change sets:
-    // unused since 2.9.26, when HDP became standards plus checks. The tables remain only so older
-    // databases still open.
-    "harness_tasks",
-    "harness_verifications",
-    "harness_ledger",
-    "harness_contract_versions",
-    "harness_changesets",
 ];
 
 // ---------------------------------------------------------------------------
@@ -463,6 +477,7 @@ pub const CORE_TABLES: &[&str] = &[
     "flow_tests",
     // HDP's approved checks: setup, like the rest of this list.
     "harness_profiles",
+    "harness_architecture",
 ];
 
 /// The optional groups, in the order the panel lists them.
@@ -486,14 +501,14 @@ pub const GROUPS: &[Group] = &[
             "api_mocks",
         ],
     },
-    Group { key: "databases", tables: &["db_groups", "db_connections", "db_consoles"] },
+    Group { key: "databases", tables: &["db_groups", "db_connections", "db_consoles", "messaging_connections", "observe_sources"] },
     Group {
         key: "remote",
         tables: &["remote_groups", "remote_hosts", "remote_snippets", "remote_log"],
     },
     Group {
         key: "authored",
-        tables: &["story_batches", "story_drafts", "doc_pages", "work_item_reviews", "ticket_links", "agent_backlog_items", "agent_backlog_links"],
+        tables: &["story_batches", "story_drafts", "story_test_cases", "doc_pages", "work_item_reviews", "ticket_links", "agent_backlog_items", "agent_backlog_links", "entity_links", "entity_labels"],
     },
     Group {
         // Its own switch rather than riding with `authored`, though notes are authored content by
@@ -532,6 +547,7 @@ pub const GROUPS: &[Group] = &[
             "activity_log",
             "conversation_titles",
             "conversation_resets",
+            "conversation_compactions",
             "removed_projects",
             "chat_lineage",
             // The chat workspace's threads and their messages. Here rather than in a switch of
@@ -554,7 +570,7 @@ pub const GROUPS: &[Group] = &[
             "ai_usage",
         ],
     },
-    Group { key: "reviews", tables: &["review_runs"] },
+    Group { key: "reviews", tables: &["review_runs", "quality_runs", "quality_findings"] },
     Group {
         key: "aiLearning",
         tables: &[

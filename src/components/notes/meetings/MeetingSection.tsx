@@ -45,6 +45,7 @@ import {
   meetingsRenameSpeaker,
   meetingsSaveVoice,
   meetingsSetLineSpeaker,
+  meetingsSwitchMic,
   meetingsUpdateLine,
   meetingsVoices,
   type Meeting,
@@ -58,6 +59,7 @@ import {
 import { ensureMeetingEvents, useMeetingsStore } from "../../../state/meetingsStore";
 import { useLanguageStore, useT } from "../../../state/languageStore";
 import { useConfirmStore } from "../../../state/confirmStore";
+import { useDictationStore } from "../../../state/dictationStore";
 import { pushErrorToast, useToastStore } from "../../../state/toastStore";
 
 /**
@@ -335,6 +337,30 @@ function useElapsed(): number {
   return recording.paused ? recording.elapsedMs : recording.elapsedMs + Math.max(0, now - at);
 }
 
+/**
+ * The microphone of the meeting being recorded, changed without stopping it — a headset put on
+ * halfway. The recording goes on with the old one until the new one runs; one that does not open
+ * leaves both the recording and the choice as they were.
+ */
+function RecordingMic({ meetingId }: { meetingId: string }) {
+  const t = useT();
+  const [switching, setSwitching] = useState(false);
+  return (
+    <MicPicker
+      disabled={switching}
+      onChange={(next, previous) => {
+        setSwitching(true);
+        void meetingsSwitchMic(meetingId, next)
+          .catch(async (error) => {
+            await useDictationStore.getState().setDevice(previous);
+            pushErrorToast(t("meetings.micSwitchFailed", { error: String(error) }));
+          })
+          .finally(() => setSwitching(false));
+      }}
+    />
+  );
+}
+
 function RecordBar({ meetingId }: { meetingId: string }) {
   const t = useT();
   const recording = useMeetingsStore((s) => s.status?.recording ?? null);
@@ -396,7 +422,10 @@ function RecordBar({ meetingId }: { meetingId: string }) {
       </div>
       {/* How each input sounds to the transcription, in a row of its own so the bar above keeps still. */}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-[var(--cf-border)] bg-[var(--cf-surface-2)] px-3 py-1">
-        <MicCheck compact />
+        <span className="flex shrink-0 items-center gap-2">
+          <RecordingMic meetingId={meetingId} />
+          <MicCheck compact />
+        </span>
         {twoChannels && <MicCheck compact channel="system" />}
       </div>
       {liveMode && lines.length > 0 && (

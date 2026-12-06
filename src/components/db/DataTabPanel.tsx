@@ -198,7 +198,6 @@ export function DataTabPanel({ tab }: { tab: DbDataTab }) {
   // so the first look at one is what loads it.
   useEffect(() => {
     if (!tab.result && !tab.loading && !tab.error) void store.loadData(tab.id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab.id]);
 
   // A tab that arrived with options set shows them. Only ever opens the panel — closing it again is
@@ -274,7 +273,6 @@ export function DataTabPanel({ tab }: { tab: DbDataTab }) {
       ...Array.from({ length: documentCount }, (_, index) => displayDocument(tab, index)),
       ...tab.insertedDocs,
     ],
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [tab.result, tab.replaced, tab.insertedDocs],
   );
 
@@ -660,7 +658,6 @@ export function DataTabPanel({ tab }: { tab: DbDataTab }) {
     }
     // `reload` and `apply` close over the tab, and re-running on every render would consume the
     // request twice; the nonce is what makes a repeated command a new one.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [request?.nonce]);
 
   const page = Math.floor(tab.offset / tab.limit) + 1;

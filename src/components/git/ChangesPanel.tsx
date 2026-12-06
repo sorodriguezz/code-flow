@@ -34,6 +34,7 @@ import {
   UploadCloud,
   UserPlus,
   X,
+  MessageSquareText,
 } from "lucide-react";
 import { Checkbox } from "../common/Checkbox";
 import {
@@ -89,12 +90,12 @@ import { FileHistoryModal } from "./FileHistoryModal";
 import { fileStatusColor, fileStatusLabelKey, fileStatusLetter } from "../../lib/fileStatus";
 import { buildFileTree, type FileTreeNode } from "../../lib/buildFileTree";
 import { splitPath } from "../../lib/splitPath";
-import { translate, useT } from "../../state/languageStore";
+import { translate, useLanguageStore, useT } from "../../state/languageStore";
 import { notify } from "../../state/notificationStore";
 import { ConflictsBanner } from "./ConflictsBanner";
 import { SecretScanModal } from "./SecretScanModal";
 import { useUiStore } from "../../state/uiStore";
-import { openAnalysis } from "../../lib/aiPanelNav";
+import { askInRepoChat, openAnalysis } from "../../lib/aiPanelNav";
 import { useWorkspaceStore } from "../../state/workspaceStore";
 import { isCancellation, newRunId, useAiRunStore } from "../../state/aiRunStore";
 import { usePreferencesStore } from "../../state/preferencesStore";
@@ -747,7 +748,6 @@ export function ChangesPanel({
       selected && !ignoreWhitespace
         ? { staged: selected.staged, path: selected.path, narrow: selectedNarrow, pickable: !selectedIsSubmodule }
         : undefined,
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [selected, selectedSignature, selectedIsSubmodule, ignoreWhitespace],
   );
 
@@ -873,7 +873,6 @@ export function ChangesPanel({
         <Space size={13} />
       </button>
     ),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [ignoreWhitespace],
   );
 
@@ -917,7 +916,6 @@ export function ChangesPanel({
           )
         : [],
     // Re-read whenever the box empties — a commit just landed and added one.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [repoPath, message === ""],
   );
   if (!status) {
@@ -1034,6 +1032,20 @@ export function ChangesPanel({
               label: t("changes.compareBranch"),
               icon: GitCompareArrows,
               onClick: () => useRevisionCompareStore.getState().open(repoPath, entry.path, null),
+            },
+          ]
+        : []),
+      // The repository's chat, pointed at this file's change: `@cambios` brings the diff, the file's
+      // mention says which part of it the question is about. Left in the box, never sent.
+      ...(repoPath && projectAt(repoPath)
+        ? [
+            {
+              label: t("chat.askAboutThis"),
+              icon: MessageSquareText,
+              onClick: () => {
+                const where = projectAt(repoPath);
+                if (where) askInRepoChat(where.projectId, `${t("chat.askChangedFile")} @${entry.path} (@${useLanguageStore.getState().language === "es" ? "cambios" : "changes"}) `);
+              },
             },
           ]
         : []),
@@ -1396,6 +1408,20 @@ export function ChangesPanel({
               className="flex h-[22px] w-[22px] items-center justify-center rounded-md text-[var(--cf-text-muted)] transition-colors hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)] disabled:opacity-40"
             >
               <Files size={12} />
+            </button>
+            {/* The whole of what is uncommitted, asked about in the repository's chat: `@cambios`
+                brings the diff when the turn runs. Left in the box, never sent. */}
+            <button
+              onClick={() => {
+                const where = repoPath ? projectAt(repoPath) : null;
+                if (where) askInRepoChat(where.projectId, `${t("chat.askChanges")} @${useLanguageStore.getState().language === "es" ? "cambios" : "changes"} `);
+              }}
+              disabled={!repoPath || !status || status.staged.length + unstagedAndUntracked.length === 0}
+              title={`${t("chat.askAboutThis")} — ${t("chat.askAboutThisHint")}`}
+              aria-label={t("chat.askAboutThis")}
+              className="flex h-[22px] w-[22px] items-center justify-center rounded-md text-[var(--cf-text-muted)] transition-colors hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)] disabled:opacity-40"
+            >
+              <MessageSquareText size={12} />
             </button>
             <button
               onClick={() => void forceRefresh()}

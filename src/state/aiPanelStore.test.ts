@@ -295,4 +295,39 @@ describe("the tab cap", () => {
     expect(open).not.toContain(keys[1]);
     expect(open).toHaveLength(panel.MAX_TABS);
   });
+
+  it("leaves a pinned chat's tab out of the count and never closes it", async () => {
+    const { panel } = await boot();
+    const pinned = new Set<string>();
+    panel.registerTabPinnedProbe((tab) => pinned.has(tab.key));
+    const store = panel.useAiPanelStore;
+    const keys: string[] = [];
+    for (let i = 1; i <= panel.MAX_TABS; i++) {
+      vi.advanceTimersByTime(10);
+      keys.push(store.getState().open({ kind: "pr", projectId: "p-1", pr: pr(i) }, { focus: false }));
+    }
+    pinned.add(keys[0]);
+    // Eight tabs that count and one that does not: nothing closes.
+    vi.advanceTimersByTime(10);
+    store.getState().open({ kind: "pr", projectId: "p-1", pr: pr(100) });
+    expect(store.getState().tabsByWorkspace["ws-1"]).toHaveLength(panel.MAX_TABS + 1);
+    // One more is over the limit: the oldest that is not pinned goes.
+    vi.advanceTimersByTime(10);
+    store.getState().open({ kind: "pr", projectId: "p-1", pr: pr(101) });
+    const open = store.getState().tabsByWorkspace["ws-1"].map((tab) => tab.key);
+    expect(open).toHaveLength(panel.MAX_TABS + 1);
+    expect(open).toContain(keys[0]);
+    expect(open).not.toContain(keys[1]);
+  });
+
+  it("keeps the newest tabs and every pinned one when restoring", async () => {
+    const { panel } = await boot();
+    panel.registerTabPinnedProbe((tab) => tab.key === "pr:p-1:1");
+    const tabs = Array.from({ length: panel.MAX_TABS + 3 }, (_, i) => ({ kind: "pr" as const, key: `pr:p-1:${i + 1}`, projectId: "p-1", prId: i + 1, pr: pr(i + 1) }));
+    const kept = panel.capTabs(tabs).map((tab) => tab.key);
+    expect(kept).toHaveLength(panel.MAX_TABS + 1);
+    expect(kept[0]).toBe("pr:p-1:1");
+    expect(kept).not.toContain("pr:p-1:2");
+    expect(kept).not.toContain("pr:p-1:3");
+  });
 });

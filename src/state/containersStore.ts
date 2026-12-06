@@ -12,6 +12,8 @@ import {
   containersReach,
   containersStartRuntime,
   containersStats,
+  containersUnwatch,
+  containersWatch,
 } from "../lib/tauri/containersCommands";
 import { getSetting, setSetting } from "../lib/tauri/commands";
 import { pushErrorToast, pushSuccessToast } from "./toastStore";
@@ -51,6 +53,13 @@ import type { ContainerSelection, ContainerStats, ForwardView, KubeContextOrigin
  */
 
 const PREFS_KEY = "containers_prefs";
+
+/** Whether two reads of a list say the same thing. Rows are plain data straight off the CLI's JSON. */
+function sameRows(a: unknown[], b: unknown[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  return JSON.stringify(a) === JSON.stringify(b);
+}
 
 export interface ListState {
   rows: unknown[];
@@ -159,9 +168,20 @@ interface ContainersState {
   /** The cluster page's test of one context — kept like `reach`, which it also answers. */
   testKube: (context: string, opts?: { force?: boolean }) => Promise<void>;
   loadKubeOrigins: () => Promise<void>;
-  refreshList: (runtime: RuntimeId, what: string) => Promise<void>;
-  /** Re-reads every list that is unfolded — the panel's timer. */
-  pulse: () => Promise<void>;
+  /** `quiet` is a background pulse: a list already on screen is not marked as loading for it. */
+  refreshList: (runtime: RuntimeId, what: string, quiet?: boolean) => Promise<void>;
+  /**
+   * Re-reads every list that is unfolded. `tick` is the panel's timer: an engine whose events are
+   * being followed is then read only when its safety interval is up, since it says when something
+   * happens. `only` reads one engine, whatever its interval — what an event asks for.
+   */
+  pulse: (opts?: { tick?: boolean; only?: string }) => Promise<void>;
+  /** Follows the events of every running engine that has a stream, in the context on screen. */
+  follow: () => Promise<void>;
+  /** Stops following: the panel left the screen. */
+  unfollow: () => void;
+  /** An engine's stream ended (it stopped): back to the timer until `follow` finds it again. */
+  unfollowed: (runtime: string) => void;
   select: (selection: ContainerSelection | null) => void;
   act: (args: {
     runtime: RuntimeId;
@@ -227,6 +247,21 @@ function noteReach(context: string, ok: boolean, text: string, at = Date.now()) 
     void store.getState().pulse();
   }
 }
+
+/**
+ * The engines whose events are being followed, each with the context it is followed in (`""` for
+ * none). Not store state: nothing draws it, and the timer reads it every tick.
+ */
+const followed = new Map<string, string>();
+/** When each engine's lists were last read by the pulse. */
+const readAt = new Map<string, number>();
+/** How often a followed engine is read anyway. Its stream says when something happens; this is for
+ *  the line that was missed — a stream that stalled, an engine restarted under it. */
+const FOLLOWED_PULSE_MS = 30_000;
+/** When each engine's stream last ended on its own, and how long it is then left alone: an engine
+ *  that cannot be followed (unreachable, a tool too old) is not asked again on every tick. */
+const streamEndedAt = new Map<string, number>();
+const FOLLOW_AGAIN_MS = 60_000;
 
 export const useContainersStore = create<ContainersState>((set, get) => ({
   runtimes: [],
@@ -453,19 +488,32 @@ export const useContainersStore = create<ContainersState>((set, get) => ({
     }
   },
 
-  refreshList: (runtime, what) => {
+  refreshList: (runtime, what, quiet = false) => {
     const context = get().contextOf(runtime);
     const namespace = runtime === "kubernetes" ? get().namespaceOf(context) : null;
     const key = listKey(runtime, context, namespace, what);
     const running = inflight.get(key);
     if (running) return running;
     const task = (async () => {
-      set((s) => ({ lists: { ...s.lists, [key]: { ...(s.lists[key] ?? { rows: [], error: null, at: 0 }), loading: true } } }));
+      // The pulse runs every few seconds: marking a list as loading for it and then putting back
+      // the rows it already had were two store writes a pulse, each one a render of every list,
+      // count and detail reading it — for an engine where nothing had changed.
+      if (!quiet || !get().lists[key]?.at) {
+        set((s) => ({ lists: { ...s.lists, [key]: { ...(s.lists[key] ?? { rows: [], error: null, at: 0 }), loading: true } } }));
+      }
       // A cluster disconnected while its read was on its way: the answer has nowhere to go.
       const dropped = () => runtime === "kubernetes" && get().contextOf("kubernetes") === null;
       try {
         const rows = await containersList<unknown>(runtime, context, namespace, what);
-        if (!dropped()) set((s) => ({ lists: { ...s.lists, [key]: { rows, error: null, at: Date.now(), loading: false } } }));
+        if (!dropped()) {
+          set((s) => {
+            const before = s.lists[key];
+            // The same answer keeps the array it replaces, so a selector on `rows` sees no change.
+            const kept = before && sameRows(before.rows, rows) ? before.rows : rows;
+            if (before && kept === before.rows && !before.error && !before.loading && before.at) return s;
+            return { lists: { ...s.lists, [key]: { rows: kept, error: null, at: Date.now(), loading: false } } };
+          });
+        }
       } catch (error) {
         if (!dropped()) set((s) => ({ lists: { ...s.lists, [key]: { rows: s.lists[key]?.rows ?? [], error: String(error), at: Date.now(), loading: false } } }));
       } finally {
@@ -476,12 +524,13 @@ export const useContainersStore = create<ContainersState>((set, get) => ({
     return task;
   },
 
-  pulse: async () => {
+  pulse: async (opts) => {
     const { runtimes } = get();
     const nav = get().nav();
     const jobs: Promise<void>[] = [];
     for (const runtime of runtimes) {
       if (!runtime.running) continue;
+      if (opts?.only && runtime.id !== opts.only) continue;
       if (runtime.id === "kubernetes") {
         // A cluster is remote and may be slow or far: only the kind on screen is read, never all of
         // them for counts.
@@ -490,16 +539,45 @@ export const useContainersStore = create<ContainersState>((set, get) => ({
         if (!context || get().reach[context]?.ok === false) continue;
         // The topology page reads its own graph (`KubeTopologyPage`), not a kind's list; Helm's page
         // reads its releases (`HelmPage`).
-        if (nav.section && nav.section !== "overview" && nav.section !== "topology" && nav.section !== "helm") jobs.push(get().refreshList("kubernetes", nav.section));
+        if (nav.section && nav.section !== "overview" && nav.section !== "topology" && nav.section !== "helm") jobs.push(get().refreshList("kubernetes", nav.section, true));
         continue;
       }
+      // An engine being followed tells when something happens (`follow`), so the timer reads it
+      // only now and then, in case a line of its stream was missed.
+      if (opts?.tick && followed.get(runtime.id) === (get().contextOf(runtime.id) ?? "")) {
+        if (Date.now() - (readAt.get(runtime.id) ?? 0) < FOLLOWED_PULSE_MS) continue;
+      }
+      readAt.set(runtime.id, Date.now());
       // Every engine's containers, for the counts beside it; the rest only for the engine on screen.
-      jobs.push(get().refreshList(runtime.id, "containers"));
+      jobs.push(get().refreshList(runtime.id, "containers", true));
       if (nav.runtime === runtime.id) {
-        for (const what of ["images", "volumes", "networks"]) jobs.push(get().refreshList(runtime.id, what));
+        for (const what of ["images", "volumes", "networks"]) jobs.push(get().refreshList(runtime.id, what, true));
       }
     }
     await Promise.all(jobs);
+  },
+
+  follow: async () => {
+    for (const runtime of get().runtimes) {
+      if (!runtime.running || runtime.id === "kubernetes" || runtime.id === "ctr") continue;
+      const context = get().contextOf(runtime.id);
+      const key = context ?? "";
+      if (followed.get(runtime.id) === key) continue;
+      if (Date.now() - (streamEndedAt.get(runtime.id) ?? 0) < FOLLOW_AGAIN_MS) continue;
+      // Claimed before the answer, so the ticks that land meanwhile do not ask again.
+      followed.set(runtime.id, key);
+      const on = await containersWatch(runtime.id, context).catch(() => false);
+      if (!on && followed.get(runtime.id) === key) followed.delete(runtime.id);
+    }
+  },
+  unfollow: () => {
+    if (followed.size === 0) return;
+    followed.clear();
+    void containersUnwatch().catch(() => undefined);
+  },
+  unfollowed: (runtime) => {
+    followed.delete(runtime);
+    streamEndedAt.set(runtime, Date.now());
   },
 
   // A row clicked in a frame drawn before the context moved belongs to the old one: not selected.

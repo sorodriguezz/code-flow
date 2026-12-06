@@ -84,7 +84,6 @@ function useFresh(at: number | null | undefined, ms: number, clock: () => number
     const id = window.setTimeout(bump, left + 16);
     return () => window.clearTimeout(id);
     // `left` is derived from `at`; re-arming on every render would only push the timer back.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [at]);
   return left > 0;
 }

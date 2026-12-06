@@ -133,7 +133,6 @@ export function NewChainModal({
 
   useEffect(() => {
     if (Object.keys(statuses).length === 0) void checkAll();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // The roster can be edited from behind this dialog, so a step pointing at an agent that stopped
@@ -217,7 +216,6 @@ export function NewChainModal({
     // The description rides the goal box because that is where `saveAsTemplate` reads it back from;
     // leaving it empty would silently blank the template's description on the next update.
     if (template) setGoal((current) => current || template.description);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   /** Saves the form as a reusable plan, and *remembers what it saved*.

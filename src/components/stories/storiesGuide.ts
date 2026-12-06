@@ -31,6 +31,18 @@ El **puntaje** de cada historia es una comprobación local, sin modelo: mide cos
 
 Puedes exportar los criterios como **archivo \`.feature\`** de Cucumber dentro del repositorio, para que QA los ejecute en vez de leerlos.
 
+### De la historia a la prueba
+
+Cada historia abierta tiene **Casos de prueba**, debajo de sus criterios.
+
+1. **Generar casos** propone casos por cada criterio — unitarios, de integración, de punta a punta o manuales. Son propuestas: cada una se acepta, se edita o se descarta, y también puedes escribir un caso a mano.
+2. **Escribir la prueba** le pasa un caso aceptado al chat del repositorio, que la escribe con Playwright, Vitest o Jest siguiendo las convenciones del repositorio. Si el repositorio prueba con otra cosa, lo dice. El archivo se encuentra solo, por una marca en un comentario, o lo indicas tú.
+3. **Correr** ejecuta el archivo de un caso, o los de toda la historia, y guarda el resultado como evidencia: aparece en la «Verificación» de la historia en Hilo y en Revisor › «Estado del commit».
+4. Un caso **manual** lo marcas tú como pasa o falla, con una nota. Queda registrado como marcado por una persona.
+5. **Reportar defecto**, desde un caso que falla, crea el ticket en el tablero del conjunto con la historia, el criterio, los pasos y la salida, y lo vincula a la historia y al commit.
+
+Un resultado vale para el commit en que corrió: después de un commit nuevo, el caso dice «pasó en un commit anterior» y el criterio vuelve a «sin probar en este commit» hasta que lo corras otra vez. Un criterio sin casos aceptados aparece como «sin cubrir».
+
 ## Revisar
 
 Para historias, bugs o cualquier work item que ya esté escrito en el tablero.
@@ -105,6 +117,18 @@ All three share the workspace, the Azure DevOps connection and the repositories.
 Each story's **score** is a local check with no model involved: it measures verifiable things about the text — that the narrative has its three parts, that a scenario does not carry two "When" steps, that criteria exist at all. It is not the AI's opinion.
 
 You can export the criteria as a Cucumber **\`.feature\` file** inside the repository, so QA runs them instead of reading them.
+
+### From the story to the test
+
+Every open story has **Test cases**, under its criteria.
+
+1. **Generate cases** proposes cases for each criterion — unit, integration, end to end or manual. They are proposals: each one is accepted, edited or discarded, and you can also write a case by hand.
+2. **Write the test** hands an accepted case to the repository's chat, which writes it with Playwright, Vitest or Jest following the repository's conventions. When the repository tests with something else, it says so. The file is found by itself, by a marker in a comment, or you name it.
+3. **Run** runs one case's file, or those of the whole story, and keeps the result as evidence: it shows in the story's «Verification» in Thread and in Reviewer › «Commit status».
+4. A **manual** case is marked passed or failed by you, with a note. It is kept as marked by a person.
+5. **Report defect**, from a failing case, creates the ticket on the set's board with the story, the criterion, the steps and the output, and links it to the story and the commit.
+
+A result holds for the commit it ran on: after a new commit the case says «passed on an earlier commit» and the criterion goes back to «not proved on this commit» until you run it again. A criterion with no accepted case shows as «not covered».
 
 ## Review
 

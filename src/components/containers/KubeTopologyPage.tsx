@@ -90,7 +90,6 @@ export function KubeTopologyPage() {
   useEffect(() => {
     if (picked && sideCollapsed) expandSide();
     // Only on a new pick, not when the user folds the panel with a node still picked.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [picked]);
 
   const read = useCallback(() => {

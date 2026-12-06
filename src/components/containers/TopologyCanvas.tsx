@@ -172,7 +172,6 @@ function Canvas({ nodes, edges, bandLabel, selected, onSelect }: TopologyCanvasP
     });
     return () => cancelAnimationFrame(frame);
     // `bands` follows `shape`: refitting on it alone would undo a pan after every refresh.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shape, flow]);
   return (
     <SpotContext.Provider value={{ selected, linked }}>

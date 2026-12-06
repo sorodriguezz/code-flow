@@ -2528,6 +2528,23 @@ enum Reviewed {
     Moved(Option<AgentChain>),
 }
 
+/// Keeps a reviewer step's verdict with the rest of what was verified («Estado del commit»): every finding it
+/// anchored to a file, and how many of them sent the work back. Until 3.0 only a count and the
+/// first three were kept, and an approval left nothing at all.
+fn keep_chain_review(conn: &Connection, chain_id: &str, grounded: &[crate::chain_review::Finding], blocking: &[crate::chain_review::Finding]) {
+    let found: Option<(Option<String>, String)> = conn.query_row("SELECT project_id, title FROM agent_chains WHERE id = ?1", params![chain_id], |r| Ok((r.get(0)?, r.get(1)?))).optional().ok().flatten();
+    let Some((project_id, title)) = found else { return };
+    let project_id = project_id.unwrap_or_default();
+    let workspace_id: String = conn.query_row("SELECT workspace_id FROM projects WHERE id = ?1", params![project_id], |r| r.get(0)).optional().ok().flatten().unwrap_or_default();
+    let mut all = grounded.to_vec();
+    // A protected file the worker changed blocks without the reviewer having named it.
+    all.extend(blocking.iter().filter(|b| !grounded.contains(b)).cloned());
+    let verdict = crate::quality::adapt::agent_review(&all, blocking.len());
+    let mut run = crate::quality::NewRun::new(crate::quality::model::source::AGENTS, workspace_id, project_id).about(format!("chain:{chain_id}")).summary(title).findings(verdict.findings);
+    run.status = verdict.status;
+    crate::quality::keep_on(conn, run);
+}
+
 /// Judges a reviewer step's answer. Everything that decides is in `chain_review`; this applies it.
 ///
 /// - **Unreadable** (no `VERDICT:`): the reviewer is asked again, through the same move a failed check
@@ -2567,6 +2584,7 @@ fn settle_review(
             blocking.push(found);
         }
     }
+    keep_chain_review(conn, chain_id, &env.grounded, &blocking);
     let target = review_target(step);
     // Nothing to send back, or nowhere to send it: the first step has no step before it.
     if blocking.is_empty() || target < 0 {
@@ -5238,6 +5256,7 @@ pub fn delete_chat_conversation(conn: &Connection, project_id: &str, session_id:
         "DELETE FROM conversation_resets WHERE project_id = ?1 AND session_id = ?2",
         params![project_id, session_id],
     )?;
+    clear_panel_compaction(conn, session_id)?;
     // The last chat of a removed repository takes the record of it along.
     let removed = conn.query_row("SELECT EXISTS(SELECT 1 FROM removed_projects WHERE id = ?1)", params![project_id], |row| row.get::<_, bool>(0))?;
     if removed && !repo_chats_left(conn, project_id)? {
@@ -5293,6 +5312,10 @@ pub fn branch_chat_conversation(
             params![Uuid::new_v4().to_string(), to, project_id, reset],
         )?;
     }
+    // A summary of turns that all came along comes along too: the branch is told the same thing.
+    if let Some(compaction) = panel_compaction(conn, from)?.filter(|c| c.through.as_str() <= last.created_at.as_str()) {
+        set_panel_compaction(conn, project_id, to, &compaction.summary, &compaction.through, compaction.turns)?;
+    }
     if !title.trim().is_empty() {
         rename_chat_conversation(conn, project_id, to, title.trim())?;
     }
@@ -5341,8 +5364,84 @@ pub fn truncate_chat_from(conn: &Connection, project_id: &str, session_id: &str,
         "UPDATE activity_log SET engine_session_id = NULL WHERE project_id = ?1 AND session_id = ?2",
         params![project_id, session_id],
     )?;
+    // A summary that covered a removed turn says things that are no longer in the conversation.
+    tx.execute("DELETE FROM conversation_compactions WHERE session_id = ?1 AND through >= ?2", params![session_id, created_at])?;
     tx.commit()?;
     Ok(Some(removed))
+}
+
+// ---------- the assistant panel's compaction ----------
+
+/// A repository conversation compacted: `summary` stands in for its turns up to `through` (a turn's
+/// `created_at`) whenever the conversation is told to an engine again — a fresh session, or every
+/// turn of an engine that keeps none (`claude_cmd::panel_transcript`). No turn is deleted: the
+/// transcript on screen is whole, and clearing the row puts the full replay back.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PanelCompaction {
+    pub summary: String,
+    pub through: String,
+    /// How many turns it stands for.
+    pub turns: i64,
+    pub created_at: String,
+}
+
+/// The conversation's compaction — `None` when it has none, or when a `/clear` came after the turns
+/// it covers: the transcript starts there, and a summary of what was left behind is not part of it.
+pub fn panel_compaction(conn: &Connection, session_id: &str) -> rusqlite::Result<Option<PanelCompaction>> {
+    let found = conn
+        .query_row(
+            "SELECT summary, through, turns, created_at FROM conversation_compactions WHERE session_id = ?1",
+            params![session_id],
+            |row| Ok(PanelCompaction { summary: row.get(0)?, through: row.get(1)?, turns: row.get(2)?, created_at: row.get(3)? }),
+        )
+        .optional()?;
+    // An undone compaction keeps its row, emptied: when it was undone is what the next turn reads.
+    let Some(found) = found.filter(|c| !c.summary.trim().is_empty()) else { return Ok(None) };
+    let cleared = conversation_resets(conn, session_id)?.into_iter().max();
+    Ok(Some(found).filter(|c| cleared.as_deref().is_none_or(|at| c.through.as_str() > at)))
+}
+
+pub fn set_panel_compaction(conn: &Connection, project_id: &str, session_id: &str, summary: &str, through: &str, turns: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO conversation_compactions (session_id, project_id, summary, through, turns, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(session_id) DO UPDATE SET project_id = excluded.project_id, summary = excluded.summary, through = excluded.through, turns = excluded.turns, created_at = excluded.created_at",
+        params![session_id, project_id, summary, through, turns, now()],
+    )?;
+    Ok(())
+}
+
+pub fn clear_panel_compaction(conn: &Connection, session_id: &str) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM conversation_compactions WHERE session_id = ?1", params![session_id])?;
+    Ok(())
+}
+
+/// Undoes a compaction: the turns are replayed in full again. `false` when there was none.
+pub fn undo_panel_compaction(conn: &Connection, session_id: &str) -> rusqlite::Result<bool> {
+    let undone = conn.execute(
+        "UPDATE conversation_compactions SET summary = '', turns = 0, created_at = ?2 WHERE session_id = ?1 AND summary <> ''",
+        params![session_id, now()],
+    )?;
+    Ok(undone > 0)
+}
+
+/// Whether the conversation was compacted — or had its compaction undone — since its last turn: its
+/// next question then opens a fresh session, told the summary and what came after it. The session
+/// it had still holds every turn in full, which is exactly what compacting was asked to leave.
+pub fn panel_compaction_pending(conn: &Connection, project_id: &str, session_id: &str) -> rusqlite::Result<bool> {
+    let changed: Option<String> = conn
+        .query_row("SELECT created_at FROM conversation_compactions WHERE session_id = ?1", params![session_id], |row| row.get(0))
+        .optional()?;
+    let Some(changed) = changed else { return Ok(false) };
+    let last: Option<String> = conn
+        .query_row(
+            "SELECT MAX(created_at) FROM activity_log WHERE project_id = ?1 AND session_id = ?2",
+            params![project_id, session_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    Ok(last.is_none_or(|last| changed.as_str() > last.as_str()))
 }
 
 // ---------- the assistant panel's `/clear` ----------
@@ -6732,6 +6831,43 @@ mod tests {
 
         delete_chat_conversation(&conn, &project, "conv").unwrap();
         assert!(conversation_resets(&conn, "conv").unwrap().is_empty(), "deleted with its conversation");
+    }
+
+    #[test]
+    fn a_compaction_stands_until_it_is_undone_cleared_or_cut_into() {
+        let (conn, project) = fixture();
+        let ask = |session: &str| add_activity_log(&conn, &project, "conv", Some(session), "q", "a", None, TurnMeta::default(), false).unwrap();
+        ask("s1");
+        ask("s1");
+        let through = get_conversation_messages(&conn, &project, "conv").unwrap().last().unwrap().created_at.clone();
+        assert!(panel_compaction(&conn, "conv").unwrap().is_none());
+        assert!(!panel_compaction_pending(&conn, &project, "conv").unwrap());
+
+        set_panel_compaction(&conn, &project, "conv", "what was said", &through, 2).unwrap();
+        let kept = panel_compaction(&conn, "conv").unwrap().unwrap();
+        assert_eq!((kept.summary.as_str(), kept.turns), ("what was said", 2));
+        // The session it had holds every turn in full: the next question leaves it behind.
+        assert!(panel_compaction_pending(&conn, &project, "conv").unwrap());
+
+        // A question asked since: the fresh session carries the summary, nothing is pending.
+        ask("s2");
+        assert!(!panel_compaction_pending(&conn, &project, "conv").unwrap());
+
+        // Undone: no summary, and again the next question starts over — in full this time.
+        assert!(undo_panel_compaction(&conn, "conv").unwrap());
+        assert!(panel_compaction(&conn, "conv").unwrap().is_none());
+        assert!(!undo_panel_compaction(&conn, "conv").unwrap(), "nothing left to undo");
+        assert!(panel_compaction_pending(&conn, &project, "conv").unwrap());
+
+        // A `/clear` after the turns it covers leaves it out of the transcript.
+        set_panel_compaction(&conn, &project, "conv", "again", &through, 2).unwrap();
+        add_conversation_reset(&conn, &project, "conv").unwrap();
+        assert!(panel_compaction(&conn, "conv").unwrap().is_none());
+
+        // And it goes with its conversation.
+        delete_chat_conversation(&conn, &project, "conv").unwrap();
+        let rows: i64 = conn.query_row("SELECT COUNT(*) FROM conversation_compactions", [], |row| row.get(0)).unwrap();
+        assert_eq!(rows, 0);
     }
 
     #[test]

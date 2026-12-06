@@ -681,6 +681,29 @@ pub fn meetings_set_mic_gain(gain: f32) {
     let _ = gain;
 }
 
+/// Goes on recording `meeting_id` with another microphone (`""` = the system's default) — a
+/// headset put on mid-meeting. The choice itself is the setting's (`dictation_device`), saved by
+/// whoever asks; a microphone that does not open leaves the recording with the one it had, and says
+/// why.
+#[tauri::command]
+pub async fn meetings_switch_mic(state: State<'_, MeetingsState>, meeting_id: String, device: String) -> Result<(), String> {
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = (state, meeting_id, device);
+        Err("Meetings are not recorded on this system".into())
+    }
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        // The handle alone leaves the lock: a device takes a moment to open.
+        let switch = {
+            let active = state.active.lock().map_err(db_err)?;
+            let Some(active) = active.as_ref().filter(|a| a.meeting_id == meeting_id) else { return Err("That meeting is not being recorded".into()) };
+            active.recording.mic_switch()
+        };
+        tokio::task::spawn_blocking(move || switch.to(device)).await.map_err(|e| e.to_string())?
+    }
+}
+
 #[tauri::command]
 pub fn meetings_pause(app: AppHandle, state: State<MeetingsState>, meeting_id: String, paused: bool) -> Result<(), String> {
     let active = state.active.lock().map_err(db_err)?;

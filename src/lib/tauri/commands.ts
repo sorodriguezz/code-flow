@@ -878,6 +878,42 @@ export const openExternalUrl = (url: string) => invoke<void>("open_external_url"
 export const aiUsageStats = (windowHours: number, account?: string | null) =>
   invoke<UsageStats>("ai_usage_stats", { windowHours, account: account ?? null });
 
+/** One piece of what a turn sent, as `ai_sent` counts it. `held`: left out because the engine's
+ *  session already had this exact text — `chars` is then what was not sent. */
+export interface SentBlock {
+  kind: string;
+  label: string;
+  chars: number;
+  held: boolean;
+}
+
+/** A conversation's last turn as it left the app (`ai_sent::Sent`). */
+export interface SentTurn {
+  at: string;
+  provider: string;
+  model: string;
+  resumed: boolean;
+  blocks: SentBlock[];
+  text: string;
+  truncated: boolean;
+}
+
+/** The last turn a conversation sent since the app started, or `null` when none has run. */
+export const aiSentLast = (conversationId: string) => invoke<SentTurn | null>("ai_sent_last", { conversationId });
+
+/** What CodeFlow itself added to the runs of the last `days` days, by engine, task and kind. */
+export interface SentTotal {
+  provider: string;
+  task: string;
+  kind: string;
+  runs: number;
+  chars: number;
+  heldRuns: number;
+  heldChars: number;
+}
+
+export const aiSentStats = (days: number) => invoke<SentTotal[]>("ai_sent_stats", { days });
+
 /** How much of each provider's plan is left, read from the providers themselves.
  *
  * Never rejects as a whole: each provider carries its own error, because one engine being signed
@@ -936,33 +972,6 @@ export const defaultWorkspacePrompt = (kind: string) =>
 
 export const listWorkspaceAgents = (workspaceId: string) =>
   invoke<WorkspaceAgent[]>("list_workspace_agents", { workspaceId });
-
-export const upsertWorkspaceAgent = (
-  id: string | undefined,
-  workspaceId: string,
-  name: string,
-  role: string,
-  provider: string,
-  model: string,
-  prompt: string,
-  enabled: boolean,
-  /** `null` automatic, `"system"`, or an account id. */
-  account?: string | null,
-  /** The reasoning level (`low`…`max`, `""` the CLI's default). Absent keeps the agent's own. */
-  effort?: string,
-) =>
-  invoke<WorkspaceAgent>("upsert_workspace_agent", {
-    id: id ?? null,
-    workspaceId,
-    name,
-    role,
-    provider,
-    model,
-    prompt,
-    enabled,
-    account: account ?? null,
-    effort: effort ?? null,
-  });
 
 /** The `--model` / reasoning arguments for an agent CLI started in a terminal — see
  *  `terminal_cmd::agent_cli_routing_args`. */
@@ -1912,6 +1921,45 @@ export const chatSteer = (
 /** Takes back a message offered with {@link chatSteer}. `false`: it already reached the model. */
 export const chatUnsteer = (runId: string, id: string) => invoke<boolean>("chat_unsteer", { runId, id });
 
+
+/** A repository conversation compacted: `summary` stands in for its first `turns` turns whenever
+ *  the conversation is told to an engine again. */
+export interface RepoChatCompaction {
+  summary: string;
+  through: string;
+  turns: number;
+  createdAt: string;
+}
+
+/**
+ * Compacts a repository conversation on any engine: its engine writes a summary (on its fast model
+ * when it names one) that replaces the earlier turns in what the next question is told. **Runs the
+ * engine**, under the conversation's lease; deletes no message; {@link repoChatUncompact} undoes it.
+ * `engine`: the one pinned in the panel, if any — otherwise the workspace's chat routing.
+ */
+export const repoChatCompact = (
+  projectId: string,
+  conversationId: string,
+  engine?: { provider: string; model: string; account?: string | null } | null,
+  runId?: string,
+  guidance?: string,
+) =>
+  invoke<RepoChatCompaction>("repo_chat_compact", {
+    projectId,
+    conversationId,
+    provider: engine?.provider ?? null,
+    model: engine?.model ?? null,
+    account: engine?.account ?? null,
+    guidance: guidance?.trim() || null,
+    runId: runId ?? null,
+  });
+
+/** Undoes a repository conversation's compaction: its turns are told in full again. Free. */
+export const repoChatUncompact = (conversationId: string) => invoke<boolean>("repo_chat_uncompact", { conversationId });
+
+/** A repository conversation's compaction, or `null`. */
+export const repoChatCompaction = (conversationId: string) => invoke<RepoChatCompaction | null>("repo_chat_compaction", { conversationId });
+
 /** `stream` asks a streaming engine (Claude) to write the reply to `ai:chat-delta` as it goes, keyed
  *  by `runId`. The phone never sets it: deltas are not forwarded to it, and the reply still arrives
  *  whole in the returned value either way. */
@@ -1965,10 +2013,6 @@ export const sendChatMessage = (
  * storing first would let a bad token overwrite a good one.
  */
 export const adoVerifyPat = (org: string, pat: string) => invoke<string>("ado_verify_pat", { org, pat });
-
-/** The same check for an org whose token is already in the keychain — resolves to the account
- * name, rejects with why the saved connection no longer works (typically an expired PAT). */
-export const adoCheckOrg = (org: string) => invoke<string>("ado_check_org", { org });
 
 export const adoListProjects = (org: string) => invoke<AdoProject[]>("ado_list_projects", { org });
 
@@ -3572,9 +3616,6 @@ export const agentCliAnswer = (id: string, yes: boolean, text: string, always = 
 /** What the window has in focus, so `cf status` can answer. Pushed on change — see `agentCliStore`. */
 export const agentCliFocus = (workspace: string, project: string, task: string) =>
   invoke<void>("agentcli_focus", { workspace, project, task });
-
-/** The port `cf` talks to, or `null` when the endpoint could not bind. */
-export const agentCliEndpoint = () => invoke<number | null>("agentcli_endpoint");
 
 export const remotectlStatus = () => invoke<RemoteStatus>("remotectl_status");
 

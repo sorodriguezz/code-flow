@@ -175,10 +175,6 @@ export function benchTabLabel(tab: BenchTab, terminals: BenchTerminal[], fallbac
   return terminals.find((terminal) => terminal.tab_id === tab.id)?.title ?? fallback;
 }
 
-/** The shells filed under one tab. */
-export const terminalsOfTab = (terminals: BenchTerminal[], tabId: string): BenchTerminal[] =>
-  terminals.filter((terminal) => terminal.tab_id === tabId);
-
 /** Rebuilds every tab's tree from what was stored and what actually exists. Both halves of the
  *  reconciliation matter — see `lib/bench/layout`. */
 function layoutsFor(tabs: BenchTab[], terminals: BenchTerminal[]): Record<string, PaneNode | null> {

@@ -59,7 +59,6 @@ export function ReturnBurst({
     const top = own.top + own.height / 2;
     setPlace(side === "left" ? { top, right: window.innerWidth - edge.left + 10 } : { top, left: edge.right + 10 });
     // Measured once: the pill lives two seconds and nothing it sits beside moves in that time.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   return (

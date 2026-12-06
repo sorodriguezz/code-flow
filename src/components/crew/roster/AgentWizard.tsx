@@ -96,7 +96,7 @@ function TemplateStep({ onPick }: { onPick: (t: LibraryItem | null) => void }) {
   const l = useL();
   const saved = useLibraryStore((s) => s.saved);
   const lang = useLanguageStore((s) => s.language);
-  const templates = useMemo(() => useLibraryStore.getState().all().filter((t) => t.kind === "agent"), [saved, lang]); // eslint-disable-line react-hooks/exhaustive-deps
+  const templates = useMemo(() => useLibraryStore.getState().all().filter((t) => t.kind === "agent"), [saved, lang]);
   const [editing, setEditing] = useState<LibraryItem | null>(null);
   const [query, setQuery] = useState("");
   const [area, setArea] = useState<Area | "all">("all");

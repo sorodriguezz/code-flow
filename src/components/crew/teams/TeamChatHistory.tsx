@@ -90,7 +90,7 @@ export function TeamChatHistory({ chatId, items, busy, compact, onPick, onNew, o
   // The keyboard lands on the conversation on screen.
   useEffect(() => {
     if (open && pos) (menu.current?.querySelector<HTMLElement>("[data-current='true']") ?? menu.current?.querySelector<HTMLElement>("[data-row]"))?.focus({ preventScroll: false });
-  }, [open, pos !== null]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [open, pos !== null]);
 
   const close = () => {
     setOpen(false);

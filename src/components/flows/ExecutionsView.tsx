@@ -529,7 +529,6 @@ function RunNodePanel({ runId, node }: { runId: string; node: FlowRunNodeRow | u
       alive = false;
     };
     // `key` is the node's identity plus the state that changes its data.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runId, key]);
   if (!node) return null;
   const ports = tab === "input" ? data?.inputs ?? [] : data?.outputs ?? [];

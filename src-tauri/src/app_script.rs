@@ -602,7 +602,7 @@ pub async fn run(app: &tauri::AppHandle, scope: &crate::app_gateway::Scope<'_>, 
     let host_app = app.clone();
     let host_cancel = cancel.clone();
     let host: Host = Arc::new(move |command: &str, args: Value| {
-        let scope = crate::app_gateway::Scope { root: &root, session: &session, acts, workspace_id: workspace_id.clone(), project: project.clone(), scripts: true, with_call };
+        let scope = crate::app_gateway::Scope { root: &root, session: &session, acts, workspace_id: workspace_id.clone(), project: project.clone(), scripts: true, with_call, on_screen: None };
         let admitted = crate::app_gateway::admit(&scope, command, Some(&args))?;
         // A turn with «Completo» was told to be asked nothing, and `app_call` would run this unasked
         // (`agentcli::has_full_access`): refusing it here would only cost the round trips a script

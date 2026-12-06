@@ -266,6 +266,5 @@ export function useRepoSummaryPolling(projects: Project[], skip: (project: Proje
       stopMirror();
     };
     // `key` stands for the list; `skip` reads stores that change on their own clock.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 }

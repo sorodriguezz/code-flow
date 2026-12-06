@@ -20,10 +20,11 @@ import { SandboxesPage } from "./SandboxesPage";
 import { EnvsPage } from "./EnvsPage";
 import { MarketPage } from "./MarketPage";
 import { JobsPanel } from "./JobsPanel";
-import { StateDot, useInterval } from "./containerBits";
+import { useContainersOnScreen, useInterval } from "./containerBits";
 import { EmptyLine } from "./ui";
-import { listKey, useContainersStore } from "../../state/containersStore";
+import { useContainersStore } from "../../state/containersStore";
 import { useT } from "../../state/languageStore";
+import { onContainersChanged, onContainersWatchEnded } from "../../lib/tauri/events";
 import type { ContainerRow } from "../../types/containers";
 
 /**
@@ -61,43 +62,41 @@ export function useContainersPulse(visible: boolean) {
     }, FIRST_PULSE_DELAY_MS);
     return () => window.clearTimeout(timer);
   }, [visible, loadPrefs, detect, pulse, loadForwards]);
-  // The lists every few seconds; the runtimes themselves (one started, one stopped) less often.
-  useInterval(() => void pulse(), 4000, visible && detected);
+  // An engine says when something happens in it (`containers::watch`): followed while the panel
+  // is on screen, read when it speaks. Not followed while it is not — the stream is a process.
+  const follow = useContainersStore((s) => s.follow);
+  const unfollow = useContainersStore((s) => s.unfollow);
+  const unfollowed = useContainersStore((s) => s.unfollowed);
+  const onScreen = useContainersOnScreen();
+  const following = visible && detected && onScreen;
+  useEffect(() => {
+    if (!following) return;
+    let gone = false;
+    const stops: (() => void)[] = [];
+    const keep = (stop: () => void) => {
+      if (gone) stop();
+      else stops.push(stop);
+    };
+    void onContainersChanged((event) => void pulse({ only: event.runtime })).then(keep);
+    void onContainersWatchEnded((event) => unfollowed(event.runtime)).then(keep);
+    return () => {
+      gone = true;
+      for (const stop of stops) stop();
+      unfollow();
+    };
+  }, [following, pulse, unfollow, unfollowed]);
+  // The lists every few seconds — for a followed engine, only every half minute (`pulse`); the
+  // runtimes themselves (one started, one stopped) less often.
+  useInterval(
+    () => {
+      void follow();
+      void pulse({ tick: true });
+    },
+    4000,
+    visible && detected,
+  );
   useInterval(() => void detect(), 30000, visible && detected);
   useInterval(() => void loadForwards(), 5000, visible && detected);
-}
-
-/** The panel's title-row summary: how many containers run across the engines. */
-export function ContainersSummary() {
-  const t = useT();
-  const runtimes = useContainersStore((s) => s.runtimes);
-  const lists = useContainersStore((s) => s.lists);
-  const contextOf = useContainersStore((s) => s.contextOf);
-  let running = 0;
-  let unhealthy = 0;
-  for (const runtime of runtimes) {
-    if (runtime.id === "kubernetes" || !runtime.running) continue;
-    const rows = (lists[listKey(runtime.id, contextOf(runtime.id), null, "containers")]?.rows ?? []) as ContainerRow[];
-    running += rows.filter((r) => r.state === "running").length;
-    unhealthy += rows.filter((r) => r.health === "unhealthy").length;
-  }
-  if (running === 0 && unhealthy === 0) return null;
-  return (
-    <span className="flex min-w-0 items-center gap-2.5 overflow-hidden whitespace-nowrap text-[11px] text-[var(--cf-text-muted)]">
-      {running > 0 && (
-        <span className="flex items-center gap-1">
-          <StateDot tone="ok" />
-          {running === 1 ? t("containers.summaryOne") : t("containers.summary", { count: running })}
-        </span>
-      )}
-      {unhealthy > 0 && (
-        <span className="flex items-center gap-1 text-[var(--cf-danger)]">
-          <StateDot tone="bad" />
-          {t("containers.summaryUnhealthy", { count: unhealthy })}
-        </span>
-      )}
-    </span>
-  );
 }
 
 export function projectOptions(rows: ContainerRow[]) {

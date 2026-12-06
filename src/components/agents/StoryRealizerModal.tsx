@@ -115,7 +115,6 @@ export function StoryRealizerModal({
 
   useEffect(() => {
     if (Object.keys(statuses).length === 0) void checkAll();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Same guard the chain dialog carries: the roster is editable from behind this dialog, and a

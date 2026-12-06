@@ -9,15 +9,18 @@
 //!   **approved by a person**, the approval bound to the file's digest;
 //! - [`verify`]: the verdict, from exit codes on an exact copy of the candidate and never from what
 //!   an agent says, with HDP's legacy ratchet and boundary mutation;
-//! - [`evidence`]: who asks for a verdict (a team item, an agent, a chat turn) and what is told.
+//! - [`evidence`]: who asks for a verdict (a team item, an agent, a chat turn) and what is told;
+//! - [`architecture`]: the repository's architecture rules as one more of its checks — which module
+//!   may import which, read off the code map ([`crate::standards::architecture`]).
 //!
 //! HDP's governed tasks, token budgets, dependency admission, system map, contracts and change
 //! sets were taken out (user, 2026-12-04: «lo que yo tenía pensado para HDP era que la IA tenga
 //! conocimientos duros de programación … pero no todo esto de tareas, limitaciones de tokens»).
-//! Their tables are still created so an older database opens as before; nothing uses them.
+//! Their tables are dropped from a database that still has them ([`store::migrate`]).
 //!
 //! Nothing here approves a profile or turns anything on for an agent: those are the person's.
 
+pub mod architecture;
 pub mod candidate;
 pub mod evidence;
 pub mod files;
@@ -101,11 +104,6 @@ pub struct Refusal {
 impl Refusal {
     pub fn new(message: impl Into<String>) -> Self {
         Self { message: message.into(), action: None }
-    }
-
-    pub fn with_action(mut self, action: impl Into<String>) -> Self {
-        self.action = Some(action.into());
-        self
     }
 }
 

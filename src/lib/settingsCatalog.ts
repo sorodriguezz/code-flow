@@ -99,6 +99,7 @@ import {
   FlaskConical,
   Library,
   Brain,
+  PanelRight,
 } from "lucide-react";
 import type { TranslationKey } from "./i18n/translations";
 import type { SettingsSectionId } from "../state/uiStore";
@@ -188,6 +189,8 @@ export const SETTINGS_SECTIONS: SettingsSectionDef[] = [
     // how something looks, and its voice is in «Voz y sonido».
     tabs: [
       { id: "look", labelKey: "settings.tabModeColor", icon: SunMoon, searchKey: "settings.searchTermsModeColor" },
+      // «Tu espacio»: which rail apps show, in what order, and the work profiles that set both.
+      { id: "rail", labelKey: "settings.tabRail", icon: PanelRight, searchKey: "settings.searchTermsRail" },
       { id: "themes", labelKey: "settings.editorThemes", icon: Palette, searchKey: "settings.searchTermsThemes" },
       // No line under the title: the user asked for it gone (2026-10-08) — the tiles running above
       // the state picker say what this is better than a sentence did.

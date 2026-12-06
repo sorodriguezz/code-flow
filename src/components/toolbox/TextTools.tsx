@@ -83,7 +83,7 @@ export function LinesTool() {
   const [input, setInput] = useToolField("lines", "input", "");
   const [o, setO] = useToolField<LineOptions>("lines", "options", { sort: "asc", dedupe: true, caseInsensitive: false, trim: true, removeEmpty: true });
   const [seed, setSeed] = useState(0);
-  const output = useMemo(() => processLines(input, o), [input, o, seed]); // eslint-disable-line react-hooks/exhaustive-deps
+  const output = useMemo(() => processLines(input, o), [input, o, seed]);
   const before = input ? input.split(/\r?\n/).length : 0;
   const after = output ? output.split("\n").length : 0;
   const set = (patch: Partial<LineOptions>) => setO({ ...o, ...patch });
@@ -135,7 +135,6 @@ export function EscapeTool() {
       tool="escape"
       run={run}
       labels={["toolbox.escape", "toolbox.unescape"]}
-      sample={'Dijo "hola"\n\tC:\\ruta\\archivo — it\'s ok'}
       options={
         <Labeled label={t("toolbox.format")}>
           <Select size="compact" value={kind} onChange={(v) => setKind(v as EscapeKind)} options={ESCAPE_KINDS.map((k) => ({ value: k, label: ESCAPE_LABEL[k] }))} />
@@ -151,7 +150,7 @@ export function LoremTool() {
   const [unit, setUnit] = useToolField<"words" | "sentences" | "paragraphs">("lorem", "unit", "paragraphs");
   const [classic, setClassic] = useToolField("lorem", "classic", true);
   const [seed, setSeed] = useState(0);
-  const text = useMemo(() => lorem(Math.min(Math.max(1, count), 500), unit, classic), [count, unit, classic, seed]); // eslint-disable-line react-hooks/exhaustive-deps
+  const text = useMemo(() => lorem(Math.min(Math.max(1, count), 500), unit, classic), [count, unit, classic, seed]);
   return (
     <>
       <OptionsRow>
@@ -294,7 +293,6 @@ function useRegexWorker(request: Omit<RegexRequest, "id"> | null) {
       w.postMessage({ id, ...request });
     }, 80);
     return () => clearTimeout(handle);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [request?.pattern, request?.flags, request?.text, request?.replacement]);
   return state;
 }
@@ -352,7 +350,7 @@ export function RegexTool() {
         <div className="flex min-h-0 flex-col gap-3">
           <TextPane label={t("toolbox.regex.text")} value={text} onChange={setText} />
           <div className={`${paneClass} max-h-[45%]`}>
-            <PaneHead label={t("toolbox.regex.highlight")} />
+            <PaneHead label={t("toolbox.regex.highlight")} hint={t("toolbox.regex.highlightHint")} flush />
             <pre className="min-h-0 flex-1 select-text overflow-auto whitespace-pre-wrap break-words px-3 py-2.5 font-mono text-[12.5px] leading-[1.55] text-[var(--cf-text)]">
               {segments.map((s, i) =>
                 s.hit < 0 ? (
@@ -407,7 +405,7 @@ export function RegexTool() {
               <TextPane className="flex-1" label={t("toolbox.output")} value={result?.replaced ?? ""} />
             </>
           ) : (
-            <FactTable className="flex-1" rows={CHEATS.map(([token, key]) => [<code key={token} className="font-mono text-[var(--cf-text)]">{token}</code>, t(key as never)])} />
+            <FactTable plain send={false} className="flex-1" rows={CHEATS.map(([token, key]) => [<code key={token} className="font-mono text-[var(--cf-text)]">{token}</code>, t(key as never)])} />
           )}
         </div>
       </div>

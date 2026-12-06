@@ -387,7 +387,6 @@ function SkillFilesEditor({ workspaceId, skillName }: { workspaceId: string; ski
 
   useEffect(() => {
     void load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workspaceId, skillName]);
 
   const openFile = async (rel: string) => {

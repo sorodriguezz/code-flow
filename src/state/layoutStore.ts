@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { getSettings, setSetting } from "../lib/tauri/commands";
 import { translate } from "./languageStore";
 import { pushErrorToast } from "./toastStore";
+import { arrangeProfile, profileById, type WorkProfileId } from "../lib/workProfiles";
 
 export type LayoutKey =
   | "sidebarWidth"
@@ -268,6 +269,12 @@ const FLAG_DEFAULTS: Record<LayoutFlag, boolean> = {
  */
 const RAIL_ORDER_KEY = "layout_app_rail_order";
 /**
+ * The rail apps put away, as a JSON array of the same keys. Beside the order rather than inside it:
+ * the order says where an app goes when it shows, and survives hiding it and bringing it back.
+ * The tray's «Apps» list reads this row too (`tray.rs`), so the two leave out the same apps.
+ */
+const RAIL_HIDDEN_KEY = "layout_app_rail_hidden";
+/**
  * The side panels folded to a bar (see `CollapsiblePanel`), by the `LayoutKey` of their width. One
  * list rather than a flag per panel: folding is the same gesture on every explorer that has it.
  */
@@ -332,6 +339,8 @@ interface LayoutState {
   /** Empty means "nobody has rearranged the rail", which is not the same as "no apps" — the rail
    *  falls back to its declared order rather than to nothing. */
   railOrder: string[];
+  /** Rail apps put away under «Más». Nothing is uninstalled: every other way in still opens them. */
+  railHidden: string[];
   /** Panels folded to a bar, by the `LayoutKey` of their width. */
   collapsedPanels: LayoutKey[];
   setPanelCollapsed: (key: LayoutKey, collapsed: boolean) => void;
@@ -347,6 +356,12 @@ interface LayoutState {
   /** Called once when an icon is dropped, for the same reason `commitSize` is: the rail previews
    *  the new order locally while the pointer is down, so this is one write per gesture. */
   setRailOrder: (order: string[]) => void;
+  /** Puts rail apps away, or brings them back. */
+  setRailHidden: (hidden: string[]) => void;
+  /** Shows or puts away one rail app. */
+  setRailAppHidden: (key: string, hidden: boolean) => void;
+  /** Arranges the rail the way a work profile does: its order and what it puts away, in one go. */
+  applyWorkProfile: (id: WorkProfileId) => void;
   setRepoTabOrder: (order: string[]) => void;
 }
 
@@ -354,6 +369,7 @@ export const useLayoutStore = create<LayoutState>((set) => ({
   sizes: { ...LAYOUT_DEFAULTS },
   flags: { ...FLAG_DEFAULTS },
   railOrder: [],
+  railHidden: [],
   repoTabOrder: [],
   collapsedPanels: [],
 
@@ -376,6 +392,7 @@ export const useLayoutStore = create<LayoutState>((set) => ({
       ...sizeKeys.map((key) => STORAGE_KEYS[key]),
       ...flagKeys.map((key) => FLAG_STORAGE_KEYS[key]),
       RAIL_ORDER_KEY,
+      RAIL_HIDDEN_KEY,
       REPO_TAB_ORDER_KEY,
       COLLAPSED_PANELS_KEY,
     ]).catch(() => ({}) as Record<string, string>);
@@ -395,6 +412,7 @@ export const useLayoutStore = create<LayoutState>((set) => ({
       sizes,
       flags,
       railOrder: parseOrder(stored[RAIL_ORDER_KEY] ?? null),
+      railHidden: parseOrder(stored[RAIL_HIDDEN_KEY] ?? null),
       collapsedPanels: parseOrder(stored[COLLAPSED_PANELS_KEY] ?? null).filter(
         (key): key is LayoutKey => key in STORAGE_KEYS,
       ),
@@ -427,6 +445,30 @@ export const useLayoutStore = create<LayoutState>((set) => ({
   setRailOrder: (order) => {
     persist(RAIL_ORDER_KEY, JSON.stringify(order));
     set({ railOrder: order });
+  },
+  setRailHidden: (hidden) => {
+    const next = [...new Set(hidden)];
+    persist(RAIL_HIDDEN_KEY, JSON.stringify(next));
+    set({ railHidden: next });
+  },
+  setRailAppHidden: (key, hidden) =>
+    set((s) => {
+      const has = s.railHidden.includes(key);
+      if (has === hidden) return {};
+      const next = hidden ? [...s.railHidden, key] : s.railHidden.filter((entry) => entry !== key);
+      persist(RAIL_HIDDEN_KEY, JSON.stringify(next));
+      return { railHidden: next };
+    }),
+  applyWorkProfile: (id) => {
+    const profile = profileById(id);
+    if (!profile) return;
+    const rail = arrangeProfile(profile);
+    // The whole rail is written, shown apps first: the order then says where a put-away app goes
+    // the day it is brought back, instead of leaving that to whatever was stored before.
+    const order = [...rail.visible, ...rail.hidden];
+    persist(RAIL_ORDER_KEY, JSON.stringify(order));
+    persist(RAIL_HIDDEN_KEY, JSON.stringify(rail.hidden));
+    set({ railOrder: order, railHidden: rail.hidden });
   },
   setRepoTabOrder: (order) => {
     persist(REPO_TAB_ORDER_KEY, JSON.stringify(order));

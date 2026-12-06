@@ -15,9 +15,9 @@
     'nav.workspace': 'Workspace', 'nav.ai': 'AI', 'nav.review': 'Review',
     'nav.tools': 'Tools', 'nav.privacy': 'Privacy', 'nav.download': 'Download',
 
-    'hero.pill': 'v<span class="num" data-version>1.20.1</span> · Windows and macOS · Free',
-    'hero.title': 'Your Git client,<br>with the AI <em class="ser">you</em> choose',
-    'hero.lede': 'Read your history, review the pull request, watch the build that follows it, and let AI write your commits, find your bugs and resolve your conflicts. Then test the endpoint you just changed, query the database behind it and SSH into the box it runs on — without leaving the window.',
+    'hero.pill': 'v<span class="num" data-version>3.0.0</span> · Windows and macOS · Free',
+    'hero.title': 'Requirement to production,<br>with the AI <em class="ser">you</em> choose',
+    'hero.lede': 'Write the requirement, design the screen, change the code, verify it, watch it run and document it, in one native app. Review the pull request and watch its build; test the endpoint, query the database, look inside the broker and reach the machine or the container it runs on — without leaving the window.',
     'hero.win': 'Download for Windows', 'hero.mac': 'Download for macOS',
     'hero.yours': 'Your system',
     'hero.fine1': 'Updates itself', 'hero.fine2': 'No account, no telemetry',
@@ -25,14 +25,14 @@
     'hero.caption': 'The repository in the main window. The API client, pulled out into its own.',
     'hero.scroll': 'Scroll',
 
-    'stats.1': 'tools in a single window',
+    'stats.1': 'apps in a single window',
     'stats.2': 'AI engines, one per task',
     'stats.3': 'protocols in the API client',
     'stats.4': 'Git platforms at once',
 
     'a1.eyebrow': 'The workspace',
-    'a1.title': 'One window.<br><em class="ser">Fifteen</em> applications.',
-    'a1.lede': 'Every icon in the rail is a full app, not a panel. They all share the same workspace, so switching client switches the repositories, the collections, the connections, the notes and the credentials together — and none of them leaks into the next client’s window.',
+    'a1.title': 'One window.<br><em class="ser">Fourteen</em> applications.',
+    'a1.lede': 'Every icon in the rail is a full app, not a panel. Most of them belong to the workspace, so switching client switches the repositories, the collections, the connections, the notes and the designs together — and none of them leaks into the next client’s window.',
     'a1.s1k': 'Git', 'a1.s1h': 'History, readable at a glance',
     'a1.s1p': 'Commit graph with its branches, unified or side-by-side diff, stashes, remotes and an <b>undo commit</b> for when you get it wrong. Background fetch always tells you how many commits you are ahead or behind.',
     'a1.s2k': 'Editor', 'a1.s2h': 'The same Monaco, wired to the repository',
@@ -45,24 +45,29 @@
     'a1.s5p': 'DBML as text, drawn live — and the drawing is not read-only: every gesture is applied as a text edit, so ⌘Z takes it back like a keystroke. Next to it, the full draw.io, offline.',
 
     'tools.eyebrow': 'The full rail',
-    'tools.title': 'Fifteen apps that share <em class="ser">one</em> workspace',
+    'tools.title': 'Fourteen apps, and <em class="ser">each</em> repository’s tabs',
     'tools.hint': 'Keep scrolling',
 
+    't.api.n': 'API client', 't.api.d': 'Six protocols, collections, environments, pre-request scripts and tests in JavaScript.',
+    't.db.n': 'Databases', 't.db.d': '66 databases, SQLite to Snowflake: a SQL console with EXPLAIN, row editing in a grid and an SSH tunnel. And the brokers: Kafka, RabbitMQ, NATS and Event Hubs.',
+    't.ag.n': 'Agents', 't.ag.d': 'A role with its own model and instructions. Tasks, chains and teams, with a human gate wherever you say.',
+    't.spec.n': 'Specs', 't.spec.d': 'From a document to a backlog: stories and Gherkin criteria verified against your code, and the technical wiki, published where your team reads them.',
+    't.rem.n': 'Remote', 't.rem.d': 'SSH sessions with your keys, SFTP and FTP both ways, port forwarding and cloud storage.',
+    't.note.n': 'Notes', 't.note.d': 'Markdown notebooks for the decision, the runbook and the postmortem, with an AI panel, templates and recorded meetings.',
+    't.dia.n': 'Diagrams', 't.dia.d': 'DBML drawn while you type, editable from the canvas — and the full draw.io, offline.',
+    't.key.n': 'Llavero', 't.key.d': 'A vault with a master password stretched with Argon2id and every item sealed with AES-256-GCM.',
+    't.chat.n': 'Chat', 't.chat.d': 'Your conversations with the AI CLIs in one list, with or without a repository: pinned, searchable and grouped into projects.',
+    't.flow.n': 'Flows', 't.flow.d': 'Node-based automations: schedules, scripts, APIs and AI.',
+    't.arch.n': 'Architecture', 't.arch.d': 'A system’s architecture as a document: drawn, reviewed, simulated and explained.',
+    't.des.n': 'Design', 't.des.d': 'UI/UX design with AI: screens with real layout, tokens, components and a prototype, exported to React. In beta.',
+    't.box.n': 'Containers', 't.box.d': 'Docker, Podman, Kubernetes and Azure on this machine: containers, images, volumes, networks and Compose, with their log and terminal.',
+    't.kit.n': 'Tools', 't.kit.d': 'A developer toolbox: encoders, JWT, formatters and generators. All local.',
     't.git.n': 'Git', 't.git.d': 'Graph, diffs, branches, stashes, undo commit and secret scanning before every commit.',
     't.pr.n': 'Pull requests', 't.pr.d': 'List, review, comment, approve and close. Several accounts per host, and a review from just the link.',
-    't.ci.n': 'Pipelines', 't.ci.d': 'The run as a waterfall, with ANSI logs inside the app and live refresh while it runs.',
     't.ed.n': 'Editor', 't.ed.d': 'Monaco with LSP, inline blame, split editors, Markdown preview and debugging over DAP.',
     't.term.n': 'Terminal and services', 't.term.d': 'Services start in dependency order and each waits on a real gate: a port, an HTTP probe, a line in the log.',
-    't.ag.n': 'Agents', 't.ag.d': 'A role with its own model and instructions. Tasks and chains with a human gate wherever you say.',
-    't.api.n': 'API client', 't.api.d': 'Six protocols, collections, environments, pre-request scripts and tests in JavaScript.',
-    't.db.n': 'Databases', 't.db.d': 'Full tree, SQL console with EXPLAIN, row editing in a grid and an SSH tunnel when there is a bastion.',
-    't.dia.n': 'Diagrams', 't.dia.d': 'DBML drawn while you type, editable from the canvas — and the full draw.io, offline.',
-    't.rem.n': 'Remote', 't.rem.d': 'SSH sessions with your keys, SFTP and FTP both ways, port forwarding and cloud storage.',
-    't.note.n': 'Notes', 't.note.d': 'Markdown notebooks for the decision, the runbook and the postmortem, with templates and an AI panel.',
-    't.key.n': 'Llavero', 't.key.d': 'A vault with a master password stretched with Argon2id and every item sealed with AES-256-GCM.',
-    't.story.n': 'Stories', 't.story.d': 'From a document to a backlog: Gherkin criteria, verified against your code and published to your board.',
-    't.wiki.n': 'Wiki', 't.wiki.d': 'It reads the code and writes the technical docs: per repository and per workspace, as a system.',
-    't.bk.n': 'Backups', 't.bk.d': 'Encrypted with your passphrase, scheduled and restorable. To a folder, Google Drive or OneDrive.',
+    't.rev.n': 'Reviewer', 't.rev.d': 'What was verified on the commit you are on, and the build, tests, SonarQube and Quality Gate pipeline running on your machine.',
+    't.ci.n': 'Pipelines', 't.ci.d': 'The run as a waterfall, with ANSI logs inside the app and live refresh while it runs.',
 
     'a2.eyebrow': 'Artificial intelligence',
     'a2.title': 'You don’t pick an AI.<br>You pick <em class="ser">who</em> does what.',
@@ -254,15 +259,16 @@
   /* ------------------------------------------------------------------ */
   var REPO = 'sorodriguezz/code-flow';
   var release = {
-    version: '1.20.1',
-    published: '2026-09-18',
-    win: 'https://github.com/' + REPO + '/releases/download/v1.20.1/CodeFlow_1.20.1_x64-setup.exe',
-    mac: 'https://github.com/' + REPO + '/releases/download/v1.20.1/CodeFlow_1.20.1_aarch64.dmg',
-    winSize: 76439847,
-    macSize: 84288448
+    version: '3.0.0',
+    published: '',
+    win: 'https://github.com/' + REPO + '/releases/latest',
+    mac: 'https://github.com/' + REPO + '/releases/latest',
+    winSize: 0,
+    macSize: 0
   };
 
-  function mb(bytes) { return bytes ? (bytes / 1048576).toFixed(1) + ' MB' : ''; }
+  /* Nothing, separator included, while the size is not known. */
+  function mb(bytes) { return bytes ? ' · ' + Math.round(bytes / 1048576) + ' MB' : ''; }
 
   function paintRelease() {
     $$('[data-version]').forEach(function (el) { el.textContent = release.version; });
@@ -276,6 +282,7 @@
       } catch (e) {}
     }
     $$('[data-published]').forEach(function (el) {
+      if (!release.published) { el.textContent = '—'; return; }
       try {
         el.textContent = new Date(release.published).toLocaleDateString(
           lang === 'en' ? 'en-GB' : 'es-ES', { year: 'numeric', month: 'short', day: 'numeric' });
@@ -287,8 +294,8 @@
       var meta = $('[data-dl-meta]', a);
       if (!meta) return;
       meta.textContent = win
-        ? '.exe · x64 · ' + mb(release.winSize)
-        : '.dmg · Apple Silicon · ' + mb(release.macSize);
+        ? '.exe · x64' + mb(release.winSize)
+        : '.dmg · Apple Silicon' + mb(release.macSize);
     });
   }
 
@@ -577,8 +584,9 @@
           hsTrack.style.transform = 'translate3d(' + (-pr * hsRange).toFixed(1) + 'px,0,0)';
           if (hsBar) hsBar.style.width = (pr * 100).toFixed(1) + '%';
           if (hsCount) {
-            var n = Math.min(15, Math.floor(pr * 14) + 1);
-            hsCount.textContent = (n < 10 ? '0' : '') + n + ' / 15';
+            var cards = hsTrack.children.length;
+            var n = Math.min(cards, Math.floor(pr * (cards - 1)) + 1);
+            hsCount.textContent = (n < 10 ? '0' : '') + n + ' / ' + cards;
           }
         }
 

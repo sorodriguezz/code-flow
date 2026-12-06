@@ -1,4 +1,4 @@
-//! «Entorno»'s commands: scan a repository's env files, see what its code reads, reveal one value,
+//! «Variables»'s commands: scan a repository's env files, see what its code reads, reveal one value,
 //! move one into the Llavero, add a missing key to the example file, and show what a service gets.
 //! See `repo_env` for the formats and the reference syntax.
 //!

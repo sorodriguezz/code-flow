@@ -11,6 +11,7 @@ import { useUiStore } from "../../state/uiStore";
 import { pushErrorToast } from "../../state/toastStore";
 import { recordExperience } from "../../lib/tauri/experiencesCommands";
 import { useT } from "../../state/languageStore";
+import { openRepoFile } from "../../lib/openRepoFile";
 import "../../lib/monacoSetup";
 
 /** How long after the last keystroke in the path field the file is read again. */
@@ -22,7 +23,17 @@ const READ_DELAY_MS = 250;
  * only part of a file and the user finishes the merge here. «Aplicar» writes the right side and opens
  * the file; a path that names no file yet creates it.
  */
-export function ApplyCodeModal({ request, repoPath }: { request: ApplyCodeRequest; repoPath: string }) {
+export function ApplyCodeModal({
+  request,
+  repoPath,
+  repoName,
+}: {
+  request: ApplyCodeRequest;
+  repoPath: string;
+  /** Said beside the path when the chat spans repositories (the workspace chat), so what is about
+   *  to be written is read as "this file of that repository" and not guessed. */
+  repoName?: string;
+}) {
   const t = useT();
   const monacoTheme = useThemeStore((s) => s.monacoTheme);
   const [path, setPath] = useState(request.path);
@@ -89,7 +100,9 @@ export function ApplyCodeModal({ request, repoPath }: { request: ApplyCodeReques
         response: applied,
         detail: { path: target, created: missing },
       });
-      useUiStore.getState().openInEditor(target);
+      // In the repository it was written to — not necessarily the one the editor has in front
+      // (a workspace chat's block names its own).
+      if (!openRepoFile(`${repoPath.replace(/[\\/]+$/, "")}/${target}`)) useUiStore.getState().openInEditor(target);
       close();
     } catch (e) {
       pushErrorToast(String(e));
@@ -127,6 +140,11 @@ export function ApplyCodeModal({ request, repoPath }: { request: ApplyCodeReques
           <label htmlFor="cf-apply-path" className="shrink-0 text-[12px] text-[var(--cf-text-muted)]">
             {t("chat.applyCodeFile")}
           </label>
+          {repoName && (
+            <span className="shrink-0 rounded bg-[var(--cf-surface-2)] px-1.5 py-0.5 font-mono text-[11.5px] text-[var(--cf-text-muted)]" title={repoPath}>
+              {repoName}/
+            </span>
+          )}
           <input
             id="cf-apply-path"
             value={path}

@@ -104,7 +104,7 @@ export function CallSettings() {
     let live = true;
     void teamCallPool().then((list) => { if (live) setPool(list); }).catch(() => { if (live) setPool([]); });
     return () => { live = false; };
-  }, [values === null, voices, revision]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [values === null, voices, revision]);
   // The natural voices speak at the pace each was recorded at: the speed below is the others'.
   const naturalPool = (pool ?? []).some((voice) => voice.kind === "pocket");
   // Heard as a call would say it: this voice, at the call's speed.

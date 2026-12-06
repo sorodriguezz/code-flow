@@ -201,7 +201,6 @@ export function ProjectInitModal({ onClose }: { onClose: () => void }) {
       cancelled = true;
     };
     // Once per opening.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useFocusTrap(panelRef, phase.kind === "form");
@@ -226,7 +225,6 @@ export function ProjectInitModal({ onClose }: { onClose: () => void }) {
     if (enginesSource) loadVersions(enginesSource);
     if (template.spring) loadSpring();
     // `enginesKey`, not `enginesSource`: a fresh object every render, the same registry.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [template, enginesKey, loadVersions, loadSpring, tick]);
 
   const versionLoad = template.versions ? versions[sourceKey(template.versions)] : undefined;
@@ -348,7 +346,6 @@ export function ProjectInitModal({ onClose }: { onClose: () => void }) {
     const list = [...template.requirements(ctx), { tool: "git" as ToolId }];
     return list.filter((req, at) => list.findIndex((other) => other.tool === req.tool) === at);
     // `ctx` is rebuilt every render; these are the parts requirements read.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [template, version, engines, opts, effectivePm, springRequest?.javaVersion, springRequest?.bootVersion]);
 
   const rows: CheckedRequirement[] = requirements.map((req) => {

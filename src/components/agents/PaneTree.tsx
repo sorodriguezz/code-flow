@@ -1,4 +1,5 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { beginEdgeResize } from "../../lib/useEdgeSlide";
 import type { PaneLeaf, PaneNode } from "../../lib/bench/layout";
 import { clampRatio } from "../../lib/bench/layout";
 
@@ -10,11 +11,13 @@ import { clampRatio } from "../../lib/bench/layout";
  * one box it divides — which is what keeps a two-level arrangement (one pane left, two stacked
  * right) from needing any geometry at all.
  *
- * **The drag is local state until it is let go.** Ratios live in the store, and the store persists
- * every write to SQLite; a drag that wrote through on every pointermove would be sixty round trips
- * a second and a re-render of every xterm in the tab per frame. So the divider tracks its own live
- * ratio, paints with it, and commits once on release. `onResize` is therefore called exactly once
- * per gesture.
+ * **The drag never reaches React until it is let go.** Ratios live in the store, and the store
+ * persists every write to SQLite; a drag that wrote through on every pointermove would be sixty
+ * round trips a second. Keeping the live ratio in component state avoided the round trips but still
+ * rendered every pane under the split on each pointer event, with a layout read apiece. So the
+ * divider writes the first half's `flex-basis` straight onto its element, once per frame, against
+ * the box it measured when the drag began, and commits once on release: `onResize` is called
+ * exactly once per gesture. The terminals under it fit once too, when the divider lands.
  */
 export function PaneTree({
   node,
@@ -49,38 +52,59 @@ function Split({
   renderPane: (pane: PaneLeaf) => ReactNode;
 }) {
   const boxRef = useRef<HTMLDivElement>(null);
-  /** Non-null only while a drag is in flight; the store's value is the truth otherwise. */
-  const [dragging, setDragging] = useState<number | null>(null);
+  const firstRef = useRef<HTMLDivElement>(null);
+  /** Only whether a drag is in flight — what the divider's colour needs. The ratio itself is in `live`. */
+  const [dragging, setDragging] = useState(false);
+  /** The drag in flight: the box it divides, as measured when it began, and the newest ratio. */
+  const live = useRef<{ start: number; span: number; ratio: number; frame: number; land: () => void } | null>(null);
   const row = node.dir === "row";
-  const ratio = dragging ?? node.ratio;
+
+  const paint = () => {
+    const drag = live.current;
+    if (!drag) return;
+    drag.frame = 0;
+    if (firstRef.current) firstRef.current.style.flexBasis = `${drag.ratio * 100}%`;
+  };
+
+  const finish = (commit: boolean) => {
+    const drag = live.current;
+    if (!drag) return;
+    live.current = null;
+    cancelAnimationFrame(drag.frame);
+    if (firstRef.current) firstRef.current.style.flexBasis = `${(commit ? drag.ratio : node.ratio) * 100}%`;
+    if (commit && drag.ratio !== node.ratio) onResize(path, drag.ratio);
+    setDragging(false);
+    drag.land();
+  };
+  // A split removed mid-drag (its pane closed by a shortcut) must still land the edge it holds.
+  const finishRef = useRef(finish);
+  finishRef.current = finish;
+  useEffect(() => () => finishRef.current(false), []);
 
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
+    const box = boxRef.current?.getBoundingClientRect();
+    const span = box ? (row ? box.width : box.height) : 0;
+    if (!box || span < 1) return;
     // Captured, so the drag survives the pointer leaving the divider — which it does immediately,
     // since the divider is four pixels wide and the hand moves faster than that.
     e.currentTarget.setPointerCapture(e.pointerId);
-    setDragging(node.ratio);
+    live.current = { start: row ? box.left : box.top, span, ratio: node.ratio, frame: 0, land: beginEdgeResize() };
+    setDragging(true);
   };
 
   const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (dragging === null) return;
-    const box = boxRef.current?.getBoundingClientRect();
-    if (!box) return;
-    const span = row ? box.width : box.height;
-    if (span < 1) return;
-    const at = row ? e.clientX - box.left : e.clientY - box.top;
-    setDragging(clampRatio(at / span));
+    const drag = live.current;
+    if (!drag) return;
+    drag.ratio = clampRatio(((row ? e.clientX : e.clientY) - drag.start) / drag.span);
+    if (!drag.frame) drag.frame = requestAnimationFrame(paint);
   };
 
-  const onPointerUp = () => {
-    if (dragging === null) return;
-    onResize(path, dragging);
-    setDragging(null);
-  };
+  const onPointerUp = () => finish(true);
 
   return (
     <div ref={boxRef} className={`flex min-h-0 min-w-0 flex-1 ${row ? "flex-row" : "flex-col"}`}>
-      <div style={{ flexBasis: `${ratio * 100}%` }} className="flex min-h-0 min-w-0 flex-shrink flex-grow-0">
+      <div ref={firstRef} style={{ flexBasis: `${node.ratio * 100}%` }} className="flex min-h-0 min-w-0 flex-shrink flex-grow-0">
         <PaneTree node={node.a} path={`${path ? `${path}.` : ""}a`} onResize={onResize} renderPane={renderPane} />
       </div>
 
@@ -97,7 +121,7 @@ function Split({
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
         className={`group relative z-10 shrink-0 ${row ? "w-px cursor-col-resize" : "h-px cursor-row-resize"}`}
-        style={{ background: dragging !== null ? "var(--cf-accent)" : "var(--cf-border)" }}
+        style={{ background: dragging ? "var(--cf-accent)" : "var(--cf-border)" }}
       >
         <span
           aria-hidden

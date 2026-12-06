@@ -318,7 +318,6 @@ export function ServicesDock() {
       // the list, switching here is not asking for a new one — "open one" in its section is.
       if (!restored && !workspaceProjects.some((p) => hasTabs(p.id))) await openNew(target.id, target.local_path);
     })().catch((e: unknown) => pushErrorToast(String(e)));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeProjectId, view, open, workspaceProjects]);
 
   /**

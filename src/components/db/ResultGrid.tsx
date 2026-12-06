@@ -382,7 +382,6 @@ export function ResultGrid({
   useLayoutEffect(() => {
     if (pressing.current) clearPending.current = true;
     else scrollPickedClear();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [keepClear, bottomInset]);
   const endPress = () => {
     sweep.end();

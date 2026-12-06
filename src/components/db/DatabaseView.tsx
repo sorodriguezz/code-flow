@@ -20,6 +20,7 @@ import { Segmented } from "../common/Segmented";
 import { Tooltip } from "../common/Tooltip";
 import { HostKeyDialog } from "../common/HostKeyDialog";
 import { DbExplorer } from "./DbExplorer";
+import { DataFilesPanel } from "./datafiles/DataFilesPanel";
 import { SqlConsolePanel } from "./SqlConsolePanel";
 import { useDbModelSweep } from "./DocumentsView";
 import { DataTabPanel } from "./DataTabPanel";
@@ -78,6 +79,9 @@ import { useDriverStore } from "../../state/driverStore";
 export function DatabaseView() {
   const tabs = useDbStore((s) => s.tabs);
   const activeTabId = useDbStore((s) => s.activeTabId);
+  // «Archivos de datos» takes the main area while its section is the one showing: files are not
+  // connections, so they are not tabs among the connections' (see `DataFilesPanel`).
+  const showingFiles = useDbStore((s) => s.section === "files");
   useDbModelSweep(useMemo(() => tabs.map((tab) => tab.id), [tabs]));
   const modal = useDbModalStore((s) => s.modal);
   const closeModal = useDbModalStore((s) => s.closeDbModal);
@@ -113,6 +117,8 @@ export function DatabaseView() {
       if (e.defaultPrevented || !(e.metaKey || e.ctrlKey) || e.altKey) return;
       if (useDbModalStore.getState().modal !== null) return;
       const store = useDbStore.getState();
+      // While «Archivos de datos» has the screen the tabs are out of sight: ⌘W must not close one.
+      if (store.section === "files") return;
       const tab = store.tabs.find((entry) => entry.id === store.activeTabId);
       if (!tab) return;
       if (e.key === "w") {
@@ -130,9 +136,11 @@ export function DatabaseView() {
         <DbExplorer />
 
         <div className={`flex min-w-0 flex-1 flex-col overflow-hidden ${CARD}`}>
-          {tabs.length > 0 && <DbTabStrip />}
+          {tabs.length > 0 && !showingFiles && <DbTabStrip />}
           <div className="min-h-0 flex-1">
-            {activeTab === null ? (
+            {showingFiles ? (
+              <DataFilesPanel />
+            ) : activeTab === null ? (
               <DbEmptyState />
             ) : activeTab.kind === "console" ? (
               <SqlConsolePanel tab={activeTab} />

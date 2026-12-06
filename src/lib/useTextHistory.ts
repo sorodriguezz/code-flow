@@ -167,7 +167,6 @@ export function useTextHistory({
     s.now = { value, start: value.length, end: value.length };
     s.at = 0;
     publish();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value]);
 
   // Declared after the sync above so that when both fire in the same commit — the field pointed at
@@ -179,7 +178,6 @@ export function useTextHistory({
     s.now = { value: latest.current, start: latest.current.length, end: latest.current.length };
     s.at = 0;
     publish();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resetKey]);
 
   return {

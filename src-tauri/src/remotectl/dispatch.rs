@@ -2101,8 +2101,6 @@ mod tests {
         "services_free_port",
         "set_setting",
         // Credentials and the keyring.
-        "get_github_token",
-        "get_gitlab_token",
         "get_ado_pat",
         "set_github_token",
         "remote_get_password",

@@ -541,7 +541,7 @@ export const DbmlCanvas = memo(forwardRef<
       field.setSelectionRange(field.value.length, field.value.length);
     });
     return () => cancelAnimationFrame(frame);
-  }, [noteEditing?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [noteEditing?.id]);
   /** The table whose name is being typed over, and the box it sits in. */
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
   /**
@@ -1015,7 +1015,6 @@ export const DbmlCanvas = memo(forwardRef<
   useLayoutEffect(() => {
     if (fitted.current) fit();
     // `fit` is deliberately absent: this is about density, not about the layout it also depends on.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [density]);
 
   /**
@@ -1417,7 +1416,6 @@ export const DbmlCanvas = memo(forwardRef<
     matchSink.current?.(ids.length);
     if (ids.length > 0) focusTable(ids[0]);
     // `focusTable` is stable per layout; re-running on it alone would re-centre on every relayout.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [matchKey]);
 
   return (

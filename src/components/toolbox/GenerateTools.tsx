@@ -1,6 +1,6 @@
 /** «Generadores»: ids, passwords, hashes, HMAC, QR codes, fake data and RUTs. */
 import { useMemo, useRef, useState, type ReactNode } from "react";
-import { CheckCircle2, FileDown, FileUp, ImageDown, RefreshCw, XCircle } from "lucide-react";
+import { Check, CheckCircle2, FileDown, FileUp, ImageDown, RefreshCw, XCircle } from "lucide-react";
 import qrcode from "qrcode-generator";
 import { Segmented } from "../common/Segmented";
 import { Select } from "../common/Select";
@@ -31,7 +31,7 @@ import { FAKE_FIELDS, fakeRecords, formatRut, randomRut, rutCheckDigit, validate
 import { jsonToCsv } from "../../lib/toolbox/csv";
 import { toLocalIso } from "../../lib/toolbox/time";
 import { saveBytes } from "../../lib/diagrams/exportFile";
-import { CopyButton, FactTable, Labeled, OptionsRow, PaneHead, paneClass, smallInput, Split, TextPane, useAsyncResult } from "./kit";
+import { CopyButton, FactTable, Labeled, OptionsRow, PaneHead, paneClass, smallInput, Split, TextPane, useAsyncResult, WeakNote } from "./kit";
 import { CheckLabel } from "./EncodeTools";
 
 type IdKind = "v4" | "v7" | "ulid" | "nanoid";
@@ -51,7 +51,7 @@ export function UuidTool() {
       return upper && kind !== "nanoid" ? shaped.toUpperCase() : shaped;
     };
     return Array.from({ length: Math.min(Math.max(1, count), 1000) }, make).join("\n");
-  }, [kind, count, upper, hyphens, seed]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [kind, count, upper, hyphens, seed]);
   const info = inspect.trim() ? inspectUuid(inspect) : null;
   const ulidDate = inspect.trim() && !info ? ulidTime(inspect) : null;
   return (
@@ -83,11 +83,12 @@ export function UuidTool() {
         <TextPane label={t("toolbox.output")} value={ids} />
         <div className="flex min-h-0 flex-col gap-3">
           <div className={`${paneClass} shrink-0`}>
-            <PaneHead label={t("toolbox.uuid.inspect")} />
+            <PaneHead label={t("toolbox.uuid.inspect")} hint={t("toolbox.uuid.inspectHint")} flush />
             <input className="h-9 bg-transparent px-3 font-mono text-[12.5px] text-[var(--cf-text)] outline-none" value={inspect} spellCheck={false} placeholder="018f…-7…" onChange={(e) => setInspect(e.target.value)} />
           </div>
           {info ? (
             <FactTable
+              plain
               rows={[
                 [t("toolbox.uuid.version"), String(info.version)],
                 [t("toolbox.uuid.variant"), info.variant],
@@ -95,7 +96,7 @@ export function UuidTool() {
               ]}
             />
           ) : ulidDate ? (
-            <FactTable rows={[[t("toolbox.uuid.created"), toLocalIso(ulidDate)]]} />
+            <FactTable plain rows={[[t("toolbox.uuid.created"), toLocalIso(ulidDate)]]} />
           ) : inspect.trim() ? (
             <span className="text-[12px] text-[var(--cf-danger)]">{t("toolbox.uuid.notId")}</span>
           ) : null}
@@ -124,7 +125,7 @@ export function PasswordTool() {
     return Array.from({ length: n }, () =>
       kind === "password" ? generatePassword(o) : kind === "passphrase" ? generatePassphrase(words, sep, cap, withNumber) : pick(RANDOM_ALPHABETS[alphabet], Math.min(Math.max(1, length), 4096)),
     );
-  }, [kind, o, words, sep, cap, withNumber, alphabet, length, count, seed]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [kind, o, words, sep, cap, withNumber, alphabet, length, count, seed]);
   const bits =
     kind === "password"
       ? entropyBits(passwordAlphabet(o).join("").length, o.length)
@@ -213,15 +214,34 @@ const FORMATS = [
   { value: "base64", label: "Base64" },
 ];
 
+/**
+ * What there is to know about each digest besides its value: how long it is, and whether it still
+ * holds against someone trying to forge a match. The three that do not are marked on their result,
+ * because the tool prints all six side by side and nothing else says they are not equals.
+ */
+const HASH_INFO: Record<HashAlgorithm, { bits: number; weak: boolean; key: "md5" | "sha1" | "sha256" | "sha384" | "sha512" | "crc32" }> = {
+  MD5: { bits: 128, weak: true, key: "md5" },
+  "SHA-1": { bits: 160, weak: true, key: "sha1" },
+  "SHA-256": { bits: 256, weak: false, key: "sha256" },
+  "SHA-384": { bits: 384, weak: false, key: "sha384" },
+  "SHA-512": { bits: 512, weak: false, key: "sha512" },
+  CRC32: { bits: 32, weak: true, key: "crc32" },
+};
+
 export function HashTool() {
   const t = useT();
   const [mode, setMode] = useToolField<"text" | "file">("hash", "mode", "text");
   const [input, setInput] = useToolField("hash", "input", "");
   const [format, setFormat] = useToolField<"hex" | "HEX" | "base64">("hash", "format", "hex");
   const [compare, setCompare] = useToolField("hash", "compare", "");
+  // Which digests are listed. All six until the user narrows it: the comparison below checks the
+  // pasted hash against every algorithm either way, listed or not.
+  const [listed, setListed] = useToolField<HashAlgorithm[]>("hash", "algorithms", HASH_ALGORITHMS);
+  const [about, setAbout] = useState<HashAlgorithm>("SHA-256");
   const [file, setFile] = useState<{ name: string; size: number; bytes: Uint8Array } | null>(null);
   const picker = useRef<HTMLInputElement>(null);
   const bytes = mode === "text" ? utf8(input) : file?.bytes ?? null;
+  const hasInput = mode === "text" ? Boolean(input) : Boolean(file);
   const result = useAsyncResult(async () => {
     if (!bytes || (mode === "text" && !input)) return null;
     const out: [HashAlgorithm, string][] = [];
@@ -230,6 +250,12 @@ export function HashTool() {
   }, [input, file, mode, format], mode === "text" ? 80 : 0);
   const needle = compare.trim().toLowerCase();
   const matched = needle ? result.value?.find(([, v]) => v.toLowerCase() === needle)?.[0] : undefined;
+  const rows = (hasInput ? result.value ?? [] : []).filter(([alg]) => listed.includes(alg));
+  // Between the first keystroke and the first digest there is nothing to judge yet: saying «no
+  // algorithm ticked» or «does not match» for those milliseconds would be a wrong answer, however
+  // briefly it is on screen.
+  const pending = hasInput && !result.value;
+  const info = HASH_INFO[about];
   return (
     <>
       <OptionsRow>
@@ -246,38 +272,132 @@ export function HashTool() {
         <Labeled label={t("toolbox.format")}>
           <Select size="compact" value={format} onChange={(v) => setFormat(v as "hex")} options={FORMATS} />
         </Labeled>
-        {mode === "file" ? (
-          <>
-            <input ref={picker} type="file" className="hidden" onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) void f.arrayBuffer().then((b) => setFile({ name: f.name, size: f.size, bytes: new Uint8Array(b) }));
-            }} />
-            <button type="button" className={buttonClass({ size: "sm" })} onClick={() => picker.current?.click()}>
-              <FileUp size={13} />
-              {t("toolbox.pickFile")}
-            </button>
-            {file ? <span className="text-[12px] text-[var(--cf-text-muted)]">{file.name} · {file.size.toLocaleString()} B</span> : null}
-          </>
-        ) : null}
       </OptionsRow>
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 xl:grid-cols-2">
-        {mode === "text" ? <TextPane label={t("toolbox.input")} value={input} onChange={setInput} /> : <div className={`${paneClass} items-center justify-center text-[12px] text-[var(--cf-text-faint)]`}>{file ? file.name : t("toolbox.hash.fileHint")}</div>}
-        <div className="flex min-h-0 flex-col gap-3">
-          <FactTable rows={(result.value ?? []).map(([alg, v]) => [alg, v])} />
-          <div className={`${paneClass} shrink-0`}>
-            <PaneHead label={t("toolbox.hash.compare")}>
-              {needle ? (
-                matched ? (
-                  <span className="inline-flex items-center gap-1 text-[12px] text-[var(--cf-success)]"><CheckCircle2 size={13} />{matched}</span>
+      {/* `shrink-0` on each block: this tool is a page that scrolls, not panes that share a fixed
+          height — six results and a comparison do not fit a short window, and squeezing them
+          would hide the digests the tool exists to show. */}
+      <div className="grid shrink-0 grid-cols-1 gap-3 xl:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
+        {mode === "text" ? (
+          <TextPane label={t("toolbox.input")} value={input} onChange={setInput} placeholder={t("toolbox.hash.placeholder")} />
+        ) : (
+          <div className={paneClass}>
+            <PaneHead label={t("toolbox.input")} hint={t("toolbox.hash.fileHint")} flush />
+            <div className="flex min-h-[7.5rem] flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-[12.5px] text-[var(--cf-text-muted)]">
+              <span className="max-w-full break-all">{file ? file.name : t("toolbox.hash.noFile")}</span>
+              <input
+                ref={picker}
+                type="file"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) void f.arrayBuffer().then((b) => setFile({ name: f.name, size: f.size, bytes: new Uint8Array(b) }));
+                }}
+              />
+              <button type="button" className={buttonClass({ size: "sm" })} onClick={() => picker.current?.click()}>
+                <FileUp size={13} />
+                {t("toolbox.pickFile")}
+              </button>
+            </div>
+            {file ? (
+              <div className="shrink-0 border-t border-[var(--cf-border)] px-3 py-1.5 text-[11px] tabular-nums text-[var(--cf-text-muted)]">
+                {t("toolbox.stats.bytes", { n: file.size.toLocaleString() })}
+              </div>
+            ) : null}
+          </div>
+        )}
+        <div className="flex min-w-0 flex-col gap-3">
+          <div className={paneClass}>
+            <PaneHead label={t("toolbox.hash.algorithms")} hint={t("toolbox.hash.algorithmsHint")} flush />
+            <div className="grid grid-cols-2 gap-1.5 px-3 pb-2 sm:grid-cols-3">
+              {HASH_ALGORITHMS.map((alg) => {
+                const on = listed.includes(alg);
+                return (
+                  <button
+                    key={alg}
+                    type="button"
+                    aria-pressed={on}
+                    className={`flex h-8 items-center gap-2 rounded-lg border px-2.5 text-left text-[12.5px] font-medium transition-colors duration-100 ${
+                      on
+                        ? "border-[var(--cf-accent-line)] bg-[var(--cf-accent-soft)] text-[var(--cf-text)]"
+                        : "border-[var(--cf-border)] bg-[var(--cf-sunken)] text-[var(--cf-text-muted)] hover:text-[var(--cf-text)]"
+                    }`}
+                    onMouseEnter={() => setAbout(alg)}
+                    onFocus={() => setAbout(alg)}
+                    // In catalogue order whatever the order of the clicks, so the results never shuffle.
+                    onClick={() => setListed(HASH_ALGORITHMS.filter((other) => (other === alg ? !on : listed.includes(other))))}
+                  >
+                    <span
+                      aria-hidden
+                      className={`grid h-[15px] w-[15px] shrink-0 place-items-center rounded-[4px] border-[1.5px] ${
+                        on ? "border-[var(--cf-accent)] bg-[var(--cf-accent)] text-[var(--cf-on-accent)]" : "border-[var(--cf-text-faint)] text-transparent"
+                      }`}
+                    >
+                      <Check size={11} strokeWidth={3} />
+                    </span>
+                    {alg}
+                  </button>
+                );
+              })}
+            </div>
+            {/* What the algorithm under the pointer or the focus is good for. Room for three lines
+                is held so the cards below do not jump as the pointer crosses the six. */}
+            <p className="min-h-[3.4rem] px-3.5 pb-2.5 text-[12px] leading-snug text-[var(--cf-text-muted)]">
+              <b className="font-semibold text-[var(--cf-text)]">{about}</b> · {info.bits} bits. {t(`toolbox.hash.alg.${info.key}.use`)} {t(`toolbox.hash.alg.${info.key}.note`)}
+            </p>
+          </div>
+          <div className={paneClass}>
+            <PaneHead label={t("toolbox.hash.compare")} hint={t("toolbox.hash.compareHint")} flush />
+            <div className="flex flex-col gap-2 px-3 pb-3">
+              <input
+                className={`${smallInput} h-[30px] w-full font-mono text-[13px]`}
+                value={compare}
+                spellCheck={false}
+                aria-label={t("toolbox.hash.compare")}
+                placeholder={t("toolbox.hash.comparePlaceholder")}
+                onChange={(e) => setCompare(e.target.value)}
+              />
+              <span role="status" className={`inline-flex min-h-[18px] items-center gap-1.5 text-[12.5px] font-medium ${!needle || !hasInput || pending ? "text-[var(--cf-text-muted)]" : matched ? "text-[var(--cf-success)]" : "text-[var(--cf-danger)]"}`}>
+                {!needle || !hasInput || pending ? (
+                  t("toolbox.hash.compareIdle")
+                ) : matched ? (
+                  <>
+                    <CheckCircle2 size={13} />
+                    {t("toolbox.hash.match", { alg: matched })}
+                  </>
                 ) : (
-                  <span className="inline-flex items-center gap-1 text-[12px] text-[var(--cf-danger)]"><XCircle size={13} />{t("toolbox.hash.noMatch")}</span>
-                )
-              ) : null}
-            </PaneHead>
-            <input className="h-9 bg-transparent px-3 font-mono text-[12.5px] text-[var(--cf-text)] outline-none" value={compare} spellCheck={false} onChange={(e) => setCompare(e.target.value)} />
+                  <>
+                    <XCircle size={13} />
+                    {t("toolbox.hash.noMatch")}
+                  </>
+                )}
+              </span>
+            </div>
           </div>
         </div>
       </div>
+      <FactTable
+        className="shrink-0"
+        badges
+        status={rows.length ? t(rows.length === 1 ? "toolbox.hash.count.one" : "toolbox.hash.count.many", { n: rows.length }) : pending ? "" : t(hasInput ? "toolbox.hash.noneListed" : "toolbox.hash.waiting")}
+        elapsedMs={result.ms}
+        empty={t(pending ? "toolbox.hash.computing" : hasInput ? "toolbox.hash.noneListedHint" : "toolbox.hash.empty")}
+        rows={rows.map(([alg, value]) => ({
+          label: alg,
+          value,
+          hit: alg === matched,
+          meta: (
+            <>
+              {t("toolbox.hash.meta", { bits: HASH_INFO[alg].bits, chars: value.length })}
+              {HASH_INFO[alg].weak ? (
+                <>
+                  {" · "}
+                  <WeakNote>{t("toolbox.hash.weak")}</WeakNote>
+                </>
+              ) : null}
+            </>
+          ),
+        }))}
+      />
     </>
   );
 }
@@ -308,7 +428,7 @@ export function HmacTool() {
       </OptionsRow>
       <Split>
         <TextPane label={t("toolbox.hmac.message")} value={input} onChange={setInput} error={result.error} />
-        {result.value ? <FactTable rows={result.value} /> : <div className={`${paneClass} items-center justify-center text-[12px] text-[var(--cf-text-faint)]`}>{t("toolbox.hmac.needKey")}</div>}
+        {result.value ? <FactTable badges rows={result.value} elapsedMs={result.ms} /> : <div className={`${paneClass} items-center justify-center text-[12px] text-[var(--cf-text-faint)]`}>{t("toolbox.hmac.needKey")}</div>}
       </Split>
     </>
   );
@@ -397,7 +517,7 @@ export function FakeTool() {
     const cols = fields.join(", ");
     const lit = (v: unknown) => (typeof v === "number" ? String(v) : typeof v === "boolean" ? (v ? "TRUE" : "FALSE") : `'${String(v).replace(/'/g, "''")}'`);
     return rows.map((r) => `INSERT INTO people (${cols}) VALUES (${fields.map((f) => lit(r[f])).join(", ")});`).join("\n");
-  }, [fields, count, format, seedText, again]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [fields, count, format, seedText, again]);
   return (
     <>
       <OptionsRow>
@@ -443,7 +563,7 @@ export function RutTool() {
     const dv = !r.valid && /^\d{1,9}$/.test(bare) ? rutCheckDigit(bare) : "";
     return { line, r, dv, full: r.valid ? r.formatted : dv ? formatRut(bare) : "" };
   });
-  const generated = useMemo(() => Array.from({ length: Math.min(Math.max(1, count), 1000) }, () => randomRut(Math.random, 5_000_000, 25_000_000, dots)).join("\n"), [count, dots, again]); // eslint-disable-line react-hooks/exhaustive-deps
+  const generated = useMemo(() => Array.from({ length: Math.min(Math.max(1, count), 1000) }, () => randomRut(Math.random, 5_000_000, 25_000_000, dots)).join("\n"), [count, dots, again]);
   return (
     <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 xl:grid-cols-2">
       <div className="flex min-h-0 flex-col gap-3">

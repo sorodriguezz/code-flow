@@ -53,6 +53,7 @@
 mod automation;
 mod infra;
 mod knowhow;
+pub(crate) mod origin;
 pub(crate) mod place;
 mod vault;
 pub(crate) use vault::request_path;
@@ -192,11 +193,25 @@ struct AskEvent {
     /// Offer "allow in this terminal". Never for the guard or a Llavero secret: each of those is a
     /// different command every time, and one click must not approve the next one unseen.
     always: bool,
+    /// The chat the question comes from, when it is a chat turn's (`origin`): the window names it and
+    /// shows the question where that chat is. Filled in at the door ([`ask_user`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chat: Option<origin::AskChat>,
+    /// Who asked, as the request said it (a terminal's session, a turn's `mcp:…`) — only read to
+    /// find [`AskEvent::chat`], never sent.
+    #[serde(skip)]
+    session: String,
 }
 
 impl AskEvent {
     fn new(kind: &'static str, question: impl Into<String>, cwd: &str) -> Self {
         AskEvent { id: uuid::Uuid::new_v4().to_string(), kind, question: question.into(), cwd: cwd.trim().to_string(), ..Default::default() }
+    }
+
+    /// The same question, said to come from `request`'s session — see [`AskEvent::session`].
+    fn asked_by(mut self, request: &Request) -> Self {
+        self.session = request.session.clone();
+        self
     }
 }
 
@@ -244,7 +259,10 @@ impl Drop for FullAccess {
 
 /// Puts a question in front of the user and waits for the answer — the one door every verb that needs
 /// a human goes through. `None` when nobody answered in [`ASK_TIMEOUT`] or the window went away.
-async fn ask_user(app: &AppHandle, event: AskEvent) -> Option<Answer> {
+async fn ask_user(app: &AppHandle, mut event: AskEvent) -> Option<Answer> {
+    if event.chat.is_none() {
+        event.chat = origin::asking(&event.cwd, &event.session);
+    }
     let id = event.id.clone();
     let (sender, receiver) = tokio::sync::oneshot::channel();
     if let Ok(mut held) = pending().lock() {
@@ -262,6 +280,8 @@ async fn ask_user(app: &AppHandle, event: AskEvent) -> Option<Answer> {
             if let Ok(mut held) = pending().lock() {
                 held.remove(&id);
             }
+            // Nobody is waiting on it any more: the windows take the question down.
+            let _ = app.emit(ANSWERED_EVENT, &id);
             None
         }
     }
@@ -283,7 +303,7 @@ async fn approve(app: &AppHandle, request: &Request, target: &str, event: AskEve
         return Ok(());
     }
     let offered = event.always;
-    match ask_user(app, event).await {
+    match ask_user(app, event.asked_by(request)).await {
         Some(answer) if answer.yes => {
             if offered && answer.always {
                 if let Ok(mut held) = allowed().lock() {
@@ -298,6 +318,9 @@ async fn approve(app: &AppHandle, request: &Request, target: &str, event: AskEve
 }
 
 const TOOL_USE_APPROVAL_KIND: &str = "tool";
+
+/// Told to every window when a question stops waiting — answered, or timed out: its id.
+const ANSWERED_EVENT: &str = "agentcli:answered";
 
 pub(crate) async fn approve_tool_use(app: &AppHandle, cwd: &str, session: &str, tool_name: &str, detail: &str) -> Result<(), String> {
     let request = Request {
@@ -406,11 +429,14 @@ pub fn agentcli_focus(workspace: String, project: String, task: String) {
 /// printed either way. Dismissing is a no with nothing typed. `always` is "allow in this terminal",
 /// read only where the question offered it.
 #[tauri::command]
-pub fn agentcli_answer(id: String, yes: bool, text: String, always: Option<bool>) {
+pub fn agentcli_answer(app: AppHandle, id: String, yes: bool, text: String, always: Option<bool>) {
     let sender = pending().lock().ok().and_then(|mut held| held.remove(&id));
     if let Some(sender) = sender {
         let _ = sender.send(Answer { yes, text, always: always.unwrap_or(false) });
     }
+    // A question can be on screen in more than one window (the main one keeps what a chat's own
+    // window shows, in case that window closes): answered in one, it leaves all of them.
+    let _ = app.emit(ANSWERED_EVENT, &id);
 }
 
 /// What `cf` is told for an answer. A no with nothing typed still says "no", so a script that
@@ -426,11 +452,6 @@ fn reply_for(answer: Answer) -> Reply {
     }
 }
 
-/// Where the endpoint is, for the settings pane that says whether it is up.
-#[tauri::command]
-pub fn agentcli_endpoint() -> Option<u16> {
-    ENDPOINT.get().map(|(port, _)| *port)
-}
 
 /// Binds the endpoint and serves it. Called once, from `setup`.
 ///
@@ -662,7 +683,7 @@ async fn dispatch(request: Request, app: &AppHandle) -> Reply {
             if question.is_empty() {
                 return Reply::no("nothing to ask");
             }
-            match ask_user(app, AskEvent::new("ask", question, &request.cwd)).await {
+            match ask_user(app, AskEvent::new("ask", question, &request.cwd).asked_by(&request)).await {
                 Some(answer) => reply_for(answer),
                 None => Reply::no("no answer"),
             }
@@ -677,7 +698,7 @@ async fn dispatch(request: Request, app: &AppHandle) -> Reply {
             if question.trim().is_empty() || options.len() < 2 {
                 return Reply::no("usage: cf choose <question> <option> <option> ...");
             }
-            let mut event = AskEvent::new("choose", question.trim(), &request.cwd);
+            let mut event = AskEvent::new("choose", question.trim(), &request.cwd).asked_by(&request);
             event.options = options;
             match ask_user(app, event).await {
                 Some(answer) => reply_for(answer),
@@ -688,7 +709,7 @@ async fn dispatch(request: Request, app: &AppHandle) -> Reply {
         // the command, the one argument why `cf` held it.
         "guard" => {
             let reason = request.args.first().map(String::as_str).unwrap_or_default();
-            let mut event = AskEvent::new("guard", reason, &request.cwd);
+            let mut event = AskEvent::new("guard", reason, &request.cwd).asked_by(&request);
             event.detail = request.text.trim().to_string();
             match ask_user(app, event).await {
                 Some(answer) => reply_for(answer),

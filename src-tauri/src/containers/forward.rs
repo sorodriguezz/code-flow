@@ -69,7 +69,7 @@ fn forget_pid(pid: &Mutex<Option<u32>>) {
     }
 }
 
-fn kill_pid(pid: u32) {
+pub(super) fn kill_pid(pid: u32) {
     #[cfg(unix)]
     // SAFETY: `kill` takes integers; a process that has already gone answers ESRCH.
     unsafe {

@@ -2,7 +2,6 @@
 //! typed instead of said, the answer to a confirmation, an announcement, and — from every window —
 //! the interface's catalogue and the answers to its requests (`codi::ui`).
 
-use serde_json::Value;
 use tauri::{AppHandle, Emitter};
 use tokio_util::sync::CancellationToken;
 
@@ -410,11 +409,6 @@ pub fn codi_act_result(answer: ui::ActResult) {
     ui::answer(answer);
 }
 
-/// Runs one interface action from the window (a test, a shortcut): the same door as an engine's.
-#[tauri::command]
-pub async fn codi_act(app: AppHandle, action: String, params: Value) -> Result<ui::ActResult, String> {
-    ui::act(&app, &action, params, ui::Asker::Codi, false).await
-}
 
 #[cfg(test)]
 mod tests {

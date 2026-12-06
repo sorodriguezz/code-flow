@@ -8,7 +8,10 @@ import { ToastContainer } from "./components/common/Toast";
 import { DictationOverlay } from "./components/dictation/DictationOverlay";
 import { TitleTooltips } from "./components/common/TitleTooltips";
 import { ConfirmModal } from "./components/common/ConfirmModal";
+import { useObserveStore } from "./state/observeStore";
 import { PromptModal } from "./components/common/PromptModal";
+import { AgentAskModal } from "./components/agents/AgentAskModal";
+import { startAgentCli } from "./state/agentCliStore";
 import { ScopeShareModal } from "./components/common/ScopeShareModal";
 import { ViewSkeleton } from "./components/common/ViewSkeleton";
 import { DockSlot } from "./components/services/DockSlot";
@@ -217,6 +220,9 @@ function useSatelliteBoot(): boolean {
           : Promise.resolve(),
         // A chat island answers what other chats ask of its conversation (`lib/chatDelegate`).
         WINDOW.satellite?.kind === "chat" ? import("./lib/chatDelegate").then((m) => m.installChatDelegate()) : Promise.resolve(),
+        // And shows the approvals its own conversation's turns ask for, here rather than in the main
+        // window (`lib/askRouting`); `startAgentCli` subscribes to nothing else outside the main one.
+        WINDOW.satellite?.kind === "chat" ? Promise.resolve(startAgentCli()) : Promise.resolve(),
         // Whether the repository's Pipelines tab exists — the main window's rule, read here too.
         useVcsConnectionsStore.getState().refresh(),
         // Lands on the workspace of the window it was opened from — see `workspaceStore`'s
@@ -500,6 +506,19 @@ function RepoWindow({ projectId }: { projectId: string }) {
   );
 }
 
+const InvestigateHost = lazy(() => import("./components/observe/InvestigateDialog").then((m) => ({ default: m.InvestigateHost })));
+
+/** «Investigar», asked for from an island holding Containers: it opens here, over that island. */
+function Investigating() {
+  const asked = useObserveStore((state) => state.request !== null);
+  if (!asked) return null;
+  return (
+    <Suspense fallback={null}>
+      <InvestigateHost />
+    </Suspense>
+  );
+}
+
 function RepoTabs({ tab }: { tab: MainView }) {
   const [visited, setVisited] = useState<Set<MainView>>(new Set(["graph"]));
   useEffect(() => {
@@ -650,7 +669,7 @@ function ChatWindow({ refId }: { refId: string }) {
     return () => {
       cancelled = true;
     };
-  }, [ref?.surface, ref?.conversationId, workspaceId, projects, project]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [ref?.surface, ref?.conversationId, workspaceId, projects, project]);
 
   // The chat reads its repository from the store, as in the panel. Set, not recorded.
   useEffect(() => {
@@ -846,11 +865,14 @@ export default function SatelliteApp() {
           opened nothing. Everything else the main window mounts at its root
           — the palette, the settings panel, the tour, the notification cards — belongs to the shell
           this window does not have. */}
+      <Investigating />
       <ToastContainer />
       <MultiDiffHost />
       <ConfirmModal />
       <DictationOverlay shortcut />
       <PromptModal />
+      {/* A chat in its own window answers its own approvals — see `agentCliStore`. */}
+      {kind === "chat" && <AgentAskModal />}
       <ScopeShareModal />
       <TitleTooltips />
       {/* An app island switches its own workspace with the lock; a repository window holds one

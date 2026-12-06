@@ -124,7 +124,6 @@ export function TableDesignerModal({
   const statements = useMemo(() => {
     if (designProblems(design).length > 0) return [];
     return original ? alterSql(original, design, target) : createSql(design, target);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [design, original, schema, dialect]);
   const problems = designProblems(design);
   const script = statements.map((statement) => (statement.startsWith("--") ? statement : `${statement};`)).join("\n");

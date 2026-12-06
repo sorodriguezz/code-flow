@@ -41,6 +41,5 @@ export function useLiveEditing(
       detach?.();
     };
     // `project` is read through its id: a new object for the same project must not rebind.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editor, monaco, projectId, path, enabled, targets]);
 }

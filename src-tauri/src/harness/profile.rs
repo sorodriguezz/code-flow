@@ -18,6 +18,29 @@ use crate::db::models::Project;
 /// A profile proposed from the repository: the checks the app finds (`team::intelligence::detect_suites`),
 /// with HDP's gates and capabilities. A proposal for a person, never applied on its own.
 pub fn propose(root: &Path) -> Option<String> {
+    propose_with(root, &on_path)
+}
+
+/// Whether a program of that name is on the PATH the app runs commands with.
+fn on_path(tool: &str) -> bool {
+    let Some(paths) = std::env::var_os("PATH") else { return false };
+    std::env::split_paths(&paths).any(|dir| {
+        let found = dir.join(tool);
+        found.is_file() || (cfg!(windows) && ["exe", "cmd", "bat"].iter().any(|ext| found.with_extension(ext).is_file()))
+    })
+}
+
+/// Scanners a profile offers when the machine has them: static analysis and a credential scan,
+/// which no repository declares in its scripts. Each is **advisory** in the proposal — it reports
+/// and does not fail the change — because how strict a scanner should be is the team's to decide
+/// when it reads the profile; the person raises it to `blocking` there. What needs a running
+/// target (a DAST scan, a load test) is not proposed: there is nothing here to point it at.
+const SCANNERS: [(&str, &str, &str, &str); 2] = [
+    ("semgrep", "semgrep", "semgrep scan --config auto --error --quiet", "sast"),
+    ("gitleaks", "gitleaks", "gitleaks detect --no-git --no-banner --redact", "secrets"),
+];
+
+fn propose_with(root: &Path, has: &dyn Fn(&str) -> bool) -> Option<String> {
     let suites = crate::team::intelligence::detect_suites(root);
     let mut checks: Vec<QualityCheck> = Vec::new();
     for suite in suites {
@@ -52,8 +75,28 @@ pub fn propose(root: &Path) -> Option<String> {
             minimum_score: 100.0,
         });
     }
+    // A repository with nothing of its own to run gets no profile: a scanner alone is not one.
     if checks.is_empty() {
         return None;
+    }
+    for (id, tool, command, provides) in SCANNERS {
+        if has(tool) && !checks.iter().any(|c| c.id == id) {
+            checks.push(QualityCheck {
+                id: id.into(),
+                kind: None,
+                gate: "G2".into(),
+                severity: "advisory".into(),
+                required_from: "low".into(),
+                provides: vec![provides.into()],
+                timeout_seconds: 600,
+                command: Some(command.into()),
+                ratchet: None,
+                targets: Vec::new(),
+                test_command: None,
+                max_mutants: 50,
+                minimum_score: 100.0,
+            });
+        }
     }
     // Installed dependencies are read where they are, not copied into every candidate.
     let link: Vec<String> = ["node_modules", ".venv", "vendor"].iter().filter(|l| root.join(l).is_dir()).map(|l| l.to_string()).collect();
@@ -84,6 +127,11 @@ pub struct Status {
     /// Codex config names an `hdp` server.
     pub standalone_hdp: bool,
     pub checks: Vec<QualityCheck>,
+    /// The repository's architecture rules ([`super::architecture`]): how many there are, and
+    /// whether the file is the one a person approved — approved rules are a check even where
+    /// there is no profile to run.
+    pub architecture_rules: usize,
+    pub architecture_approved: bool,
 }
 
 pub fn status(conn: &Connection, project: &Project) -> Status {
@@ -97,7 +145,10 @@ pub fn status(conn: &Connection, project: &Project) -> Status {
         Err(e) => (std::fs::read_to_string(&path).unwrap_or_default(), String::new(), Some(e.message), Vec::new()),
     };
     let approved = !digest.is_empty() && approval.as_ref().is_some_and(|a| a.digest == digest);
+    let architecture = super::architecture::status(conn, project);
     Status {
+        architecture_rules: architecture.rules.rules.len(),
+        architecture_approved: architecture.approved,
         project_id: project.id.clone(),
         repository: super::repository_id(project),
         enabled,
@@ -239,10 +290,20 @@ mod tests {
         )
         .unwrap();
         std::fs::create_dir_all(root.join("node_modules")).unwrap();
-        let text = propose(root).unwrap();
+        let text = propose_with(root, &|_| false).unwrap();
         let profile = files::parse_profile(&text).unwrap();
         let ids: Vec<&str> = profile.checks.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(ids, vec!["unit", "integration", "lint", "typecheck"]);
+        // With the scanners installed they are offered too — advisory, so they report and do not
+        // fail a change until the person says so — and only the ones this machine has.
+        let with = files::parse_profile(&propose_with(root, &|tool| tool == "gitleaks").unwrap()).unwrap();
+        let scan = with.checks.last().unwrap();
+        assert_eq!((with.checks.len(), scan.id.as_str(), scan.severity.as_str(), scan.mandatory()), (5, "gitleaks", "advisory", false));
+        let both = files::parse_profile(&propose_with(root, &|_| true).unwrap()).unwrap();
+        assert_eq!(both.checks.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["unit", "integration", "lint", "typecheck", "semgrep", "gitleaks"]);
+        // A repository with nothing of its own to run is not given a profile made of scanners.
+        let empty = crate::harness::candidate::Scratch::new("hdp-propose-empty").unwrap();
+        assert!(propose_with(empty.path(), &|_| true).is_none());
         assert_eq!(profile.checks[0].command.as_deref(), Some("pnpm test"));
         assert_eq!(profile.checks[1].required_from, "medium");
         assert_eq!(profile.environment.link, vec!["node_modules"]);

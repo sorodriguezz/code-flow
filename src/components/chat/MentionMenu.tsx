@@ -1,12 +1,27 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { Braces, Folder, FolderGit2, GitBranch, GitCompareArrows, Layers, MessagesSquare, PenTool, StickyNote } from "lucide-react";
+import { Fragment, useEffect, useId, useMemo, useRef, useState } from "react";
+import { BookOpenText, Braces, Folder, FolderGit2, GitBranch, GitCommitHorizontal, GitCompareArrows, GitPullRequest, Layers, MessagesSquare, Network, PenTool, Send, StickyNote, Ticket, Workflow } from "lucide-react";
 import { FileGlyph } from "../common/FileGlyph";
-import { listRepoFiles } from "../../lib/tauri/commands";
+import { listCommitsPage, listRepoFiles } from "../../lib/tauri/commands";
 import { notesLoadTree } from "../../lib/tauri/notesCommands";
 import { chatArtifactsList, chatRefsList } from "../../lib/tauri/chatRefsCommands";
 import { designList } from "../../lib/tauri/designCommands";
+import { diagramsLoadTree } from "../../lib/tauri/diagramsCommands";
+import { linksSearch } from "../../lib/tauri/linksCommands";
 import { codemapFind, type SymbolHit } from "../../lib/tauri/codemapCommands";
 import { rankPaths } from "../../lib/fuzzyPath";
+import {
+  LINK_MENTION_REFS,
+  LINK_MENTION_WORDS,
+  commitCitation,
+  linkCitation,
+  linkMentionAt,
+  matchCommits,
+  mentionCategories,
+  type LinkMentionKind,
+  type MentionCategory,
+} from "../../lib/mentionCitations";
+import type { LinkCard } from "../../types/links";
+import type { TranslationKey } from "../../lib/i18n/translations";
 import { useLanguageStore, useT } from "../../state/languageStore";
 
 /**
@@ -18,18 +33,26 @@ import { useLanguageStore, useT } from "../../state/languageStore";
  *   en el chat» already sends) — and two that name no path: `@cambios`, the uncommitted changes, and
  *   `@rama`, what the branch adds over its base (`ai::special_mentions`, which attaches the diffs).
  * - **Workspace chat** (`repos`): the repositories first (`@api/`), then that repository's paths
- *   (`@api/src/app.ts`) — `ai::workspace_mentioned_paths` resolves them to absolute paths.
+ *   and symbols (`@api/src/app.ts`, `@api/src/app.ts:10-24`) — `ai::workspace_mentioned_paths`
+ *   resolves them to absolute paths — and its diffs, `@api:cambios` and `@api:rama`
+ *   (`workspace_chat_code::diff_notes`).
  * - **Both** (`workspaceId`): `[[` and part of a title offers the workspace's notes, inserted as
  *   `[[Título]]` — Notas' own link syntax — which `ai::note_mention_note` reads into the turn in
  *   full, under the knowledge rules (never a local-only book for a cloud engine). And the
  *   workspace's other chats and artifacts: `@chat:<título|id>` (`@chat:"dos palabras"`) and
  *   `@artefacto:<nombre>`, which `chat_refs::refs::mention_notes` reads into the turn — and the
  *   workspace's designs, `@diseño:<nombre>` (`design::mention`), so «implementa @diseño:Login» sends
- *   the design with the question.
+ *   the design with the question. And what the workspace knows by a link reference
+ *   (`lib/mentionCitations`, read by `links::cite`): `@ticket:ABC-5`, `@pr:web#42`,
+ *   `@pipeline:web#991`, `@request:"Crear orden"` — and `@commit:<hash>`, the commit's message and
+ *   diff. Never a database connection: a model is told nothing about one.
+ * - **A bare `@`** lists every category there is to type on into, so none has to be remembered.
  */
 
 /** Rows offered. The list is narrowed by typing, not by scrolling. */
 const MAX_ROWS = 12;
+/** After the categories a bare `@` lists: this many of the chat's own repositories or files. */
+const BARE_EXTRA = 6;
 /** Symbols among them, ahead of the paths: a name typed is more often a function than a file. */
 const MAX_SYMBOLS = 5;
 /** The index is asked once typing pauses, and only for a name long enough to mean something. */
@@ -44,8 +67,10 @@ const cache = new Map<string, { at: number; paths: string[] }>();
 
 /** One row of the menu. `insert` is what goes after the `@`. */
 export interface MentionItem {
-  kind: "path" | "symbol" | "changes" | "branch" | "repo" | "note" | "chat" | "artifact" | "design";
+  kind: "path" | "symbol" | "changes" | "branch" | "repo" | "note" | "chat" | "artifact" | "design" | "story" | "architecture" | LinkMentionKind;
   insert: string;
+  /** The heading this row is listed under, when the list is grouped (a bare `@`). */
+  group?: string;
   /** The bold part of the row and the muted part after it. */
   label: string;
   detail: string;
@@ -180,6 +205,143 @@ function useDesignNames(workspaceId: string | null, enabled: boolean) {
   return designs;
 }
 
+/** The words `@historia:` and `@arquitectura:` are typed with — the backend reads both of each
+ *  (`links::mention`). */
+const STORY_WORDS = ["historia:", "story:"];
+const ARCHITECTURE_WORDS = ["arquitectura:", "architecture:"];
+
+export interface StoryRow {
+  id: string;
+  title: string;
+  /** Its key on the board (`ABC-5`), empty while it is only a draft. */
+  key: string;
+  detail: string;
+}
+
+/** The workspace's stories whose title or board key holds `needle` — asked as it is typed, since a
+ *  workspace holds too many to list whole. */
+function useStories(workspaceId: string | null, needle: string, enabled: boolean): StoryRow[] {
+  const [stories, setStories] = useState<StoryRow[]>([]);
+  useEffect(() => {
+    if (!enabled || !workspaceId) {
+      setStories([]);
+      return;
+    }
+    let live = true;
+    const timer = window.setTimeout(() => {
+      linksSearch(needle, ["story"], workspaceId)
+        .then((cards) => {
+          if (live) setStories(cards.map((card) => ({ id: card.ref.slice(card.ref.indexOf(":") + 1), title: card.title, key: typeof card.nav.key === "string" ? card.nav.key : "", detail: card.subtitle })));
+        })
+        .catch(() => live && setStories([]));
+    }, SYMBOL_DELAY_MS);
+    return () => {
+      live = false;
+      window.clearTimeout(timer);
+    };
+  }, [workspaceId, needle, enabled]);
+  return stories;
+}
+
+/** What the workspace knows of one kind of link reference whose name holds `needle` — asked as it
+ *  is typed, as the person at the app sees it. What the model is told is decided later, by the
+ *  backend, as the engine that will read it. */
+function useLinkCards(workspaceId: string | null, kind: LinkMentionKind | null, needle: string, enabled: boolean): LinkCard[] {
+  const [cards, setCards] = useState<LinkCard[]>([]);
+  useEffect(() => {
+    if (!enabled || !workspaceId || !kind) {
+      setCards([]);
+      return;
+    }
+    let live = true;
+    const timer = window.setTimeout(() => {
+      linksSearch(needle, [LINK_MENTION_REFS[kind]], workspaceId)
+        .then((found) => live && setCards(found))
+        .catch(() => live && setCards([]));
+    }, SYMBOL_DELAY_MS);
+    return () => {
+      live = false;
+      window.clearTimeout(timer);
+    };
+  }, [workspaceId, kind, needle, enabled]);
+  return cards;
+}
+
+/** How many of the repository's latest commits `@commit:` offers. */
+const COMMITS_LISTED = 60;
+const commitCache = new Map<string, { at: number; commits: { id: string; short_id: string; summary: string }[] }>();
+
+/** The repository's latest commits, for `@commit:` in its chat. */
+function useRepoCommits(repoPath: string | null, enabled: boolean) {
+  const [commits, setCommits] = useState(() => (repoPath ? (commitCache.get(repoPath)?.commits ?? []) : []));
+  useEffect(() => {
+    if (!enabled || !repoPath) return;
+    const hit = commitCache.get(repoPath);
+    if (hit) setCommits(hit.commits);
+    if (hit && Date.now() - hit.at < FRESH_MS) return;
+    let live = true;
+    void listCommitsPage(repoPath, false, 0, COMMITS_LISTED)
+      .then((page) => {
+        const value = page.commits.map((c) => ({ id: c.id, short_id: c.short_id, summary: c.summary }));
+        commitCache.set(repoPath, { at: Date.now(), commits: value });
+        if (live) setCommits(value);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [repoPath, enabled]);
+  return commits;
+}
+
+/** The sentence that explains each category of a bare `@`. */
+const CATEGORY_DETAIL: Record<MentionCategory["kind"], TranslationKey> = {
+  changes: "chat.mentionChanges",
+  branch: "chat.mentionBranch",
+  commit: "chat.mentionCommit",
+  pr: "chat.mentionPr",
+  pipeline: "chat.mentionPipeline",
+  ticket: "chat.mentionTicket",
+  story: "chat.mentionStory",
+  design: "chat.mentionDesign",
+  architecture: "chat.mentionArchitecture",
+  request: "chat.mentionRequest",
+  chat: "chat.mentionChat",
+  artifact: "chat.mentionArtifact",
+};
+
+const architectureCache = new Map<string, { at: number; titles: string[] }>();
+
+/** The workspace's architecture documents («Arquitectura»), for `@arquitectura:`. */
+function useArchitectureTitles(workspaceId: string | null, enabled: boolean): string[] {
+  const [titles, setTitles] = useState(() => (workspaceId ? (architectureCache.get(workspaceId)?.titles ?? []) : []));
+  useEffect(() => {
+    if (!enabled || !workspaceId) return;
+    const hit = architectureCache.get(workspaceId);
+    if (hit) setTitles(hit.titles);
+    if (hit && Date.now() - hit.at < FRESH_MS) return;
+    let live = true;
+    void diagramsLoadTree(workspaceId)
+      .then((tree) => {
+        const value = tree.diagrams.filter((d) => d.format === "arch").map((d) => d.title);
+        architectureCache.set(workspaceId, { at: Date.now(), titles: value });
+        if (live) setTitles(value);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [workspaceId, enabled]);
+  return titles;
+}
+
+/** How a story is cited: by its board key when it has one (`historia:ABC-5`), by its title
+ *  otherwise, and by its id when the title was too long to be shown whole. */
+export function storyCitation(word: string, story: { id: string; title: string; key: string }): string {
+  if (story.key) return designCitation(word, story.key);
+  return story.title.endsWith("…") ? `${word}${story.id}` : designCitation(word, story.title);
+}
+
 /** How a design is cited: `diseño:Login`, quoted when the name has spaces. */
 export function designCitation(word: string, name: string): string {
   return /\s/.test(name) || name.includes('"') ? `${word}"${name.replace(/"/g, "")}"` : `${word}${name}`;
@@ -312,13 +474,30 @@ export function useMentions({
   const listedRepo = repos ? (inRepo?.path ?? null) : repoPath;
   const pathQuery = inRepo ? query.slice(slash + 1) : query;
   const paths = useRepoPaths(listedRepo, active && !noteMention && (!repos || inRepo !== null));
-  const symbols = useSymbols(repoPath, query, active && !noteMention && !repos);
+  // Symbols come from the index of the repository being typed into: the chat's own, or — in the
+  // workspace chat — the one named before the slash (`@api/applyDiscount`).
+  const symbols = useSymbols(repos ? (inRepo?.path ?? null) : repoPath, repos ? pathQuery : query, active && !noteMention && (!repos || inRepo !== null));
+  // The workspace chat: `@repo:` names one of that repository's diffs (`@api:cambios`, `@api:rama`).
+  const colon = query.indexOf(":");
+  const diffRepo = repos && colon > 0 && slash < 0 ? (repos.find((repo) => mentionName(repo.name).toLowerCase() === query.slice(0, colon).toLowerCase()) ?? null) : null;
   const notes = useNoteTitles(workspaceId, active && noteMention !== null);
   const refQuery = query.toLowerCase();
   const wantsRefs = active && !noteMention && !!workspaceId && (refQuery.startsWith("chat:") || /^(artefacto|artifact):/.test(refQuery) || (refQuery.length >= 2 && ("chat:".startsWith(refQuery) || "artefacto:".startsWith(refQuery) || "artifact:".startsWith(refQuery))));
   const chatRefs = useChatRefs(workspaceId, wantsRefs);
   const wantsDesigns = active && !noteMention && !!workspaceId && DESIGN_WORDS.some((w) => refQuery.startsWith(w) || (refQuery.length >= 2 && w.startsWith(refQuery)));
   const designs = useDesignNames(workspaceId, wantsDesigns);
+  const storyWord = !noteMention && workspaceId ? (STORY_WORDS.find((w) => refQuery.startsWith(w)) ?? null) : null;
+  const storyNeedle = storyWord ? query.slice(storyWord.length).replace(/"/g, "").trim() : "";
+  const stories = useStories(workspaceId, storyNeedle, active && storyWord !== null);
+  const wantsArchitecture = active && !noteMention && !!workspaceId && ARCHITECTURE_WORDS.some((w) => refQuery.startsWith(w) || (refQuery.length >= 2 && w.startsWith(refQuery)));
+  const architecture = useArchitectureTitles(workspaceId, wantsArchitecture);
+  // `@ticket:`, `@pr:`, `@pipeline:`, `@request:` and `@commit:` — `lib/mentionCitations`.
+  const linkMention = noteMention ? null : linkMentionAt(query);
+  // A repository chat reads its commits from the repository's own log; everything else, and a
+  // workspace chat's commits, from what the workspace has linked.
+  const ownCommits = linkMention?.kind === "commit" && !!repoPath && !repos;
+  const linkCards = useLinkCards(workspaceId, linkMention?.kind ?? null, linkMention?.needle ?? "", active && linkMention !== null && !ownCommits);
+  const commits = useRepoCommits(repoPath, active && ownCommits);
 
   const items = useMemo<MentionItem[]>(() => {
     if (!active) return [];
@@ -330,6 +509,45 @@ export function useMentions({
         .slice(0, MAX_ROWS)
         .map((note) => ({ kind: "note" as const, insert: note.title, label: note.title, detail: note.book || label }));
     }
+    // A bare `@`: every category there is, so none has to be remembered — then what the chat's own
+    // code offers (its repositories, or its first files).
+    if (query === "") {
+      const groupLabel = { code: t("chat.mentionGroupCode"), workspace: t("chat.mentionGroupWorkspace") };
+      const categories: MentionItem[] = mentionCategories(language, { repoChat: !!repoPath && !repos, workspace: !!workspaceId }).map((c) => ({
+        kind: c.kind,
+        insert: c.word,
+        label: c.word,
+        detail: t(CATEGORY_DETAIL[c.kind]),
+        group: groupLabel[c.group],
+      }));
+      if (repos) {
+        const own: MentionItem[] = repos.slice(0, BARE_EXTRA).map((repo) => ({
+          kind: "repo" as const,
+          insert: `${mentionName(repo.name)}/`,
+          label: mentionName(repo.name),
+          detail: repo.path,
+          group: t("chat.mentionGroupRepos"),
+        }));
+        return [...own, ...categories];
+      }
+      const files = rankPaths(paths, "", BARE_EXTRA).map((path) => ({ ...pathItem(path), group: t("chat.mentionGroupFiles") }));
+      return [...categories, ...files];
+    }
+    if (linkMention) {
+      if (ownCommits) {
+        return matchCommits(commits, linkMention.needle)
+          .slice(0, MAX_ROWS)
+          .map((commit) => ({ kind: "commit" as const, insert: commitCitation(commit.id), label: commit.short_id, detail: commit.summary }));
+      }
+      const rows: MentionItem[] = [];
+      for (const card of linkCards) {
+        const insert = linkCitation(linkMention.kind, card);
+        if (!insert || rows.some((row) => row.insert === insert)) continue;
+        rows.push({ kind: linkMention.kind, insert, label: card.title, detail: [card.subtitle, card.state].filter(Boolean).join(" · ") });
+        if (rows.length >= MAX_ROWS) break;
+      }
+      return rows;
+    }
     // `@diseño:` — the workspace's designs.
     const designPrefix = /^(diseño|diseno|design):/.exec(query.toLowerCase());
     if (workspaceId && designPrefix) {
@@ -338,6 +556,19 @@ export function useMentions({
         .filter((d) => fold(d.name).includes(needle))
         .slice(0, MAX_ROWS)
         .map((d) => ({ kind: "design" as const, insert: designCitation(designPrefix[0], d.name), label: d.name, detail: t("design.counts", { screens: d.screens, components: d.components }) }));
+    }
+    // `@historia:` — the workspace's stories, found by title or board key as it is typed.
+    if (storyWord) {
+      return stories.slice(0, MAX_ROWS).map((s) => ({ kind: "story" as const, insert: storyCitation(storyWord, s), label: s.title, detail: s.detail || t("chat.mentionStory") }));
+    }
+    // `@arquitectura:` — the workspace's architecture documents.
+    const architectureWord = ARCHITECTURE_WORDS.find((w) => query.toLowerCase().startsWith(w));
+    if (workspaceId && architectureWord) {
+      const needle = fold(query.slice(architectureWord.length).replace(/^"/, "").trim());
+      return architecture
+        .filter((title) => fold(title).includes(needle))
+        .slice(0, MAX_ROWS)
+        .map((title) => ({ kind: "architecture" as const, insert: designCitation(architectureWord, title), label: title, detail: t("chat.mentionArchitecture") }));
     }
     // `@chat:` and `@artefacto:` — the workspace's other chats and artifacts.
     const refPrefix = /^(chat|artefacto|artifact):/.exec(query.toLowerCase());
@@ -363,9 +594,43 @@ export function useMentions({
       if (word.startsWith(lower) || "artefacto:".startsWith(lower)) refRows.push({ kind: "artifact", insert: word, label: word, detail: t("chat.mentionArtifact") });
       const designWord = language === "es" ? "diseño:" : "design:";
       if (DESIGN_WORDS.some((w) => w.startsWith(lower))) refRows.push({ kind: "design", insert: designWord, label: designWord, detail: t("chat.mentionDesign") });
+      const storyHint = language === "es" ? "historia:" : "story:";
+      if (STORY_WORDS.some((w) => w.startsWith(lower))) refRows.push({ kind: "story", insert: storyHint, label: storyHint, detail: t("chat.mentionStory") });
+      const architectureHint = language === "es" ? "arquitectura:" : "architecture:";
+      if (ARCHITECTURE_WORDS.some((w) => w.startsWith(lower))) refRows.push({ kind: "architecture", insert: architectureHint, label: architectureHint, detail: t("chat.mentionArchitecture") });
+      for (const kind of ["ticket", "pr", "pipeline", "request", "commit"] as const) {
+        const word = LINK_MENTION_WORDS[kind];
+        if (word.startsWith(lower)) refRows.push({ kind, insert: word, label: word, detail: t(CATEGORY_DETAIL[kind]) });
+      }
+    } else if (!workspaceId && repoPath && query.length >= 2 && LINK_MENTION_WORDS.commit.startsWith(query.toLowerCase())) {
+      // A repository chat with no workspace still has its own commits.
+      refRows.push({ kind: "commit", insert: LINK_MENTION_WORDS.commit, label: LINK_MENTION_WORDS.commit, detail: t("chat.mentionCommit") });
     }
     if (repos) {
-      if (inRepo) return rankPaths(paths, pathQuery, MAX_ROWS).map((path) => pathItem(path, `${mentionName(inRepo.name)}/`));
+      const words = specialWords(language);
+      /** `@repo:cambios` and `@repo:rama` for `repo`, narrowed by what was typed after the colon. */
+      const diffRows = (repo: { name: string }, typed: string): MentionItem[] => {
+        const name = mentionName(repo.name);
+        const rows: MentionItem[] = [];
+        if (words.changes.startsWith(typed)) rows.push({ kind: "changes", insert: `${name}:${words.changes}`, label: `${name}:${words.changes}`, detail: t("chat.mentionChanges") });
+        if (words.branch.startsWith(typed)) rows.push({ kind: "branch", insert: `${name}:${words.branch}`, label: `${name}:${words.branch}`, detail: t("chat.mentionBranch") });
+        return rows;
+      };
+      if (diffRepo) return diffRows(diffRepo, query.slice(colon + 1).toLowerCase());
+      if (inRepo) {
+        const prefix = `${mentionName(inRepo.name)}/`;
+        // Nothing typed after the slash yet: the repository's diffs lead, ahead of its first files.
+        const lead = pathQuery === "" ? diffRows(inRepo, "") : [];
+        const found: MentionItem[] = symbols.map((hit) => ({
+          kind: "symbol",
+          insert: `${prefix}${hit.path}:${hit.start}-${hit.end}`,
+          label: hit.name,
+          detail: `${hit.path}:${hit.start}`,
+          path: hit.path,
+        }));
+        const rest = Math.max(0, MAX_ROWS - lead.length - found.length);
+        return [...lead, ...found, ...rankPaths(paths, pathQuery, rest).map((path) => pathItem(path, prefix))];
+      }
       const needle = query.toLowerCase();
       return [
         ...refRows,
@@ -390,7 +655,7 @@ export function useMentions({
     special.push(...refRows);
     const rest = MAX_ROWS - special.length - found.length;
     return [...special, ...found, ...rankPaths(paths, query, Math.max(0, rest)).map((path) => pathItem(path))];
-  }, [active, noteMention, notes, repos, inRepo, paths, pathQuery, query, symbols, language, t, workspaceId, chatRefs, designs]);
+  }, [active, noteMention, notes, repos, inRepo, paths, pathQuery, query, symbols, language, t, workspaceId, chatRefs, designs, storyWord, stories, architecture, linkMention?.kind, linkMention?.needle, ownCommits, linkCards, commits, repoPath, diffRepo, colon]);
 
   const [index, setIndex] = useState(0);
   useEffect(() => setIndex(0), [mention?.query, mention?.start]);
@@ -469,6 +734,20 @@ function ItemIcon({ item }: { item: MentionItem }) {
       return <Layers size={12} className="shrink-0 text-[var(--cf-accent)]" />;
     case "design":
       return <PenTool size={12} className="shrink-0 text-[var(--cf-accent)]" />;
+    case "story":
+      return <BookOpenText size={12} className="shrink-0 text-[var(--cf-accent)]" />;
+    case "architecture":
+      return <Network size={12} className="shrink-0 text-[var(--cf-accent)]" />;
+    case "ticket":
+      return <Ticket size={12} className="shrink-0 text-[var(--cf-accent)]" />;
+    case "pr":
+      return <GitPullRequest size={12} className="shrink-0 text-[var(--cf-accent)]" />;
+    case "pipeline":
+      return <Workflow size={12} className="shrink-0 text-[var(--cf-accent)]" />;
+    case "request":
+      return <Send size={12} className="shrink-0 text-[var(--cf-accent)]" />;
+    case "commit":
+      return <GitCommitHorizontal size={12} className={muted} />;
     case "symbol":
       return <Braces size={12} className="shrink-0 text-[var(--cf-accent)]" />;
     case "path":
@@ -505,8 +784,14 @@ export function MentionMenu({
         {t("chat.mentionTitle")}
       </p>
       {items.map((item, i) => (
+        <Fragment key={`${item.kind}:${item.insert}`}>
+        {item.group && item.group !== items[i - 1]?.group && (
+          // Not an option: the list's own headings, when a bare `@` lists everything there is.
+          <p role="presentation" className="px-2.5 pb-0.5 pt-1.5 text-[10.5px] font-semibold text-[var(--cf-text-muted)]">
+            {item.group}
+          </p>
+        )}
         <button
-          key={`${item.kind}:${item.insert}`}
           type="button"
           id={listboxId ? mentionOptionId(listboxId, i) : undefined}
           role="option"
@@ -525,6 +810,7 @@ export function MentionMenu({
           <span className="shrink-0 text-[var(--cf-text)]">{item.label}</span>
           <span className="min-w-0 truncate text-[11px] text-[var(--cf-text-faint)]">{item.detail}</span>
         </button>
+        </Fragment>
       ))}
     </div>
   );

@@ -330,6 +330,24 @@ interface RefreshOptions {
  */
 let statusRun = 0;
 
+/** Whether two answers of the backend say the same thing. Plain data off the IPC bridge. */
+function sameData(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!sameData(a[i], b[i])) return false;
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const keys = Object.keys(left);
+  if (keys.length !== Object.keys(right).length) return false;
+  for (const key of keys) if (!sameData(left[key], right[key])) return false;
+  return true;
+}
+
 async function guarded(
   set: (partial: Partial<RepoState>) => void,
   fn: () => Promise<void>,
@@ -1150,7 +1168,18 @@ export const useRepoStore = create<RepoState>((set, get) => ({
         // Stale by the time it landed: something newer has already asked, and this answer describes
         // a repository that has since changed. Dropping it is the whole point of the token.
         if (token !== statusRun || get().repoPath !== repoPath) return;
-        set({ status, workingDiff, stagedDiff });
+        // The watcher asks again every couple of seconds while files churn, and on every return to
+        // the window; most answers say what the last one said. Each part keeps the value it had
+        // when it reads the same, so the views that select it — the Changes list, the editor, both
+        // mounted whether or not they are on screen — are not rendered again for nothing.
+        const before = get();
+        const next = {
+          status: sameData(before.status, status) ? before.status : status,
+          workingDiff: sameData(before.workingDiff, workingDiff) ? before.workingDiff : workingDiff,
+          stagedDiff: sameData(before.stagedDiff, stagedDiff) ? before.stagedDiff : stagedDiff,
+        };
+        if (next.status === before.status && next.workingDiff === before.workingDiff && next.stagedDiff === before.stagedDiff) return;
+        set(next);
       },
       { ...options, read: true },
     );

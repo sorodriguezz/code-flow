@@ -183,7 +183,6 @@ export function VncCanvas({
       rfb.disconnect();
       rfbRef.current = null;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [url]);
 
   // Toggled live rather than through a reconnect: it is a property of this viewer, not of the

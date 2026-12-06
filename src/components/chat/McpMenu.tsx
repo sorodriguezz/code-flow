@@ -102,7 +102,6 @@ export function McpMenu({
   // servers' state is the CLI's and moves on its own (a sign-in, a new server).
   useEffect(() => {
     reload();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [provider, accountId, workspaceId, projectId, conversationId]);
 
   useEffect(() => {
@@ -120,12 +119,10 @@ export function McpMenu({
       document.removeEventListener("mousedown", onDown);
       document.removeEventListener("keydown", onKey);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
   useEffect(() => {
     if (embedded && visible) reload();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [embedded, visible]);
 
   const shownServers = holding

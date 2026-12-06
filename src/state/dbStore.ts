@@ -467,7 +467,7 @@ export interface DbSchemaTab {
 export type DbTab = DbConsoleTab | DbDataTab | DbDdlTab | DbDiagramTab | DbSchemaTab;
 
 /** Which explorer section the sidebar is showing. */
-export type DbSidebarSection = "explorer" | "history";
+export type DbSidebarSection = "explorer" | "history" | "files";
 
 interface PersistedTab {
   kind: DbTab["kind"];

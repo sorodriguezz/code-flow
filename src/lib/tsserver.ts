@@ -103,6 +103,10 @@ export interface TsEvent {
 export const onTsEvent = (handler: (event: TsEvent) => void) =>
   listen<TsEvent>("tsserver:event", (e) => handler(e.payload));
 
+/** The server of `root` was closed for going unused (`tsserver.rs`); it starts again on demand. */
+export const onTsSlept = (handler: (event: { root: string }) => void) =>
+  listen<{ root: string }>("tsserver:slept", (e) => handler(e.payload));
+
 /**
  * The project the running server answers for, and whether it is up — published by `useTypeScript`.
  *

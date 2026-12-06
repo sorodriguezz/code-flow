@@ -143,6 +143,16 @@ pub fn snapshot(root: &str) -> Result<(Arc<Snapshot>, BuildInfo), String> {
     map.refresh()
 }
 
+/// [`snapshot`] of the tree as it is this instant: every file is checked again, whatever the
+/// watcher reported and however recently the tree was looked at. For a verdict on a change — an
+/// architecture rule, a document's citation — where a file written a second ago is the point.
+pub fn snapshot_now(root: &str) -> Result<(Arc<Snapshot>, BuildInfo), String> {
+    let map = map_for(root);
+    let mut map = map.lock().map_err(|e| e.to_string())?;
+    map.dirty = true;
+    map.refresh()
+}
+
 /// The working tree's map as it was last built, without checking the tree or building one — for a
 /// caller that must answer at once and holds the app's database meanwhile (a prompt being assembled).
 /// `None` when nothing has asked for this repository's map yet.

@@ -1,5 +1,6 @@
 //! The verdict on a change: the repository's approved checks run by the engine ([`super::verify`])
-//! on the files as they are, and the layout of the new files ([`crate::standards::structure`]).
+//! on the files as they are — its architecture rules among them ([`super::architecture`]) — and
+//! the layout of the new files ([`crate::standards::structure`]).
 //! Three callers: a team item's worktree ([`verify_worktree`]), an agent asking (`verify_changes`,
 //! [`verify_root`]), and CodeFlow itself after a chat turn that changed files ([`after_turn`]),
 //! whose result the person sees above the composer and the next turn is told once ([`turn_note`]).
@@ -31,6 +32,34 @@ impl verify::Support for AppSupport {
     fn dependencies(&self, _repository: &RepositoryInput, _changed: &[String], _candidate: &Path) -> Option<PolicyResult> {
         None
     }
+
+    fn architecture(&self, repository: &RepositoryInput) -> Vec<PolicyResult> {
+        let approval = crate::ai_usage::with_conn(|conn| store::architecture_approval(conn, &repository.project_id).ok().flatten()).flatten();
+        super::architecture::results(approval, &repository.id, &repository.root)
+    }
+}
+
+/// The verdict of the architecture rules alone, for a repository whose standards are on and that
+/// has no approved profile to run — nothing of its own to run, or a profile still waiting — but
+/// whose rules a person approved. `None` when it has no rules either. Blocking: it reads the map.
+fn architecture_alone(project: &Project, root: &Path) -> Option<Report> {
+    let approval = crate::ai_usage::with_conn(|conn| if super::enabled_for(conn, project) { store::architecture_approval(conn, &project.id).ok().flatten() } else { None }).flatten()?;
+    let started_at = super::now();
+    let results = super::architecture::results(Some(approval), &super::repository_id(project), root);
+    let mut candidates = BTreeMap::new();
+    if let Ok(digest) = super::candidate::digest(root) {
+        candidates.insert(super::repository_id(project), digest);
+    }
+    Some(Report {
+        status: verify::overall_status(&results).into(),
+        risk: "medium".into(),
+        policy_version: verify::POLICY_VERSION.into(),
+        candidates,
+        results,
+        criteria: Vec::new(),
+        started_at,
+        finished_at: super::now(),
+    })
 }
 
 /// The engine's input for the files of `root` (a project's folder or a worktree of it) against the
@@ -62,19 +91,47 @@ fn input_for(project: &Project, root: &Path, base: &str, runner: Option<verify::
 }
 
 /// A team item's verdict: the worktree where a member made its change, judged against the commit
-/// it started from. `None` when standards are off for `project` or its profile has no approval:
-/// then the team's own checks decide.
+/// it started from. `None` when standards are off for `project`, or its profile has no approval
+/// and it has no approved architecture rules either: then the team's own checks decide.
 pub async fn verify_worktree(project: &Project, worktree: &Path, base: &str, runner: Option<verify::Runner>) -> Option<Report> {
-    let input = input_for(project, worktree, base, runner)?;
-    Some(verify::verify(&input, &AppSupport).await)
+    let Some(input) = input_for(project, worktree, base, runner) else {
+        let (p2, w2) = (project.clone(), worktree.to_path_buf());
+        let report = tokio::task::spawn_blocking(move || architecture_alone(&p2, &w2)).await.ok().flatten()?;
+        keep(project, worktree, &report, &[]);
+        return Some(report);
+    };
+    let report = verify::verify(&input, &AppSupport).await;
+    keep(project, worktree, &report, &[]);
+    Some(report)
+}
+
+/// Keeps a report with the rest of what was verified (`quality`): until 3.0 a report was shown —
+/// to the agent, in the banner over the composer, in the settings pane — and then gone, so nobody
+/// could say afterwards what had been checked on a commit. Off the async threads: it asks git for
+/// the branch and the commit.
+fn keep(project: &Project, root: &Path, report: &Report, layout: &[crate::standards::structure::Finding]) {
+    let mut verdict = crate::quality::adapt::hdp(report);
+    verdict.findings.extend(crate::quality::adapt::layout(layout));
+    let (project, root) = (project.clone(), root.to_string_lossy().to_string());
+    std::thread::spawn(move || {
+        crate::quality::keep(crate::quality::run_in(crate::quality::model::source::HDP, &project, &root, verdict));
+    });
 }
 
 /// The verdict on the files of `root` as they are now, for `verify_changes`.
 pub async fn verify_root(project: &Project, root: &Path) -> std::result::Result<Report, String> {
-    let input = input_for(project, root, "", None).ok_or_else(|| {
-        format!("{} has no approved quality profile, so there are no checks to run. A person writes and approves it in CodeFlow (Ajustes › Herramientas de IA › HDP); until then, run the repository's own lint and tests yourself.", project.name)
-    })?;
-    Ok(verify::verify(&input, &AppSupport).await)
+    let Some(input) = input_for(project, root, "", None) else {
+        let (p2, r2) = (project.clone(), root.to_path_buf());
+        let alone = tokio::task::spawn_blocking(move || architecture_alone(&p2, &r2)).await.ok().flatten();
+        let Some(report) = alone else {
+            return Err(format!("{} has no approved quality profile, so there are no checks to run. A person writes and approves it in CodeFlow (Ajustes › Herramientas de IA › HDP); until then, run the repository's own lint and tests yourself.", project.name));
+        };
+        keep(project, root, &report, &[]);
+        return Ok(report);
+    };
+    let report = verify::verify(&input, &AppSupport).await;
+    keep(project, root, &report, &[]);
+    Ok(report)
 }
 
 /// What a report says went wrong, one line per policy that did not pass — for an agent to fix.
@@ -84,6 +141,12 @@ pub fn failures(report: &Report) -> String {
         .iter()
         .filter(|r| r.mandatory && (r.status == "failed" || r.status == "error"))
         .map(|r| {
+            // A broken architecture rule is one finding per import, and each is a thing to fix.
+            if r.policy == super::architecture::POLICY && r.findings.len() > 1 {
+                let imports: Vec<String> = r.findings.iter().take(8).map(|f| format!("  - {}", clip(f.message.lines().next().unwrap_or_default(), 300))).collect();
+                let more = r.findings.len().saturating_sub(imports.len());
+                return format!("- {} ({}), {} findings:\n{}{}", r.policy, r.status, r.findings.len(), imports.join("\n"), if more > 0 { format!("\n  - … and {more} more") } else { String::new() });
+            }
             let first = r.findings.first().map(|f| format!(": {}", clip(&f.message, 600))).unwrap_or_default();
             format!("- {} ({}){first}", r.policy, r.status)
         })
@@ -212,9 +275,16 @@ pub fn after_turn(conversation: &str) {
         let Some(project) = project_for(&root) else { return };
         let p3 = path.clone();
         let layout = tokio::task::spawn_blocking(move || crate::standards::structure::findings(&p3)).await.unwrap_or_default();
-        let (checks, failures_text) = match input_for(&project, &path, "", None) {
-            Some(input) => {
-                let report = verify::verify(&input, &AppSupport).await;
+        let report = match input_for(&project, &path, "", None) {
+            Some(input) => Some(verify::verify(&input, &AppSupport).await),
+            None => {
+                let (p4, r4) = (project.clone(), path.clone());
+                tokio::task::spawn_blocking(move || architecture_alone(&p4, &r4)).await.ok().flatten()
+            }
+        };
+        let (checks, failures_text) = match report {
+            Some(report) => {
+                keep(&project, &path, &report, &layout);
                 let text = failures(&report);
                 (report.status, text)
             }

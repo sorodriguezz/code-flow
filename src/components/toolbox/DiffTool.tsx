@@ -10,7 +10,7 @@ import { Select } from "../common/Select";
 import { useThemeStore } from "../../state/themeStore";
 import { useT } from "../../state/languageStore";
 import { useToolField } from "../../state/toolboxStore";
-import { Labeled, OptionsRow, paneClass } from "./kit";
+import { Labeled, OptionsRow, PaneHead, paneClass } from "./kit";
 import { CheckLabel } from "./EncodeTools";
 
 const LANGUAGES = ["plaintext", "json", "yaml", "xml", "javascript", "typescript", "sql", "markdown", "csharp", "java", "python", "rust", "go", "html", "css", "shell"];
@@ -50,28 +50,33 @@ export default function DiffTool() {
         <Labeled label={t("toolbox.code.language")}>
           <Select size="compact" value={language} onChange={setLanguage} options={LANGUAGES.map((l) => ({ value: l, label: l }))} />
         </Labeled>
-        <span className="text-[11.5px] text-[var(--cf-text-faint)]">{t("toolbox.diff.hint")}</span>
       </OptionsRow>
-      <div className={`${paneClass} flex-1`}>
-        <DiffEditor
-          height="100%"
-          language={language}
-          original={left}
-          modified={right}
-          theme={monacoTheme}
-          onMount={onMount}
-          options={{
-            originalEditable: true,
-            renderSideBySide: inline === "split",
-            useInlineViewWhenSpaceIsLimited: false,
-            ignoreTrimWhitespace: ignoreWs,
-            automaticLayout: true,
-            minimap: { enabled: false },
-            fontSize: 12.5,
-            scrollBeyondLastLine: false,
-            maxComputationTime: 5000,
-          }}
-        />
+      {/* The floor keeps a few lines of both texts in view on a short window; the page scrolls
+          rather than the editor closing to a strip under its own title. */}
+      <div className={`${paneClass.replace("min-h-0", "min-h-[16rem]")} flex-1`}>
+        <PaneHead label={t("toolbox.diff.title")} hint={t("toolbox.diff.hint")} />
+        {/* Its own box: the editor takes all of its parent's height, and the head is in the pane too. */}
+        <div className="min-h-0 flex-1">
+          <DiffEditor
+            height="100%"
+            language={language}
+            original={left}
+            modified={right}
+            theme={monacoTheme}
+            onMount={onMount}
+            options={{
+              originalEditable: true,
+              renderSideBySide: inline === "split",
+              useInlineViewWhenSpaceIsLimited: false,
+              ignoreTrimWhitespace: ignoreWs,
+              automaticLayout: true,
+              minimap: { enabled: false },
+              fontSize: 12.5,
+              scrollBeyondLastLine: false,
+              maxComputationTime: 5000,
+            }}
+          />
+        </div>
       </div>
     </>
   );

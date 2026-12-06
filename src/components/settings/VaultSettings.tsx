@@ -78,7 +78,6 @@ function HealthReport() {
   useEffect(() => {
     if (unlocked) void run();
     else setHealth(null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [unlocked]);
 
   if (!unlocked) {

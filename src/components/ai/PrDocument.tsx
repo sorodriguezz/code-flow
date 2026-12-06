@@ -83,6 +83,7 @@ import {
 } from "./FindingCard";
 import { PrCommentCard, PrCommentsSkeleton } from "./PrCommentCard";
 import { PrChecksChip, PrChecksList, usePrChecks } from "./PrChecks";
+import { RelatedChips } from "../links/RelatedChips";
 import { AiRunLog } from "./AiRunLog";
 import { AiErrorBanner } from "./AiErrorBanner";
 import { ReviewEffortTag, ReviewEngineTag } from "./ReviewEngineTag";
@@ -547,7 +548,6 @@ export function PrDocument({
   useEffect(() => {
     void loadPrDecision(target, pr.id);
     // `target` is rebuilt by the caller; what matters is the pull request it addresses.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadPrDecision, prKey]);
   const prClosed = pr.status === "merged" || pr.status === "closed";
   const commentOnDecide = view.commentOnDecide ?? true;
@@ -557,7 +557,6 @@ export function PrDocument({
   const loadMerge = useCallback(
     () => loadMergeOptions(target, pr.id),
     // `target` is rebuilt by the caller; what matters is the pull request it addresses.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [prKey],
   );
 
@@ -652,7 +651,6 @@ export function PrDocument({
       at: Date.now(),
     });
     // The snapshot only needs rewriting when one of the things it holds changes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prKey, watchWorkspaceId, pr.status, pr.title, decision, prClosed, Boolean(displayJob)]);
 
   // ── The conversation on the host ──────────────────────────────────────────────────────────
@@ -673,7 +671,6 @@ export function PrDocument({
       .finally(() => {
         if (threadsReqRef.current === token) setThreadsLoading(false);
       });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prKey]);
   useEffect(() => {
     void loadThreads();
@@ -741,7 +738,6 @@ export function PrDocument({
       const top = scrollRef.current?.scrollTop;
       if (top !== undefined) useAiPanelStore.getState().setView(tabKey, { scroll: top });
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tabKey]);
 
   const split = segment === "findings" && width >= SPLIT_MIN_WIDTH && findings.length > 0 && !hydrating;
@@ -1050,6 +1046,9 @@ export function PrDocument({
               </span>
             )}
           </div>
+          {/* «Hilo»: its ticket and branch, the story and the note it came from. A pull request
+              reviewed from a link belongs to no repository here, so it has no thread. */}
+          {projectId && <RelatedChips target={`pr:${projectId}:${pr.id}`} workspaceId={projectWorkspaceId} hint={{ title: `PR #${pr.id} · ${pr.title}`, url: "" }} />}
           {displayJob && parsed && !hydrating && (
             <div className="flex flex-wrap items-center gap-1.5">
               <QualityGateBadges grades={parsed.grades} findings={activeFindings} blocking={runMemory?.gatePolicy} />

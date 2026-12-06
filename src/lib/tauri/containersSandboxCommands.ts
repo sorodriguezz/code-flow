@@ -35,15 +35,10 @@ export const containersCosignDetect = () => invoke<string | null>("containers_co
 export const containersPolicyCheck = (workspaceId: string | null, runtime: string, context: string | null, spec: RunSpec) =>
   invoke<PolicyCheck>("containers_policy_check", { workspaceId, runtime, context, spec });
 
-/** What an existing container breaks of the workspace's policy. */
-export const containersPolicyCheckContainer = (workspaceId: string | null, runtime: string, context: string | null, id: string) =>
-  invoke<PolicyCheck>("containers_policy_check_container", { workspaceId, runtime, context, id });
-
 // ------------------------------------------------------------------------------------ sandboxes
 
 export const containersSandboxList = (workspaceId: string | null) => invoke<SandboxView[]>("containers_sandbox_list", { workspaceId });
 export const containersSandboxForStory = (storyId: string) => invoke<SandboxView[]>("containers_sandbox_for_story", { storyId });
-export const containersSandboxGet = (id: string) => invoke<SandboxView>("containers_sandbox_get", { id });
 export const containersSandboxSources = (workspaceId: string) => invoke<SandboxSources>("containers_sandbox_sources", { workspaceId });
 
 /** Creates a sandbox; rejects with the policy's reason when the workspace's policy blocks it. */

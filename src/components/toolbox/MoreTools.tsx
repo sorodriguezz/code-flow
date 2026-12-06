@@ -33,13 +33,13 @@ import {
 const base32Run = (input: string, direction: Direction) =>
   direction === "encode" ? base32Encode(utf8(input)) : bytesForDisplay(base32Decode(input)).text;
 export function Base32Tool() {
-  return <TwoWayTool tool="base32" run={base32Run} sample="Hola, mundo" />;
+  return <TwoWayTool tool="base32" run={base32Run} />;
 }
 
 const base58Run = (input: string, direction: Direction) =>
   direction === "encode" ? base58Encode(utf8(input)) : bytesForDisplay(base58Decode(input)).text;
 export function Base58Tool() {
-  return <TwoWayTool tool="base58" run={base58Run} sample="Hola, mundo" />;
+  return <TwoWayTool tool="base58" run={base58Run} />;
 }
 
 // ── HTML / CSS / JS ──────────────────────────────────────────────────────────────────────────
@@ -154,16 +154,6 @@ export function JsonDiffTool() {
 
 // ── JSON Schema ──────────────────────────────────────────────────────────────────────────────
 
-const SCHEMA_SAMPLE = `{
-  "type": "object",
-  "required": ["id", "email"],
-  "properties": {
-    "id": { "type": "integer" },
-    "email": { "type": "string", "format": "email" },
-    "roles": { "type": "array", "items": { "enum": ["admin", "user"] } }
-  }
-}`;
-
 export function JsonSchemaTool() {
   const t = useT();
   const [schema, setSchema] = useToolField("json-schema", "schema", "");
@@ -171,14 +161,6 @@ export function JsonSchemaTool() {
   const result = useAsyncResult(() => (schema.trim() && document.trim() ? toolboxJsonSchemaValidate(schema, document) : null), [schema, document], 200);
   return (
     <>
-      <OptionsRow>
-        <span className="flex-1" />
-        {!schema ? (
-          <button type="button" className={buttonClass({ variant: "ghost", size: "sm" })} onClick={() => setSchema(SCHEMA_SAMPLE)}>
-            {t("toolbox.sample")}
-          </button>
-        ) : null}
-      </OptionsRow>
       <Split>
         <TextPane label={t("toolbox.jsonSchema.schema")} value={schema} onChange={setSchema} />
         <TextPane label={t("toolbox.jsonSchema.document")} value={document} onChange={setDocument} />
@@ -222,7 +204,6 @@ export function EnvTool() {
       tool="env"
       run={run}
       labels={["toolbox.env.toJson", "toolbox.env.toEnv"]}
-      sample={'# Base de datos\nDB_HOST=localhost\nDB_PORT=5432\nexport API_KEY="abc 123"'}
       options={
         <label className="inline-flex items-center gap-1.5 text-[12px] text-[var(--cf-text-muted)]">
           <input type="checkbox" checked={exportPrefix} onChange={(e) => setExportPrefix(e.target.checked)} />
@@ -244,7 +225,6 @@ export function BcryptTool() {
   // A hash pasted in (the clipboard detection, «Enviar a») is something to check against.
   useEffect(() => {
     if (/^\$2/.test(hash.trim()) && mode === "hash" && !password) setMode("verify");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const [made, setMade] = useState<{ value: string | null; error: string | null; busy: boolean }>({ value: null, error: null, busy: false });
   const verified = useAsyncResult(
@@ -308,7 +288,7 @@ export function BcryptTool() {
             </button>
             <span className="text-[11.5px] text-[var(--cf-text-faint)]">{t("toolbox.bcrypt.costHint")}</span>
           </OptionsRow>
-          <TextPane label={t("toolbox.bcrypt.result")} value={made.value ?? ""} error={made.error} className="max-h-40" />
+          <TextPane compact label={t("toolbox.bcrypt.result")} value={made.value ?? ""} error={made.error} className="max-h-40" />
         </>
       ) : (
         <div className={`${paneClass} shrink-0`}>
@@ -494,7 +474,6 @@ export function QrReadTool() {
   };
   useEffect(() => () => {
     if (state) URL.revokeObjectURL(state.preview);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // A screenshot on the clipboard is the usual source: ⌘V anywhere in the tool reads it.
@@ -509,7 +488,6 @@ export function QrReadTool() {
     };
     window.addEventListener("paste", onPaste);
     return () => window.removeEventListener("paste", onPaste);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [t]);
 
   return (

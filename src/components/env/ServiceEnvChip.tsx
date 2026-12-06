@@ -1,7 +1,7 @@
 /**
- * The env files a service gets, in its console's info strip — the Services half of «Entorno»
+ * The env files a service gets, in its console's info strip — the Services half of «Variables»
  * (2026-10-23: «y en Servicios»). Names and counts only: which files it reads, how many variables,
- * how many come from the Llavero at start (`repo_env::inject`). A click opens «Entorno» on the
+ * how many come from the Llavero at start (`repo_env::inject`). A click opens «Variables» on the
  * service's repository.
  */
 

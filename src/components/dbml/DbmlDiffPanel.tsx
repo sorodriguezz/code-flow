@@ -115,7 +115,6 @@ export function DbmlDiffPanel({
     setSwapped(false);
     void load(request.source);
     // `load` reads the state it sets; running it once per request is the intent.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [request, diagramId]);
 
   const otherSchema = useMemo(() => (other.trim() ? parse(other) : null), [other, parse]);

@@ -58,7 +58,6 @@ export function ImportSshConfigModal({ onClose }: { onClose: () => void }) {
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const toggle = (name: string) =>

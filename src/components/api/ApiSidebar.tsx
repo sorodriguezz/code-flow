@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import {
   Check,
   Cookie,
+  FileDiff,
   Boxes,
   Download,
   FileCode2,
@@ -359,6 +360,7 @@ export function ApiSidebar() {
     null;
 
   const overflowItems: MenuItem[] = [
+    { label: t("contract.menu"), icon: FileDiff, onClick: () => openModal({ kind: "contract" }) },
     { label: t("api.cookies"), icon: Cookie, onClick: () => openModal({ kind: "cookies" }) },
     {
       label: t("api.settings.title"),

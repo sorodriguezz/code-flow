@@ -1,5 +1,6 @@
 import { Suspense, lazy, memo, useEffect, useRef, useState, type ReactElement } from "react";
 import type { ApiSettingsTab } from "./state/apiModalStore";
+import { useObserveStore } from "./state/observeStore";
 import { isRemoteActionKey } from "./lib/remoteActions";
 import { SharedChatJoinHost } from "./components/ai/SharedChat";
 import { FolderGit2, GitBranchPlus, Loader2, Trash2, Unlink } from "lucide-react";
@@ -21,6 +22,7 @@ import { useTeamChatWindowStore } from "./state/teamChatWindowStore";
 import { useTeamCallStore } from "./state/teamCallStore";
 import { DockSlot } from "./components/services/DockSlot";
 import { beginEdgeResize, slideTiming, useEdgeSlide, type EdgeSlide } from "./lib/useEdgeSlide";
+import { PUT_AWAY_VIEWS, viewsToPutAway } from "./lib/viewLifetime";
 import { SwitcherLock } from "./components/layout/SwitcherLock";
 import { SwitchMotion } from "./components/layout/SwitchMotion";
 import { UpdateNotesModal } from "./components/layout/UpdateNotesModal";
@@ -40,6 +42,7 @@ import { startCliUpdateCheck } from "./state/cliUpdatesStore";
 import { ConfirmModal } from "./components/common/ConfirmModal";
 import { PromptModal } from "./components/common/PromptModal";
 import { ScopeShareModal } from "./components/common/ScopeShareModal";
+import { LinksHost } from "./components/links/LinksHost";
 import { AgentAskModal } from "./components/agents/AgentAskModal";
 import { RevisionCompareHost } from "./components/git/RevisionCompareHost";
 import { TourOverlay } from "./components/tour/TourOverlay";
@@ -162,6 +165,7 @@ const ArchitectureView = lazy(() =>
 );
 const DesignView = lazy(() => import("./components/design/DesignView").then((m) => ({ default: m.DesignView })));
 const ChatView = lazy(() => import("./components/chat/ChatView").then((m) => ({ default: m.ChatView })));
+const InvestigateHost = lazy(() => import("./components/observe/InvestigateDialog").then((m) => ({ default: m.InvestigateHost })));
 const FloatShelf = lazy(() => import("./components/crew/teams/TeamChatWindow").then((m) => ({ default: m.FloatShelf })));
 const ToolboxView = lazy(() => import("./components/toolbox/ToolboxView").then((m) => ({ default: m.ToolboxView })));
 const ContainersView = lazy(() => import("./components/containers/ContainersView").then((m) => ({ default: m.ContainersView })));
@@ -301,6 +305,7 @@ const PROJECT_VIEWS: { id: MainView; render: () => ReactElement }[] = [
  * vault below it — membership buys the exemption from the empty state, not a claim about scoping —
  * and its own scoping is stranger than the vault's: see the note on `MainView` in `uiStore`. */
 const WORKSPACE_VIEWS: { id: MainView; render: () => ReactElement }[] = [
+  // The workspace read across its repositories — by definition not about the selected one.
   { id: "api", render: () => <ApiView /> },
   { id: "agents", render: () => <AgentsView /> },
   { id: "stories", render: () => <StoriesView /> },
@@ -440,6 +445,32 @@ function MainContent() {
   useEffect(() => {
     setVisited((prev) => (prev.has(activeView) ? prev : new Set(prev).add(activeView)));
   }, [activeView]);
+
+  // The views that hold nothing alive are put away once they have been out of sight a good while
+  // (`lib/viewLifetime`): when each was last on screen, and a look once a minute — only while one
+  // of them is mounted and hidden, so an app that never opened them has no timer for it.
+  const lastSeen = useRef(new Map<MainView, number>());
+  useEffect(() => {
+    const seen = lastSeen.current;
+    return () => {
+      seen.set(activeView, Date.now());
+    };
+  }, [activeView]);
+  const anyToPutAway = [...visited].some((view) => view !== activeView && PUT_AWAY_VIEWS.has(view));
+  useEffect(() => {
+    if (!anyToPutAway) return;
+    const timer = window.setInterval(() => {
+      const active = useUiStore.getState().activeView;
+      setVisited((prev) => {
+        const gone = viewsToPutAway(prev, active, lastSeen.current, Date.now());
+        if (gone.length === 0) return prev;
+        const next = new Set(prev);
+        for (const view of gone) next.delete(view);
+        return next;
+      });
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [anyToPutAway]);
 
   // The workspace's embedding backlog, worked through in the background when the app opens and when
   // the workspace changes — not only when a search happens to need it (user, 2026-11-09). Half a
@@ -672,6 +703,7 @@ export default function App() {
   // cannot see.
   const apiWorkspace = useUiStore((s) => s.apiWorkspace);
   const commandPaletteOpen = useUiStore((s) => s.commandPaletteOpen);
+  const investigating = useObserveStore((s) => s.request !== null);
   const commandPaletteScope = useUiStore((s) => s.commandPaletteScope);
   const closeCommandPalette = useUiStore((s) => s.closeCommandPalette);
   const shortcutsModalOpen = useUiStore((s) => s.shortcutsModalOpen);
@@ -1036,6 +1068,11 @@ export default function App() {
   useEffect(() => {
     void import("./lib/db/shareLinks").then(({ startConnectionShareLinks }) => startConnectionShareLinks());
   }, []);
+  // A thing's own link (`codeflow://open?ref=…`, «Copiar vínculo») opens that thing. See
+  // `lib/links/deepLinks.ts`.
+  useEffect(() => {
+    void import("./lib/links/deepLinks").then(({ startOpenLinks }) => startOpenLinks());
+  }, []);
   // An invitation to a shared workspace chat (`codeflow://chat-join?…`) opens the join dialog. See
   // `lib/sharedChatLinks.ts`.
   useEffect(() => {
@@ -1117,7 +1154,9 @@ export default function App() {
       const activePath = useWorkspaceStore.getState().activeProject()?.local_path;
       if (e.repo_path !== activePath) return;
       refreshNear();
-      refreshFar();
+      // Five git reads — commits, unpushed, branches, stashes, remotes — that only a change under
+      // `.git` can make stale. A build or an agent writing source files is not one.
+      if (e.git_meta !== false) refreshFar();
     });
 
     // The same refreshes, for the changes no watcher can see.
@@ -1438,6 +1477,11 @@ export default function App() {
           each, never a shared one — a shared boundary would blank whichever of them was already
           open while another loaded. Each stand-in sits where its dialog will (`DialogSkeleton`):
           the backdrop and anchor are copied from the dialog, so keep them in step. */}
+      {investigating && (
+        <Suspense fallback={null}>
+          <InvestigateHost />
+        </Suspense>
+      )}
       {commandPaletteOpen && (
         <Suspense fallback={<PaletteSkeleton />}>
           <CommandPalette scope={commandPaletteScope} onClose={closeCommandPalette} />
@@ -1500,6 +1544,8 @@ export default function App() {
       <ConfirmModal />
       <PromptModal />
       <ScopeShareModal />
+      {/* «Hilo»: the thread someone asked to see, and the ear for links that change. */}
+      <LinksHost />
       <SharedChatJoinHost />
       {/* A question an agent asked with `cf ask`. Beside the other two because it is the same kind
           of thing: a process is blocked on the answer. See `agentCliStore`. */}

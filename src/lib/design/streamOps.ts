@@ -6,15 +6,6 @@
 import type { DesignNode } from "../../types/design";
 
 /**
- * The operations of `text` that are complete so far, in order. Scans for the `"ops"` array and cuts
- * out each top-level object once its braces close — strings (and their escapes) skipped, so a `}`
- * inside a text is not an end. An object that does not parse is left out; the scan goes on.
- */
-export function completeOps(text: string): unknown[] {
-  return readOps(text).complete;
-}
-
-/**
  * The complete operations, and the one still being written read as far as it goes: cut at the last
  * point where everything before is whole (before a comma, after a closed value, after an opened
  * array) and closed there. A screen written as one `add_screen` with its whole tree inside — the

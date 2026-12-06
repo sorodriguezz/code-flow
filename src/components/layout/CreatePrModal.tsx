@@ -1,4 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { QualityStrip } from "../quality/QualityStrip";
+import { ContractStrip } from "../quality/ContractStrip";
 import { useDialog } from "../../lib/useFocusTrap";
 import { WorkItemPicker } from "./WorkItemPicker";
 import type { WorkItem } from "../../types/domain";
@@ -355,6 +357,12 @@ export function CreatePrModal({ project, initial, onClose, onCreated }: CreatePr
                 />
               </div>
             )}
+
+            {/* What was verified on the commit the pull request opens from: it informs, the
+                decision stays here. */}
+            <QualityStrip projectId={project.id} branch={source} onNavigate={onClose} />
+            {/* And what the branch does to the API contracts it touches, when it touches one. */}
+            <ContractStrip projectId={project.id} source={source} target={target} />
 
             <label className="mb-4 flex items-center gap-2 text-[12px] text-[var(--cf-text-muted)]">
               <input type="checkbox" checked={draft} onChange={(e) => setDraft(e.target.checked)} disabled={busy} />

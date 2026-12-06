@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Database, Globe, KeyRound, ListChecks, MessageCircleQuestion, ShieldAlert, SquareTerminal, type LucideIcon } from "lucide-react";
+import { Database, Globe, KeyRound, ListChecks, MessageCircleQuestion, MessagesSquare, ShieldAlert, SquareTerminal, type LucideIcon } from "lucide-react";
 import { buttonClass } from "../common/Button";
 import { Checkbox } from "../common/Checkbox";
 import { fieldClass } from "../common/recipes";
@@ -7,6 +7,12 @@ import { useAgentCliStore } from "../../state/agentCliStore";
 import { useT } from "../../state/languageStore";
 import type { TranslationKey } from "../../lib/i18n/translations";
 import type { AgentCliAsk } from "../../lib/tauri/events";
+import type { AskChat } from "../../lib/askRouting";
+import { openChat, openWorkspaceChat } from "../../lib/aiPanelNav";
+import { isMainWindow } from "../../lib/windowIdentity";
+import { useChatStore } from "../../state/chatStore";
+import { useWorkspaceChatStore } from "../../state/workspaceChatStore";
+import { useWorkspaceStore } from "../../state/workspaceStore";
 
 /**
  * What an agent asked through `cf`, in front of the user: a question (`cf ask`), a choice
@@ -80,6 +86,9 @@ export function AgentAskModal() {
                 <span className="shrink-0 normal-case tracking-normal">{t("agentcli.askMore", { count: waiting })}</span>
               )}
             </p>
+            {/* Which chat asked, before where: three chats of one workspace share a folder, and the
+                chat is what the user has to look at to answer. */}
+            {ask.chat && <AskingChat chat={ask.chat} />}
             {ask.cwd && (
               <p title={ask.cwd} className="mt-0.5 truncate font-mono text-[11px] text-[var(--cf-text-muted)]">
                 {ask.cwd}
@@ -166,6 +175,47 @@ export function AgentAskModal() {
         </p>
       </div>
     </div>
+  );
+}
+
+/**
+ * The chat a question comes from, by name — and, in the main window, a way to bring that chat to
+ * the panel behind the dialog. In the chat's own window there is nothing to go to: it is the one
+ * on screen.
+ */
+function AskingChat({ chat }: { chat: AskChat }) {
+  const t = useT();
+  const repo = useWorkspaceStore((s) => {
+    if (!chat.projectId) return null;
+    for (const list of Object.values(s.projectsByWorkspace)) {
+      const found = list.find((project) => project.id === chat.projectId);
+      if (found) return found.name;
+    }
+    return null;
+  });
+  const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
+  const repoTitle = useChatStore((s) => (chat.kind === "repo" ? s.byConversation[chat.conversationId]?.title : undefined));
+  const wsTitle = useWorkspaceChatStore((s) => (chat.kind === "workspace" ? s.byConversation[chat.conversationId]?.title : undefined));
+  const title = (repoTitle ?? wsTitle ?? "").trim();
+  const who =
+    chat.kind === "repo" && repo ? t("agentcli.fromRepoChat", { repo }) : chat.kind === "workspace" ? t("agentcli.fromWorkspaceChat") : chat.kind === "chat" ? t("agentcli.fromChat") : null;
+  if (!who) return null;
+  // Only a chat of the panel, in the workspace on screen, and only from the window that has the panel.
+  const reachable = isMainWindow() && chat.workspaceId === activeWorkspaceId && (chat.kind === "workspace" || (chat.kind === "repo" && !!chat.projectId));
+  const show = () => {
+    if (chat.kind === "workspace") openWorkspaceChat(chat.workspaceId, { conversationId: chat.conversationId });
+    else if (chat.projectId) void openChat(chat.projectId, chat.conversationId);
+  };
+  return (
+    <p className="mt-0.5 flex items-center gap-2 text-[12px] text-[var(--cf-text)]">
+      <MessagesSquare size={12} className="shrink-0 text-[var(--cf-accent)]" />
+      <span className="min-w-0 flex-1 truncate">{title ? t("agentcli.fromChatNamed", { who, title }) : who}</span>
+      {reachable && (
+        <button type="button" onClick={show} title={t("agentcli.goToChatHint")} className={buttonClass({ variant: "ghost", size: "sm", className: "shrink-0" })}>
+          {t("agentcli.goToChat")}
+        </button>
+      )}
+    </p>
   );
 }
 

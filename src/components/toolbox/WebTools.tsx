@@ -42,7 +42,7 @@ export function UrlParseTool() {
   );
   return (
     <>
-      <TextPane className="h-24 shrink-0" label="URL" value={input} onChange={setInput} error={parsed.error} />
+      <TextPane className="h-44 shrink-0" label="URL" value={input} onChange={setInput} error={parsed.error} />
       {p ? (
         <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 xl:grid-cols-2">
           <div className="flex flex-col gap-2">
@@ -53,7 +53,7 @@ export function UrlParseTool() {
             {field(t("toolbox.urlparse.port"), "port")}
             {field(t("toolbox.urlparse.path"), "pathname")}
             {field(t("toolbox.urlparse.fragment"), "hash")}
-            <FactTable rows={[[t("toolbox.urlparse.origin"), p.origin]]} />
+            <FactTable plain rows={[[t("toolbox.urlparse.origin"), p.origin]]} />
           </div>
           <div className={paneClass}>
             <PaneHead label={t("toolbox.urlparse.query")}>
@@ -195,7 +195,7 @@ export function UserAgentTool() {
   const info = parseUserAgent(input);
   return (
     <>
-      <TextPane className="h-28 shrink-0" label="User-Agent" value={input} onChange={setInput} />
+      <TextPane className="h-44 shrink-0" label="User-Agent" value={input} onChange={setInput} />
       <FactTable
         rows={[
           [t("toolbox.ua.browser"), [info.browser, info.browserVersion].filter(Boolean).join(" ") || "—"],
@@ -303,7 +303,7 @@ export function ColorTool() {
         {formats ? (
           <>
             <div className="h-20 shrink-0 rounded-lg border border-[var(--cf-border)]" style={{ background: formats.rgb }} />
-            <FactTable rows={[["HEX", formats.hex], ["RGB", formats.rgb], ["HSL", formats.hsl], ["OKLCH", formats.oklch], ["ARGB", formats.argbInt]]} />
+            <FactTable title={t("toolbox.color.formats")} rows={[["HEX", formats.hex], ["RGB", formats.rgb], ["HSL", formats.hsl], ["OKLCH", formats.oklch], ["ARGB", formats.argbInt]]} />
           </>
         ) : null}
       </div>

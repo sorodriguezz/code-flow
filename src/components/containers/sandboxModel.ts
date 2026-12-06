@@ -121,8 +121,6 @@ export const POLICY_RULES = [
   "enforceInFlows",
 ] as const satisfies readonly (keyof SecurityPolicy)[];
 
-export type PolicyRule = (typeof POLICY_RULES)[number];
-
 export function samePolicy(a: SecurityPolicy, b: SecurityPolicy): boolean {
   return (
     POLICY_RULES.every((rule) => a[rule] === b[rule]) && a.signingKey.trim() === b.signingKey.trim() && a.sandboxImage.trim() === b.sandboxImage.trim()

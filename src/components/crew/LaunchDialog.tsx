@@ -406,7 +406,7 @@ function TargetBranch({ name, path, value, onChange, showName }: { name: string;
     if (head && !head.is_locked) return;
     const free = list.find((b) => !b.is_locked);
     if (free) onChange(free.name);
-  }, [list]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [list]);
 
   const label = showName ? <span className="w-[140px] shrink-0 truncate text-[12.5px] font-medium" title={name}>{name}</span> : null;
   if (list === null) return <div className="flex items-center gap-2">{label}<span className="text-[12px] text-[var(--cf-text-faint)]">{l("Leyendo ramas…", "Reading branches…")}</span></div>;

@@ -8,7 +8,8 @@ import { speakable } from "../../lib/speech/speakable";
 import { splitAttachmentNote } from "../../lib/attachmentNote";
 import { splitSteers } from "../../lib/chatSteer";
 import { renderChatMarkdown } from "../../lib/chatMarkdown";
-import { useChatLocalFiles } from "./useChatLocalFiles";
+import { useChatLocalFiles, type ChatFileOpener } from "./useChatLocalFiles";
+import { canOpenRepoFile, openRepoFile } from "../../lib/openRepoFile";
 import { useRichChatBlocks } from "./richBlocks";
 import { parseClaudeError } from "../../lib/claudeError";
 import { modelDisplayLabel, providerDisplayLabel } from "../../lib/aiProviders";
@@ -142,6 +143,9 @@ export interface CodeBlockTarget {
   /** The repository this conversation belongs to. The Chat app's active conversation is not the
    *  panel's, so an inline `path:line` link in a panel answer must resolve against this one. */
   projectId?: string;
+  /** A workspace chat's repositories: its answers name files across them (`web/src/app.ts`), so a
+   *  reference is read by the repository in front of it and only then against `projectId`. */
+  spans?: readonly { id: string; local_path: string }[];
 }
 
 /** How much the stamp under a turn says. `full` is the AI panel's (duration, engine, model, CLI
@@ -347,6 +351,7 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
 
   const storeRepoId = useConversationStore((s) => (s.activeId ? (s.byConversation[s.activeId]?.projectId ?? null) : null));
   const repoId = codeTarget?.projectId ?? storeRepoId;
+  const spans = codeTarget?.spans;
 
   // Hovering a reference shows the full path it names, the way the source chips under the answer
   // do — resolved against the files this turn read or changed, then any path its commands and
@@ -367,10 +372,26 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
     }
     return null;
   });
-  useChatLocalFiles(bodyRef, markup, repoRoot, {
-    loading: t("editor.loading"),
-    failed: t("chat.localImageFailed"),
-  });
+  // A reference to a file of one of the app's repositories opens in the editor, at its line; one
+  // that names nothing the app has stays text. `repoId` is what a relative path is read against.
+  const fileOpener = useMemo<ChatFileOpener>(
+    () => ({
+      can: (path) => canOpenRepoFile(path, repoId, spans),
+      open: (path, line) => void openRepoFile(path, line, repoId, spans),
+    }),
+    [repoId, spans],
+  );
+  useChatLocalFiles(
+    bodyRef,
+    markup,
+    repoRoot,
+    {
+      loading: t("editor.loading"),
+      failed: t("chat.localImageFailed"),
+    },
+    fileOpener,
+  );
+  const openRefHint = t("chat.openRefHint");
   useEffect(() => {
     const el = bodyRef.current;
     if (!el) return;
@@ -378,8 +399,20 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
       const full = resolveCodeRef(code.dataset.ref!, touchedPaths, repoRoot);
       if (full) code.title = full;
       else code.removeAttribute("title");
+      // Said to assistive technology and the keyboard too: a reference that opens is a link.
+      if (fileOpener.can(full ?? code.dataset.ref!)) {
+        code.setAttribute("role", "link");
+        code.tabIndex = 0;
+        code.style.cursor = "pointer";
+        code.setAttribute("aria-description", openRefHint);
+      } else {
+        code.removeAttribute("role");
+        code.removeAttribute("tabindex");
+        code.removeAttribute("aria-description");
+        code.style.cursor = "";
+      }
     }
-  }, [bodyRef, markup, touchedPaths, repoRoot]);
+  }, [bodyRef, markup, touchedPaths, repoRoot, fileOpener, openRefHint]);
 
   // Mermaid as a diagram, `$…$` as KaTeX, HTML as a preview on request — after the code bars, which it hangs on.
   const darkTheme = useThemeStore((s) => s.resolved) === "dark";
@@ -408,7 +441,7 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
   );
   const sourcesRow =
     hasSources && sourcesOpen ? (
-      <TurnSources context={sources} trace={trace} exclude={excludeChanged} counts={drewOn} density={variant} />
+      <TurnSources context={sources} trace={trace} exclude={excludeChanged} counts={drewOn} density={variant} projectId={repoId} />
     ) : null;
   const isUser = message.role === "user";
 

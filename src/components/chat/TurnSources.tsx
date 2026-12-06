@@ -39,6 +39,7 @@ export function TurnSources({
   exclude,
   counts,
   density,
+  projectId = null,
 }: {
   context: ContextSource[] | null;
   trace?: AiRunLine[];
@@ -46,18 +47,20 @@ export function TurnSources({
   /** From `turnSourceCounts`, the same numbers the stamp line adds up — a group with none is left out. */
   counts: { files: number; consulted: number };
   density: "reading" | "panel";
+  /** The chat's repository, when it has one: what a relative path opens in. */
+  projectId?: string | null;
 }) {
   const t = useT();
   return (
     <div className="cf-fade-in mt-1 flex flex-col gap-2 rounded-lg px-2.5 py-2 shadow-[inset_0_0_0_1px_var(--cf-border)]">
       {context && context.length > 0 && (
         <Group title={t("turnSources.context")}>
-          <ContextSources sources={context} bare />
+          <ContextSources sources={context} bare projectId={projectId} />
         </Group>
       )}
       {counts.files > 0 && (
         <Group title={t("turnSources.files")}>
-          <RunFileChips lines={trace} exclude={exclude} density={density} bare />
+          <RunFileChips lines={trace} exclude={exclude} density={density} bare projectId={projectId} />
         </Group>
       )}
       {counts.consulted > 0 && (

@@ -428,7 +428,6 @@ function Editor() {
     nodeCache.current = next;
     return out;
     // `measureTick` is the signal that `measured` (a ref) changed.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shown, diff, selection, measureTick, catalogMap, language, t, live, pins, waitingNodes, now, connectors, credentialIds, paused, missing]);
 
   const edges = useMemo<Edge[]>(
@@ -464,7 +463,6 @@ function Editor() {
   useEffect(() => {
     if (diff) requestAnimationFrame(() => void fitView({ padding: 0.25, maxZoom: 1, duration: 200 }));
     // Once per proposal, not per render of it.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [proposal]);
 
   // ---------- React Flow's changes, written back into the document ----------
@@ -880,7 +878,6 @@ function Editor() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
     // The handlers read the store and refs at call time.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // ---------- menus ----------

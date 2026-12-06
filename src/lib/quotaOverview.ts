@@ -29,10 +29,6 @@ export const AVAILABILITY_ORDER: readonly Availability[] = ["available", "modera
 /** How bad a state is, for sorting worst first. Not knowing is not bad news: it sorts last. */
 const RANK: Record<Availability, number> = { exhausted: 5, critical: 4, near: 3, moderate: 2, available: 1, unknown: 0 };
 
-export function availabilityRank(status: Availability): number {
-  return RANK[status];
-}
-
 /** The state a window that is `usedPercent` consumed is in; `unknown` when there is no reading. */
 export function availabilityOf(usedPercent: number | null | undefined): Availability {
   if (usedPercent === null || usedPercent === undefined || Number.isNaN(usedPercent)) return "unknown";

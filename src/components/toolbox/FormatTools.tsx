@@ -205,7 +205,6 @@ export function CsvTool() {
       tool="csv"
       run={run}
       labels={["toolbox.csv.toJson", "toolbox.csv.toCsv"]}
-      sample={"id;nombre;activo\n1;Ana;true\n2;\"Pérez; Juan\";false"}
       options={
         <>
           <Labeled label={t("toolbox.separator")}>
@@ -391,7 +390,7 @@ export function MarkdownTool() {
 
 export function QueryTool() {
   const run = useCallback((input: string, d: Direction) => (d === "encode" ? JSON.stringify(queryToJson(input), null, 2) : jsonToQuery(parseJson(input))), []);
-  return <TwoWayTool tool="query" run={run} labels={["toolbox.query.toJson", "toolbox.query.toQuery"]} sample="https://example.com/?q=café&page=2&tag=a&tag=b&filter[status]=open" />;
+  return <TwoWayTool tool="query" run={run} labels={["toolbox.query.toJson", "toolbox.query.toQuery"]} />;
 }
 
 export function CurlTool() {

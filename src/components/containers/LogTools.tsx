@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Copy, Download, X } from "lucide-react";
+import { Copy, Download, MessageSquareText, X } from "lucide-react";
 import { AiSparkles } from "../common/AiGlyph";
 import { ContextMenu } from "../common/ContextMenu";
 import { Markdown } from "../common/Markdown";
@@ -12,6 +12,9 @@ import { apiSaveFile } from "../../lib/tauri/apiCommands";
 import { analysisRunning, useContainersLogAiStore } from "../../state/containersLogAiStore";
 import { useT } from "../../state/languageStore";
 import { pushErrorToast, pushSuccessToast } from "../../state/toastStore";
+import { useWorkspaceStore } from "../../state/workspaceStore";
+import { askInWorkspaceChat } from "../../lib/aiPanelNav";
+import { askAboutLog } from "../../lib/askChat";
 
 /**
  * A log tab's own tools, in the tab row beside its options: copy all of it, save it as a `.log` or a
@@ -57,11 +60,24 @@ export function LogTools({ read, subject, about, analysisKey }: { read: () => st
     if (text !== null) void analyze(analysisKey, { subject, about, log: text });
   };
 
+  // The log's last lines in the workspace chat's box: a conversation about it, where «Analizar con
+  // IA» is one answer. Nothing is sent until the question is.
+  const workspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
+  const askChat = () => {
+    const text = take();
+    if (text !== null && workspaceId) askInWorkspaceChat(workspaceId, askAboutLog(`${t("chat.askContainerLog")} (${subject})`, text));
+  };
+
   return (
     <span className="flex items-center gap-1">
       <RowAction label={t("containers.logs.copy")} onClick={copy}>
         <Copy size={12} />
       </RowAction>
+      {workspaceId && (
+        <RowAction label={t("chat.askAboutThis")} onClick={askChat}>
+          <MessageSquareText size={12} />
+        </RowAction>
+      )}
       <RowAction
         label={t("containers.logs.save")}
         onClick={(e) => {

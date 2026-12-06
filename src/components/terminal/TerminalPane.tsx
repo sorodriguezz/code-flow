@@ -913,7 +913,6 @@ export function TerminalPane({
       fitRef.current = null;
       searchRef.current = null;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId]);
 
   /**
@@ -972,7 +971,6 @@ export function TerminalPane({
     prefsAs.current = wanted;
     refit();
     repaint();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prefs, visible]);
 
   /**
@@ -1135,7 +1133,6 @@ export function TerminalPane({
     const observer = new ResizeObserver(refit);
     observer.observe(containerRef.current);
     return () => observer.disconnect();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, sessionId]);
 
   /**

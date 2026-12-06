@@ -260,7 +260,7 @@ pub fn write_profile_yaml(link: &[String], checks: &[QualityCheck]) -> String {
 }
 
 /// A YAML scalar: plain when that reads back as the same string, single-quoted otherwise.
-fn yaml_scalar(text: &str) -> String {
+pub(crate) fn yaml_scalar(text: &str) -> String {
     let plain = !text.is_empty()
         && !text.starts_with(|c: char| "-?:,[]{}#&*!|>'\"%@`~ ".contains(c))
         && !text.contains(": ")
@@ -340,7 +340,35 @@ mod tests {
     use super::*;
 
     /// HDP's own example profile (`fixtures/scheduling/.harness/quality.yaml`), as it is.
-    pub const SCHEDULING_PROFILE: &str = include_str!("../../tests/fixtures/hdp_scheduling/.harness/quality.yaml");
+    pub const SCHEDULING_PROFILE: &str = r#"apiVersion: hdp.io/v1
+kind: QualityProfile
+profile: professional
+checks:
+  - id: unit
+    gate: G1
+    command: node --test "tests/**/*.spec.ts"
+    provides: [unit, boundary]
+    timeoutSeconds: 60
+  - id: architecture
+    gate: G2
+    command: node scripts/architecture.ts
+    provides: [architecture]
+    timeoutSeconds: 30
+  - id: lint-debt
+    gate: G2
+    command: node scripts/lint.ts
+    ratchet:
+      pattern: '(\d+) problems'
+    timeoutSeconds: 30
+  - id: mutation
+    kind: mutation
+    gate: G4
+    targets: [src/domain/**]
+    testCommand: node --test "tests/**/*.spec.ts"
+    requiredFrom: high
+    provides: [mutation]
+    timeoutSeconds: 60
+"#;
 
     #[test]
     fn reads_hdps_example_profile() {

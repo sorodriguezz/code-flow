@@ -1,46 +1,34 @@
-import { Fragment, Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { Fragment, Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { flattenSteers } from "../../lib/chatSteer";
 import { answerableIndex, replyAfter } from "../../lib/chatQuestions";
-import { AlertCircle, ArrowDown, ArrowUp, Download, Eraser, FolderGit2, History, Link2, ListChecks, ListPlus, Loader2, Pencil, Play, RotateCcw, Search, Square, Trash2, UsersRound } from "lucide-react";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { AlertCircle, Download, Eraser, FolderGit2, History, Link2, ListChecks, Loader2, Play, RotateCcw, Search, Trash2, UsersRound } from "lucide-react";
 import { AiRunLog } from "./AiRunLog";
-import { ChatModelPicker } from "./ChatModelPicker";
+import { ComposerControls } from "./ComposerControls";
+import { PanelComposer, type ComposerOps } from "./PanelComposer";
+import { JumpToLatest, useChatScroll } from "./useChatScroll";
 import { useDismiss } from "./docParts";
-import { AttachmentBar } from "../chat/AttachmentBar";
-import { AnswerLengthPicker } from "../chat/AnswerLengthPicker";
-import { PermissionsPicker } from "../chat/PermissionsPicker";
 import { CavemanChip } from "../chat/CavemanChip";
 import { ChatFindBar, useChatFind } from "../chat/ChatFind";
 import { ChatArtifactsMenu } from "../chat/ArtifactCards";
-import { ContextMeter, type ContextReading } from "../chat/ContextMeter";
-import { SkillChip } from "../chat/ChatComposer";
-import { CommandMenu, appCommandFor, type ChatAppCommand } from "../chat/CommandMenu";
+import { type ContextReading } from "../chat/ContextMeter";
+import { type ChatAppCommand } from "../chat/CommandMenu";
 import { exportChatConversation, exportMenuItems } from "../chat/exportChat";
-import { ComposerPlusMenu } from "../chat/ComposerPlusMenu";
 import { SelectionActions } from "../chat/SelectionActions";
 import { appendQuote, passageForNewChat } from "../../lib/quoteSelection";
-import { McpMenu } from "../chat/McpMenu";
-import { MentionMenu, useMentions } from "../chat/MentionMenu";
-import { GhostOverlay, useComposerGhost } from "../chat/useComposerGhost";
 import { ContextMenu } from "../common/ContextMenu";
-import { EffortPicker } from "../chat/EffortPicker";
 import { useScrollFade } from "../chat/useScrollFade";
 import { ChatMessageBubble, dayDivider, type ChatBubbleActions, type CodeBlockTarget } from "../chat/ChatMessageBubble";
 import { insertCodeAtCaret, useApplyCodeStore } from "../../lib/codeToEditor";
-import { QueuedMessages, type ComposerQueue } from "../chat/QueuedMessages";
-import { HdpTurnBanner } from "./HdpTurnBanner";
+import { locateWorkspaceFile } from "../../lib/openRepoFile";
 import { popoverClass } from "../common/recipes";
 import { useTextMenu } from "../common/TextMenu";
-import { DictationBar, DictationMic, useDictatingHere } from "../dictation/DictationControls";
-import { FOCUS_CHAT_EVENT, SEND_CHAT_EVENT, openWorkspaceChat, startPanelChatWith, takePendingSend } from "../../lib/aiPanelNav";
+import { openWorkspaceChat, startPanelChatWith } from "../../lib/aiPanelNav";
 import { resolveAccount } from "../../lib/aiAccounts";
-import { providerCapabilities, providerDisplayLabel } from "../../lib/aiProviders";
+import { providerCapabilities } from "../../lib/aiProviders";
 import { estimateTokens } from "../../lib/contextWindow";
-import { useAutosizeTextarea } from "../../lib/useAutosizeTextarea";
 import { useEffortSupported } from "../../lib/useEffortSupport";
-import { isImagePath, useImageDrop } from "../../lib/useImageDrop";
-import { useModelReadsImages } from "../../lib/useModelReadsImages";
-import { workspaceChatSnapshot, type ChatAttachment, type ContextReset, type SkillPick, type WorkspaceChatSnapshot } from "../../lib/tauri/chatCommands";
+import { workspaceChatSnapshot, type ChatAttachment, type ContextReset, type WorkspaceChatSnapshot } from "../../lib/tauri/chatCommands";
+import { resendableFiles } from "../../lib/resendableFiles";
 import { repoRows, reposReady, type RepoRow } from "../../lib/wsChatRepos";
 import { turnNotes } from "../../lib/wsChatTurnNotes";
 import { useAiPanelStore } from "../../state/aiPanelStore";
@@ -48,14 +36,12 @@ import { useAiProviderStore, useTaskProvider } from "../../state/aiProviderStore
 import { useAiAccountsStore } from "../../state/aiAccountsStore";
 import { useAiRunStore } from "../../state/aiRunStore";
 import { useChainStore } from "../../state/chainStore";
-import { useChatQueue, useChatQueueHold } from "../../state/chatQueueStore";
-import { cancelQuotaResume, resumeQuotaNow, useQuotaResumeAt } from "../../state/quotaResumeStore";
+import { useChatQueue } from "../../state/chatQueueStore";
 import { confirmAction } from "../../state/confirmStore";
 import { useConversationStore } from "../../state/conversationStore";
 import { usePreferencesStore } from "../../state/preferencesStore";
-import { registerDictationSend } from "../../state/dictationStore";
 import { useLanguageStore, useT } from "../../state/languageStore";
-import { pushErrorToast, useToastStore } from "../../state/toastStore";
+import { pushErrorToast } from "../../state/toastStore";
 import { EMPTY_WS_CHAT, EMPTY_WS_LIST, pinWsChat, useWorkspaceChatStore, wsChatQueueKey, type WsChatMessage } from "../../state/workspaceChatStore";
 import { useWorkspaceStore } from "../../state/workspaceStore";
 import { ChatLineageButtons, SubchatRow, startSubchat } from "./ChatLineage";
@@ -64,10 +50,9 @@ import { useLiveStore } from "../../state/liveStore";
 import { interleave } from "../../lib/sharedChat";
 import { othersOf, useSharedChatStore } from "../../state/sharedChatStore";
 
-const STICK_PX = 48;
-const MAX_COMPOSER_HEIGHT = 180;
 const PENDING_SHELL = { role: "assistant" as const, content: "" };
 const NO_FILES: ChatAttachment[] = [];
+const NO_SWITCHES: Record<string, boolean> = {};
 const NO_PROJECTS: { name: string; local_path: string; id: string }[] = [];
 
 const ApplyCodeModal = lazy(() => import("./ApplyCodeModal").then((m) => ({ default: m.ApplyCodeModal })));
@@ -99,7 +84,9 @@ export function WorkspaceChat({
   const t = useT();
   const locale = useLanguageStore((s) => s.language) === "es" ? "es-ES" : "en-US";
   const session = useWorkspaceChatStore((s) => s.byConversation[conversationId]) ?? EMPTY_WS_CHAT;
-  const draft = useAiPanelStore((s) => s.drafts[tabKey] ?? "");
+  // Read when needed rather than subscribed to: the composer owns the box, and a transcript that
+  // re-rendered on every keystroke was the cost of this panel holding the draft too.
+  const currentDraft = () => useAiPanelStore.getState().drafts[tabKey] ?? "";
   const setDraft = (text: string) => useAiPanelStore.getState().setDraft(tabKey, text);
   /** The composer focused with the caret at the end, once the draft just set has rendered. */
   const focusComposerSoon = () =>
@@ -129,8 +116,8 @@ export function WorkspaceChat({
   useEffect(() => {
     if (session.restored === null) return;
     const text = useWorkspaceChatStore.getState().takeRestored(conversationId);
+    const draft = currentDraft();
     if (text) setDraft(draft ? `${text}\n${draft}` : text);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session.restored, conversationId]);
 
   // ── What the next turn is told about the workspace ───────────────────────────────────────
@@ -185,68 +172,15 @@ export function WorkspaceChat({
     void useWorkspaceChatStore.getState().setEngine(conversationId, nextProvider, nextModel, nextAccount ?? null);
 
   // ── Scrolling ──────────────────────────────────────────────────────────────────────────────
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const contentRef = useRef<HTMLDivElement>(null);
-  const atBottom = useRef(true);
-  const [showJump, setShowJump] = useState(false);
-  const onScroll = () => {
-    const el = scrollRef.current;
-    if (!el) return;
-    atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < STICK_PX;
-    setShowJump(!atBottom.current);
-  };
-  const toBottom = (smooth = false) => {
-    const el = scrollRef.current;
-    if (el) el.scrollTo({ top: el.scrollHeight, behavior: smooth ? "smooth" : "auto" });
-    atBottom.current = true;
-    setShowJump(false);
-  };
-  useLayoutEffect(() => {
-    if (active) toBottom();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [conversationId, active]);
-  useLayoutEffect(() => {
-    if (atBottom.current) toBottom();
-    else setShowJump(true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session.messages.length, session.streamText.length, session.sending]);
-  useLayoutEffect(() => {
-    const el = scrollRef.current;
-    const content = contentRef.current;
-    if (!el || !content || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
-      if (atBottom.current && el.clientHeight > 0) el.scrollTop = el.scrollHeight;
-    });
-    observer.observe(el);
-    observer.observe(content);
-    return () => observer.disconnect();
-  }, []);
+  const { scrollRef, contentRef, onScroll, toBottom, showJump, newBelow } = useChatScroll({
+    conversationId,
+    active,
+    pulse: [session.messages.length, session.streamText.length, session.sending],
+  });
 
   // ── Composer ───────────────────────────────────────────────────────────────────────────────
   const boxRef = useRef<HTMLTextAreaElement>(null);
-  useAutosizeTextarea(boxRef, draft, MAX_COMPOSER_HEIGHT);
-  /** Where the caret is in the box — what the `@` menu reads the mention being typed from. */
-  const [caret, setCaret] = useState(0);
-  const mentionRepos = useMemo(() => projects.map((p) => ({ name: p.name, path: p.local_path })), [projects]);
-  const mentions = useMentions({
-    repos: mentionRepos,
-    workspaceId,
-    text: draft,
-    caret,
-    onInsert: (next) => {
-      setDraft(next.text);
-      setCaret(next.caret);
-      requestAnimationFrame(() => {
-        boxRef.current?.focus();
-        boxRef.current?.setSelectionRange(next.caret, next.caret);
-      });
-    },
-  });
-  /** The skill staged for the next question — dropped when the engine changes, as in the repository chat. */
-  const [skill, setSkill] = useState<SkillPick | null>(null);
-  useEffect(() => {
-    setSkill(null);
-  }, [provider]);
+  const mention = useMemo(() => ({ repos: projects.map((p) => ({ name: p.name, path: p.local_path })) }), [projects]);
   const cavemanLevels = useWorkspaceChatStore((s) => s.cavemanLevels);
   const [exportMenu, setExportMenu] = useState<{ x: number; y: number } | null>(null);
   const canExport = session.persisted && session.messages.length > 0;
@@ -277,36 +211,6 @@ export function WorkspaceChat({
       const rect = boxRef.current?.getBoundingClientRect();
       setExportMenu({ x: rect ? rect.left + 8 : 16, y: rect ? rect.top - 8 : 16 });
     }
-  };
-  const submit = () => {
-    const text = draft.trim();
-    if (!text) return;
-    const command = appCommandFor(text, "workspace");
-    if (command) {
-      useWorkspaceChatStore.getState().cancelEdit(conversationId);
-      setDraft("");
-      runAppCommand(command.id, command.args);
-      return;
-    }
-    if (useWorkspaceChatStore.getState().editing[conversationId]) {
-      // The box keeps its text until the thread was cut (the user may decline, or the cut be refused).
-      void useWorkspaceChatStore
-        .getState()
-        .submitEdit(conversationId, text, { skill })
-        .then((sent) => {
-          if (!sent) return;
-          setDraft("");
-          setSkill(null);
-          useAiPanelStore.getState().markChatStarted(tabKey);
-          toBottom();
-        });
-      return;
-    }
-    useWorkspaceChatStore.getState().submit(conversationId, text, { skill });
-    setDraft("");
-    setSkill(null);
-    useAiPanelStore.getState().markChatStarted(tabKey);
-    toBottom();
   };
   /**
    * An option picked on the question card at the end of an answer, sent as the next message.
@@ -387,6 +291,7 @@ export function WorkspaceChat({
       autoCompacts: autoCompactEnabled && (!resumes || window !== null),
       summary: summarised ? compactedSummary : "",
       compacting,
+      sentKey: conversationId,
       // The app's own compaction, which works on any engine, and not the word `/compact` sent as a
       // question — this chat replays its prefix rather than resuming a CLI session, so that word
       // reached the model and was answered as the question it looked like.
@@ -395,116 +300,60 @@ export function WorkspaceChat({
     };
   }, [session.messages, session.contextResets, session.contextTokens, session.contextStale, session.engineSessionId, session.provider, session.persisted, provider, meterModel, windowByModel, conversationId, compacting, compactedThrough, compactedSummary, autoCompactEnabled]);
 
-  /** The `/` menu is open while the draft is one token that begins with a slash. */
-  const slash = draft.startsWith("/") && !draft.includes("\n") ? draft.slice(1).toLowerCase() : null;
-  // Escape hides the `/` menu for the draft it was pressed on; typing brings it back.
-  const [slashDismissed, setSlashDismissed] = useState<string | null>(null);
-  const menuOpen = slash !== null && !slash.includes(" ") && slashDismissed !== draft;
-  /** The open `/` menu's key handler — arrows, Enter / Tab, Escape — called before the box's own. */
-  const slashKeys = useRef<((e: ReactKeyboardEvent) => boolean) | null>(null);
-
   // ── Code blocks → editor ──────────────────────────────────────────────────────────────────
-  // A workspace chat spans repositories; the editor has one in front. A block goes to that one, when
-  // it is a repository of this workspace — the same «insert at caret» and «apply to file» the
-  // repository chat offers. With none of them open, the buttons are not drawn.
+  // A workspace chat spans repositories, and its answers say which one a block is for: the path on
+  // the block's naming line starts with the repository's folder (`web/src/app.ts`) or is absolute.
+  // «Aplicar al archivo» follows that — the repository the editor happens to have in front is only
+  // where a block that names none goes. «Insertar» types at the caret, so it stays the editor's.
   const codeProject = projects.find((p) => p.id === activeProjectId) ?? null;
+  const codeProjectId = codeProject?.id ?? null;
   const codeTarget = useMemo<CodeBlockTarget | undefined>(
     () =>
-      codeProject
+      projects.length > 0
         ? {
-            insert: (code) => insertCodeAtCaret(codeProject.id, code),
-            apply: (code, path) => useApplyCodeStore.getState().open({ tabKey, projectId: codeProject.id, code, path }),
-            projectId: codeProject.id,
+            insert: (code) => {
+              if (codeProjectId) insertCodeAtCaret(codeProjectId, code);
+              else pushErrorToast(t("chat.insertCodeNoEditor"));
+            },
+            apply: (code, path) => {
+              const found = path ? locateWorkspaceFile(path, projects, codeProjectId) : null;
+              const projectId = found?.projectId ?? codeProjectId ?? (projects.length === 1 ? projects[0].id : null);
+              if (!projectId) {
+                pushErrorToast(t("chat.applyCodeNoRepo"));
+                return;
+              }
+              useApplyCodeStore.getState().open({ tabKey, projectId, code, path: found?.relPath ?? path });
+            },
+            projectId: codeProjectId ?? undefined,
+            spans: projects,
           }
         : undefined,
-    [codeProject, tabKey],
+    [projects, codeProjectId, tabKey, t],
   );
   const applyRequest = useApplyCodeStore((s) => (s.request?.tabKey === tabKey ? s.request : null));
+  const applyProject = applyRequest ? (projects.find((p) => p.id === applyRequest.projectId) ?? null) : null;
 
   /** Bumped after «Deshacer el turno», so each repository's review re-reads what is on disk now. */
   const rootRef = useRef<HTMLDivElement>(null);
-  const find = useChatFind({ rootRef, contentRef, scrollRef });
+  const find = useChatFind({ rootRef, contentRef, scrollRef, conversationId });
   useScrollFade(scrollRef, contentRef);
-  const submitRef = useRef(submit);
-  submitRef.current = submit;
-  useEffect(() => registerDictationSend(boxRef.current, () => submitRef.current()));
-  // `askInWorkspaceChat` put text in this tab's draft: the box takes focus, the caret at the end —
-  // or, asked to send, the draft goes as it stands. The repository chat's wiring, for this tab.
-  useEffect(() => {
-    const onFocus = (event: Event) => {
-      if ((event as CustomEvent<string>).detail !== tabKey) return;
-      const box = boxRef.current;
-      if (!box) return;
-      box.focus();
-      const end = box.value.length;
-      box.setSelectionRange(end, end);
-    };
-    const onSend = (event: Event) => {
-      if ((event as CustomEvent<string>).detail === tabKey && takePendingSend(tabKey)) submitRef.current();
-    };
-    // Opened for it, and mounted after the event went out.
-    if (takePendingSend(tabKey)) requestAnimationFrame(() => submitRef.current());
-    window.addEventListener(FOCUS_CHAT_EVENT, onFocus);
-    window.addEventListener(SEND_CHAT_EVENT, onSend);
-    return () => {
-      window.removeEventListener(FOCUS_CHAT_EVENT, onFocus);
-      window.removeEventListener(SEND_CHAT_EVENT, onSend);
-    };
-  }, [tabKey]);
-  const dictating = useDictatingHere(boxRef);
+  /** Right-click on a selected passage of the transcript: Copy. */
   const textMenu = useTextMenu();
-
-  // ── Attachments ───────────────────────────────────────────────────────────────────────────
-  // The repository chat's rule: any file, picked, pasted or dropped onto the composer, copied under
-  // this conversation's folder and named to the engine with the next question, which reads it with
-  // its own file-reading tool. `readsImages` says what the chip may promise about an image, not
-  // whether attaching is offered.
-  const readsImages = useModelReadsImages(provider, model);
+  // The files waiting in the composer: staged per conversation, and put back after a restart.
   const staged = useWorkspaceChatStore((s) => s.attachments[conversationId]) ?? NO_FILES;
-  const attachPaths = async (paths: string[]) => {
-    for (const path of paths) await useWorkspaceChatStore.getState().attachFilePath(conversationId, path);
-    boxRef.current?.focus();
-  };
-  const attachFiles = async () => {
-    const picked = await openDialog({ multiple: true });
-    await attachPaths(typeof picked === "string" ? [picked] : Array.isArray(picked) ? picked : []);
-  };
-  const onPaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const item = Array.from(event.clipboardData.items).find((entry) => entry.type.startsWith("image/"));
-    const file = item?.getAsFile();
-    if (!file) return;
-    event.preventDefault();
-    if (!readsImages) {
-      pushErrorToast(t("assistant.imagesUnsupported"));
-      return;
-    }
-    const extension = (file.type.split("/")[1] ?? "png").replace(/[^a-z0-9]/gi, "") || "png";
-    void file.arrayBuffer().then((buffer) =>
-      useWorkspaceChatStore.getState().attachFileBytes(conversationId, `${t("chat.pastedName")}.${extension}`, new Uint8Array(buffer)),
-    );
-  };
-  const composerRef = useRef<HTMLDivElement>(null);
-  const dropOver = useImageDrop(
-    composerRef,
-    (paths) => {
-      // An image dropped on an engine that cannot look at one is kept, not refused: the file is
-      // still there to be read, and the notice says what will happen to it rather than pretending
-      // the drop failed.
-      if (!readsImages && paths.some(isImagePath)) {
-        useToastStore.getState().pushToast(t("chat.attachImageBlind", { provider: providerDisplayLabel(provider, t) }), "info");
-      }
-      void attachPaths(paths);
-    },
-    () => true,
+  const heldMcp = useWorkspaceChatStore((s) => s.pendingMcp[conversationId]);
+  const mcpHeld = useMemo(
+    () => ({
+      switches: heldMcp ?? NO_SWITCHES,
+      onSet: (server: string, enabled: boolean) => useWorkspaceChatStore.getState().setPendingMcp(conversationId, server, enabled),
+    }),
+    [heldMcp, conversationId],
   );
 
   // ── Turn actions ──────────────────────────────────────────────────────────────────────────
   /** «Editar y reenviar»: the question whose text is in the box. Sending it replaces the thread from
    *  that question on (`workspaceChatStore.submitEdit`), as the repository chat's «Editar» does. */
   const editing = useWorkspaceChatStore((s) => s.editing[conversationId]) ?? null;
-  useEffect(() => {
-    if (!draft.trim()) useWorkspaceChatStore.getState().cancelEdit(conversationId);
-  }, [draft, conversationId]);
   /** The handlers the bubbles' actions call, read through a ref so the actions can be memoised on
    *  the transcript: `ChatMessageBubble` compares its props by reference, and a fresh object per
    *  render would re-draw every turn on every streamed token of the one being written. */
@@ -523,9 +372,9 @@ export function WorkspaceChat({
             ? () => {
                 // The question with the files it was asked with — not whatever is staged now.
                 useWorkspaceChatStore.getState().submit(conversationId, flattenSteers(question.content), {
-                  // Live chips are the staged copies themselves (with an id); a reloaded one names a
-                  // file only, and is not resent.
-                  files: (question.attachments ?? []).filter((file): file is ChatAttachment => "id" in file),
+                  // Live or reloaded, a chip names its staged copy by id (`questionFiles`), which is
+                  // what `chat_send` resolves — so the files go again after a restart too.
+                  files: resendableFiles(question.attachments),
                 });
                 useAiPanelStore.getState().markChatStarted(tabKey);
                 toBottom();
@@ -560,7 +409,6 @@ export function WorkspaceChat({
       });
     },
     // `toBottom` only touches refs and setters.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [session.messages, session.sending, conversationId, tabKey],
   );
   const lastTurn = session.messages[session.messages.length - 1]?.turn ?? -1;
@@ -569,44 +417,24 @@ export function WorkspaceChat({
 
   const queueKey = wsChatQueueKey(conversationId);
   const queuedMessages = useChatQueue(queueKey);
-  const queueHeld = useChatQueueHold(queueKey);
-  const autoResumeAt = useQuotaResumeAt(queueKey);
-  const queue = useMemo<ComposerQueue>(
-    () => ({
-      items: queuedMessages,
-      held: queueHeld,
-      busy: session.sending,
-      onRemove: (id) => useWorkspaceChatStore.getState().discardQueued(conversationId, id),
-      onEdit: (id) => {
-        const item = useWorkspaceChatStore.getState().editQueued(conversationId, id);
-        if (!item) return null;
-        const current = useAiPanelStore.getState().drafts[tabKey] ?? "";
-        useAiPanelStore.getState().setDraft(tabKey, current.trim() ? `${item.text}\n${current}` : item.text);
-        boxRef.current?.focus();
-        return item;
-      },
-      onResume: () => {
-        const retriedFailedTurn = resumeQuotaNow(queueKey);
-        if (retriedFailedTurn) return;
-        useWorkspaceChatStore.getState().resumeQueue(conversationId);
-      },
-      onDiscardAll: () => useWorkspaceChatStore.getState().discardAllQueued(conversationId),
-      autoResumeAt,
-      onCancelAutoResume: () => cancelQuotaResume(queueKey),
-    }),
-    [queuedMessages, queueHeld, session.sending, conversationId, tabKey, queueKey, autoResumeAt],
-  );
+  /** What the shared composer asks of this chat's store — see `ComposerOps`. */
+  const composerOps: ComposerOps = {
+    send: (text, skill) => useWorkspaceChatStore.getState().submit(conversationId, text, { skill }),
+    isEditing: () => Boolean(useWorkspaceChatStore.getState().editing[conversationId]),
+    sendEdit: (text, skill) => useWorkspaceChatStore.getState().submitEdit(conversationId, text, { skill }),
+    cancelEdit: () => useWorkspaceChatStore.getState().cancelEdit(conversationId),
+    runAppCommand,
+    stop: () => useWorkspaceChatStore.getState().stop(conversationId),
+    attachPath: (path) => useWorkspaceChatStore.getState().attachFilePath(conversationId, path),
+    attachBytes: (name, data) => useWorkspaceChatStore.getState().attachFileBytes(conversationId, name, data),
+    removeAttachment: (id) => useWorkspaceChatStore.getState().removeAttachment(conversationId, id),
+    discardQueued: (id) => useWorkspaceChatStore.getState().discardQueued(conversationId, id),
+    takeQueued: (id) => useWorkspaceChatStore.getState().editQueued(conversationId, id),
+    resumeQueue: () => useWorkspaceChatStore.getState().resumeQueue(conversationId),
+    discardAllQueued: () => useWorkspaceChatStore.getState().discardAllQueued(conversationId),
+  };
 
   const workspaceName = useWorkspaceStore((s) => s.workspaces.find((w) => w.id === workspaceId)?.name ?? "");
-  /** Ghost text from the local completion model, when it is on — see `useComposerGhost`. */
-  const lastAnswer = useMemo(() => [...session.messages].reverse().find((m) => m.role === "assistant")?.content ?? null, [session.messages]);
-  const completion = useComposerGhost({
-    boxRef,
-    text: draft,
-    setText: setDraft,
-    context: { place: `the workspace "${workspaceName}" and its repositories ${projects.map((p) => p.name).join(", ")}`, lastAnswer },
-    suppressed: menuOpen || mentions.open,
-  });
   const lineage = useMemo(
     () => ({ surface: "ws" as const, scopeId: workspaceId, workspaceId, conversationId }),
     [workspaceId, conversationId],
@@ -703,7 +531,7 @@ export function WorkspaceChat({
       <SelectionActions
         scope={scrollRef}
         onQuoteReply={(passage) => {
-          setDraft(appendQuote(draft, passage));
+          setDraft(appendQuote(currentDraft(), passage));
           focusComposerSoon();
         }}
         // No «Explicar / Mejorar / Acortar» here: the chat app keeps them, the panel's chats do not
@@ -817,234 +645,66 @@ export function WorkspaceChat({
       </div>
 
       <div className="relative shrink-0 border-t border-[var(--cf-border)] px-2.5 pb-2.5 pt-2">
-        {showJump && (
-          <button
-            onClick={() => toBottom(true)}
-            title={t("chat.jumpToLatest")}
-            aria-label={t("chat.jumpToLatest")}
-            className="absolute bottom-full left-1/2 z-10 mb-2 flex h-8 w-8 -translate-x-1/2 items-center justify-center rounded-full border border-[var(--cf-border)] bg-[var(--cf-surface-raised)] text-[var(--cf-text)] shadow-[var(--cf-shadow)] transition-colors hover:bg-[var(--cf-hover)]"
-          >
-            <ArrowDown size={15} />
-          </button>
-        )}
-        {editing && (
-          // Said out loud: the box looks the same either way, and this one replaces the thread from
-          // that question on.
-          <p className="mb-1.5 flex items-center gap-1.5 px-0.5 text-[11px] text-[var(--cf-text-muted)]">
-            <Pencil size={10} className="shrink-0" />
-            <span className="min-w-0 flex-1 truncate">{t("chat.editingTurn", { n: editing.fromTurn })}</span>
-            <button
-              type="button"
-              onClick={() => {
-                useWorkspaceChatStore.getState().cancelEdit(conversationId);
-                setDraft("");
-              }}
-              className="shrink-0 text-[var(--cf-accent)] hover:underline"
-            >
-              {t("common.cancel")}
-            </button>
-          </p>
-        )}
-        {menuOpen && (
-          <CommandMenu
-            keysRef={slashKeys}
-            onDismiss={() => setSlashDismissed(draft)}
-            query={slash ?? ""}
-            provider={provider}
-            surface="workspace"
-            scope={{ accountId: account ?? "system", workspaceId, projectId: null, conversationId: session.persisted ? conversationId : null }}
-            onRunApp={(command) => {
-              setDraft("");
-              runAppCommand(command);
-            }}
-            onInsert={(name) => {
-              setDraft(`${name} `);
-              boxRef.current?.focus();
-            }}
-            onPickSkill={(picked) => {
-              if (!picked.model_invocable && provider === "claude") {
-                setDraft(`/${picked.name} `);
-              } else {
-                setSkill({ name: picked.name, source: picked.source, path: picked.path });
-                setDraft("");
-              }
-              boxRef.current?.focus();
-            }}
-          />
-        )}
-        {mentions.open && !menuOpen && <MentionMenu items={mentions.items} index={mentions.index} onPick={mentions.pick} />}
-        <QueuedMessages queue={queue} />
-        <HdpTurnBanner conversationId={conversationId} sending={session.sending} />
+        <JumpToLatest show={showJump} newBelow={newBelow} onJump={() => toBottom(true)} />
         {textMenu.menu}
-        <div
-          ref={composerRef}
-          className={`flex flex-col gap-1.5 rounded-xl border bg-[var(--cf-surface-raised)] p-1.5 focus-within:border-[color-mix(in_oklab,var(--cf-accent)_45%,var(--cf-border))] ${
-            dropOver ? "border-[var(--cf-accent)]" : "border-[var(--cf-border)]"
-          }`}
-        >
-          <AttachmentBar
-            files={staged}
-            canSeeImages={readsImages}
-            providerLabel={providerDisplayLabel(provider, t)}
-            onRemove={(id) => useWorkspaceChatStore.getState().removeAttachment(conversationId, id)}
-          />
-          {skill && <SkillChip name={skill.name} onRemove={() => setSkill(null)} />}
-          <div className="relative flex flex-col">
-            <GhostOverlay boxRef={boxRef} text={draft} ghost={completion.ghost} />
-            <textarea
-              ref={boxRef}
-              data-ai-input="inline"
-              value={draft}
-              rows={1}
-              onChange={(e) => {
-                setDraft(e.target.value);
-                setCaret(e.target.selectionStart);
-              }}
-              onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
-              onPaste={onPaste}
-              onContextMenu={textMenu.onField}
-              onKeyDown={(e) => {
-                // The `/` menu, while it is open: arrows walk it, Enter/Tab pick, Escape hides it.
-                if (menuOpen && slashKeys.current?.(e)) return;
-                if (mentions.onKeyDown(e)) return;
-                // Then a shown suggestion: Tab takes it, Ctrl/Cmd+→ a word, Escape hides it.
-                if (completion.onKeyDown(e)) return;
-                // Esc leaves an edit: the box goes back to a new question, empty.
-                if (e.key === "Escape" && editing && !menuOpen && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  useWorkspaceChatStore.getState().cancelEdit(conversationId);
-                  setDraft("");
-                  return;
-                }
-                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-                  e.preventDefault();
-                  submit();
-                }
-              }}
-              placeholder={
-                session.sending
-                  ? t("chat.queuePlaceholder")
-                  : session.plan
-                    ? t("assistant.planPlaceholder")
-                    : t("assistant.wsChatPlaceholder", { workspace: workspaceName })
-              }
-              aria-label={t("assistant.wsChatPlaceholder", { workspace: workspaceName })}
-              className="relative max-h-[180px] w-full resize-none bg-transparent px-1.5 py-1 text-[13px] leading-relaxed outline-none placeholder:text-[var(--cf-text-muted)]"
+        <PanelComposer
+          surface="workspace"
+          tabKey={tabKey}
+          conversationId={conversationId}
+          workspaceId={workspaceId}
+          projectId={null}
+          boxRef={boxRef}
+          provider={provider}
+          model={model}
+          account={account ?? null}
+          sending={session.sending}
+          cancelling={cancelling}
+          planMode={session.plan}
+          persisted={session.persisted}
+          messages={session.messages}
+          askLabel={t("assistant.wsChatPlaceholder", { workspace: workspaceName })}
+          ghostPlace={`the workspace "${workspaceName}" and its repositories ${projects.map((p) => p.name).join(", ")}`}
+          mention={mention}
+          staged={staged}
+          pinProjects={projects}
+          editing={editing}
+          queueKey={queueKey}
+          ops={composerOps}
+          mcpHeld={mcpHeld}
+          onTogglePlan={() => useWorkspaceChatStore.getState().setPlan(conversationId, !(useWorkspaceChatStore.getState().byConversation[conversationId]?.plan ?? false))}
+          onSent={() => {
+            useAiPanelStore.getState().markChatStarted(tabKey);
+            toBottom();
+          }}
+        />
+        <ComposerControls
+          chat="workspace"
+          provider={provider}
+          model={model}
+          account={account ?? null}
+          liveModel={session.model || null}
+          chatActive={session.messages.length > 0}
+          onPickEngine={pickEngine}
+          effort={session.effort}
+          effortSupported={effortSupported}
+          onEffort={(level) => void useWorkspaceChatStore.getState().setEffort(conversationId, level)}
+          planMode={session.plan}
+          onPlan={(on) => useWorkspaceChatStore.getState().setPlan(conversationId, on)}
+          permissions={session.permissions}
+          onPermissions={(next) => useWorkspaceChatStore.getState().setPermissions(conversationId, next)}
+          contextReading={contextReading}
+          extra={
+            <CavemanChip
+              level={session.cavemanLevel}
+              levels={cavemanLevels}
+              onPick={(level) => void useWorkspaceChatStore.getState().setCaveman(conversationId, level)}
             />
-          </div>
-          {/* Inside the box: what acts on this message — add to it, dictate it, send it. */}
-          {dictating ? (
-            <div className="flex items-center gap-1.5 px-0.5">
-              <DictationBar />
-            </div>
-          ) : (
-            <div className="flex min-w-0 items-center gap-1.5 px-0.5">
-              {/* Files and the CLI's MCP servers (for this conversation once it exists), behind one «+». */}
-              <ComposerPlusMenu
-                onAttach={() => void attachFiles()}
-                attachTitle={readsImages ? t("chat.attach") : t("chat.attachTextOnly", { provider: providerDisplayLabel(provider, t) })}
-                renderMcp={(visible, onActive) => (
-                  <McpMenu
-                    embedded
-                    visible={visible}
-                    onActive={onActive}
-                    provider={provider}
-                    scope={{ accountId: account ?? "system", workspaceId, conversationId: session.persisted ? conversationId : null }}
-                  />
-                )}
-              />
-              <span className="flex-1" />
-              {session.sending ? (
-                <>
-                  {draft.trim() && (
-                    <button
-                      onClick={submit}
-                      title={t("chat.queueAdd")}
-                      aria-label={t("chat.queueAdd")}
-                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-[var(--cf-border)] text-[var(--cf-text-muted)] hover:text-[var(--cf-text)]"
-                    >
-                      <ListPlus size={13} />
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => useWorkspaceChatStore.getState().stop(conversationId)}
-                    disabled={cancelling}
-                    className="flex shrink-0 items-center gap-1 rounded-lg border border-[var(--cf-border)] px-2 py-0.5 text-[11px] text-[var(--cf-text-muted)] hover:border-[var(--cf-danger)] hover:text-[var(--cf-danger)] disabled:opacity-50"
-                  >
-                    <Square size={9} className="fill-current" />
-                    {cancelling ? t("ai.stopping") : t("chat.stop")}
-                  </button>
-                </>
-              ) : (
-                <>
-                  <DictationMic field={boxRef} className="h-6 w-6" iconSize={13} />
-                  <button
-                    onClick={submit}
-                    disabled={!draft.trim()}
-                    title={t("chat.send")}
-                    aria-label={t("chat.send")}
-                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-[var(--cf-accent-fill)] text-[var(--cf-on-accent)] hover:bg-[color-mix(in_oklab,var(--cf-accent-fill)_86%,var(--cf-text))] disabled:opacity-40"
-                  >
-                    <ArrowUp size={13} />
-                  </button>
-                </>
-              )}
-            </div>
-          )}
-        </div>
-        {/* Under the box: how the turn will run, and at the far right what the conversation costs. */}
-        <div className="@container mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 px-1">
-          <ChatModelPicker
-            liveModel={session.model || null}
-            chatActive={session.messages.length > 0}
-            bound={{ provider, model, account }}
-            onPick={pickEngine}
-          />
-          <EffortPicker
-            compact
-            value={session.effort}
-            supported={effortSupported}
-            onPick={(level) => void useWorkspaceChatStore.getState().setEffort(conversationId, level)}
-          />
-          <AnswerLengthPicker compact />
-          <CavemanChip
-            level={session.cavemanLevel}
-            levels={cavemanLevels}
-            onPick={(level) => void useWorkspaceChatStore.getState().setCaveman(conversationId, level)}
-          />
-          {/* Plan mode: read-only turns that answer with a plan, then «Ejecutar el plan». */}
-          <button
-            type="button"
-            onClick={() => useWorkspaceChatStore.getState().setPlan(conversationId, !session.plan)}
-            aria-pressed={session.plan}
-            aria-label={t("assistant.planMode")}
-            title={t("assistant.planModeHint")}
-            className={`flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] ${
-              session.plan
-                ? "bg-[color-mix(in_oklab,var(--cf-accent)_14%,transparent)] text-[var(--cf-accent)]"
-                : "text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)]"
-            }`}
-          >
-            <ListChecks size={13} />
-            <span className="hidden @[26rem]:inline">{t("assistant.planMode")}</span>
-          </button>
-          {/* Restringido (destructive things ask) or Completo (nothing asks) — `lib/chatPermissions`. */}
-          <PermissionsPicker
-            value={session.permissions}
-            planMode={session.plan}
-            onPick={(next) => useWorkspaceChatStore.getState().setPermissions(conversationId, next)}
-          />
-          {contextReading && (
-            <span className="ml-auto flex shrink-0 items-center">
-              <ContextMeter reading={contextReading} />
-            </span>
-          )}
-        </div>
+          }
+        />
       </div>
-      {applyRequest && codeProject && (
+      {applyRequest && applyProject && (
         <Suspense fallback={null}>
-          <ApplyCodeModal request={applyRequest} repoPath={codeProject.local_path} />
+          <ApplyCodeModal request={applyRequest} repoPath={applyProject.local_path} repoName={applyProject.name} />
         </Suspense>
       )}
     </div>

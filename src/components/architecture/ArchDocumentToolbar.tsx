@@ -1,11 +1,14 @@
 import { useState, type MouseEvent, type ReactNode } from "react";
-import { AlertTriangle, Check, ChevronLeft, Download, GitBranch, History, LoaderCircle, MoreHorizontal, Pencil, RotateCcw } from "lucide-react";
+import { AlertTriangle, Check, ChevronLeft, Download, GitBranch, History, LoaderCircle, MoreHorizontal, Pencil, RotateCcw, Ruler } from "lucide-react";
+import { requestArchRules } from "../../lib/quality/archRules";
 import { repoMenuItems } from "../../lib/repoMenu";
 import { diagramsClearVersions, diagramsDeleteVersion, diagramsListVersions, diagramsVersionContent } from "../../lib/tauri/diagramsCommands";
 import { useArchitectureStore } from "../../state/architectureStore";
 import { confirmAction } from "../../state/confirmStore";
 import { useT } from "../../state/languageStore";
 import { promptAction } from "../../state/promptStore";
+import { useUiStore } from "../../state/uiStore";
+import { useWorkspaceStore } from "../../state/workspaceStore";
 import { AiSparkles } from "../common/AiGlyph";
 import { buttonClass, iconButtonClass } from "../common/Button";
 import { ContextMenu, type MenuItem } from "../common/ContextMenu";
@@ -56,6 +59,21 @@ export function ArchDocumentToolbar({ model, documentsControl }: { model: ArchMo
       { label: t("arch.export.json"), onClick: run("json"), separated: true },
     ]);
   };
+  // «Reglas de este repositorio»: the architecture rules of each repository this document was
+  // made from or reads, in the editor where a repository's standards are set up.
+  const ruleItems = (): MenuItem[] => {
+    const projects = useWorkspaceStore.getState().projectsByWorkspace[store().workspaceId ?? ""] ?? [];
+    const tied = projects.filter((project) => project.id === item?.originProjectId || sources.some((source) => source.kind === "repo" && source.ref === project.local_path));
+    return tied.map((project, index) => ({
+      label: tied.length > 1 ? t("arch.repoRulesOf", { repo: project.name }) : t("arch.repoRules"),
+      icon: Ruler,
+      separated: index === 0,
+      onClick: () => {
+        requestArchRules(project.id);
+        useUiStore.getState().openSettingsAt("tools", "hdp");
+      },
+    }));
+  };
   const documentMenu = (event: MouseEvent) => {
     const reloadLabel = t(fileConflict ? "arch.status.reloadDisk" : "arch.status.reloadDocument");
     showMenu(event, [
@@ -70,6 +88,7 @@ export function ArchDocumentToolbar({ model, documentsControl }: { model: ArchMo
           }
         },
       }] : []),
+      ...ruleItems(),
       ...repoMenuItems({
         workspaceId: store().workspaceId,
         originPath,

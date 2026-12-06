@@ -54,8 +54,6 @@ function removeIfPresent(text: string, path: JsonPath): string {
   try { return removeAt(text, path); } catch { return text; }
 }
 
-export const removeValue = (path: JsonPath) => edit((text) => removeIfPresent(text, path));
-
 export function setComponentField(id: string, field: keyof ArchComponent, value: unknown) {
   return setValue(["components", id, field], value);
 }

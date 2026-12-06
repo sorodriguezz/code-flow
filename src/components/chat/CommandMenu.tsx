@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MutableRefObject } from "react";
 import {
+  BookmarkCheck,
   Eraser,
   Forward,
   GitBranch,
@@ -10,6 +11,7 @@ import {
   SpellCheck,
   SquareTerminal,
   Upload,
+  X,
   type LucideIcon,
 } from "lucide-react";
 import {
@@ -21,6 +23,7 @@ import {
 import { providerCapabilities, providerDisplayLabel } from "../../lib/aiProviders";
 import { useT } from "../../state/languageStore";
 import type { TranslationKey } from "../../lib/i18n/translations";
+import { matchPrompts, type SavedPrompt } from "../../lib/savedPrompts";
 
 /** How each `source` is spelled on a row. A map rather than a ternary because the three are three
  *  different degrees of confidence and collapsing any two of them is the lie this menu exists to
@@ -173,6 +176,9 @@ export function CommandMenu({
   onOpenTerminal,
   keysRef,
   onDismiss,
+  prompts,
+  onPickPrompt,
+  onDeletePrompt,
 }: {
   /** What has been typed after the `/`, already lowercased by the composer. */
   query: string;
@@ -200,6 +206,10 @@ export function CommandMenu({
   keysRef?: MutableRefObject<((e: KeyboardEvent) => boolean) | null>;
   /** Escape: the composer hides the menu until the draft changes. */
   onDismiss?: () => void;
+  /** The workspace's saved prompts (`lib/savedPrompts`). Picking one puts its text in the box. */
+  prompts?: readonly SavedPrompt[];
+  onPickPrompt?: (prompt: SavedPrompt) => void;
+  onDeletePrompt?: (prompt: SavedPrompt) => void;
 }) {
   const t = useT();
   const [passThrough, setPassThrough] = useState<ProviderCommand[]>([]);
@@ -247,7 +257,6 @@ export function CommandMenu({
       live = false;
     };
     // `onPickSkill` is a fresh closure every render; only whether one exists matters here.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [provider, accountId, workspaceId, projectId, conversationId, Boolean(onPickSkill)]);
 
   const appCommands = useMemo(() => appCommandsOf(surface), [surface]);
@@ -270,11 +279,14 @@ export function CommandMenu({
     [skills, query],
   );
 
+  const saved = useMemo(() => (prompts && onPickPrompt ? matchPrompts(prompts, query).slice(0, 30) : []), [prompts, onPickPrompt, query]);
+
   // Every row the keyboard can reach, in the order they are drawn.
   const terminalRow = others.length === 0 && !caps.headlessSlashCommands && Boolean(onOpenTerminal);
   const rows = useMemo(() => {
     const out: { key: string; run: () => void; exact: boolean }[] = [];
     for (const command of apps) out.push({ key: `app:${command.id}`, run: () => onRunApp(command.id), exact: false });
+    if (onPickPrompt) for (const prompt of saved) out.push({ key: `prompt:${prompt.name}`, run: () => onPickPrompt(prompt), exact: false });
     for (const command of others)
       out.push({
         key: `cmd:${command.name}`,
@@ -285,7 +297,7 @@ export function CommandMenu({
     if (terminalRow && onOpenTerminal) out.push({ key: "terminal", run: onOpenTerminal, exact: false });
     if (onPickSkill) for (const skill of pickable) out.push({ key: `skill:${skill.source}:${skill.name}`, run: () => onPickSkill(skill), exact: false });
     return out;
-  }, [apps, others, pickable, terminalRow, onOpenTerminal, onPickSkill, onRunApp, onInsert, query]);
+  }, [apps, saved, others, pickable, terminalRow, onOpenTerminal, onPickSkill, onPickPrompt, onRunApp, onInsert, query]);
   const [active, setActive] = useState(0);
   useEffect(() => setActive(0), [query]);
   const at = rows.length === 0 ? -1 : Math.min(active, rows.length - 1);
@@ -327,7 +339,7 @@ export function CommandMenu({
   }, [keysRef, rows, at, onDismiss]);
   const highlight = (key: string) => (key === activeKey ? "bg-[var(--cf-hover)]" : "");
 
-  if (apps.length === 0 && others.length === 0 && pickable.length === 0 && !onOpenTerminal) return null;
+  if (apps.length === 0 && saved.length === 0 && others.length === 0 && pickable.length === 0 && !onOpenTerminal) return null;
 
   const providerName = providerDisplayLabel(provider, t);
 
@@ -354,6 +366,41 @@ export function CommandMenu({
               <span className="font-mono text-[12px] text-[var(--cf-text)]">{command.name}</span>
               <span className="truncate text-[11px] text-[var(--cf-text-muted)]">{t(command.descriptionKey)}</span>
             </button>
+          ))}
+        </>
+      )}
+
+      {saved.length > 0 && onPickPrompt && (
+        <>
+          <SectionHeading text={t("chat.commandsPrompts")} />
+          {saved.map((prompt) => (
+            // A row and, beside it, its delete: two buttons, so neither is nested in the other.
+            <div key={prompt.name} className={`group flex items-center hover:bg-[var(--cf-hover)] ${highlight(`prompt:${prompt.name}`)}`}>
+              <button
+                type="button"
+                role="option"
+                aria-selected={activeKey === `prompt:${prompt.name}`}
+                data-active={activeKey === `prompt:${prompt.name}`}
+                onClick={() => onPickPrompt(prompt)}
+                title={prompt.text}
+                className="flex min-w-0 flex-1 items-center gap-2 py-1.5 pl-3 pr-1 text-left"
+              >
+                <BookmarkCheck size={12} className="shrink-0 text-[var(--cf-text-muted)]" />
+                <span className="min-w-0 max-w-[55%] shrink-0 truncate font-mono text-[12px] text-[var(--cf-text)]">/{prompt.name}</span>
+                <span className="min-w-0 flex-1 truncate text-[11px] text-[var(--cf-text-muted)]">{prompt.text.replace(/\s+/g, " ")}</span>
+              </button>
+              {onDeletePrompt && (
+                <button
+                  type="button"
+                  onClick={() => onDeletePrompt(prompt)}
+                  title={t("chat.deletePrompt", { name: prompt.name })}
+                  aria-label={t("chat.deletePrompt", { name: prompt.name })}
+                  className="mr-2 flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--cf-text-muted)] opacity-0 hover:text-[var(--cf-danger)] focus:opacity-100 group-hover:opacity-100"
+                >
+                  <X size={11} />
+                </button>
+              )}
+            </div>
           ))}
         </>
       )}

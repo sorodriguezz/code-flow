@@ -123,7 +123,6 @@ export function ObjectSearchModal({ onClose }: { onClose: () => void }) {
       alive = false;
     };
     // Read once per opening: the index is what the dialog was opened against.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const results = useMemo(() => {

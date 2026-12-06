@@ -1,7 +1,7 @@
 # `cf`
 
 The command an agent runs inside one of CodeFlow's shells to reach the window it is working in —
-`cf notify`, `cf ask`, `cf status`, `cf review`. Its source is `src-tauri/src/bin/cf.rs`; see
+`cf notify`, `cf ask`, `cf status`, `cf review`. Its source is `src-tauri/cf/src/main.rs`; see
 `src-tauri/src/agentcli.rs` for the endpoint it talks to.
 
 This directory is **filled by a build step**, not by the repository: `pnpm cf:sidecar` (or

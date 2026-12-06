@@ -14,6 +14,8 @@ export interface Detection {
   kind: DetectionKind;
   /** Fields set on the tool alongside its input — a two-way tool's direction. */
   extra?: Record<string, unknown>;
+  /** Where the text goes when that is not the tool's main input (`TOOL_INPUT`). */
+  field?: string;
 }
 
 export type DetectionKind =
@@ -41,7 +43,8 @@ export type DetectionKind =
   | "env"
   | "color"
   | "rut"
-  | "yaml";
+  | "yaml"
+  | "hash";
 
 const DECODE = { direction: "decode" } as const;
 
@@ -88,8 +91,8 @@ export function detectTools(raw: string): Detection[] {
   const text = raw.trim();
   if (!text || text.length > 2_000_000) return [];
   const out: Detection[] = [];
-  const add = (tool: string, kind: DetectionKind, extra?: Record<string, unknown>) => {
-    if (!out.some((d) => d.tool === tool)) out.push({ tool, kind, extra });
+  const add = (tool: string, kind: DetectionKind, extra?: Record<string, unknown>, field?: string) => {
+    if (!out.some((d) => d.tool === tool)) out.push({ tool, kind, extra, field });
   };
   const oneLine = !/\n/.test(text);
 
@@ -121,6 +124,10 @@ export function detectTools(raw: string): Detection[] {
   if (/^Mozilla\/\d|^(curl|Wget|okhttp|python-requests|PostmanRuntime)\//.test(text)) add("user-agent", "userAgent");
   if (/^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(text) || /^(rgb|hsl|oklch)a?\(/i.test(text)) add("color", "color");
   if (/^\d{1,2}\.?\d{3}\.?\d{3}-[\dkK]$/.test(text)) add("rut", "rut");
+  // A digest in hex, by its length: MD5, SHA-1, SHA-256, SHA-384 or SHA-512. It is something to
+  // compare against, not something to hash, so it lands in the hash tool's «Comparar» field.
+  // CRC32's eight digits are left out: too many other things are eight hex digits long.
+  if (/^([0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{64}|[0-9a-f]{96}|[0-9a-f]{128})$/i.test(text) && /[a-f]/i.test(text)) add("hash", "hash", undefined, "compare");
   const lines = text.split(/\r?\n/).filter((l) => l.trim() && !l.trim().startsWith("#"));
   // One line is only an assignment with a conventional upper-case name: Base64 padding is `=` too.
   const envLine = (l: string) => /^(export\s+)?[A-Za-z_][A-Za-z0-9_.]*\s*=(?!=)/.test(l.trim());

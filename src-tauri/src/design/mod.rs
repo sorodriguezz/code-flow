@@ -5,6 +5,7 @@
 //! in [`tools`]) change it only by proposing operations a person reviews.
 
 pub mod a11y;
+pub mod compare;
 #[cfg(test)]
 mod bench;
 pub mod ai;

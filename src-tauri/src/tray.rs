@@ -171,6 +171,10 @@ const RAIL_APPS: [(&str, &str, &str); 14] = [
 /// follows so the two read the same.
 const RAIL_ORDER_KEY: &str = "layout_app_rail_order";
 
+/// `layoutStore`'s `RAIL_HIDDEN_KEY`: the apps the user — or the work profile they chose — put away
+/// under the rail's «Más». The submenu leaves the same ones out, so the two lists are one list.
+const RAIL_HIDDEN_KEY: &str = "layout_app_rail_hidden";
+
 /// What the frontend's main window hears to open a rail app's island.
 pub const OPEN_APP_EVENT: &str = "tray:open-app";
 
@@ -198,11 +202,28 @@ fn rail_order(stored: Option<&str>) -> Vec<&'static str> {
     keys
 }
 
+/// The keys a stored list puts away. Anything unreadable, and any key that names no app, puts
+/// nothing away: a corrupt row must not empty the menu.
+fn rail_hidden(stored: Option<&str>) -> Vec<&'static str> {
+    let hidden: Vec<String> = stored
+        .and_then(|raw| serde_json::from_str::<Vec<serde_json::Value>>(raw).ok())
+        .map(|keys| keys.into_iter().filter_map(|k| k.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+    RAIL_APPS.iter().map(|(k, _, _)| *k).filter(|key| hidden.iter().any(|h| h == key)).collect()
+}
+
+/// The rail's apps as the submenu lists them: in the user's order, without the ones put away.
+fn rail_shown(order: Option<&str>, hidden: Option<&str>) -> Vec<&'static str> {
+    let away = rail_hidden(hidden);
+    rail_order(order).into_iter().filter(|key| !away.contains(key)).collect()
+}
+
 fn stored_rail_order(app: &AppHandle) -> Vec<&'static str> {
-    let stored = app.try_state::<crate::db::Db>().and_then(|db| {
-        db.0.lock().ok().and_then(|conn| crate::db::queries::get_setting(&conn, RAIL_ORDER_KEY).ok().flatten())
-    });
-    rail_order(stored.as_deref())
+    let read = |key: &str| {
+        app.try_state::<crate::db::Db>()
+            .and_then(|db| db.0.lock().ok().and_then(|conn| crate::db::queries::get_setting(&conn, key).ok().flatten()))
+    };
+    rail_shown(read(RAIL_ORDER_KEY).as_deref(), read(RAIL_HIDDEN_KEY).as_deref())
 }
 
 /// Opens rail app `key` in an island of its own, leaving the main window where it is — hidden in
@@ -287,8 +308,11 @@ fn tray_action(id: &str) -> Option<TrayAction> {
 struct HeldMenu {
     items: [MenuItem<Wry>; 5],
     apps: Submenu<Wry>,
-    /// The submenu's rows by app key, in the order they are shown.
+    /// A row for every rail app, by its key — the ones put away included, so bringing one back is
+    /// putting its row in again rather than building one.
     app_items: Vec<(&'static str, MenuItem<Wry>)>,
+    /// The keys whose rows are in the submenu now, in the order they are in it.
+    shown: Vec<&'static str>,
 }
 
 #[derive(Default)]
@@ -300,7 +324,7 @@ pub fn relabel(app: &AppHandle) {
     let spanish = spanish(app);
     let Some(state) = app.try_state::<TrayMenu>() else { return };
     let Ok(held) = state.0.lock() else { return };
-    if let Some(HeldMenu { items: [show, quick_ask, check_updates, restart, quit], apps, app_items }) = held.as_ref() {
+    if let Some(HeldMenu { items: [show, quick_ask, check_updates, restart, quit], apps, app_items, .. }) = held.as_ref() {
         let _ = show.set_text(labels.show);
         let _ = apps.set_text(labels.apps);
         for (key, item) in app_items {
@@ -313,22 +337,28 @@ pub fn relabel(app: &AppHandle) {
     }
 }
 
-/// Puts the «Apps» rows in the rail's current order, after the user rearranged the rail.
+/// Puts the «Apps» rows the way the rail is now — its order, without the apps put away — after
+/// the user rearranged the rail, hid an app or chose a work profile.
 fn reorder_apps(app: &AppHandle) {
     let order = stored_rail_order(app);
     let Some(state) = app.try_state::<TrayMenu>() else { return };
     let Ok(mut held) = state.0.lock() else { return };
     let Some(menu) = held.as_mut() else { return };
-    if menu.app_items.iter().map(|(k, _)| *k).eq(order.iter().copied()) {
+    if menu.shown == order {
         return;
     }
-    for (_, item) in &menu.app_items {
-        let _ = menu.apps.remove(item);
+    let row = |key: &str| menu.app_items.iter().find(|(k, _)| *k == key).map(|(_, item)| item);
+    for key in &menu.shown {
+        if let Some(item) = row(key) {
+            let _ = menu.apps.remove(item);
+        }
     }
-    menu.app_items.sort_by_key(|(key, _)| order.iter().position(|k| k == key).unwrap_or(order.len()));
-    for (_, item) in &menu.app_items {
-        let _ = menu.apps.append(item);
+    for key in &order {
+        if let Some(item) = row(key) {
+            let _ = menu.apps.append(item);
+        }
     }
+    menu.shown = order;
 }
 
 pub fn setup(app: &AppHandle) -> tauri::Result<()> {
@@ -357,16 +387,19 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     // Each rail app, straight into an island, without the main window coming back — under "show",
     // because it is the other half of the same question: which screen to put up.
     let spanish_now = spanish(app);
-    let app_items = stored_rail_order(app)
-        .into_iter()
-        .map(|key| {
+    let app_items = RAIL_APPS
+        .iter()
+        .map(|(key, _, _)| {
             MenuItem::with_id(app, format!("{APP_PREFIX}{key}"), app_label(key, spanish_now), true, None::<&str>)
-                .map(|item| (key, item))
+                .map(|item| (*key, item))
         })
         .collect::<tauri::Result<Vec<_>>>()?;
+    let shown = stored_rail_order(app);
     let apps_menu = Submenu::with_id(app, "tray:apps", labels.apps, true)?;
-    for (_, item) in &app_items {
-        apps_menu.append(item)?;
+    for key in &shown {
+        if let Some((_, item)) = app_items.iter().find(|(k, _)| k == key) {
+            apps_menu.append(item)?;
+        }
     }
     let menu = Menu::with_items(
         app,
@@ -387,6 +420,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
             items: [show_item, quick_ask_item, check_updates_item, restart_item, quit_item],
             apps: apps_menu,
             app_items,
+            shown,
         });
     }
     // A language picked in Settings reaches the tray at once, and so does a rail rearranged by
@@ -395,7 +429,7 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     let handle = app.clone();
     app.listen_any("settings:changed", move |event| match changed_setting_key(event.payload()).as_deref() {
         Some(LANGUAGE_KEY) => relabel(&handle),
-        Some(RAIL_ORDER_KEY) => reorder_apps(&handle),
+        Some(RAIL_ORDER_KEY) | Some(RAIL_HIDDEN_KEY) => reorder_apps(&handle),
         _ => {}
     });
 
@@ -624,6 +658,17 @@ mod tests {
         let order = rail_order(Some(r#"["notes","gone","api:database"]"#));
         assert_eq!(&order[..3], &["notes", "api:database", "api:requests"]);
         assert_eq!(order.len(), RAIL_APPS.len());
+    }
+
+    /// An app put away on the rail is left out here too, and a list nobody can read hides nothing.
+    #[test]
+    fn the_apps_put_away_on_the_rail_are_left_out() {
+        let shown = rail_shown(Some(r#"["notes","api:database"]"#), Some(r#"["design","gone","notes"]"#));
+        assert_eq!(&shown[..2], &["api:database", "api:requests"]);
+        assert!(!shown.contains(&"design") && !shown.contains(&"notes"));
+        assert_eq!(shown.len(), RAIL_APPS.len() - 2);
+        assert_eq!(rail_shown(None, Some("not json")).len(), RAIL_APPS.len());
+        assert_eq!(rail_shown(None, None), rail_order(None));
     }
 
     #[test]

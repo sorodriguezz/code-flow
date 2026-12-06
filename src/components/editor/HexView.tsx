@@ -39,7 +39,6 @@ export function HexView({ repoPath, path }: { repoPath: string; path: string }) 
     setTotal(null);
     setError("");
     void load(0);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [repoPath, path]);
 
   if (error) return <p className="p-4 font-mono text-[12px] text-[var(--cf-danger)]">{error}</p>;

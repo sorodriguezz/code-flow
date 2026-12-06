@@ -200,6 +200,5 @@ export function useBreakpointGutter(
       actions.forEach((action) => action.dispose());
     };
     // Once per editor instance: everything it reads goes through refs.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editorReady]);
 }
