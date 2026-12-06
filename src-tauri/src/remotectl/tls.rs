@@ -92,7 +92,7 @@ impl Identity {
     /// manifest gives: a second provider in the binary is a runtime panic for every other TLS caller.
     /// `http/1.1` only — the WebSocket upgrade the event stream depends on is an HTTP/1.1 affair.
     pub fn server_config(&self) -> Result<Arc<rustls::ServerConfig>, String> {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(crate::tls_provider());
         let mut config = rustls::ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .map_err(|e| e.to_string())?
@@ -616,7 +616,7 @@ mod tests {
         let app = axum::Router::new().route("/api/hello", axum::routing::get(|| async { "over tls" }));
         let server = tokio::spawn(async move { axum::serve(listener, app).await });
 
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(crate::tls_provider());
         let config = rustls::ClientConfig::builder_with_provider(provider.clone())
             .with_safe_default_protocol_versions()
             .unwrap()

@@ -233,7 +233,7 @@ pub fn xml_to_json(input: &str) -> Result<Value, String> {
         let mut map = Map::new();
         for attribute in start.attributes() {
             let attribute = attribute.map_err(|e| e.to_string())?;
-            let key = String::from_utf8_lossy(attribute.key.as_ref()).into_owned();
+            let key = attribute.key.as_ref().to_string();
             let value = attribute.normalized_value(quick_xml::XmlVersion::Implicit1_0).map_err(|e| e.to_string())?.into_owned();
             map.insert(format!("@{key}"), Value::String(value));
         }
@@ -247,11 +247,11 @@ pub fn xml_to_json(input: &str) -> Result<Value, String> {
                 if stack.len() >= XML_MAX_DEPTH {
                     return Err(format!("The XML is nested more than {XML_MAX_DEPTH} levels deep"));
                 }
-                let name = String::from_utf8_lossy(start.name().as_ref()).into_owned();
+                let name = start.name().as_ref().to_string();
                 stack.push((name, attrs(&start)?, String::new()));
             }
             Event::Empty(start) => {
-                let name = String::from_utf8_lossy(start.name().as_ref()).into_owned();
+                let name = start.name().as_ref().to_string();
                 let object = attrs(&start)?;
                 let value = finish(object, String::new());
                 if let Some((_, parent, _)) = stack.last_mut() {
@@ -259,19 +259,18 @@ pub fn xml_to_json(input: &str) -> Result<Value, String> {
                 }
             }
             Event::Text(content) => {
-                let decoded = content.decode().map_err(|e| e.to_string())?;
-                let unescaped = quick_xml::escape::unescape(&decoded).map_err(|e| e.to_string())?;
+                let unescaped = quick_xml::escape::unescape(&content).map_err(|e| e.to_string())?;
                 if let Some((_, _, text)) = stack.last_mut() {
                     text.push_str(&unescaped);
                 }
             }
             Event::CData(content) => {
                 if let Some((_, _, text)) = stack.last_mut() {
-                    text.push_str(&String::from_utf8_lossy(&content));
+                    text.push_str(&content);
                 }
             }
             Event::GeneralRef(reference) => {
-                let name = String::from_utf8_lossy(&reference).into_owned();
+                let name = reference.to_string();
                 let resolved = match name.as_str() {
                     "amp" => "&".to_string(),
                     "lt" => "<".to_string(),
@@ -731,7 +730,7 @@ pub(crate) fn encrypt_text(plain: &str, passphrase: &[u8]) -> Result<String, Str
     let mut key = [0u8; 32];
     argon2::Argon2::default().hash_password_into(passphrase, &salt, &mut key).map_err(|e| e.to_string())?;
     let cipher = aes_gcm::Aes256Gcm::new_from_slice(&key).map_err(|e| e.to_string())?;
-    let sealed = cipher.encrypt(aes_gcm::Nonce::from_slice(&nonce), plain.as_bytes()).map_err(|_| "Could not encrypt".to_string())?;
+    let sealed = cipher.encrypt(<&aes_gcm::aead::Nonce<aes_gcm::Aes256Gcm>>::try_from(&(&nonce)[..]).expect("a 12-byte nonce"), plain.as_bytes()).map_err(|_| "Could not encrypt".to_string())?;
     let mut blob = Vec::with_capacity(28 + sealed.len());
     blob.extend_from_slice(&salt);
     blob.extend_from_slice(&nonce);
@@ -750,7 +749,7 @@ pub(crate) fn decrypt_text(sealed: &str, passphrase: &[u8]) -> Result<String, St
     argon2::Argon2::default().hash_password_into(passphrase, &blob[..16], &mut key).map_err(|e| e.to_string())?;
     let cipher = aes_gcm::Aes256Gcm::new_from_slice(&key).map_err(|e| e.to_string())?;
     let plain = cipher
-        .decrypt(aes_gcm::Nonce::from_slice(&blob[16..28]), &blob[28..])
+        .decrypt(<&aes_gcm::aead::Nonce<aes_gcm::Aes256Gcm>>::try_from(&(&blob[16..28])[..]).expect("a 12-byte nonce"), &blob[28..])
         .map_err(|_| "Wrong passphrase, or the text was changed".to_string())?;
     String::from_utf8(plain).map_err(|_| "The decrypted bytes are not text".to_string())
 }
@@ -883,9 +882,8 @@ fn free_bytes(path: &Path) -> Option<u64> {
         }
     }
     let target = std::fs::canonicalize(&existing).unwrap_or(existing);
-    let disks = sysinfo::Disks::new_with_refreshed_list();
+    let disks = crate::sysload::new_disks();
     disks
-        .list()
         .iter()
         .filter(|disk| target.starts_with(disk.mount_point()))
         .max_by_key(|disk| disk.mount_point().as_os_str().len())

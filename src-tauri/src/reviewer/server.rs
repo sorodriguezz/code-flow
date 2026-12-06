@@ -255,7 +255,7 @@ fn alive(pid: u32) -> bool {
 
 #[cfg(windows)]
 fn alive(pid: u32) -> bool {
-    let mut system = sysinfo::System::new();
+    let mut system = crate::sysload::new_system();
     let pid = sysinfo::Pid::from_u32(pid);
     system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
     system.process(pid).is_some()
@@ -600,7 +600,7 @@ pub async fn signed_in() -> Result<(SonarClient, String), String> {
 /// minted with it that every later call uses.
 pub mod credentials {
     use super::*;
-    use rand::Rng;
+    use rand::RngExt;
 
     const ADMIN: &str = "admin";
 

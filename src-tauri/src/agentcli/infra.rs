@@ -182,7 +182,7 @@ async fn start_engine(args: &[String]) -> Reply {
         Ok(args) => args,
         Err(error) => return Reply::no(format!("{error}\n{CONTAINERS_USAGE}")),
     };
-    let runtimes: Vec<containers::RuntimeInfo> = containers::detect().await.into_iter().filter(|r| r.id != "kubernetes").collect();
+    let runtimes: Vec<containers::RuntimeInfo> = containers::detect(None).await.into_iter().filter(|r| r.id != "kubernetes").collect();
     if runtimes.is_empty() {
         return Reply::no("No container engine is installed on this computer (Docker, Podman, nerdctl). Tell the user; installing one is theirs to do.");
     }
@@ -222,7 +222,7 @@ async fn start_engine(args: &[String]) -> Reply {
     let until = std::time::Instant::now() + START_WAIT;
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-        let up = containers::detect().await.into_iter().any(|r| r.id == id && r.running);
+        let up = containers::detect(None).await.into_iter().any(|r| r.id == id && r.running);
         if up {
             return Reply::ok(format!("{name} ({id}) started and is answering. Go on with what was asked."));
         }
@@ -750,7 +750,7 @@ pub fn masked_inspect(text: &str) -> String {
 /// The engine to read: the one asked for, else the one on screen in the panel, else the first that
 /// answers — and its context (the panel's for it).
 async fn engine_of(args: &Args) -> Result<(engine::Target, Vec<containers::RuntimeInfo>), String> {
-    let runtimes: Vec<containers::RuntimeInfo> = containers::detect().await.into_iter().filter(|r| r.id != "kubernetes").collect();
+    let runtimes: Vec<containers::RuntimeInfo> = containers::detect(None).await.into_iter().filter(|r| r.id != "kubernetes").collect();
     let prefs = crate::ai_usage::setting("containers_prefs").and_then(|raw| serde_json::from_str::<Value>(&raw).ok()).unwrap_or(Value::Null);
     let on_screen = prefs.pointer("/nav/runtime").and_then(Value::as_str).map(str::to_string);
     let wanted = args.values.get("engine").cloned();

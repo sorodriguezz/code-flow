@@ -287,22 +287,66 @@ const DETECT_TTL: Duration = Duration::from_secs(30);
 /// The timestamp is an `Option` rather than a pre-aged `Instant` because `Instant - Duration`
 /// panics on platforms where the result would precede the clock's origin — "never detected yet"
 /// deserves a `None`, not an arithmetic edge case at startup.
+///
+/// **Stale-while-revalidate.** Only the very first call waits for [`detect`]; once there is any
+/// answer, an expired one is handed back at once and a refresh runs on a thread of its own. The TTL
+/// used to make the call itself re-detect, so the first terminal opened after half a minute of not
+/// opening one paid for `git --exec-path` *and* `wsl.exe -l -q` (bounded at two seconds, and a cold
+/// `wsl.exe` takes most of that) before its shell could even start — which on Windows was most of
+/// what "opening a terminal is slow" was. A shell installed or removed is still noticed, one call
+/// later. [`prewarm`] makes even the first call a cache hit.
 fn detect_cached() -> Vec<ShellProfile> {
-    static CACHE: OnceLock<Mutex<Option<(Instant, Vec<ShellProfile>)>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(None));
-    // A poisoned lock means some earlier caller panicked mid-detection. Detecting again is strictly
-    // better than propagating that as "you cannot open a terminal".
+    let cache = detect_cache();
+    // Only the first caller ever waits here: the lock is held across `detect` for that one call so
+    // that two pickers opened at once wait for one `git --exec-path` rather than each spawn their
+    // own. A poisoned lock means an earlier detection panicked; detecting again beats refusing.
     let Ok(mut slot) = cache.lock() else { return detect() };
-    if let Some((at, found)) = slot.as_ref() {
-        if at.elapsed() < DETECT_TTL {
-            return found.clone();
+    match slot.as_ref() {
+        Some((at, found)) => {
+            let found = found.clone();
+            if at.elapsed() >= DETECT_TTL {
+                refresh_in_background();
+            }
+            found
+        }
+        None => {
+            let found = detect();
+            *slot = Some((Instant::now(), found.clone()));
+            found
         }
     }
-    // Detection runs with the lock held on purpose: two pickers opened at once should wait for one
-    // `git --exec-path` rather than each spawn their own.
-    let found = detect();
-    *slot = Some((Instant::now(), found.clone()));
-    found
+}
+
+type DetectCache = Mutex<Option<(Instant, Vec<ShellProfile>)>>;
+
+fn detect_cache() -> &'static DetectCache {
+    static CACHE: OnceLock<DetectCache> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+/// One background re-detection at a time; the rest of a burst of calls keeps the cached answer.
+fn refresh_in_background() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    if RUNNING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    std::thread::spawn(|| {
+        // Detected without the lock, so nobody waits on it; only the swap takes it.
+        let found = detect();
+        if let Ok(mut slot) = detect_cache().lock() {
+            *slot = Some((Instant::now(), found));
+        }
+        RUNNING.store(false, Ordering::Release);
+    });
+}
+
+/// Detects the built-in shells on a background thread at startup, so the first terminal the user
+/// opens finds them already cached instead of waiting for `git` and `wsl.exe` to answer.
+pub fn prewarm() {
+    std::thread::spawn(|| {
+        let _ = detect_cached();
+    });
 }
 
 fn setting(db: &State<'_, Db>, key: &str) -> Result<Option<String>, String> {

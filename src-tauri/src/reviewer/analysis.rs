@@ -1276,7 +1276,7 @@ fn effort_minutes(text: &str) -> Option<u32> {
 fn git_state(repo: &Path) -> (Option<String>, Option<String>, bool) {
     let Ok(repository) = git2::Repository::open(repo) else { return (None, None, false) };
     let head = repository.head().ok();
-    let branch = head.as_ref().and_then(|h| h.shorthand().map(str::to_string));
+    let branch = head.as_ref().and_then(|h| h.shorthand().ok().map(str::to_string));
     let commit = head.and_then(|h| h.peel_to_commit().ok()).map(|c| c.id().to_string()[..7].to_string());
     let mut options = git2::StatusOptions::new();
     options.include_untracked(false).include_ignored(false);

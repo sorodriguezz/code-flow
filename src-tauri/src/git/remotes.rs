@@ -17,7 +17,7 @@ pub fn list_remotes(path: &str) -> Result<Vec<RemoteInfo>, String> {
     let repo = open(path)?;
     let names = repo.remotes().map_err(|e| e.message().to_string())?;
     let mut result = Vec::new();
-    for name in names.iter().flatten() {
+    for name in names.iter().flatten().flatten() {
         if let Ok(remote) = repo.find_remote(name) {
             result.push(RemoteInfo {
                 name: name.to_string(),
@@ -77,14 +77,14 @@ pub fn default_remote(path: &str) -> Result<String, String> {
         .remotes()
         .map_err(|e| e.message().to_string())?
         .iter()
-        .flatten()
+        .flatten().flatten()
         .map(str::to_string)
         .collect();
     if names.is_empty() {
         return Err(format!("{NO_REMOTE_PREFIX}this repository has no remote"));
     }
     let tracked = repo.head().ok().filter(|h| h.is_branch()).and_then(|h| {
-        let branch = h.shorthand()?.to_string();
+        let branch = h.shorthand().ok()?.to_string();
         repo.config().ok()?.get_string(&format!("branch.{branch}.remote")).ok()
     });
     if let Some(remote) = tracked.filter(|r| names.contains(r)) {

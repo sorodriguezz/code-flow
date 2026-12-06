@@ -10,9 +10,11 @@ use crate::db::Db;
 use crate::terminal::TerminalRegistry;
 use crate::{ai, ai_runs};
 
+/// `docker_context` is the Docker context picked in the panel, so the engine's status is asked of the
+/// daemon the panel's commands actually go to — see `containers::detect`.
 #[tauri::command]
-pub async fn containers_detect() -> Result<Vec<containers::RuntimeInfo>, String> {
-    Ok(containers::detect().await)
+pub async fn containers_detect(docker_context: Option<String>) -> Result<Vec<containers::RuntimeInfo>, String> {
+    Ok(containers::detect(docker_context.as_deref()).await)
 }
 
 /// One list of an engine: `containers`, `images`, `volumes`, `networks` — or, for Kubernetes, a

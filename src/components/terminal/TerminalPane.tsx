@@ -74,6 +74,44 @@ const WEBGL_RETRIES = 3;
 const WEBGL_RETRY_MS = 400;
 
 /**
+ * How many hidden panes keep their GPU renderer, and for how long.
+ *
+ * Building one is the slow part of showing a pane — shaders linked, a glyph atlas uploaded, each a
+ * wait on WebView2's GPU process, tens to hundreds of milliseconds on Windows — and it used to be
+ * paid on *every* tab switch, because the renderer was disposed the moment a pane was hidden. The
+ * few most recently hidden panes now hold on to theirs, so flipping between the tabs somebody is
+ * actually using costs a repaint. Bounded both ways, for the reason the renderer is disposed at all:
+ * each one is a WebGL context (the webview caps them at ~16) and a canvas the pane's size.
+ */
+const WEBGL_KEEP_HIDDEN = 3;
+const WEBGL_KEEP_MS = 60_000;
+
+/** Hidden panes' renderers, oldest first, each with what hands it back. */
+const parkedWebgl = new Map<object, { release: () => void; timer: number }>();
+
+function unparkWebgl(owner: object): void {
+  const entry = parkedWebgl.get(owner);
+  if (!entry) return;
+  window.clearTimeout(entry.timer);
+  parkedWebgl.delete(owner);
+}
+
+function parkWebgl(owner: object, release: () => void): void {
+  unparkWebgl(owner);
+  const timer = window.setTimeout(() => {
+    parkedWebgl.delete(owner);
+    release();
+  }, WEBGL_KEEP_MS);
+  parkedWebgl.set(owner, { release, timer });
+  while (parkedWebgl.size > WEBGL_KEEP_HIDDEN) {
+    const [oldest, entry] = parkedWebgl.entries().next().value as [object, { release: () => void; timer: number }];
+    window.clearTimeout(entry.timer);
+    parkedWebgl.delete(oldest);
+    entry.release();
+  }
+}
+
+/**
  * A GPU renderer that took this long to build is worse than none.
  *
  * On some Windows machines (a stalled GPU process, a software-only driver) every WebGL call that
@@ -414,6 +452,10 @@ export function TerminalPane({
   const flushHiddenRef = useRef<(() => void) | null>(null);
   /** Whether the GPU renderer has been built once — the first build waits for a painted frame. */
   const webglOnceRef = useRef(false);
+  /** The GPU renderer this pane holds — kept a while after it is hidden, see `WEBGL_KEEP_HIDDEN`. */
+  const webglRef = useRef<{ addon: WebglAddon; key: string } | null>(null);
+  /** Bumped when a reused renderer loses its context on screen, so the effect builds a new one. */
+  const [webglEpoch, setWebglEpoch] = useState(0);
   /** The size the pty was last told about, so an unchanged fit costs nothing. See `fitAndReport`. */
   const reportedRef = useRef<{ cols: number; rows: number }>({ cols: 0, rows: 0 });
   // Read by the terminal-construction effect, which deliberately does not depend on `visible` —
@@ -1169,6 +1211,25 @@ export function TerminalPane({
   useEffect(() => {
     const term = termRef.current;
     if (!term || !visible) return;
+    const key = `${sessionId}|${glass}`;
+    // Back on screen: a renderer kept from the last time is this pane's again, not the pool's.
+    unparkWebgl(webglRef);
+    const held = webglRef.current;
+    // One built for another session or another glass setting, or one the GPU switch now forbids, is
+    // not reusable — disposing it hands the pane back to the DOM renderer.
+    if (held && (held.key !== key || noGpu || webglSlow)) {
+      webglRef.current = null;
+      held.addon.dispose();
+    }
+    /** Hands the renderer to the pool on the way out instead of disposing it — see `parkWebgl`. */
+    const park = () => {
+      const kept = webglRef.current;
+      if (!kept) return;
+      parkWebgl(webglRef, () => {
+        if (webglRef.current === kept) webglRef.current = null;
+        kept.addon.dispose();
+      });
+    };
     // Battery saving at Máximo: no GPU context per terminal — the DOM renderer draws instead, and
     // the cleanup of the WebGL one that was running has already handed back to it.
     if (noGpu || webglSlow) {
@@ -1176,7 +1237,12 @@ export function TerminalPane({
       repaint();
       return;
     }
-    let webgl: WebglAddon | null = null;
+    // Kept from the last time this pane was on screen: nothing to build, only rows to redraw.
+    if (webglRef.current) {
+      setRenderer("webgl");
+      repaint();
+      return park;
+    }
     let retry: number | undefined;
     let disposed = false;
 
@@ -1199,7 +1265,17 @@ export function TerminalPane({
         const addon = new WebglAddon();
         addon.onContextLoss(() => {
           addon.dispose();
-          if (webgl === addon) webgl = null;
+          if (webglRef.current?.addon === addon) webglRef.current = null;
+          // Lost while parked: nothing left for the pool to release.
+          if (!webglRef.current) unparkWebgl(webglRef);
+          // This build's effect has already ended — the renderer was kept while hidden, and possibly
+          // shown again by a later run that only reused it. A pane on screen asks that later run to
+          // build afresh (with retries of its own); a hidden one builds when it is next shown.
+          if (disposed) {
+            repaint();
+            if (visibleRef.current) setWebglEpoch((n) => n + 1);
+            return;
+          }
           // The DOM renderer it just fell back to starts empty; the repaint is part of the
           // handover, not an extra.
           repaint();
@@ -1224,12 +1300,12 @@ export function TerminalPane({
           repaint();
           return;
         }
-        webgl = addon;
+        webglRef.current = { addon, key };
         setRenderer("webgl");
         repaint();
         return;
       } catch {
-        // No WebGL in this webview, or `loadAddon` refused it. Nothing to dispose: `webgl` is
+        // No WebGL in this webview, or `loadAddon` refused it. Nothing to dispose: `webglRef` is
         // assigned on the try's *last* line, so anything that throws leaves it null.
         if (attempt < WEBGL_RETRIES) {
           retry = window.setTimeout(() => attach(attempt + 1), WEBGL_RETRY_MS * (attempt + 1));
@@ -1258,9 +1334,20 @@ export function TerminalPane({
       cancelAnimationFrame(firstFrame);
       if (firstTimer !== undefined) clearTimeout(firstTimer);
       if (retry !== undefined) window.clearTimeout(retry);
-      webgl?.dispose();
+      park();
     };
-  }, [visible, sessionId, glass, noGpu]);
+  }, [visible, sessionId, glass, noGpu, webglEpoch]);
+
+  // Unmounted: whatever renderer the pool was keeping for this pane goes with it. Declared after the
+  // effect above, so it runs after that effect's cleanup has parked it.
+  useEffect(
+    () => () => {
+      unparkWebgl(webglRef);
+      webglRef.current?.addon.dispose();
+      webglRef.current = null;
+    },
+    [],
+  );
 
   return (
     // The wrapper is exactly the box the container used to be, so nothing about xterm's geometry

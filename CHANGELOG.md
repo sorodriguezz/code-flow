@@ -16,6 +16,25 @@ Cómo usarlo:
   y el workflow deja un aviso.
 -->
 
+## 3.0.1
+
+### 🚀 Mejorado
+
+- **Terminales más rápidas en Windows: abrir.** Una terminal nueva ya no espera a que la app vuelva a buscar qué shells hay instaladas (Git Bash, PowerShell, WSL): esa búsqueda se hace al arrancar y se refresca en segundo plano. Antes, abrir una terminal después de medio minuto sin abrir ninguna podía tardar uno o dos segundos más.
+- **Terminales más rápidas en Windows: cerrar.** La pestaña desaparece en cuanto la cierras. Terminar la shell y lo que dejó corriendo sigue haciéndose, pero por detrás, sin congelar la ventana. Lo mismo al quitar una terminal o una pestaña de la mesa de agentes.
+- **Terminales más rápidas: cambiar de pestaña.** Las últimas terminales que usaste conservan su dibujo acelerado por la GPU durante un minuto, así que ir y volver entre ellas ya no lo reconstruye cada vez.
+- **Diseño deja de ser beta.** La app ya no lleva la marca «beta» en la barra lateral ni en su pantalla de inicio.
+
+### 🐛 Corregido
+
+- **Contenedores: el estado de Docker es el del contexto que elegiste.** Si en el sistema quedaba una variable `DOCKER_HOST` de otro programa (común en Windows tras desinstalar o cerrar otra herramienta de contenedores), el panel decía que Docker no respondía aunque el contexto elegido —Docker Desktop, Kiri, OrbStack u otro— estuviera bien. Ahora el estado, el proveedor y el botón para arrancarlo salen del contexto elegido, y se vuelven a consultar al cambiarlo.
+- **Contenedores: errores de conexión legibles en Windows.** Un motor que no está corriendo se muestra como «no está corriendo» en vez del mensaje técnico completo de Docker.
+
+### ⚠️ Importante
+
+- **Componentes actualizados por fallas de seguridad conocidas.** Se pusieron al día las piezas que usa la app para la base de datos interna, las conexiones a SQL Server, la lectura de documentos comprimidos, la lectura de planillas Excel y OpenDocument (un archivo armado a propósito podía colgar la app), la resolución de nombres al conectar con MongoDB, los repositorios Git, las conexiones seguras, la descarga de actualizaciones y la base de la ventana de la app, entre otras. Ninguna cambia cómo se usa la app. Quedan algunas que todavía no tienen una versión corregida compatible; ninguna de ellas procesa contenido que no hayas elegido abrir.
+- **Las peticiones HTTPS confían en los certificados del sistema.** Las conexiones de la app (cliente de API, integraciones, descargas) validan ahora contra los certificados de confianza de Windows o macOS en vez de una lista propia. Si tu empresa instala su propio certificado raíz, esas conexiones ya lo aceptan sin desactivar la verificación.
+
 ## 3.0.0
 
 ### ✨ Nuevo

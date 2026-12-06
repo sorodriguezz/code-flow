@@ -1648,7 +1648,7 @@ async fn chat(ctx: &NodeCtx) -> Result<Ports, NodeError> {
 fn branch_of(root: &str) -> String {
     git2::Repository::open(root)
         .ok()
-        .and_then(|repo| repo.head().ok().and_then(|head| head.shorthand().map(str::to_string)))
+        .and_then(|repo| repo.head().ok().and_then(|head| head.shorthand().ok().map(str::to_string)))
         .unwrap_or_else(|| "HEAD".to_string())
 }
 

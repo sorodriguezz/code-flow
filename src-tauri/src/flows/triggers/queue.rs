@@ -178,7 +178,7 @@ async fn kafka(app: &AppHandle, flow_id: &str, node_id: &str, params: &Value, vi
         for certificate in rustls_native_certs::load_native_certs().certs {
             let _ = roots.add(certificate);
         }
-        let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        let config = rustls::ClientConfig::builder_with_provider(Arc::new(crate::tls_provider()))
             .with_safe_default_protocol_versions()
             .map_err(|e| e.to_string())?
             .with_root_certificates(roots)

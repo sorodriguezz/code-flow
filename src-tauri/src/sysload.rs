@@ -113,6 +113,18 @@ struct State {
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
+/// A fresh [`System`]. sysinfo's constructors return a `Result` only for the platforms it does not
+/// support; on Windows, macOS and Linux they allocate and nothing else, so this is the one place
+/// that says so instead of every caller inventing a fallback it can never reach.
+pub(crate) fn new_system() -> System {
+    System::new().expect("sysinfo reads Windows, macOS and Linux")
+}
+
+/// Every mounted disk, read now. Same contract as [`new_system`].
+pub(crate) fn new_disks() -> Disks {
+    Disks::new_with_refreshed_list().expect("sysinfo reads Windows, macOS and Linux")
+}
+
 /// How many polls apart the disk is re-read. Free space does not move in two and a half seconds,
 /// and the mount list moves even less; ten seconds is still far quicker than anyone notices a
 /// volume filling up.
@@ -143,8 +155,8 @@ pub fn read(detail: bool) -> SystemLoad {
     let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let first = guard.is_none();
     let state = guard.get_or_insert_with(|| State {
-        system: System::new(),
-        disks: Disks::new_with_refreshed_list(),
+        system: crate::sysload::new_system(),
+        disks: crate::sysload::new_disks(),
         ticks: 0,
         app: (0.0, 0, 0),
     });
@@ -490,7 +502,7 @@ fn disk(disks: &Disks) -> (String, u64, u64) {
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
 
     let mut best: Option<(&sysinfo::Disk, usize)> = None;
-    for candidate in disks.list() {
+    for candidate in disks.iter() {
         if candidate.total_space() == 0 {
             continue;
         }
@@ -507,7 +519,6 @@ fn disk(disks: &Disks) -> (String, u64, u64) {
 
     let chosen = best.map(|(disk, _)| disk).or_else(|| {
         disks
-            .list()
             .iter()
             .filter(|disk| disk.total_space() > 0)
             .max_by_key(|disk| disk.total_space())
@@ -621,7 +632,7 @@ mod tests {
             Err(_) => sysinfo::get_current_pid().expect("a running process has a pid"),
         };
 
-        let mut system = System::new();
+        let mut system = crate::sysload::new_system();
         system.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,

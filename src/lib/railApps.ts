@@ -51,7 +51,7 @@ export interface WorkspaceApp {
   descriptionKey: TranslationKey;
   /** Marks an app that is still settling, so the rail says so before it is opened rather than
    * after something behaves unexpectedly inside it — the word under the icon, a chip in the tooltip
-   * and in the title row's crumb. No app wears one today: Flujos was beta until 2026-10-07. */
+   * and in the title row's crumb. No app wears one today: Flujos was beta until 2026-10-07, Diseño until 2026-12-06. */
   stage?: "alpha" | "beta";
   /** What the stage means for this app, as the chip's tooltip in the title row. */
   stageHintKey?: TranslationKey;
@@ -176,13 +176,13 @@ export const APPS: WorkspaceApp[] = [
     descriptionKey: "tabbar.architectureDescription",
   },
   // Diseño: UI/UX screens, tokens, components, UX flows and a prototype, made with AI and exported
-  // to React or attached to a repository (2026-12-03). Beta while it is new.
+  // to React or attached to a repository (2026-12-03). It wore "beta" from 2026-12-03 until the user took
+  // it off on 2026-12-06.
   {
     id: "design",
     icon: PenTool,
     labelKey: "tabbar.design",
     descriptionKey: "tabbar.designDescription",
-    stage: "beta",
   },
   // Docker, Podman, Kubernetes and Azure — machine-wide, so global like the toolbox: an engine
   // runs on this computer whichever workspace is open. It was a panel of the bottom dock until the

@@ -7,14 +7,21 @@ allowBuilds:
 # excalidraw pins nanoid 3 and mermaid-to-excalidraw nanoid 4, and mermaid asks for katex ^0.16 —
 # it renders MathML, and the app already loads katex 0.19's stylesheet.
 overrides:
-  dompurify@<3.4.17: ^3.4.17
+  dompurify@<3.5.0: ^3.5.1
   lodash-es@<4.18.0: ^4.18.1
   nanoid@<3.3.18: ^3.3.18
   '@excalidraw/mermaid-to-excalidraw>nanoid': ^5.1.16
-  mermaid>katex: 0.19.0
+  mermaid>katex: 0.19.1
   browserslist@<4.28.7: ^4.28.7
   postcss@<8.5.23: ^8.5.23
   source-map-js@<1.2.2: ^1.2.2
+  # 2026-12-06. cross-env (excalidraw) pins cross-spawn 7.0.x: three Windows command/argument
+  # injections fixed in 7.1.1, same API. glob and minimatch come only from js-beautify's CLI, which
+  # the app never runs (it imports the formatters); the patched lines are the next majors, whose
+  # changes do not touch what js-beautify calls.
+  cross-spawn@<7.1.1: ^7.1.1
+  glob@<14.0.6: ^14.0.6
+  minimatch@<11.0.8: ^11.0.8
 
 # The terminal's WebGL renderer drew every cell carrying a background *flag* (dim, an underline
 # style, a link) as an opaque rectangle of the theme background with its alpha forced to 1 — on the

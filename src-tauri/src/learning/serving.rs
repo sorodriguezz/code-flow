@@ -311,7 +311,7 @@ pub fn sweep_stale() {
     let Ok(text) = std::fs::read_to_string(pidfile()) else { return };
     let _ = std::fs::remove_file(pidfile());
     let Some(pid) = text.lines().next().and_then(|l| l.trim().parse::<u32>().ok()) else { return };
-    let mut system = sysinfo::System::new();
+    let mut system = crate::sysload::new_system();
     let pid = sysinfo::Pid::from_u32(pid);
     system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::Some(&[pid]), true, sysinfo::ProcessRefreshKind::everything());
     let Some(process) = system.process(pid) else { return };

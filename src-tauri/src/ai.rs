@@ -5434,7 +5434,7 @@ fn archify_repository_pin(root: &std::path::Path) -> Option<serde_json::Value> {
     let repository = git2::Repository::open(root).ok()?;
     let revision = repository.head().ok()?.peel_to_commit().ok()?.id().to_string();
     let remote = repository.find_remote("origin").ok()?;
-    let url = remote.url()?.trim().to_string();
+    let url = remote.url().ok()?.trim().to_string();
     let credentials = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))

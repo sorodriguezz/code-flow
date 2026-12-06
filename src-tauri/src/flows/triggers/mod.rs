@@ -1243,7 +1243,7 @@ fn same_path(a: &str, b: &str) -> bool {
 pub fn current_branch(repo_path: &str) -> String {
     git2::Repository::open(repo_path)
         .ok()
-        .and_then(|repo| repo.head().ok().and_then(|head| head.shorthand().map(str::to_string)))
+        .and_then(|repo| repo.head().ok().and_then(|head| head.shorthand().ok().map(str::to_string)))
         .unwrap_or_default()
 }
 

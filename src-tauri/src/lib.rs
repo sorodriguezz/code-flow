@@ -207,6 +207,17 @@ const AUTOSTARTED_FLAG: &str = "--autostarted";
 /// Whether this launch starts without a window: at login, with Flujos' "without opening the window"
 /// on. The app then runs from the tray — triggers armed, schedules firing — and opening CodeFlow
 /// (the dock, the tray, a second launch through `single_instance`) shows the window it kept hidden.
+/// The TLS crypto provider every connection this app builds uses: *ring*, as it always has.
+///
+/// rustls 0.23.48 deprecated *ring*'s provider in favour of aws-lc-rs, which supports post-quantum
+/// key exchange. Nothing about *ring* stopped working, and moving every connection the app makes
+/// (HTTP, databases, mail, MQTT, FTP, the remote-control server) to another crypto backend is a
+/// change of its own, so the one use of the deprecated function lives here: switching is this line.
+#[allow(deprecated)]
+pub(crate) fn tls_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
 fn launched_in_background(app: &tauri::AppHandle) -> bool {
     if !std::env::args().any(|arg| arg == AUTOSTARTED_FLAG) {
         return false;
@@ -544,7 +555,7 @@ pub fn run() {
     // Naming the process default here makes that unambiguous once, instead of every call site
     // having to pass a provider explicitly. `Err` means something already installed one — which is
     // just as good an answer.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = tls_provider().install_default();
 
     tauri::Builder::default()
         // First, and it has to be first: this is what makes a second launch raise the window that
@@ -977,6 +988,8 @@ pub fn run() {
             // Here for the same reason as everything above it — `setup` is where the `AppHandle`
             // is — and cheap when the bench is empty, which is most installs most of the time.
             commands::terminal_cmd::spawn_transcript_flush(app.handle().clone());
+            // The first terminal opened should not be the one that waits for `git` and `wsl.exe`.
+            shell_profiles::prewarm();
             // Watches running services for the ports they open and Compose for its containers.
             // Idle while nothing runs — one look a second at an empty map.
             services::supervisor::spawn_monitor(app.handle().clone());

@@ -34,7 +34,7 @@ pub fn delete_remote_branch_args(remote: &str, branch: &str) -> Vec<String> {
 pub fn split_remote_branch(repo: &Repository, remote_branch: &str) -> Option<(String, String)> {
     let remotes = repo.remotes().ok()?;
     let mut best: Option<(String, String)> = None;
-    for name in remotes.iter().flatten() {
+    for name in remotes.iter().flatten().flatten() {
         if let Some(rest) = remote_branch.strip_prefix(&format!("{name}/")) {
             if !rest.is_empty() && best.as_ref().map_or(true, |(b, _)| name.len() > b.len()) {
                 best = Some((name.to_string(), rest.to_string()));

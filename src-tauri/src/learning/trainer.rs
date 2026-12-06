@@ -201,7 +201,7 @@ static PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 pub fn shutdown() {
     let pid = PID.swap(0, std::sync::atomic::Ordering::SeqCst);
     if pid != 0 {
-        let mut system = sysinfo::System::new();
+        let mut system = crate::sysload::new_system();
         let pid = sysinfo::Pid::from_u32(pid);
         system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::Some(&[pid]), true, sysinfo::ProcessRefreshKind::nothing());
         if let Some(process) = system.process(pid) {

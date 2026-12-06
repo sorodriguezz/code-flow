@@ -335,13 +335,16 @@ export const useContainersStore = create<ContainersState>((set, get) => ({
       // Unreadable preferences are the defaults.
     }
     set({ prefsLoaded: true });
+    // A detection that ran before the picked Docker context was known asked the CLI's current one.
+    if (get().detected && get().prefs.context.docker) void get().detect();
   },
 
   detect: async () => {
     if (get().detecting) return;
     set({ detecting: true });
     try {
-      const runtimes = await containersDetect();
+      // The engine's status is asked of the context picked here, which is where every command goes.
+      const runtimes = await containersDetect(get().prefs.context.docker ?? null);
       set({ runtimes, detected: true });
       // The context a runtime resolves to may have moved (a terminal switched it, the one picked is
       // gone): a selection made under the old one no longer matches what the tree shows.
@@ -399,6 +402,8 @@ export const useContainersStore = create<ContainersState>((set, get) => ({
     set({ prefs: next, selection: get().selection?.runtime === runtime ? null : get().selection });
     savePrefs(next);
     void get().pulse();
+    // Docker's running/not-running is per context: switching it has to ask the new one.
+    if (runtime === "docker") void get().detect();
   },
   disconnectKube: async () => {
     const context = get().contextOf("kubernetes");

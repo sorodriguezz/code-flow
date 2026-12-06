@@ -302,8 +302,8 @@ fn older_than(path: &Path, age: Duration) -> bool {
 /// Whether a process with this pid exists right now. Through `sysinfo`, like
 /// `localai::engine::sweep_stale`, so the answer is the same on every platform.
 fn process_alive(pid: u32) -> bool {
-    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
-    let mut system = System::new();
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate};
+    let mut system = crate::sysload::new_system();
     let pid = Pid::from_u32(pid);
     system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, ProcessRefreshKind::nothing());
     system.process(pid).is_some()

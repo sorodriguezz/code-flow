@@ -973,7 +973,7 @@ pub async fn push(app: AppHandle, repo_path: String, set_upstream: bool, first_p
             let repo = crate::git::repo::open(&repo_path)?;
             let head = repo.head().map_err(|e| e.message().to_string())?;
             head.shorthand()
-                .ok_or("cannot push -u from a detached HEAD")?
+                .map_err(|_| "cannot push -u from a detached HEAD")?
                 .to_string()
         };
         // `default_remote` answers `NO_REMOTE` for a repository with none, which the publish flow
@@ -998,7 +998,7 @@ pub async fn publish_push_with_header(app: AppHandle, repo_path: String, prefix:
     let branch = {
         let repo = crate::git::repo::open(&repo_path)?;
         let head = repo.head().map_err(|e| e.message().to_string())?;
-        head.shorthand().ok_or("cannot push -u from a detached HEAD")?.to_string()
+        head.shorthand().map_err(|_| "cannot push -u from a detached HEAD")?.to_string()
     };
     let key = format!("http.{prefix}.extraHeader");
     let env = [("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", key.as_str()), ("GIT_CONFIG_VALUE_0", header.as_str())];

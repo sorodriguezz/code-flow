@@ -583,7 +583,7 @@ impl RepoMap {
         let mut configs: Vec<(String, git2::Oid)> = Vec::new();
         tree.walk(git2::TreeWalkMode::PreOrder, |dir, entry| {
             if entry.kind() == Some(git2::ObjectType::Blob) && blobs.len() < MAX_FILES {
-                if let Some(name) = entry.name() {
+                if let Ok(name) = entry.name() {
                     let path = format!("{dir}{name}").replace('\\', "/");
                     if tsconfig::is_config(&path) && !path.contains("node_modules/") {
                         configs.push((path.clone(), entry.id()));

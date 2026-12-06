@@ -53,7 +53,7 @@ fn read(path: &str) -> Result<RepoSummary, String> {
     match repo.head() {
         Ok(head) => {
             if head.is_branch() {
-                summary.branch = head.shorthand().map(str::to_string);
+                summary.branch = head.shorthand().ok().map(str::to_string);
                 if let (Some(local), Ok(upstream)) = (
                     head.target(),
                     repo.find_branch(head.shorthand().unwrap_or_default(), git2::BranchType::Local)

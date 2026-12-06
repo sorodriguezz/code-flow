@@ -123,7 +123,7 @@ fn own_refs(repo: &Repository) -> Vec<git2::Reference<'_>> {
     let Ok(refs) = repo.references_glob(&format!("{ns}*")) else { return Vec::new() };
     refs.flatten()
         // The main namespace's glob also matches `wt/…`: a checkpoint id never holds a `/`.
-        .filter(|reference| reference.name().and_then(|n| n.strip_prefix(&ns)).is_some_and(|id| !id.contains('/')))
+        .filter(|reference| reference.name().ok().and_then(|n| n.strip_prefix(&ns)).is_some_and(|id| !id.contains('/')))
         .collect()
 }
 
@@ -165,7 +165,7 @@ fn snapshot_tree(repo: &Repository) -> Result<git2::Oid, String> {
 
     let workdir = repo.workdir().ok_or_else(|| "bare repository".to_string())?.to_path_buf();
     for entry in statuses.iter() {
-        let Some(path) = entry.path() else { continue };
+        let Ok(path) = entry.path() else { continue };
         if entry.status().contains(git2::Status::IGNORED) {
             let file = workdir.join(path);
             let small = std::fs::metadata(&file).map(|m| m.is_file() && m.len() <= ENV_FILE_MAX_BYTES).unwrap_or(false);
@@ -304,7 +304,7 @@ fn prune(repo: &Repository) {
     let mut dated: Vec<(i64, String)> = own_refs(repo)
         .into_iter()
         .filter_map(|reference| {
-            let name = reference.name()?.to_string();
+            let name = reference.name().ok()?.to_string();
             Some((reference.peel_to_commit().ok()?.time().seconds(), name))
         })
         .collect();
@@ -403,12 +403,12 @@ pub fn list(path: &str) -> Result<Vec<CheckpointInfo>, String> {
     let ns = namespace(&repo);
     let mut out: Vec<CheckpointInfo> = Vec::new();
     for reference in own_refs(&repo) {
-        let Some(name) = reference.name().and_then(|n| n.strip_prefix(&ns)) else { continue };
+        let Some(name) = reference.name().ok().and_then(|n| n.strip_prefix(&ns)) else { continue };
         let Ok(commit) = reference.peel_to_commit() else { continue };
         let changed_paths = diff_paths(&repo, &commit).unwrap_or_default();
         out.push(CheckpointInfo {
             id: name.to_string(),
-            kind: commit.summary().unwrap_or("").to_string(),
+            kind: commit.summary().ok().flatten().unwrap_or("").to_string(),
             created_at: commit.time().seconds(),
             changed_paths,
         });

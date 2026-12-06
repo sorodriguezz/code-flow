@@ -70,7 +70,7 @@ fn current_branch(ctx: &NodeCtx, project: &str) -> Option<String> {
     let path = ctx.run.host.project_path(project).ok()?;
     let repo = git2::Repository::open(path).ok()?;
     let head = repo.head().ok()?;
-    head.shorthand().map(str::to_string)
+    head.shorthand().ok().map(str::to_string)
 }
 
 // ---------------------------------------------------------------------------------- API client

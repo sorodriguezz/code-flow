@@ -199,7 +199,7 @@ pub async fn install_standalone(root: &std::path::Path, build: &Standalone, say:
     }
     file.flush().await.map_err(|e| e.to_string())?;
     drop(file);
-    let digest = format!("{:x}", hasher.finalize());
+    let digest = hex::encode(hasher.finalize());
     if done != build.size || digest != build.sha256 {
         let _ = std::fs::remove_file(&part);
         return Err("the downloaded Python didn't match its checksum, so it was discarded — a proxy or captive portal may be rewriting downloads".into());

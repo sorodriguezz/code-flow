@@ -243,7 +243,7 @@ pub fn set_branch_locked(path: &str, name: &str, locked: bool) -> Result<(), Str
 /// Whether HEAD is an unborn branch called `name` — a repository with no commits yet.
 fn unborn_head_is(repo: &Repository, name: &str) -> bool {
     repo.head().is_err()
-        && repo.find_reference("HEAD").ok().and_then(|h| h.symbolic_target().map(|t| t == format!("refs/heads/{name}"))).unwrap_or(false)
+        && repo.find_reference("HEAD").ok().and_then(|h| h.symbolic_target().ok().flatten().map(|t| t == format!("refs/heads/{name}"))).unwrap_or(false)
 }
 
 pub fn locked_head_branch(repo: &Repository) -> Option<String> {
@@ -251,7 +251,7 @@ pub fn locked_head_branch(repo: &Repository) -> Option<String> {
     if !head.is_branch() {
         return None;
     }
-    let name = head.shorthand()?;
+    let name = head.shorthand().ok()?;
     let config = repo.config().ok()?;
     resolve_lock(&config, name).0.then(|| name.to_string())
 }
@@ -341,7 +341,7 @@ pub fn local_branch_exists(path: &str, name: &str) -> Result<bool, String> {
 pub fn is_head_branch(path: &str, name: &str) -> Result<bool, String> {
     let repo = open(path)?;
     let Ok(head) = repo.head() else { return Ok(false) };
-    Ok(head.is_branch() && head.shorthand() == Some(name))
+    Ok(head.is_branch() && head.shorthand().ok() == Some(name))
 }
 
 pub fn create_branch(path: &str, name: &str, start_point: Option<String>) -> Result<(), String> {
@@ -438,7 +438,7 @@ pub fn checkout_local_branch(path: &str, name: &str) -> Result<(), String> {
     let refname = branch
         .get()
         .name()
-        .ok_or("branch has no ref name")?
+        .map_err(|_| "branch has no ref name")?
         .to_string();
 
     let object = repo

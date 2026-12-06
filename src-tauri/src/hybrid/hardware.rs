@@ -132,7 +132,7 @@ impl Machine {
 }
 
 fn total_ram() -> u64 {
-    let mut system = sysinfo::System::new();
+    let mut system = crate::sysload::new_system();
     system.refresh_memory();
     system.total_memory()
 }
@@ -195,7 +195,7 @@ fn read_gpu(_ram_bytes: u64) -> Gpu {
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn cpu_brand() -> Option<String> {
-    let mut system = sysinfo::System::new();
+    let mut system = crate::sysload::new_system();
     system.refresh_cpu_list(sysinfo::CpuRefreshKind::nothing());
     system.cpus().first().map(|cpu| cpu.brand().trim().to_string()).filter(|brand| !brand.is_empty())
 }
@@ -505,7 +505,7 @@ pub fn memory_pressure() -> Pressure {
             };
         }
     }
-    let mut system = sysinfo::System::new();
+    let mut system = crate::sysload::new_system();
     system.refresh_memory();
     pressure_from_available(system.available_memory(), system.total_memory())
 }

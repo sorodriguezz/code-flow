@@ -506,8 +506,8 @@ mod tests {
         let commit = repo.head().unwrap().peel_to_commit().unwrap();
         assert_ne!(commit.id(), before);
         assert_eq!(commit.parent_count(), 0, "the root commit was replaced, not built on");
-        assert_eq!(commit.author().name(), Some("Test"));
-        assert_eq!(commit.committer().name(), Some("Someone Else"));
+        assert_eq!(commit.author().name().ok(), Some("Test"));
+        assert_eq!(commit.committer().name().ok(), Some("Someone Else"));
         fs::remove_dir_all(&dir).ok();
     }
 
@@ -565,7 +565,7 @@ mod tests {
         assert_eq!(repo.state(), git2::RepositoryState::Clean);
         let head = repo.head().unwrap().peel_to_commit().unwrap();
         assert_eq!(head.parent_count(), 2);
-        assert_eq!(head.message(), Some("Merge feature\n"));
+        assert_eq!(head.message().ok(), Some("Merge feature\n"));
         fs::remove_dir_all(&dir).ok();
     }
 

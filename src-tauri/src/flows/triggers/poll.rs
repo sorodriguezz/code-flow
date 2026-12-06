@@ -39,7 +39,7 @@ fn repo_items(path: &str, project: &str, event: &str, branch_filter: &str, memor
     let repo = git2::Repository::open(path).map_err(|e| format!("cannot open the repository: {e}"))?;
     match event {
         "branch" => {
-            let head = repo.head().ok().and_then(|h| h.shorthand().map(str::to_string)).unwrap_or_else(|| "HEAD".into());
+            let head = repo.head().ok().and_then(|h| h.shorthand().ok().map(str::to_string)).unwrap_or_else(|| "HEAD".into());
             let before = memory.branch.replace(head.clone());
             Ok(match before {
                 Some(previous) if previous != head => vec![json!({"project": project, "event": "branch", "from": previous, "to": head})],
@@ -48,7 +48,7 @@ fn repo_items(path: &str, project: &str, event: &str, branch_filter: &str, memor
         }
         "tag" => {
             let names: HashSet<String> =
-                repo.tag_names(None).map_err(|e| e.to_string())?.iter().flatten().map(str::to_string).collect();
+                repo.tag_names(None).map_err(|e| e.to_string())?.iter().flatten().flatten().map(str::to_string).collect();
             let before = memory.tags.replace(names.clone());
             Ok(match before {
                 Some(previous) => {
@@ -61,7 +61,7 @@ fn repo_items(path: &str, project: &str, event: &str, branch_filter: &str, memor
         }
         _ => {
             let branch = if branch_filter.is_empty() {
-                repo.head().ok().and_then(|h| h.shorthand().map(str::to_string)).unwrap_or_else(|| "HEAD".into())
+                repo.head().ok().and_then(|h| h.shorthand().ok().map(str::to_string)).unwrap_or_else(|| "HEAD".into())
             } else {
                 branch_filter.to_string()
             };

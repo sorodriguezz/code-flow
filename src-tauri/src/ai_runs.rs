@@ -851,11 +851,11 @@ pub mod orphans {
     pub(crate) fn stop_matching(entries: Vec<(u32, String)>) -> Vec<u32> {
         let matched: Vec<(u32, String)> =
             entries.into_iter().filter(|(pid, identity)| self::identity(*pid).as_deref() == Some(identity.as_str())).collect();
-        // Still that very process — never merely "something with that pid".
-        let same = |pid: u32, identity: &str| self::identity(pid).as_deref() == Some(identity);
         let matching: Vec<u32> = matched.iter().map(|(pid, _)| *pid).collect();
         #[cfg(unix)]
         {
+            // Still that very process — never merely "something with that pid".
+            let same = |pid: u32, identity: &str| self::identity(pid).as_deref() == Some(identity);
             if matching.is_empty() {
                 return matching;
             }

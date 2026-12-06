@@ -649,8 +649,8 @@ pub fn sweep_orphans() {
     if ours.is_empty() {
         return;
     }
-    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-    let mut system = System::new();
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
+    let mut system = crate::sysload::new_system();
     system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_exe(UpdateKind::Always));
     let mut killed = 0;
     for process in system.processes().values() {
@@ -693,8 +693,8 @@ pub(super) fn sweep_pidfile(path: PathBuf) {
 
     let Ok(expected) = locate() else { return };
 
-    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
-    let mut system = System::new();
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate};
+    let mut system = crate::sysload::new_system();
     let pid = Pid::from_u32(pid);
     system.refresh_processes_specifics(
         ProcessesToUpdate::Some(&[pid]),

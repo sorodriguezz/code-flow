@@ -12,7 +12,7 @@ use crate::terminal::{self, TerminalRegistry};
 /// on every call; the built-in *detection* behind them is memoised for `shell_profiles::DETECT_TTL`
 /// because it spawns a subprocess on Windows and this command runs on the UI thread — see
 /// `shell_profiles::detect_cached`.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_shell_profiles(db: State<Db>) -> Result<Vec<ShellProfile>, String> {
     shell_profiles::list(&db)
 }
@@ -122,7 +122,7 @@ pub fn resize_terminal(registry: State<TerminalRegistry>, id: String, cols: u16,
 
 #[tauri::command(async)]
 pub fn close_terminal(registry: State<TerminalRegistry>, id: String) -> Result<(), String> {
-    terminal::close_terminal(&registry, &id)
+    terminal::close_terminal_detached(&registry, &id)
 }
 
 /// What each of `paths` is on disk — `0` missing, `1` a file, `2` a directory — so the terminal can
@@ -460,7 +460,7 @@ pub fn rename_bench_tab(db: State<Db>, tab_id: String, title: String) -> Result<
 }
 
 /// Closes a tab: every shell in it killed, every transcript in it forgotten.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn remove_bench_tab(
     registry: State<TerminalRegistry>,
     db: State<Db>,
@@ -580,7 +580,7 @@ pub fn rename_workspace_terminal(db: State<Db>, id: String, title: String) -> Re
 }
 
 /// Removes one terminal: its shell is killed and its row and output are forgotten.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn remove_workspace_terminal(
     registry: State<TerminalRegistry>,
     db: State<Db>,
@@ -593,7 +593,7 @@ pub fn remove_workspace_terminal(
 
 /// Empties the bench: every shell killed, every transcript forgotten. The irreversible one, which
 /// is why the panel puts a confirmation in front of it.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn clear_workspace_terminals(
     registry: State<TerminalRegistry>,
     db: State<Db>,

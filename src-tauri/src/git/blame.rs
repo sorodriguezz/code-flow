@@ -160,7 +160,7 @@ fn collect_hunks(
                     short_id: id_str[..7.min(id_str.len())].to_string(),
                     author_name: author.name().unwrap_or("").to_string(),
                     timestamp: commit.time().seconds(),
-                    summary: commit.summary().unwrap_or("").to_string(),
+                    summary: commit.summary().ok().flatten().unwrap_or("").to_string(),
                     is_me: my_email
                         .is_some_and(|mine| !email.is_empty() && email.eq_ignore_ascii_case(mine)),
                     author_email: email,
@@ -247,7 +247,7 @@ pub fn blame_file(path: &str, file_path: &str, contents: Option<&str>) -> Result
         .blame_file(Path::new(file_path), Some(&mut opts))
         .map_err(|e| e.message().to_string())?;
 
-    let my_email = repo.signature().ok().and_then(|s| s.email().map(str::to_string));
+    let my_email = repo.signature().ok().and_then(|s| s.email().ok().map(str::to_string));
 
     // Two calls rather than one `&Blame` picked out of an `Option`, so the buffer blame's borrow of
     // `base` stays inside its own arm. libgit2 reuses the revwalk's hunk list here and only re-diffs

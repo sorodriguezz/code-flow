@@ -862,6 +862,21 @@ pub fn resize_terminal(registry: &TerminalRegistry, id: &str, cols: u16, rows: u
     Ok(())
 }
 
+/// Closes a session and returns at once, ending its process tree on a thread of its own — the
+/// closing of a tab the user clicked. See [`end_session_in_background`]. Internal callers that must
+/// know the tree is gone before they go on (the supervisor stopping services on the way out of the
+/// app, whose threads die with the process) use [`close_terminal`].
+pub fn close_terminal_detached(registry: &TerminalRegistry, id: &str) -> Result<(), String> {
+    let session = {
+        let mut sessions = registry.0.lock().map_err(|e| e.to_string())?;
+        sessions.remove(id)
+    };
+    if let Some(session) = session {
+        end_session_in_background(session);
+    }
+    Ok(())
+}
+
 pub fn close_terminal(registry: &TerminalRegistry, id: &str) -> Result<(), String> {
     // Taken out of the registry under the lock, killed *outside* it.
     //
@@ -878,6 +893,19 @@ pub fn close_terminal(registry: &TerminalRegistry, id: &str) -> Result<(), Strin
         end_session(session);
     }
     Ok(())
+}
+
+/// [`end_session`] on a thread of its own, so the caller returns the moment the session is out of
+/// the registry.
+///
+/// Ending a session is the slow half of closing a tab, and on Windows it is *very* slow: a full
+/// process-table read, a `taskkill.exe` started and waited on (a process start an antivirus looks
+/// at), then `ClosePseudoConsole` waiting for ConPTY's pump to drain — easily half a second, and
+/// the tab stayed on screen for all of it because the frontend awaited the command. Nothing the
+/// caller does next depends on the process being gone: the session is already unreachable, and the
+/// emitter still announces `terminal:exit` once the pty closes.
+fn end_session_in_background(session: TerminalSession) {
+    std::thread::spawn(move || end_session(session));
 }
 
 /// Ends a session's process **and everything it started**.
@@ -1169,7 +1197,7 @@ pub fn close_recorded(registry: &TerminalRegistry, keys: &[String]) -> usize {
     let ended: Vec<TerminalSession> = doomed.iter().filter_map(|id| sessions.remove(id)).collect();
     // Outside the lock, for the reason `close_terminal` gives.
     drop(sessions);
-    ended.into_iter().for_each(end_session);
+    ended.into_iter().for_each(end_session_in_background);
     doomed.len()
 }
 

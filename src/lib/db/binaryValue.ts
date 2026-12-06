@@ -6,7 +6,7 @@
  * are hex. Decoding them is what lets the cell viewer show an image as an image, the rest as a hex
  * dump, and save either as the file it is.
  */
-export function decodeBinary(value: string): Uint8Array | null {
+export function decodeBinary(value: string): Uint8Array<ArrayBuffer> | null {
   const text = value.trim();
   const hex = /^\\x([0-9a-fA-F]*)$/.exec(text)?.[1] ?? /^0x([0-9a-fA-F]*)$/.exec(text)?.[1] ?? /^[xX]'([0-9a-fA-F]*)'$/.exec(text)?.[1];
   if (hex === undefined || hex.length % 2 !== 0) return null;

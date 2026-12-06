@@ -300,7 +300,7 @@ fn fast_forward(repo: &Repository, target: &git2::Commit, branch_name: &str) -> 
     let log = format!("merge {branch_name}: Fast-forward");
     match repo.head() {
         Ok(head) if head.is_branch() => {
-            let refname = head.name().ok_or("invalid HEAD ref")?.to_string();
+            let refname = head.name().map_err(|_| "invalid HEAD ref")?.to_string();
             let mut reference = repo.find_reference(&refname).map_err(|e| e.message().to_string())?;
             reference.set_target(target.id(), &log).map_err(|e| e.message().to_string())?;
         }

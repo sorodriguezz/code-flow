@@ -58,7 +58,7 @@ pub struct Machine {
 pub fn class() -> Class {
     static CLASS: std::sync::OnceLock<Class> = std::sync::OnceLock::new();
     *CLASS.get_or_init(|| {
-        let cores = sysinfo::System::physical_core_count().unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4));
+        let cores = sysinfo::System::physical_core_count().unwrap_or_else(|_| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4));
         class_of(cores)
     })
 }
@@ -74,10 +74,10 @@ fn class_of(cores: usize) -> Class {
 }
 
 pub fn machine() -> Machine {
-    let mut system = sysinfo::System::new();
+    let mut system = crate::sysload::new_system();
     system.refresh_cpu_list(sysinfo::CpuRefreshKind::nothing());
     system.refresh_memory();
-    let cores = sysinfo::System::physical_core_count().unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4));
+    let cores = sysinfo::System::physical_core_count().unwrap_or_else(|_| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4));
     let cpu = system.cpus().first().map(|cpu| cpu.brand().trim().to_string()).filter(|b| !b.is_empty()).unwrap_or_default();
     let class = class_of(cores);
     let hardware = crate::hybrid::hardware::machine_blocking();

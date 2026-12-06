@@ -41,7 +41,9 @@ import type {
  * `closeTerminal` from `commands.ts`, exactly as the Remote workspace's `ssh` sessions are.
  */
 
-export const containersDetect = () => invoke<RuntimeInfo[]>("containers_detect");
+/** `dockerContext`: the Docker context picked in the panel, so its status is the one reported. */
+export const containersDetect = (dockerContext: string | null = null) =>
+  invoke<RuntimeInfo[]>("containers_detect", { dockerContext });
 
 /**
  * Follows an engine's events (`docker events` and its like): the backend then says

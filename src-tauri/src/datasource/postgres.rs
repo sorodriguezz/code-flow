@@ -1484,7 +1484,7 @@ fn tls_connector(
 ) -> Result<tokio_postgres_rustls::MakeRustlsConnect, String> {
     let provider = rustls::crypto::CryptoProvider::get_default()
         .cloned()
-        .unwrap_or_else(|| Arc::new(rustls::crypto::ring::default_provider()));
+        .unwrap_or_else(|| Arc::new(crate::tls_provider()));
 
     if config.ssl == DbSslMode::VerifyFull {
         // The shortcut, for the common case of a public or OS-known CA and no client certificate.

@@ -127,7 +127,7 @@ pub fn git_state(path: &str) -> String {
             return None;
         }
         let local = head.target()?;
-        let branch = repo.find_branch(head.shorthand()?, git2::BranchType::Local).ok()?;
+        let branch = repo.find_branch(head.shorthand().ok()?, git2::BranchType::Local).ok()?;
         let upstream = branch.upstream().ok()?;
         let name = upstream.name().ok().flatten()?.to_string();
         let (ahead, behind) = repo.graph_ahead_behind(local, upstream.get().target()?).ok()?;
@@ -147,7 +147,7 @@ pub fn git_state(path: &str) -> String {
 fn current_branch(path: &str) -> String {
     git2::Repository::open(path)
         .ok()
-        .and_then(|repo| repo.head().ok().and_then(|head| head.shorthand().map(str::to_string)))
+        .and_then(|repo| repo.head().ok().and_then(|head| head.shorthand().ok().map(str::to_string)))
         .unwrap_or_default()
 }
 

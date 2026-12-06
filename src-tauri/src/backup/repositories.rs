@@ -118,11 +118,11 @@ fn checkout_remote(path: &Path) -> String {
     let Ok(repo) = git2::Repository::open(path) else {
         return String::new();
     };
-    let url = |name: &str| repo.find_remote(name).ok().and_then(|r| r.url().map(str::to_string));
+    let url = |name: &str| repo.find_remote(name).ok().and_then(|r| r.url().ok().map(str::to_string));
     url("origin")
         .or_else(|| {
             let names = repo.remotes().ok()?;
-            let only = names.iter().flatten().next()?.to_string();
+            let only = names.iter().flatten().flatten().next()?.to_string();
             url(&only)
         })
         .unwrap_or_default()
@@ -134,7 +134,7 @@ fn checkout_branch(path: &Path) -> String {
         .ok()
         .and_then(|repo| {
             let head = repo.head().ok()?;
-            head.is_branch().then(|| head.shorthand().map(str::to_string)).flatten()
+            head.is_branch().then(|| head.shorthand().ok().map(str::to_string)).flatten()
         })
         .unwrap_or_default()
 }

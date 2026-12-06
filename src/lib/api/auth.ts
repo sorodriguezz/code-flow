@@ -207,7 +207,7 @@ async function importJwtKey(cfg: JwtAuth, spec: JwtAlgorithmSpec): Promise<Crypt
 
 /** PKCS#8 only: WebCrypto cannot import PKCS#1 ("BEGIN RSA PRIVATE KEY") or an encrypted key, and
  * saying so beats the browser's opaque `DataError`. */
-function pemToDer(pem: string): Uint8Array {
+function pemToDer(pem: string): Uint8Array<ArrayBuffer> {
   const body = pem
     .replace(/-----BEGIN [^-]+-----/g, "")
     .replace(/-----END [^-]+-----/g, "")
@@ -631,7 +631,7 @@ export async function pkceChallenge(verifier: string): Promise<string> {
 
 /** `btoa` alone would throw on any non-latin-1 character, which is exactly what a password or a
  * JWT claim is allowed to contain. */
-function utf8(text: string): Uint8Array {
+function utf8(text: string): Uint8Array<ArrayBuffer> {
   return new TextEncoder().encode(text);
 }
 
@@ -648,7 +648,7 @@ function base64Url(bytes: Uint8Array): string {
   return base64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-function decodeBase64(text: string, what: string): Uint8Array {
+function decodeBase64(text: string, what: string): Uint8Array<ArrayBuffer> {
   const normalized = text.trim().replace(/-/g, "+").replace(/_/g, "/");
   let binary: string;
   try {

@@ -159,8 +159,8 @@ impl SandboxRegistry {
         if !path.exists() {
             return Err("no sandbox for this diagram".to_string());
         }
-        let conn = open_at(&path, false)?;
-        install_progress(&conn, self.cancel_flag(diagram_id));
+        let mut conn = open_at(&path, false)?;
+        install_progress(&mut conn, self.cancel_flag(diagram_id))?;
         let handle = Arc::new(Mutex::new(conn));
         self.conns
             .lock()
@@ -212,7 +212,8 @@ fn open_at(path: &Path, create: bool) -> Result<Connection, String> {
         flags |= OpenFlags::SQLITE_OPEN_CREATE;
     }
     let conn = Connection::open_with_flags(path, flags).map_err(|error| error.to_string())?;
-    conn.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0);
+    // A connection whose limit did not take is not handed out: the limit *is* the sandbox.
+    conn.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0).map_err(|error| error.to_string())?;
     // Not optional either: without it a foreign key is a comment, and "does this reference actually
     // hold?" is one of the two questions the whole surface exists to answer.
     conn.execute_batch("PRAGMA foreign_keys = ON;")
@@ -225,11 +226,12 @@ fn open_at(path: &Path, create: bool) -> Result<Connection, String> {
 /// Returning `true` from the handler aborts the running statement with `SQLITE_INTERRUPT`, which
 /// surfaces as an ordinary statement error — so a cancelled run reports per statement, like every
 /// other failure, instead of taking the whole batch down.
-fn install_progress(conn: &Connection, flag: Arc<AtomicBool>) {
+fn install_progress(conn: &mut Connection, flag: Arc<AtomicBool>) -> Result<(), String> {
     conn.progress_handler(
         PROGRESS_OPS,
         Some(move || flag.load(Ordering::SeqCst)),
-    );
+    )
+    .map_err(|error| error.to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -597,7 +599,6 @@ pub fn page(
     let mut stmt = conn.prepare(&sql).map_err(sql_error)?;
     let columns: Vec<DbColumn> = stmt
         .columns()
-        .iter()
         .skip(1)
         .map(|column| {
             DbColumn::new(
@@ -720,7 +721,6 @@ fn run_one(conn: &Connection, statement: &str) -> DbStatementResult {
 
     out.columns = stmt
         .columns()
-        .iter()
         .map(|column| {
             DbColumn::new(
                 column.name(),
@@ -948,7 +948,7 @@ mod tests {
 
     fn scratch() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
-        conn.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0);
+        conn.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0).unwrap();
         conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
         conn
     }

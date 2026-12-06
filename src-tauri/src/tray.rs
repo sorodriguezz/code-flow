@@ -438,16 +438,12 @@ pub fn setup(app: &AppHandle) -> tauri::Result<()> {
     // icon cannot do, and at 18pt the app's gradient reads as a smudge. Windows and Linux keep the
     // app icon; their trays are drawn in colour by every app.
     #[cfg(target_os = "macos")]
-    let (icon, template) = (tauri::include_image!("./icons/tray-template.png"), true);
+    let tray = TrayIconBuilder::with_id("main-tray").icon_templated(tauri::include_image!("./icons/tray-template.png"));
     #[cfg(not(target_os = "macos"))]
-    let (icon, template) = (
-        app.default_window_icon().cloned().expect("app icon must be bundled"),
-        false,
-    );
+    let tray = TrayIconBuilder::with_id("main-tray")
+        .icon(app.default_window_icon().cloned().expect("app icon must be bundled"));
 
-    TrayIconBuilder::with_id("main-tray")
-        .icon(icon)
-        .icon_as_template(template)
+    tray
         .menu(&menu)
         .show_menu_on_left_click(false)
         .tooltip("CodeFlow")

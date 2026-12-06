@@ -81,7 +81,7 @@ pub fn screen_locked() -> Option<bool> {
     #[cfg(windows)]
     {
         // The lock screen is LogonUI's: while it runs, the desktop is locked.
-        let mut system = sysinfo::System::new();
+        let mut system = crate::sysload::new_system();
         system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
         return Some(system.processes().values().any(|p| p.name().to_string_lossy().eq_ignore_ascii_case("LogonUI.exe")));
     }
@@ -142,9 +142,8 @@ pub fn wifi_name() -> Result<Option<String>, String> {
 pub fn disk_free_gb(path: &str) -> Option<f64> {
     let target = crate::flows::nodes::expand_path(if path.trim().is_empty() { "/" } else { path });
     let target = std::fs::canonicalize(&target).unwrap_or(target);
-    let disks = sysinfo::Disks::new_with_refreshed_list();
+    let disks = crate::sysload::new_disks();
     disks
-        .list()
         .iter()
         .filter(|disk| target.starts_with(disk.mount_point()))
         .max_by_key(|disk| disk.mount_point().components().count())

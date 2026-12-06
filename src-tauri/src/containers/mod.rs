@@ -122,22 +122,58 @@ fn first_line(text: &str) -> String {
 pub fn tidy_problem(raw: &str) -> String {
     let line = first_line(raw);
     let lower = line.to_lowercase();
-    if lower.contains("cannot connect") || lower.contains("failed to connect") || lower.contains("connection refused") || lower.contains("no such file or directory") || lower.contains("is the docker daemon running") {
+    // The last two are Windows saying the same: a TCP endpoint nobody listens on ("actively refused"),
+    // and Docker Desktop's named pipe absent because the app is not running.
+    if lower.contains("cannot connect")
+        || lower.contains("failed to connect")
+        || lower.contains("connection refused")
+        || lower.contains("no such file or directory")
+        || lower.contains("is the docker daemon running")
+        || lower.contains("actively refused")
+        || lower.contains("cannot find the file specified")
+    {
         "not running".to_string()
     } else {
         line.chars().take(200).collect()
     }
 }
 
-async fn detect_docker() -> Option<RuntimeInfo> {
+/// Docker, its contexts, and whether the daemon answers.
+///
+/// **Asked of the context picked in the panel**, when there is one. Every list, log and action the
+/// panel runs carries `--context <picked>`, but the status used to be asked of the CLI's *current*
+/// context — and `DOCKER_HOST` in the environment makes that one `default`, whatever was picked. A
+/// tool that sets `DOCKER_HOST` system-wide and is then closed (seen on Windows: a user-level
+/// `DOCKER_HOST=tcp://127.0.0.1:23752` left behind) made the panel report a dead daemon for
+/// `desktop-linux` while its commands went to Docker Desktop. A picked context that no longer exists
+/// falls back to the current one.
+async fn detect_docker(preferred: Option<&str>) -> Option<RuntimeInfo> {
     let binary = cli::find("docker")?;
     let program = binary.to_string_lossy().into_owned();
-    let version_args: Vec<String> = vec!["version".into(), "--format".into(), "{{json .}}".into()];
+    let preferred = preferred.map(str::trim).filter(|c| !c.is_empty() && engine::check_ref(c).is_ok());
+    let mut version_args: Vec<String> = Vec::new();
+    if let Some(context) = preferred {
+        version_args.extend(["--context".to_string(), context.to_string()]);
+    }
+    version_args.extend(["version".into(), "--format".into(), "{{json .}}".into()]);
     let context_args: Vec<String> = vec!["context".into(), "ls".into(), "--format".into(), "{{json .}}".into()];
-    let (version, contexts) = tokio::join!(
+    let (mut version, contexts) = tokio::join!(
         cli::run(&program, &version_args, None, DETECT_TIMEOUT),
         cli::run(&program, &context_args, None, DETECT_TIMEOUT),
     );
+    // The endpoint the status was asked of, for naming who provides it (and so how to start it).
+    let mut probed: Option<String> = None;
+    if let (Some(context), Ok(out)) = (preferred, &contexts) {
+        let listed = cli::json_values(&out.stdout).into_iter().find(|v| v.get("Name").and_then(Value::as_str) == Some(context));
+        match listed {
+            Some(value) => probed = value.get("DockerEndpoint").and_then(Value::as_str).map(str::to_string),
+            // Picked, then removed: ask the current context instead, as before.
+            None => {
+                let plain: Vec<String> = version_args.iter().skip(2).cloned().collect();
+                version = cli::run(&program, &plain, None, DETECT_TIMEOUT).await;
+            }
+        }
+    }
     let mut info = RuntimeInfo {
         id: "docker".into(),
         provider: None,
@@ -166,6 +202,11 @@ async fn detect_docker() -> Option<RuntimeInfo> {
                 info.contexts.push(ContextInfo { name, detail: endpoint, namespace: String::new(), provider });
             }
         }
+    }
+    // The status describes the picked context, so its provider is what "start" should open.
+    if let Some((label, start)) = probed.as_deref().and_then(provider_of) {
+        info.provider = Some(label.into());
+        info.start = Some(start.into());
     }
     match version {
         Ok(out) => {
@@ -342,9 +383,11 @@ async fn detect_kubernetes() -> Option<RuntimeInfo> {
     Some(info)
 }
 
-/// Every runtime on this computer, asked all at once.
-pub async fn detect() -> Vec<RuntimeInfo> {
-    let (docker, podman, containerd, kubernetes) = tokio::join!(detect_docker(), detect_podman(), detect_containerd(), detect_kubernetes());
+/// Every runtime on this computer, asked all at once. `docker_context` is the context picked in the
+/// panel, when one is — see [`detect_docker`].
+pub async fn detect(docker_context: Option<&str>) -> Vec<RuntimeInfo> {
+    let (docker, podman, containerd, kubernetes) =
+        tokio::join!(detect_docker(docker_context), detect_podman(), detect_containerd(), detect_kubernetes());
     [docker, podman, containerd, kubernetes].into_iter().flatten().collect()
 }
 

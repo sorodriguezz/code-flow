@@ -1311,6 +1311,8 @@ impl Edges {
 /// in the system's own terms on macOS: the origin is the bottom left corner and `y` grows upwards.
 /// No smaller than `min`, with the opposite side where it was; and no taller than `top`, where the
 /// menu bar begins, so its header stays in reach.
+// Only `macos_resize` calls it; elsewhere it is kept for its tests, which run on every platform.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn resized_frame(start: (f64, f64, f64, f64), (dx, dy): (f64, f64), edges: Edges, min: (f64, f64), top: Option<f64>) -> (f64, f64, f64, f64) {
     let (mut x, mut y, mut width, mut height) = start;
     if edges.east {

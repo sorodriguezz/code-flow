@@ -1055,7 +1055,7 @@
 {"name":"context","type":"Option<String>","optional":true},
 {"name":"name","type":"String","optional":false},
 {"name":"driver","type":"Option<String>","optional":true}],"returns":"Result<(), String>","doc":""},
-{"name":"containers_detect","area":"containers","risk":"read","args":[],"returns":"Result<Vec<containers::RuntimeInfo>, String>","doc":""},
+{"name":"containers_detect","area":"containers","risk":"read","args":[{"name":"dockerContext","type":"Option<String>","optional":true}],"returns":"Result<Vec<containers::RuntimeInfo>, String>","doc":"`docker_context` is the Docker context picked in the panel, so the engine's status is asked of the daemon the panel's commands actually go to — see `containers::detect`."},
 {"name":"containers_disk_usage","area":"containers","risk":"read","args":[{"name":"runtime","type":"String","optional":false},
 {"name":"context","type":"Option<String>","optional":true}],"returns":"Result<Vec<containers::manage::DiskUsageRow>, String>","doc":""},
 {"name":"containers_docker_context_add","area":"containers","risk":"write","args":[{"name":"name","type":"String","optional":false},

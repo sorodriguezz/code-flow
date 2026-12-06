@@ -864,7 +864,7 @@ fn strip_machine_fields(raw: &str) -> String {
 /// migration travels without this file having to hear about it.
 fn dump_table(conn: &Connection, table: &str) -> rusqlite::Result<TableDump> {
     let mut statement = conn.prepare(&format!("SELECT * FROM {table}"))?;
-    let columns: Vec<String> = statement.column_names().iter().map(|c| (*c).to_string()).collect();
+    let columns: Vec<String> = statement.column_names().map(str::to_string).collect();
     let width = columns.len();
     // `app_settings` is one table holding many unrelated things, so the one key needing special
     // treatment has to be found per row rather than per table. Both columns are looked up by name

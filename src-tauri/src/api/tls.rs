@@ -535,7 +535,7 @@ pub fn rustls_config(options: &NetworkOptions) -> Result<Option<Arc<rustls::Clie
 
     let provider = rustls::crypto::CryptoProvider::get_default()
         .cloned()
-        .unwrap_or_else(|| Arc::new(rustls::crypto::ring::default_provider()));
+        .unwrap_or_else(|| Arc::new(crate::tls_provider()));
     let builder = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
         .map_err(|e| e.to_string())?;
@@ -819,7 +819,7 @@ mod tests {
             assert_eq!(identity.key.secret_der(), pkcs8_der().as_slice());
         }
         identity.reqwest().expect("reqwest takes the re-armoured PEM");
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(crate::tls_provider());
         rustls::ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .unwrap()

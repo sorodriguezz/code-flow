@@ -306,13 +306,15 @@ fn last_will(req: &MqttConnectRequest) -> Option<&crate::api::MqttLastWill> {
 
 fn tls_transport(options: &crate::api::NetworkOptions) -> Result<Transport, String> {
     if !options.verify_ssl {
-        let provider = rustls::crypto::ring::default_provider();
+        let provider = crate::tls_provider();
         let verifier = AcceptAnyServerCert {
             schemes: provider
                 .signature_verification_algorithms
                 .supported_schemes(),
         };
-        let config = rustls::ClientConfig::builder()
+        let config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .map_err(|e| e.to_string())?
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(verifier))
             .with_no_client_auth();

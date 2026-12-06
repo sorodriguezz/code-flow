@@ -340,11 +340,9 @@ fn emit(app: &AppHandle, progress: Progress) {
 /// check that cannot answer must not block the user; the download will fail on `ENOSPC` with a
 /// clear message anyway, and that is the worse-but-still-honest path.
 pub(crate) fn ensure_space(dir: &Path, needed: u64) -> Result<(), String> {
-    use sysinfo::Disks;
-
-    let disks = Disks::new_with_refreshed_list();
+    let disks = crate::sysload::new_disks();
     let mut best: Option<(usize, u64)> = None;
-    for disk in disks.list() {
+    for disk in disks.iter() {
         let mount = disk.mount_point();
         if dir.starts_with(mount) {
             let depth = mount.components().count();

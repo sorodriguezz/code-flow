@@ -213,7 +213,7 @@ fn credentials(host_id: &str, spec: &RemoteHostSpec) -> Result<(String, String),
 /// The TLS connector, built on the same `ring` provider every other TLS caller in this binary
 /// resolves — see `Cargo.toml`'s note on why a second crypto provider is not an option.
 fn connector(spec: &RemoteHostSpec) -> Result<AsyncRustlsConnector, String> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(crate::tls_provider());
     let config = if spec.ftp.accept_invalid_certs {
         rustls::ClientConfig::builder_with_provider(provider.clone())
             .with_safe_default_protocol_versions()
@@ -338,7 +338,7 @@ pub async fn download(
             // Mandatory, not tidiness: the server sends its final reply only once the data
             // connection closes, and skipping this leaves that reply unread in front of the next
             // command's.
-            step!(attempt(&format!("finish {}", file.remote), stream.finalize_retr_stream(source).await));
+            step!(attempt(&format!("finish {}", file.remote), source.finish().await));
         }
         Outcome::Done(())
     })
@@ -383,7 +383,7 @@ pub async fn upload(
                 // that on the control connection, and reading it keeps the next reply the next
                 // command's. A cancelled upload then leaves nothing behind — a file cut short under
                 // the real name is indistinguishable from a finished one.
-                return match stream.finalize_put_stream(target).await {
+                return match target.finish().await {
                     Ok(()) => {
                         if error == TRANSFER_CANCELLED {
                             let _ = stream.rm(&file.remote).await;
@@ -395,7 +395,7 @@ pub async fn upload(
             }
             // Same reason as the download side, plus one: this is what flushes and shuts the data
             // socket, and without it a truncated upload would look like a finished one.
-            step!(attempt(&format!("finish {}", file.remote), stream.finalize_put_stream(target).await));
+            step!(attempt(&format!("finish {}", file.remote), target.finish().await));
         }
         Outcome::Done(())
     })

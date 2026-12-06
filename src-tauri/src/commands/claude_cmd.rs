@@ -1119,7 +1119,7 @@ fn special_mention_notes(asked: &str, repo: &str) -> String {
     if branch {
         let current = git2::Repository::open(repo)
             .ok()
-            .and_then(|r| r.head().ok().and_then(|h| h.shorthand().map(str::to_string)))
+            .and_then(|r| r.head().ok().and_then(|h| h.shorthand().ok().map(str::to_string)))
             .unwrap_or_default();
         match git::diff::default_base_branch(repo).filter(|base| !current.is_empty() && base != &current) {
             Some(base) => {

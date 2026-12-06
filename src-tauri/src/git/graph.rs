@@ -79,7 +79,7 @@ pub(crate) fn build_ref_map(repo: &Repository) -> HashMap<String, Vec<CommitRef>
             } else {
                 continue;
             };
-            let Some(name) = r.shorthand() else { continue };
+            let Ok(name) = r.shorthand() else { continue };
             // Annotated tags point at a tag object, not a commit; peel to the commit.
             let commit_id = r
                 .peel_to_commit()
@@ -118,7 +118,7 @@ pub(crate) fn build_commit_info(repo: &Repository, oid: Oid, ref_map: &HashMap<S
 
     Ok(CommitInfo {
         short_id: id_str[..7.min(id_str.len())].to_string(),
-        summary: commit.summary().unwrap_or("").to_string(),
+        summary: commit.summary().ok().flatten().unwrap_or("").to_string(),
         author_name: author.name().unwrap_or("").to_string(),
         author_email: author.email().unwrap_or("").to_string(),
         timestamp: commit.time().seconds(),
@@ -352,7 +352,7 @@ pub fn list_unpushed_commits(path: &str) -> Result<Vec<CommitInfo>, String> {
         return Ok(vec![]);
     }
     let head_oid = head.target().ok_or("HEAD has no target")?;
-    let branch_name = head.shorthand().ok_or("invalid branch name")?;
+    let branch_name = head.shorthand().map_err(|_| "invalid branch name")?;
 
     let branch = repo
         .find_branch(branch_name, git2::BranchType::Local)

@@ -469,8 +469,12 @@ async fn tls_check(target: &str, params: &Value, timeout: Duration) -> Value {
         for cert in rustls_native_certs::load_native_certs().certs {
             let _ = roots.add(cert);
         }
-        let config = std::sync::Arc::new(rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth());
+        // The provider named rather than taken from the process default, so this holds wherever it runs.
+        let config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(crate::tls_provider()))
+            .with_safe_default_protocol_versions()
+            .map(|builder| std::sync::Arc::new(builder.with_root_certificates(roots).with_no_client_auth()));
         let attempt = async {
+            let config = config.ok()?;
             let stream = tokio::net::TcpStream::connect((host.as_str(), port)).await.ok()?;
             tokio_rustls::TlsConnector::from(config).connect(server_name, stream).await.ok()
         };
@@ -770,7 +774,10 @@ async fn template(ctx: &NodeCtx) -> Result<Ports, NodeError> {
     let now = chrono::Utc::now().to_rfc3339();
     let render = |json: &Value| {
         template
-            .render(minijinja::context! { json => json, items => items, vars => vars, now => now })
+            .render({
+                use minijinja::value::Serde;
+                minijinja::context! { json => Serde(json), items => Serde(&items), vars => Serde(&vars), now => now.as_str() }
+            })
             .map_err(|e| NodeError::failed(format!("The template failed: {e}")))
     };
     if ctx.param_str("runFor") == "once" || items.is_empty() {
@@ -1024,7 +1031,7 @@ pub(crate) fn query_items_watched(
     query: &str,
     interrupt: Option<&std::sync::Mutex<Option<rusqlite::InterruptHandle>>>,
 ) -> Result<Vec<Value>, String> {
-    let conn = rusqlite::Connection::open_in_memory().map_err(|e| e.to_string())?;
+    let mut conn = rusqlite::Connection::open_in_memory().map_err(|e| e.to_string())?;
     if let Some(slot) = interrupt {
         if let Ok(mut slot) = slot.lock() {
             *slot = Some(conn.get_interrupt_handle());
@@ -1057,7 +1064,9 @@ pub(crate) fn query_items_watched(
     conn.authorizer(Some(|context: rusqlite::hooks::AuthContext<'_>| match context.action {
         rusqlite::hooks::AuthAction::Attach { .. } | rusqlite::hooks::AuthAction::Detach { .. } => rusqlite::hooks::Authorization::Deny,
         _ => rusqlite::hooks::Authorization::Allow,
-    }));
+    }))
+    // Without the authorizer the query could ATTACH a file: no authorizer, no query.
+    .map_err(|e| e.to_string())?;
     let mut statement = conn.prepare(query).map_err(|e| e.to_string())?;
     let names: Vec<String> = statement.column_names().into_iter().map(str::to_string).collect();
     let mut rows = statement.query([]).map_err(|e| e.to_string())?;
@@ -1204,7 +1213,7 @@ mod tests {
         let key = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
         let certs = vec![key.cert.der().clone()];
         let private = rustls::pki_types::PrivateKeyDer::Pkcs8(key.signing_key.serialize_der().into());
-        let config = rustls::ServerConfig::builder().with_no_client_auth().with_single_cert(certs, private).unwrap();
+        let config = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(crate::tls_provider())).with_safe_default_protocol_versions().unwrap().with_no_client_auth().with_single_cert(certs, private).unwrap();
         let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -1232,7 +1241,7 @@ mod tests {
         let key = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
         let certs = vec![key.cert.der().clone()];
         let private = rustls::pki_types::PrivateKeyDer::Pkcs8(key.signing_key.serialize_der().into());
-        let config = rustls::ServerConfig::builder().with_no_client_auth().with_single_cert(certs, private).unwrap();
+        let config = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(crate::tls_provider())).with_safe_default_protocol_versions().unwrap().with_no_client_auth().with_single_cert(certs, private).unwrap();
         let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();

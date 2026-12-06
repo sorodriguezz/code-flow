@@ -105,7 +105,7 @@ pub fn classify(repo: &Repository, message: &str, old: Oid, new: Oid) -> &'stati
 }
 
 fn summary_of(repo: &Repository, id: Oid) -> Option<String> {
-    repo.find_commit(id).ok().and_then(|c| c.summary().map(str::to_string))
+    repo.find_commit(id).ok().and_then(|c| c.summary().ok().flatten().map(str::to_string))
 }
 
 /// HEAD's reflog, newest first, at most `limit` entries.
@@ -118,7 +118,7 @@ pub fn list(path: &str, limit: usize) -> Result<Vec<ReflogEntry>, String> {
     };
     let mut out = Vec::with_capacity(reflog.len().min(limit));
     for (index, entry) in reflog.iter().enumerate().take(limit) {
-        let message = entry.message().unwrap_or("").to_string();
+        let message = entry.message().ok().flatten().unwrap_or("").to_string();
         let (old, new) = (entry.id_old(), entry.id_new());
         out.push(ReflogEntry {
             index,
@@ -203,7 +203,7 @@ pub fn undo_plan(path: &str) -> Result<Option<UndoPlan>, String> {
     let Some(head_oid) = head.target() else { return Ok(None) };
     let branch = head.is_branch().then(|| head.shorthand().unwrap_or("").to_string());
 
-    let message = last.message().unwrap_or("").to_string();
+    let message = last.message().ok().flatten().unwrap_or("").to_string();
     let (old, new) = (last.id_old(), last.id_new());
     // The log's newest entry is not where HEAD is: something moved it without logging (a ref
     // edited by hand, `update-ref` with no message). Undoing "the last operation" would then undo
@@ -239,7 +239,7 @@ pub fn undo_plan(path: &str) -> Result<Option<UndoPlan>, String> {
             // was before that one is where the branch was before the rebase.
             let mut start = None;
             for entry in reflog.iter() {
-                let text = entry.message().unwrap_or("");
+                let text = entry.message().ok().flatten().unwrap_or("");
                 let is_rebase = text.starts_with("rebase") || (text.starts_with("pull") && text.contains("rebase"));
                 if !is_rebase {
                     break;
@@ -275,7 +275,7 @@ pub fn backup_head(repo: &Repository, reason: &str) -> Result<Option<String>, St
     repo.reference(&name, head, false, &format!("codeflow backup: {reason}"))
         .map_err(|e| e.message().to_string())?;
     if let Ok(refs) = repo.references_glob(&format!("{BACKUP_PREFIX}*")) {
-        let mut names: Vec<String> = refs.flatten().filter_map(|r| r.name().map(str::to_string)).collect();
+        let mut names: Vec<String> = refs.flatten().filter_map(|r| r.name().ok().map(str::to_string)).collect();
         // The names start with a millisecond timestamp, so sorting them is sorting by age.
         names.sort();
         let excess = names.len().saturating_sub(MAX_BACKUPS);
@@ -323,7 +323,7 @@ fn keep_reset(repo: &Repository, target: &git2::Commit, log: &str) -> Result<(),
 fn move_head(repo: &Repository, target: Oid, log: &str) -> Result<(), String> {
     let head = repo.head().map_err(|e| e.message().to_string())?;
     if head.is_branch() {
-        let name = head.name().ok_or("invalid HEAD ref")?.to_string();
+        let name = head.name().map_err(|_| "invalid HEAD ref")?.to_string();
         let mut reference = repo.find_reference(&name).map_err(|e| e.message().to_string())?;
         reference.set_target(target, log).map_err(|e| e.message().to_string())?;
         Ok(())

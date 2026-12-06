@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use rand::{Rng as _, RngCore as _};
+use rand::{Rng as _, RngExt as _};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};

@@ -868,12 +868,10 @@ fn check_space(state: &Path, needed: u64) -> Result<(), String> {
 }
 
 fn free_space(target: &Path) -> Option<u64> {
-    use sysinfo::Disks;
-    let disks = Disks::new_with_refreshed_list();
+    let disks = crate::sysload::new_disks();
     // The longest matching mount point, so that a target on a mounted volume is measured against
     // that volume and not against `/`.
     disks
-        .list()
         .iter()
         .filter(|disk| target.starts_with(disk.mount_point()))
         .max_by_key(|disk| disk.mount_point().as_os_str().len())

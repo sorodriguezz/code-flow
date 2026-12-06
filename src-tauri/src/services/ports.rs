@@ -60,7 +60,7 @@ impl Default for ProcessTable {
 
 impl ProcessTable {
     pub fn new() -> Self {
-        Self { system: System::new() }
+        Self { system: crate::sysload::new_system() }
     }
 
     /// Re-reads every process: pid, parent and start time, nothing else. `without_tasks` so that

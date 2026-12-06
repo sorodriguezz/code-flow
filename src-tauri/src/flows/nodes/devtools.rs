@@ -831,8 +831,8 @@ async fn process(ctx: &NodeCtx) -> Result<Ports, NodeError> {
             let pid_wanted = number(&params, "pid").unwrap_or(0.0) as u32;
             let sort = text(&params, "sortProcesses");
             let rows: Vec<ProcessRow> = tokio::task::spawn_blocking(move || {
-                use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-                let mut system = System::new();
+                use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
+                let mut system = crate::sysload::new_system();
                 let kind = ProcessRefreshKind::nothing().with_cpu().with_memory().with_cmd(UpdateKind::OnlyIfNotSet);
                 system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
                 std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
@@ -903,13 +903,13 @@ async fn process(ctx: &NodeCtx) -> Result<Ports, NodeError> {
         }
         _ => {
             let info = tokio::task::spawn_blocking(|| {
-                use sysinfo::{Disks, System};
-                let mut system = System::new();
+                use sysinfo::System;
+                let mut system = crate::sysload::new_system();
                 system.refresh_cpu_usage();
                 system.refresh_memory();
                 std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
                 system.refresh_cpu_usage();
-                let disks: Vec<Value> = Disks::new_with_refreshed_list()
+                let disks: Vec<Value> = crate::sysload::new_disks()
                     .iter()
                     .map(|d| {
                         json!({
@@ -921,17 +921,18 @@ async fn process(ctx: &NodeCtx) -> Result<Ports, NodeError> {
                         })
                     })
                     .collect();
-                let load = System::load_average();
+                // Windows has no load average: zeros, as before sysinfo started saying so.
+                let load = System::load_average().map_or([0.0; 3], |l| [l.one, l.five, l.fifteen]);
                 json!({
-                    "hostname": System::host_name(),
-                    "os": System::long_os_version(),
+                    "hostname": System::host_name().ok(),
+                    "os": System::long_os_version().ok(),
                     "cpus": system.cpus().len(),
                     "cpuPercent": (system.global_cpu_usage() * 10.0).round() / 10.0,
                     "memoryTotal": system.total_memory(),
                     "memoryUsed": system.used_memory(),
                     "memoryPercent": if system.total_memory() > 0 { (system.used_memory() as f64 / system.total_memory() as f64 * 1000.0).round() / 10.0 } else { 0.0 },
-                    "uptimeSeconds": System::uptime(),
-                    "load": [load.one, load.five, load.fifteen],
+                    "uptimeSeconds": System::uptime().unwrap_or(0),
+                    "load": load,
                     "disks": disks,
                 })
             })

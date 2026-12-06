@@ -1035,7 +1035,7 @@ fn unified_patch(path: &str, old: &[u8], new: &[u8]) -> Option<String> {
     let as_path = std::path::Path::new(path);
     let mut patch = git2::Patch::from_buffers(old, Some(as_path), new, Some(as_path), None).ok()?;
     let buf = patch.to_buf().ok()?;
-    buf.as_str().map(str::to_string)
+    buf.as_str().ok().map(str::to_string)
 }
 
 /// The pull request's diff, assembled from Azure's per-file change list — the equivalent of

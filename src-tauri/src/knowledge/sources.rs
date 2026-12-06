@@ -337,7 +337,7 @@ pub fn commit_docs(root: &Path, label: &str) -> Option<(String, Vec<DocStamp>, H
         let when = chrono::DateTime::from_timestamp(commit.time().seconds(), 0).map(|t| t.format("%Y-%m-%d").to_string()).unwrap_or_default();
         let author = commit.author().name().unwrap_or_default().to_string();
         let message = commit.message().unwrap_or_default().trim().to_string();
-        stamps.push(DocStamp { path: path.clone(), version: sha, private: false, title: commit.summary().unwrap_or_default().to_string(), label: label.to_string() });
+        stamps.push(DocStamp { path: path.clone(), version: sha, private: false, title: commit.summary().ok().flatten().unwrap_or_default().to_string(), label: label.to_string() });
         bodies.insert(path, DocBody { kind: Kind::Text, prose: false, text: format!("{message}\n\n{author} · {when}") });
     }
     Some((head.id().to_string(), stamps, bodies))

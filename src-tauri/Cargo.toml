@@ -104,44 +104,47 @@ tauri-plugin-process = "2"
 tauri-plugin-notification = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-git2 = "0.19"
+git2 = "0.21"
 # Three of these four exist for the DBML sandbox. `limits` is not optional: `SQLITE_LIMIT_ATTACHED
 # = 0` is the only thing that stops an `ATTACH` typed into that console from reaching the app's
 # own database. `hooks` backs its Stop button — a progress handler is the only way to interrupt a
 # statement already running. `column_decltype` is what lets the grid show a column's declared
 # type, which is how a cell knows whether it is editing a number or a string.
-rusqlite = { version = "0.32", features = ["bundled", "limits", "hooks", "column_decltype"] }
+rusqlite = { version = "0.43", features = ["bundled", "limits", "hooks", "column_decltype"] }
 keyring = "3"
 # Battery level for the status bar. Pure Rust across macOS/Windows/Linux (IOKit / Win32 /
 # `/sys/class/power_supply`), so reading it costs no subprocess — which matters on Windows, where
 # every console-mode child flashes a window (see `proc.rs`).
-starship-battery = "0.11"
+starship-battery = "0.12"
 # CPU / memory / disk for the status bar, and this app's own share of them. Same bargain as the
 # battery above: native readings (host_statistics + libproc on macOS, the PDH/NT APIs on Windows,
 # /proc on Linux), so a poll every few seconds costs no subprocess. Only the two facets that are
 # drawn — `network`, `component` (thermals) and `user` are default features this never reads, and
 # each one is work every refresh would otherwise do.
-sysinfo = { version = "0.39", default-features = false, features = ["system", "disk"] }
+sysinfo = { version = "0.40", default-features = false, features = ["system", "disk"] }
 tokio = { version = "1", features = ["full"] }
 thiserror = "2"
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }
-dirs = "5"
+dirs = "7"
 # Windows answers `canonicalize` with a verbatim path (`\\?\C:\…`), and Rust reads that form
 # happily enough that it travels the whole app unnoticed — until it reaches a consumer that isn't
 # Rust. See `paths::set_resource_dir`. This is the crate tauri itself uses to undo that prefix, and
 # it is already in the tree as a dependency of tauri's.
 dunce = "1"
 portable-pty = "0.8"
-notify = "6"
+notify = "9"
 open = "5"
 # Deleting from the explorer goes to the OS trash rather than to `remove_dir_all`. A tree row is an
 # easy thing to click by accident, and "undo" for a folder that is gone from disk is the user's
 # backup — this makes it the Finder/Explorer they already know.
 trash = "5"
-reqwest = { version = "0.12", default-features = false, features = [
+reqwest = { version = "0.13", default-features = false, features = [
     "json",
-    "rustls-tls",
+    # 0.13 split these out of the default build.
+    "query",
+    "form",
+    "rustls",
     # The API client needs the transport features the PR/VCS clients never did: file uploads
     # (`multipart`), streaming request bodies (`stream`), manual redirect control and the
     # content encodings a real server will negotiate if we advertise them.
@@ -151,7 +154,7 @@ reqwest = { version = "0.12", default-features = false, features = [
     "brotli",
     "deflate",
 ] }
-base64 = "0.22"
+base64 = "0.23"
 regex = "1"
 tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-native-roots"] }
 futures-util = "0.3.33"
@@ -187,11 +190,11 @@ globset = "0.4.19"
 # runtime, no download, nothing installed on the user's machine — and every other language keeps the
 # review outline's regex extractor. TSX's grammar also reads plain JavaScript and JSX, which is why
 # there is no separate JavaScript crate.
-tree-sitter = "0.25"
+tree-sitter = "0.27"
 tree-sitter-typescript = "0.23.2"
 tree-sitter-java = "0.23.5"
-tree-sitter-c-sharp = "0.23.1"
-tree-sitter-python = "0.23.6"
+tree-sitter-c-sharp = "0.24"
+tree-sitter-python = "0.25"
 
 # ---------------- API client ----------------
 # The built-in Postman-style client needs a transport per protocol plus the primitives to sign
@@ -211,8 +214,8 @@ md-5 = "0.10"
 hex = "0.4"
 # Loads the dictation engine — whisper.cpp's own library, downloaded on demand — at run time
 # (`dictation::engine`). Already in the tree through other crates; this is the same 0.7.
-libloading = "0.7"
-rand = "0.9"
+libloading = "0.9"
+rand = "0.10"
 # Without its default `use-rustls`, which turns on tokio-rustls's default and with it aws-lc-rs (a C
 # build): the ring provider `lib.rs` installs is the one TLS uses here.
 rumqttc = { version = "0.25", default-features = false, features = ["use-rustls-no-provider"] }
@@ -226,8 +229,8 @@ rumqttc = { version = "0.25", default-features = false, features = ["use-rustls-
 # is about to put in Google Drive and every token they own: memory-hardness is what makes a GPU
 # attack cost something. AES-256-GCM seals it, and the header travels as the AAD so the KDF
 # parameters can't be edited down without the tag failing.
-aes-gcm = { version = "0.10", features = ["std"] }
-argon2 = "0.5"
+aes-gcm = "0.11"
+argon2 = "0.6"
 # Pure-Rust deflate (miniz_oxide): the payload is highly repetitive JSON, and compressing before
 # encrypting is what keeps a several-megabyte configuration a few hundred kilobytes in the cloud.
 flate2 = "1"
@@ -246,16 +249,16 @@ tar = "0.4"
 # Compresses each repository's tar in a backup (`backup::repositories`). Pure Rust, and already in
 # the lockfile through reqwest's `brotli` feature and Tauri's asset embedding: no C library added.
 # Source code compresses markedly better than with deflate at a comparable speed.
-brotli = "8"
+brotli = "9"
 # Flujos' data nodes (milestone 4), all pure Rust. Convert reads and writes YAML and turns Markdown into
 # HTML; XML goes through `quick-xml`, already in the lockfile. Spreadsheet reads XLSX/XLS/ODS
 # (`calamine`) and writes XLSX (`rust_xlsxwriter`). Email speaks SMTP over rustls — STARTTLS or
 # implicit TLS, the system's roots — with `lettre`.
 yaml-rust2 = "0.13"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
-quick-xml = "0.41"
-calamine = { version = "0.37", features = ["dates"] }
-rust_xlsxwriter = "0.101"
+quick-xml = "0.42"
+calamine = { version = "0.39", features = ["dates"] }
+rust_xlsxwriter = "0.104"
 lettre = { version = "0.11", default-features = false, features = ["builder", "hostname", "smtp-transport", "tokio1", "tokio1-rustls", "rustls-native-certs", "ring"] }
 # Wipes the derived key and the decrypted plaintext once they've served their purpose, so a
 # passphrase-derived key doesn't linger in freed memory for the rest of the session.
@@ -276,9 +279,9 @@ tonic-prost = "0.14"
 prost = "0.14"
 prost-types = "0.14"
 prost-reflect = { version = "0.16", features = ["serde"] }
-protox = "0.9"
+protox = "0.10"
 # The parser alone, for comparing two versions of one .proto file without resolving its imports.
-protox-parse = "0.9"
+protox-parse = "0.10"
 
 # ---------------- Database client ----------------
 # One driver per engine, and five of the six are pure Rust: the app installs nothing on the user's
@@ -306,7 +309,7 @@ tokio-postgres-rustls = { version = "0.14", default-features = false, features =
 # SQL Server speaks TDS, which nothing else here can carry. `default-features = false` drops
 # tiberius's native-tls default (it would want OpenSSL on Linux); `sql-browser-tokio` is what
 # resolves a named instance (`HOST\SQLEXPRESS`) to its dynamic port over the SQL Browser service.
-tiberius = { version = "0.12", default-features = false, features = [
+tiberius = { version = "0.13", default-features = false, features = [
     "tds73",
     "rustls",
     "chrono",
@@ -363,9 +366,12 @@ redis = { version = "1.6", default-features = false, features = [
 ] }
 # MySQL and MariaDB (`datasource/mysql.rs`) — one driver for both, since they share the wire
 # protocol. `default-rustls-ring` is rustls on the *ring* provider and pure-Rust compression: the
-# plain `default-rustls` would bring aws-lc-rs, and a second rustls CryptoProvider in the binary
-# breaks reqwest, tonic, mongodb and tiberius at runtime (`cargo tree -i aws-lc-rs` must stay
-# empty). `client_ed25519` is MariaDB's ed25519 authentication plugin, the one auth method it has
+# plain `default-rustls` would bring aws-lc-rs. Since tiberius 0.13 (2026-12-06) aws-lc-rs is in
+# the tree anyway — it turns on tokio-rustls's defaults, which nothing here can turn off — and with
+# two rustls CryptoProviders compiled in, rustls no longer picks one by itself. That is why `run`
+# installs *ring* as the process default before anything connects, and why every config this crate
+# builds names its provider (`crate::tls_provider`) instead of relying on that default.
+# `client_ed25519` is MariaDB's ed25519 authentication plugin, the one auth method it has
 # that MySQL doesn't.
 mysql_async = { version = "0.37", default-features = false, features = [
     "default-rustls-ring",
@@ -409,7 +415,7 @@ axum = { version = "0.8", features = ["ws", "macros"] }
 # `set-header` is what lets the two halves of that bundle be cached differently: the hashed assets
 # forever, the entry document never. Without it a phone holds a stale `index.html` pointing at
 # chunk names that no longer exist, which is a white screen rather than an old UI.
-tower-http = { version = "0.6", features = ["fs", "set-header"] }
+tower-http = { version = "0.7", features = ["fs", "set-header"] }
 # Only for `ServiceBuilder`, to stack those header layers onto the two static services without
 # layering them onto the API routes as well. Already in the tree as axum's own foundation, so this
 # is a name, not a dependency.
@@ -424,14 +430,14 @@ rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"]
 # (iOS refuses a server certificate valid for more than 825 days). Already compiled in this tree as
 # `cms`'s own parser, so this names a crate rather than building one.
 x509-cert = { version = "0.2", default-features = false }
-russh-sftp = "2.4.0"
+russh-sftp = "4"
 # FTP/FTPS — the one file transport that is *not* a subsystem of the user's `ssh`, so unlike
 # `russh-sftp` this crate owns its socket. `tokio-rustls-ring` rather than any native-tls or
 # aws-lc-rs variant for the reason `rustls` above gives: a second crypto provider in the binary is
 # a runtime "no process-level CryptoProvider available" away from breaking every other TLS caller.
 # `deprecated` is only there for `connect_secure_implicit` — implicit FTPS (port 990) is what the
 # RFC deprecated, not the binding, and it is still what a decade-old appliance answers on.
-suppaftp = { version = "10", default-features = false, features = [
+suppaftp = { version = "13", default-features = false, features = [
     "tokio-rustls-ring",
     "deprecated",
 ] }
@@ -457,7 +463,7 @@ hickory-resolver = "0.26"
 # a release candidate, so there is no version of `sha2` that satisfies both and cargo refuses the
 # lockfile outright — `cargo add smb` fails before it writes anything. This one's crypto is all on
 # released RustCrypto, so it unifies with what is already here.
-smb2 = "0.22"
+smb2 = "0.43"
 # Jupyter kernels (`jupyter/`), which speak ZeroMQ: DEALER sockets for shell/control/stdin, SUB for
 # iopub, REQ for the heartbeat. A native Rust implementation, so there is no libzmq to build or ship
 # — the constraint that picked it, same as `smb2` above. Only the tokio runtime and TCP: a kernel's
@@ -468,18 +474,18 @@ smb2 = "0.22"
 # opposite — the kernel's JSON carried to the notebook untouched, because what an output holds is
 # what gets saved in the `.ipynb`, and a field the enum does not know would be a field lost. The
 # wire format under it is four signed JSON frames (`jupyter/wire.rs`).
-zeromq = { version = "0.6", default-features = false, features = ["tokio-runtime", "tcp-transport"] }
-rquickjs = "0.14"
-croner = "4"
+zeromq = { version = "0.7", default-features = false, features = ["tokio-runtime", "tcp-transport"] }
+rquickjs = "0.15"
+croner = "5"
 chrono-tz = "0.10"
 iana-time-zone = "0.1"
-dom_query = "0.27"
+dom_query = "0.30"
 pdf-extract = "0.12.1"
-minijinja = "2.24.0"
+minijinja = { version = "3", features = ["serde"] }
 serde_json_path = "0.7.2"
-qrcode = "0.14.1"
+qrcode = "0.15"
 rqrr = "0.11.0"
-jsonschema = { version = "0.58.5", default-features = false }
+jsonschema = { version = "0.63", default-features = false }
 # Flujos — «Versión del proyecto»: semver bumps and comparisons. Already in the tree (cargo and tauri
 # use it), so naming it compiles nothing new.
 semver = "1"
@@ -487,7 +493,7 @@ semver = "1"
 # on the ttf-parser already in the tree.
 ab_glyph = "0.2"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
-lopdf = { version = "0.42", default-features = false }
+lopdf = { version = "0.47", default-features = false }
 # Flujos — incoming mail (IMAP trigger and node): the client and the message parser.
 async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }
 mail-parser = "0.11"
@@ -501,7 +507,7 @@ lapin = { version = "4.12", default-features = false, features = ["tokio", "rust
 rskafka = { version = "0.6", default-features = false, features = ["transport-tls", "unstable-fuzzing"] }
 # Flujos — «Convertir a Markdown»: Word, PowerPoint, Excel, OpenDocument, RTF, EPUB, CSV and PDF
 # with text, in-process and with no network.
-anydoc = "0.2.4"
+anydoc = "0.2.5"
 # `codeflow://flow/<name>` — the same «Enlace o terminal» trigger `codeflow --flow <name>` starts, from
 # Raycast, Shortcuts or a browser. Registers the scheme with the OS; the link only ever asks.
 tauri-plugin-deep-link = "2"
@@ -525,8 +531,8 @@ keyring = { version = "3", features = ["windows-native"] }
 # `set_webview_memory_target` in `lib.rs`). Both crates are already in the tree — wry depends on
 # webview2-com, which depends on windows-core — so naming them here only makes them ours to call
 # and compiles nothing new.
-webview2-com = "0.38"
-windows-core = "0.61"
+webview2-com = "0.39"
+windows-core = "0.62"
 # DXGI's adapter list, so the local model's settings know a graphics card from an integrated GPU and
 # how much memory it has, whatever the vendor — the bundled engine is the Vulkan build, which runs on
 # AMD and Intel cards as well as NVIDIA's, and `nvidia-smi` sees only the last (see
@@ -537,7 +543,7 @@ windows-core = "0.61"
 # ties the dialog to the app's window — bindings only. `windows-future` is the crate those WinRT
 # calls already return their async operations from (in the tree with `windows`); naming it is what
 # lets the operation be named and waited on.
-windows = { version = "0.61", features = [
+windows = { version = "0.62", features = [
   "Win32_Graphics_Dxgi",
   "Win32_Media_MediaFoundation",
   "Win32_System_Com",
@@ -561,7 +567,7 @@ windows = { version = "0.61", features = [
   "Security_Cryptography",
   "Storage_Streams",
 ] }
-windows-future = "0.2"
+windows-future = "0.3"
 # `GetProcessMemoryInfo` with `PROCESS_MEMORY_COUNTERS_EX2`, so the panel behind the status bar bills
 # this app for the same private working set Task Manager shows in its own rows — see
 # `sysload::footprint` for why the resident size sysinfo hands out cannot be reconciled with it. Also
@@ -575,7 +581,7 @@ windows-future = "0.2"
 # — bindings only. Security and Security_Authorization build the owner-only DACL on the named pipe
 # that hands a saved password to `ssh`'s askpass helper (`remotes::askpass`) — bindings only. Memory
 # is the global block a vault secret is copied into (`secret_clipboard`) — bindings only.
-windows-sys = { version = "0.60", features = [
+windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_Security",
   "Win32_Security_Authorization",
@@ -600,7 +606,7 @@ windows-sys = { version = "0.60", features = [
 cpal = "0.18"
 # «Reuniones»: audio files decoded in pure Rust — the AAC/MP4 a meeting is kept as, and whatever is
 # imported (MP3, WAV, FLAC, Ogg, ALAC). No codec library to build, on either platform.
-symphonia = { version = "0.5.5", default-features = false, features = ["aac", "isomp4", "mp3", "wav", "pcm", "flac", "ogg", "vorbis", "alac", "adpcm"] }
+symphonia = { version = "0.6", default-features = false, features = ["aac", "isomp4", "mp3", "wav", "pcm", "flac", "ogg", "vorbis", "alac", "adpcm"] }
 # sherpa-onnx ships its libraries as `.tar.bz2`; 0.6's default backend is libbz2-rs, pure Rust.
 bzip2 = "0.6"
 
@@ -634,7 +640,7 @@ core-foundation = "0.10"
 # matching OpenSSL via pkg-config for the non-host target ("could not find
 # directory of OpenSSL installation"). Scoped to macOS only (not Windows/Linux)
 # so local dev builds don't need Perl/NASM to build OpenSSL from source.
-git2 = { version = "0.19", features = ["vendored-openssl"] }
+git2 = { version = "0.21", features = ["vendored-openssl"] }
 
 
 # Full debug info makes this crate's Windows rlib exceed the COFF archive's 4 GiB

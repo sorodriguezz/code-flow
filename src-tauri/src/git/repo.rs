@@ -37,7 +37,7 @@ pub fn open(path: &str) -> Result<Repository, String> {
 pub fn unborn_head_branch(repo: &Repository) -> Option<String> {
     repo.find_reference("HEAD")
         .ok()
-        .and_then(|head| head.symbolic_target().map(|target| target.to_string()))
+        .and_then(|head| head.symbolic_target().ok().flatten().map(|target| target.to_string()))
         .and_then(|target| target.strip_prefix("refs/heads/").map(|name| name.to_string()))
 }
 
@@ -107,7 +107,7 @@ pub fn get_status(path: &str) -> Result<RepoStatusInfo, String> {
             .head_to_index()
             .filter(|_| entry.status().is_index_renamed())
             .and_then(|delta| delta.new_file().path().map(|p| p.to_string_lossy().into_owned()));
-        let Some(file_path) = renamed_to.or_else(|| entry.path().map(|p| p.to_string())) else { continue };
+        let Some(file_path) = renamed_to.or_else(|| entry.path().ok().map(|p| p.to_string())) else { continue };
         for (bucket, label) in status_labels(entry.status()) {
             let item = FileStatusEntry {
                 path: file_path.clone(),
@@ -125,7 +125,7 @@ pub fn get_status(path: &str) -> Result<RepoStatusInfo, String> {
 
     if let Ok(head) = repo.head() {
         if head.is_branch() {
-            info.current_branch = head.shorthand().map(|s| s.to_string());
+            info.current_branch = head.shorthand().ok().map(|s| s.to_string());
         }
         info.head_oid = head.peel_to_commit().ok().map(|c| c.id().to_string());
     } else {

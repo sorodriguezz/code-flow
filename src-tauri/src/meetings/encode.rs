@@ -20,13 +20,12 @@
 use std::fs::File;
 use std::path::Path;
 
-use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
+use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::errors::Error as SymphoniaError;
-use symphonia::core::formats::FormatOptions;
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
-use symphonia::core::probe::Hint;
 
 use super::audio::{self, Channel, ChannelReader, ChunkWriter, Resampler, RATE};
 
@@ -158,29 +157,31 @@ fn decode(path: &Path, mut progress: impl FnMut(f32), mut sink: impl FnMut(&[f32
     if let Some(extension) = path.extension().and_then(|e| e.to_str()) {
         hint.with_extension(extension);
     }
-    let probed = symphonia::default::get_probe()
-        .format(&hint, stream, &FormatOptions::default(), &MetadataOptions::default())
+    let mut format = symphonia::default::get_probe()
+        .probe(&hint, stream, FormatOptions::default(), MetadataOptions::default())
         .map_err(|e| format!("This file's audio cannot be read: {e}"))?;
-    let mut format = probed.format;
-    let track = format
+    // An audio track that says how many channels it has, else whichever the file calls its audio.
+    let audio = |t: &symphonia::core::formats::Track| t.codec_params.as_ref().and_then(|p| p.audio()).cloned();
+    let (track_id, params) = format
         .tracks()
         .iter()
-        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL && t.codec_params.channels.is_some_and(|c| c.count() > 0))
-        .or_else(|| format.tracks().iter().find(|t| t.codec_params.codec != CODEC_TYPE_NULL))
+        .find_map(|t| audio(t).filter(|a| a.channels.as_ref().is_some_and(|c| c.count() > 0)).map(|a| (t.id, a)))
+        .or_else(|| format.default_track(TrackType::Audio).and_then(|t| audio(t).map(|a| (t.id, a))))
         .ok_or("This file has no audio track")?;
-    let track_id = track.id;
     let mut decoder = symphonia::default::get_codecs()
-        .make(&track.codec_params, &DecoderOptions::default())
+        .make_audio_decoder(&params, &AudioDecoderOptions::default())
         .map_err(|e| format!("This file's audio format is not supported: {e}"))?;
+    let mut samples: Vec<f32> = Vec::new();
     let mut consumed = 0u64;
     loop {
         let packet = match format.next_packet() {
-            Ok(packet) => packet,
+            Ok(Some(packet)) => packet,
+            Ok(None) => break,
             Err(SymphoniaError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
             Err(SymphoniaError::ResetRequired) => break,
             Err(e) => return Err(format!("Reading the audio failed: {e}")),
         };
-        if packet.track_id() != track_id {
+        if packet.track_id != track_id {
             continue;
         }
         consumed += packet.data.len() as u64;
@@ -189,11 +190,10 @@ fn decode(path: &Path, mut progress: impl FnMut(f32), mut sink: impl FnMut(&[f32
             Err(SymphoniaError::DecodeError(_)) => continue,
             Err(e) => return Err(format!("Decoding the audio failed: {e}")),
         };
-        let spec = *decoded.spec();
-        let count = spec.channels.count().max(1);
-        let mut buffer = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
-        buffer.copy_interleaved_ref(decoded);
-        sink(buffer.samples(), count, spec.rate)?;
+        let count = decoded.spec().channels().count().max(1);
+        let rate = decoded.spec().rate();
+        decoded.copy_to_vec_interleaved(&mut samples);
+        sink(&samples, count, rate)?;
         progress((consumed as f32 / total_bytes as f32).min(1.0));
     }
     Ok(())

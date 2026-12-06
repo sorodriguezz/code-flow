@@ -31,11 +31,11 @@
 //! labelled "staging" onto one labelled "production" and have it decrypt.
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
-use aes_gcm::{Aes256Gcm, Key, Nonce};
+use aes_gcm::{Aes256Gcm, Key};
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
-use rand::TryRngCore as _;
+use rand::TryRng as _;
 use zeroize::Zeroize as _;
 
 pub const KEY_LEN: usize = 32;
@@ -125,7 +125,7 @@ fn other(message: impl std::fmt::Display) -> VaultError {
 /// is no safe way to continue, so this is an error and never a silent degradation.
 fn random(len: usize) -> Result<Vec<u8>> {
     let mut bytes = vec![0u8; len];
-    rand::rngs::OsRng
+    rand::rngs::SysRng
         .try_fill_bytes(&mut bytes)
         .map_err(|e| other(format!("the system random number generator failed: {e}")))?;
     Ok(bytes)
@@ -279,10 +279,10 @@ fn seal_raw(key: &[u8; KEY_LEN], aad: &str, plaintext: &[u8]) -> Result<(String,
     // A fresh random nonce per seal, never a counter. 96 bits of randomness is the standard GCM
     // construction; a repeated nonce under the same key is what breaks GCM outright.
     let nonce_bytes = random(NONCE_LEN)?;
-    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
+    let cipher = Aes256Gcm::new(<&Key<Aes256Gcm>>::try_from(&(key)[..]).expect("a 32-byte key"));
     let ciphertext = cipher
         .encrypt(
-            Nonce::from_slice(&nonce_bytes),
+            <&aes_gcm::aead::Nonce<aes_gcm::Aes256Gcm>>::try_from(&(&nonce_bytes)[..]).expect("a 12-byte nonce"),
             Payload { msg: plaintext, aad: aad.as_bytes() },
         )
         .map_err(|_| other("could not encrypt this entry"))?;
@@ -299,10 +299,10 @@ fn open_raw(key: &[u8; KEY_LEN], aad: &str, nonce: &str, ciphertext: &str) -> Re
     let blob = B64
         .decode(ciphertext)
         .map_err(|_| other("this entry's contents are not readable"))?;
-    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
+    let cipher = Aes256Gcm::new(<&Key<Aes256Gcm>>::try_from(&(key)[..]).expect("a 32-byte key"));
     cipher
         .decrypt(
-            Nonce::from_slice(&nonce_bytes),
+            <&aes_gcm::aead::Nonce<aes_gcm::Aes256Gcm>>::try_from(&(&nonce_bytes)[..]).expect("a 12-byte nonce"),
             Payload { msg: &blob, aad: aad.as_bytes() },
         )
         // Every failure here is the same failure: the tag did not verify. Wrong key, altered

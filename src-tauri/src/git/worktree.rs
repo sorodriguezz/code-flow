@@ -44,7 +44,7 @@ fn head_of(path: &Path) -> (Option<String>, Option<String>) {
     let Ok(head) = repo.head() else {
         return (super::repo::unborn_head_branch(&repo), None);
     };
-    let branch = head.is_branch().then(|| head.shorthand().map(str::to_string)).flatten();
+    let branch = head.is_branch().then(|| head.shorthand().ok().map(str::to_string)).flatten();
     (branch, head.target().map(|id| id.to_string()))
 }
 
@@ -73,7 +73,7 @@ pub fn list(path: &str) -> Result<Vec<WorktreeInfo>, String> {
     }
 
     let names = repo.worktrees().map_err(|e| e.message().to_string())?;
-    for name in names.iter().flatten() {
+    for name in names.iter().flatten().flatten() {
         let Ok(wt) = repo.find_worktree(name) else { continue };
         let wt_path: PathBuf = wt.path().to_path_buf();
         let prunable = wt.validate().is_err() || !wt_path.exists();

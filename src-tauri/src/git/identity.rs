@@ -139,8 +139,8 @@ pub fn effective_for_repo(repo_path: &str) -> Result<EffectiveIdentity, String> 
 
     let signature = repo.signature().ok();
     Ok(EffectiveIdentity {
-        name: signature.as_ref().and_then(|s| s.name().map(str::to_string)),
-        email: signature.as_ref().and_then(|s| s.email().map(str::to_string)),
+        name: signature.as_ref().and_then(|s| s.name().ok().map(str::to_string)),
+        email: signature.as_ref().and_then(|s| s.email().ok().map(str::to_string)),
         source: match (has_local, owner.is_some()) {
             (true, true) => "workspace",
             (true, false) => "repository",

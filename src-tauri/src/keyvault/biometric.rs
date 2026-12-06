@@ -83,7 +83,7 @@ mod platform {
 
     pub fn available() -> bool {
         UserConsentVerifier::CheckAvailabilityAsync()
-            .and_then(|operation| operation.get())
+            .and_then(|operation| operation.join())
             .map(|availability| availability == UserConsentVerifierAvailability::Available)
             .unwrap_or(false)
     }
@@ -99,7 +99,7 @@ mod platform {
             None => UserConsentVerifier::RequestVerificationAsync(&message),
         };
         operation
-            .and_then(|operation| operation.get())
+            .and_then(|operation| operation.join())
             .map(|result| result == UserConsentVerificationResult::Verified)
             .unwrap_or(false)
     }

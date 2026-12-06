@@ -22,12 +22,12 @@
 //! returning exactly one entry: a compromised renderer cannot drain the vault through an export.
 
 use aes_gcm::aead::{Aead, Payload};
-use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
+use aes_gcm::{Aes256Gcm, KeyInit};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 use flate2::write::{ZlibDecoder, ZlibEncoder};
 use flate2::Compression;
-use rand::TryRngCore as _;
+use rand::TryRng as _;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -248,7 +248,7 @@ impl std::fmt::Display for OpenError {
 
 fn random(len: usize) -> Result<Vec<u8>, String> {
     let mut bytes = vec![0u8; len];
-    rand::rngs::OsRng
+    rand::rngs::SysRng
         .try_fill_bytes(&mut bytes)
         .map_err(|e| format!("the system random number generator failed: {e}"))?;
     Ok(bytes)
@@ -291,7 +291,7 @@ pub fn seal(export: &KeyringExport, passphrase: &str, app_version: &str) -> Resu
     let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| e.to_string());
     key.zeroize();
     let sealed = cipher?
-        .encrypt(Nonce::from_slice(&nonce), Payload { msg: &compressed, aad: &header_bytes })
+        .encrypt(<&aes_gcm::aead::Nonce<aes_gcm::Aes256Gcm>>::try_from(&(&nonce)[..]).expect("a 12-byte nonce"), Payload { msg: &compressed, aad: &header_bytes })
         .map_err(|_| "the keyring could not be encrypted".to_string())?;
 
     let mut out = Vec::with_capacity(MAGIC.len() + 4 + header_bytes.len() + sealed.len());
@@ -351,7 +351,7 @@ pub fn open(bytes: &[u8], passphrase: &str) -> Result<KeyringExport, OpenError> 
     let compressed = cipher
         .map_err(|e| OpenError::Other(e.to_string()))?
         .decrypt(
-            Nonce::from_slice(&nonce),
+            <&aes_gcm::aead::Nonce<aes_gcm::Aes256Gcm>>::try_from(&(&nonce)[..]).expect("a 12-byte nonce"),
             Payload { msg: &bytes[start + header_len..], aad: header_bytes },
         )
         .map_err(|_| OpenError::WrongPassphrase)?;

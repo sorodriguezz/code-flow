@@ -111,7 +111,7 @@ async fn probe(fresh: bool) -> Probe {
             return known;
         }
     }
-    let runtimes = crate::containers::detect().await;
+    let runtimes = crate::containers::detect(None).await;
     let engines: Vec<_> = runtimes.iter().filter(|r| EngineKind::from_id(&r.id).is_some_and(|kind| kind != EngineKind::Ctr)).collect();
     let found = match engines.iter().find(|r| r.running) {
         Some(runtime) => Probe {

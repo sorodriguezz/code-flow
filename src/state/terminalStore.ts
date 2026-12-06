@@ -562,7 +562,10 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
   },
 
   close: async (projectId, id) => {
-    await closeTerminal(id).catch(() => {});
+    // The tab goes now; the shell is ended behind it. Nothing below depends on the process being
+    // gone, and waiting for it kept a closed tab on screen for as long as Windows took to tear a
+    // ConPTY session down. Awaited at the end so a caller that opens a replacement still runs after.
+    const closing = closeTerminal(id).catch(() => {});
     forgetTerminal(id);
     set((s) => {
       const proj = s.byProject[projectId];
@@ -581,6 +584,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
 
       return patchProject(s, projectId, () => ({ ...proj, tabs, groups, focusedId }));
     });
+    await closing;
   },
 
   focus: (projectId, id) => {

@@ -49,10 +49,10 @@
 use std::sync::{Mutex, OnceLock};
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
-use aes_gcm::{Aes256Gcm, Key, Nonce};
+use aes_gcm::{Aes256Gcm, Key};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
-use rand::RngCore as _;
+use rand::Rng as _;
 use rusqlite::{params, Connection};
 use zeroize::Zeroize as _;
 
@@ -72,7 +72,7 @@ pub struct JarKey([u8; 32]);
 
 impl JarKey {
     fn cipher(&self) -> Aes256Gcm {
-        Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&self.0))
+        Aes256Gcm::new(<&Key<Aes256Gcm>>::try_from(&(&self.0)[..]).expect("a 32-byte key"))
     }
 
     /// Whether two keys are the same key — what a restore asks of the key before and after it.
@@ -137,7 +137,7 @@ pub fn seal(value: &str, domain: &str, path: &str, name: &str, key: &JarKey) -> 
     rand::rng().fill_bytes(&mut nonce);
     let sealed = key
         .cipher()
-        .encrypt(Nonce::from_slice(&nonce), Payload { msg: value.as_bytes(), aad: &aad(domain, path, name) })
+        .encrypt(<&aes_gcm::aead::Nonce<aes_gcm::Aes256Gcm>>::try_from(&(&nonce)[..]).expect("a 12-byte nonce"), Payload { msg: value.as_bytes(), aad: &aad(domain, path, name) })
         .map_err(|_| "a cookie could not be sealed".to_string())?;
     let mut blob = nonce.to_vec();
     blob.extend_from_slice(&sealed);
@@ -157,7 +157,7 @@ pub fn open(stored: &str, domain: &str, path: &str, name: &str, key: Option<&Jar
     let (nonce, sealed) = blob.split_at(NONCE_LEN);
     let plain = key?
         .cipher()
-        .decrypt(Nonce::from_slice(nonce), Payload { msg: sealed, aad: &aad(domain, path, name) })
+        .decrypt(<&aes_gcm::aead::Nonce<aes_gcm::Aes256Gcm>>::try_from(&(nonce)[..]).expect("a 12-byte nonce"), Payload { msg: sealed, aad: &aad(domain, path, name) })
         .ok()?;
     String::from_utf8(plain).ok()
 }

@@ -259,7 +259,7 @@ pub fn screenshot_text(window: &OpenWindow) -> Result<String, String> {
         let buffer = CryptographicBuffer::CreateFromByteArray(&pixels)?;
         let bitmap = SoftwareBitmap::CreateCopyWithAlphaFromBuffer(&buffer, BitmapPixelFormat::Bgra8, width, height, BitmapAlphaMode::Premultiplied)?;
         let engine = OcrEngine::TryCreateFromUserProfileLanguages()?;
-        let result = engine.RecognizeAsync(&bitmap)?.get()?;
+        let result = engine.RecognizeAsync(&bitmap)?.join()?;
         let lines = result.Lines()?;
         let mut out = Vec::new();
         for index in 0..lines.Size()? {

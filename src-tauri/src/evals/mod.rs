@@ -363,7 +363,7 @@ fn spawn_memory_sampler(live: &runtime::Live, model: &str, peak: Arc<AtomicU64>,
     let endpoint = live.endpoint.clone();
     let model = model.to_string();
     tokio::spawn(async move {
-        let mut system = sysinfo::System::new();
+        let mut system = crate::sysload::new_system();
         while !stop.load(Ordering::SeqCst) {
             let bytes = match pid {
                 Some(pid) => {

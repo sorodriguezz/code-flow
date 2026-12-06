@@ -555,7 +555,7 @@ pub fn quick_diff_base(path: &str, file_path: &str, staged: bool) -> Result<Opti
 pub fn default_base_branch(path: &str) -> Option<String> {
     let repo = open(path).ok()?;
     if let Ok(reference) = repo.find_reference("refs/remotes/origin/HEAD") {
-        if let Some(target) = reference.symbolic_target() {
+        if let Ok(Some(target)) = reference.symbolic_target() {
             if let Some(name) = target.strip_prefix("refs/remotes/origin/") {
                 return Some(name.to_string());
             }
@@ -770,7 +770,7 @@ pub fn discard_all_changes(path: &str) -> Result<(), String> {
     let mut untracked: Vec<String> = vec![];
     let mut conflicted = false;
     for entry in statuses.iter() {
-        let Some(file_path) = entry.path() else { continue };
+        let Ok(file_path) = entry.path() else { continue };
         let status = entry.status();
         if status.is_conflicted() {
             conflicted = true;
@@ -1617,7 +1617,7 @@ mod tests {
         commit(dir.to_str().unwrap(), "message", None, None).unwrap();
         let reopened = Repository::open(&dir).unwrap();
         let head = reopened.head().unwrap().peel_to_commit().unwrap();
-        assert_eq!(head.author().name(), Some("Someone"));
+        assert_eq!(head.author().name().ok(), Some("Someone"));
 
         fs::remove_dir_all(&dir).ok();
     }

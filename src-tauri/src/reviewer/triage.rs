@@ -221,7 +221,7 @@ pub struct ChangedLines {
 /// `main` or `master`.
 fn default_base(repo: &git2::Repository) -> Option<String> {
     if let Ok(reference) = repo.find_reference("refs/remotes/origin/HEAD") {
-        if let Some(target) = reference.symbolic_target() {
+        if let Ok(Some(target)) = reference.symbolic_target() {
             return Some(target.trim_start_matches("refs/remotes/").to_string());
         }
     }

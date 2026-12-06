@@ -77,7 +77,7 @@ fn branch_tips(repo: &Repository) -> Vec<(String, Oid)> {
             }
         }
     }
-    let head = repo.head().ok().and_then(|h| h.shorthand().map(str::to_string));
+    let head = repo.head().ok().and_then(|h| h.shorthand().ok().map(str::to_string));
     let default = ["main", "master", "trunk", "develop"].iter().find(|d| local.iter().any(|(n, _)| n == *d)).map(|d| d.to_string());
     let rank = |name: &str| -> u8 {
         if Some(name) == default.as_deref() {
@@ -153,14 +153,14 @@ pub fn commits(path: &str, identity: &Identity, period: &Period, max: usize) -> 
                 continue;
             }
             let author = commit.author();
-            if !identity.matches(author.email(), author.name()) {
+            if !identity.matches(author.email().ok(), author.name().ok()) {
                 continue;
             }
             let (files_changed, insertions, deletions) = stats(&repo, &commit);
             found.push(CommitItem {
                 sha: oid.to_string(),
                 branch: branch.clone(),
-                subject: commit.summary().unwrap_or_default().trim().to_string(),
+                subject: commit.summary().ok().flatten().unwrap_or_default().trim().to_string(),
                 time,
                 files_changed,
                 insertions,
@@ -188,7 +188,7 @@ pub fn uncommitted(path: &str, max: usize) -> Result<(usize, Vec<String>), Strin
     let paths: Vec<String> = statuses
         .iter()
         .filter(|entry| entry.status() != git2::Status::CURRENT && !entry.status().is_ignored())
-        .filter_map(|entry| entry.path().map(str::to_string))
+        .filter_map(|entry| entry.path().ok().map(str::to_string))
         .collect();
     let count = paths.len();
     Ok((count, paths.into_iter().take(max).collect()))

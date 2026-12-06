@@ -136,7 +136,6 @@ function Home() {
       <div className="mb-1 flex items-center gap-2">
         <PenTool size={18} className="text-[var(--cf-accent)]" />
         <h1 className="text-[18px] font-semibold text-[var(--cf-text)]">{t("tabbar.design")}</h1>
-        <span className="rounded bg-[var(--cf-accent-soft)] px-1.5 text-[10.5px] font-medium uppercase text-[var(--cf-accent)]">beta</span>
       </div>
       <p className="mb-6 max-w-[680px] text-[13px] leading-relaxed text-[var(--cf-text-muted)]">{t("design.homeIntro")}</p>
       <div className="mb-8 grid grid-cols-3 gap-3">

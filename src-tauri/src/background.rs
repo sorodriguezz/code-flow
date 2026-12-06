@@ -247,10 +247,10 @@ static SYSTEM: Mutex<Option<sysinfo::System>> = Mutex::new(None);
 
 /// What runs now. `detail`: each process's CPU and memory, and our servers nobody here adopted.
 pub fn status(app: &AppHandle, detail: bool) -> Status {
-    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
     let held: Vec<(u32, &'static str, String, u64)> = HELD.lock().map(|h| h.iter().map(|h| (h.pid, h.role, h.model.clone(), h.since)).collect()).unwrap_or_default();
     let mut guard = SYSTEM.lock().unwrap_or_else(|e| e.into_inner());
-    let system = guard.get_or_insert_with(System::new);
+    let system = guard.get_or_insert_with(crate::sysload::new_system);
     let kind = if detail { ProcessRefreshKind::nothing().with_cpu().with_exe(UpdateKind::OnlyIfNotSet) } else { ProcessRefreshKind::nothing() };
     if detail {
         system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
@@ -331,9 +331,9 @@ pub async fn stop(pid: u32) -> Result<(), String> {
         Some("adapter") => crate::learning::serving::shutdown(),
         Some("training") => crate::learning::trainer::shutdown(),
         _ => {
-            use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+            use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
             let ours = crate::localai::engine::server_binaries();
-            let mut system = System::new();
+            let mut system = crate::sysload::new_system();
             let target = Pid::from_u32(pid);
             system.refresh_processes_specifics(ProcessesToUpdate::Some(&[target]), true, ProcessRefreshKind::nothing().with_exe(UpdateKind::Always));
             let process = system.process(target).ok_or("that process is no longer running")?;

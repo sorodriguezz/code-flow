@@ -3,7 +3,7 @@
 //! prueba») and the first, last or a page of the items («Limitar»).
 
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
-use rand::{Rng, SeedableRng};
+use rand::{Rng, RngExt, SeedableRng};
 use serde_json::{json, Map, Value};
 
 use super::{flag, number, text, NodeCtx, NodeError};
@@ -987,7 +987,7 @@ fn fake(ctx: &NodeCtx) -> Result<Ports, NodeError> {
     }
     let seed = text(params, "fakeSeed");
     let mut rng: rand::rngs::StdRng = if seed.trim().is_empty() {
-        rand::rngs::StdRng::from_os_rng()
+        rand::make_rng::<rand::rngs::StdRng>()
     } else {
         use sha2::Digest;
         let digest = sha2::Sha256::digest(seed.trim().as_bytes());

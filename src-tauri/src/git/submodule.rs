@@ -54,7 +54,7 @@ pub fn list(path: &str) -> Result<Vec<SubmoduleInfo>, String> {
         out.push(SubmoduleInfo {
             abs_path: workdir.join(Path::new(&rel)).to_string_lossy().into_owned(),
             path: rel,
-            url: sm.url().map(str::to_string),
+            url: sm.url().ok().flatten().map(str::to_string),
             recorded_oid: recorded.map(|id| id.to_string()),
             checked_out_oid: checked_out.map(|id| id.to_string()),
             initialized: !status.contains(SubmoduleStatus::WD_UNINITIALIZED) && checked_out.is_some(),

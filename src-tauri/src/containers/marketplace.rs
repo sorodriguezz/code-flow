@@ -831,7 +831,7 @@ pub fn write_compose(dir: &Path, yaml: &str) -> Result<PathBuf, String> {
 /// lower-case one and a digit (SQL Server's policy asks for three classes of four). No symbol, so it
 /// survives a URI, a shell healthcheck and a `.env` unquoted.
 pub fn generate_secret() -> String {
-    use rand::Rng;
+    use rand::RngExt;
     const CHARSET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
     let mut rng = rand::rng();
     loop {

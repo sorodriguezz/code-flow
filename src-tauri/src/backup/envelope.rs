@@ -27,13 +27,13 @@
 //! the axis a GPU flattens. Argon2id's memory cost is what makes each guess expensive to parallelise.
 
 use aes_gcm::aead::{Aead, Payload};
-use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
+use aes_gcm::{Aes256Gcm, KeyInit};
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
 use flate2::write::{ZlibDecoder, ZlibEncoder};
 use flate2::Compression;
-use rand::RngCore;
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 use std::io::Write as _;
 use zeroize::Zeroize as _;
@@ -239,7 +239,7 @@ fn seal_inner(plaintext: &[u8], passphrase: &str, app_version: &str) -> Result<V
     let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| other(e))?;
     let ciphertext = cipher
         .encrypt(
-            Nonce::from_slice(&nonce),
+            <&aes_gcm::aead::Nonce<aes_gcm::Aes256Gcm>>::try_from(&(&nonce)[..]).expect("a 12-byte nonce"),
             // The header travels as associated data: it is not secret, but it must not be editable.
             Payload { msg: &compressed, aad: &header_bytes },
         )
@@ -305,7 +305,7 @@ pub fn open(bytes: &[u8], passphrase: &str) -> Result<Vec<u8>> {
     let mut key = derive_key(passphrase, &header.kdf)?;
     let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| other(e))?;
     let opened = cipher.decrypt(
-        Nonce::from_slice(&nonce),
+        <&aes_gcm::aead::Nonce<aes_gcm::Aes256Gcm>>::try_from(&(&nonce)[..]).expect("a 12-byte nonce"),
         Payload { msg: ciphertext, aad: header_bytes },
     );
     key.zeroize();

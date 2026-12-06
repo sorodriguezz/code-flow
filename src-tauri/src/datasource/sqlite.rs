@@ -30,6 +30,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use rusqlite::types::ValueRef;
+use rusqlite::fallible_iterator::FallibleIterator;
 use rusqlite::{Batch, Connection, InterruptHandle, OpenFlags};
 
 use super::postgres::{annotate_types, cell, relation_folders, schema_folders};
@@ -732,7 +733,6 @@ fn run_batch(conn: &Connection, sql: &str, limit: Option<usize>, read_only: bool
         if width > 0 {
             result.columns = statement
                 .columns()
-                .iter()
                 .map(|column| DbColumn::new(column.name(), column.decl_type().unwrap_or_default()))
                 .collect();
             let mut rows = statement.raw_query();

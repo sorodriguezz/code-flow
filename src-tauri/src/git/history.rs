@@ -202,7 +202,7 @@ pub fn revert_commit(
     let tree_oid = index.write_tree().map_err(|e| e.message().to_string())?;
     let tree = repo.find_tree(tree_oid).map_err(|e| e.message().to_string())?;
 
-    let summary = commit.summary().unwrap_or("commit");
+    let summary = commit.summary().ok().flatten().unwrap_or("commit");
     let message = format!("Revert \"{summary}\"\n\nThis reverts commit {}.\n", commit.id());
 
     let new_oid = repo
@@ -294,7 +294,7 @@ pub fn list_tags(path: &str) -> Result<Vec<TagInfo>, String> {
     let repo = open(path)?;
     let names = repo.tag_names(None).map_err(|e| e.message().to_string())?;
     let mut out = Vec::new();
-    for name in names.iter().flatten() {
+    for name in names.iter().flatten().flatten() {
         let Ok(reference) = repo.find_reference(&format!("refs/tags/{name}")) else {
             continue;
         };
@@ -305,7 +305,7 @@ pub fn list_tags(path: &str) -> Result<Vec<TagInfo>, String> {
         let message = reference
             .peel(ObjectType::Tag)
             .ok()
-            .and_then(|tag| tag.as_tag().and_then(|t| t.message().map(str::to_string)))
+            .and_then(|tag| tag.as_tag().and_then(|t| t.message().ok().flatten().map(str::to_string)))
             .unwrap_or_default();
         out.push(TagInfo {
             name: name.to_string(),
@@ -624,7 +624,7 @@ mod tests {
 
         let repo = Repository::open(&dir).unwrap();
         let head = repo.head().unwrap().peel_to_commit().unwrap();
-        assert_eq!(head.author().name(), Some("Other Person"), "the pick still credits its author");
+        assert_eq!(head.author().name().ok(), Some("Other Person"), "the pick still credits its author");
         assert_eq!(head.message().unwrap().trim(), "side change");
         assert_eq!(repo.state(), git2::RepositoryState::Clean);
 

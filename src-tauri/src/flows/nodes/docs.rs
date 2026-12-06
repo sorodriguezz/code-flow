@@ -363,41 +363,41 @@ fn read_blocks(xml: &str) -> Vec<Block> {
                 let name = e.name();
                 let local = name.as_ref();
                 match local {
-                    b"w:tbl" => {
+                    "w:tbl" => {
                         depth_table += 1;
                         if depth_table == 1 {
                             table = Some(Vec::new());
                         }
                     }
-                    b"w:tr" if depth_table == 1 => {
+                    "w:tr" if depth_table == 1 => {
                         if let Some(t) = table.as_mut() {
                             t.push(Vec::new());
                         }
                     }
-                    b"w:tc" if depth_table == 1 => cell = Some(String::new()),
-                    b"w:p" => paragraph = Some(Paragraph { text: String::new(), style: String::new(), list_level: None }),
-                    b"w:pStyle" => {
+                    "w:tc" if depth_table == 1 => cell = Some(String::new()),
+                    "w:p" => paragraph = Some(Paragraph { text: String::new(), style: String::new(), list_level: None }),
+                    "w:pStyle" => {
                         if let (Some(p), Some(v)) = (paragraph.as_mut(), e.try_get_attribute("w:val").ok().flatten()) {
-                            p.style = String::from_utf8_lossy(&v.value).into_owned();
+                            p.style = v.value.into_owned();
                         }
                     }
-                    b"w:ilvl" => {
+                    "w:ilvl" => {
                         if let (Some(p), Some(v)) = (paragraph.as_mut(), e.try_get_attribute("w:val").ok().flatten()) {
-                            p.list_level = String::from_utf8_lossy(&v.value).parse().ok();
+                            p.list_level = v.value.parse().ok();
                         }
                     }
-                    b"w:numPr" => {
+                    "w:numPr" => {
                         if let Some(p) = paragraph.as_mut() {
                             p.list_level.get_or_insert(0);
                         }
                     }
-                    b"w:t" => in_text = true,
-                    b"w:tab" => {
+                    "w:t" => in_text = true,
+                    "w:tab" => {
                         if let Some(p) = paragraph.as_mut() {
                             p.text.push('\t');
                         }
                     }
-                    b"w:br" => {
+                    "w:br" => {
                         if let Some(p) = paragraph.as_mut() {
                             p.text.push('\n');
                         }
@@ -407,7 +407,7 @@ fn read_blocks(xml: &str) -> Vec<Block> {
             }
             Ok(Event::Text(t)) if in_text => {
                 if let Some(p) = paragraph.as_mut() {
-                    p.text.push_str(&xml_unescape(&String::from_utf8_lossy(t.as_ref())));
+                    p.text.push_str(&xml_unescape(&t));
                 }
             }
             // An entity arrives as a reference of its own between the text around it — "R&amp;D" is
@@ -418,8 +418,8 @@ fn read_blocks(xml: &str) -> Vec<Block> {
                 }
             }
             Ok(Event::End(e)) => match e.name().as_ref() {
-                b"w:t" => in_text = false,
-                b"w:p" => {
+                "w:t" => in_text = false,
+                "w:p" => {
                     if let Some(p) = paragraph.take() {
                         if let Some(c) = cell.as_mut() {
                             if !c.is_empty() {
@@ -431,14 +431,14 @@ fn read_blocks(xml: &str) -> Vec<Block> {
                         }
                     }
                 }
-                b"w:tc" if depth_table == 1 => {
+                "w:tc" if depth_table == 1 => {
                     if let (Some(c), Some(t)) = (cell.take(), table.as_mut()) {
                         if let Some(row) = t.last_mut() {
                             row.push(c);
                         }
                     }
                 }
-                b"w:tbl" => {
+                "w:tbl" => {
                     depth_table = depth_table.saturating_sub(1);
                     if depth_table == 0 {
                         if let Some(t) = table.take() {
@@ -458,7 +458,7 @@ fn read_blocks(xml: &str) -> Vec<Block> {
 /// What `&…;` stands for: one of XML's five entities, or a character by its number (`&#233;`,
 /// `&#xE9;`). Anything else — an entity only a DTD could define — is kept as written.
 fn resolve_reference(reference: &quick_xml::events::BytesRef<'_>) -> String {
-    let name = String::from_utf8_lossy(reference).into_owned();
+    let name = reference.to_string();
     match quick_xml::escape::resolve_xml_entity(&name) {
         Some(resolved) => resolved.to_string(),
         None => reference.resolve_char_ref().ok().flatten().map(String::from).unwrap_or_else(|| format!("&{name};")),

@@ -12,9 +12,9 @@ import {
   useViewport,
   type Connection,
   type Edge,
-  type EdgeChange,
+  type EdgeChangeset,
   type EdgeTypes,
-  type NodeChange,
+  type NodeChangeset,
   type NodeTypes,
 } from "@xyflow/react";
 import { ChevronDown, ClipboardPaste, Copy, CopyPlus, Globe, History, KeyRound, Map as MapIcon, Network, Palette, PanelTop, Pencil, Pin, PinOff, Play, Plus, Power, Redo2, Scan, Scissors, ScrollText, Search, Settings2, ShieldAlert, Square, StepForward, StickyNote, Trash2, Undo2, Users, X, ZoomIn, ZoomOut } from "lucide-react";
@@ -467,7 +467,8 @@ function Editor() {
 
   // ---------- React Flow's changes, written back into the document ----------
 
-  const onNodesChange = useCallback((changes: NodeChange<FlowCanvasNode>[]) => {
+  const onNodesChange = useCallback((changeset: NodeChangeset<FlowCanvasNode>) => {
+    const changes = [...changeset];
     const doc = current();
     if (!doc) return;
     const notes = new Set(doc.notes.map((n) => n.id));
@@ -518,7 +519,8 @@ function Editor() {
     if (selects.length) setSelection((before) => applySelects(before, selects));
   }, []);
 
-  const onEdgesChange = useCallback((changes: EdgeChange[]) => {
+  const onEdgesChange = useCallback((changeset: EdgeChangeset<Edge>) => {
+    const changes = [...changeset];
     const removed: string[] = [];
     const selects: { id: string; selected: boolean }[] = [];
     for (const change of changes) {

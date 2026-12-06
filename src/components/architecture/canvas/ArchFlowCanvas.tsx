@@ -21,11 +21,10 @@ import {
   Panel,
   ReactFlow,
   ReactFlowProvider,
-  applyNodeChanges,
+  NodeChangeset,
   getViewportForBounds,
   useReactFlow,
-  type EdgeChange,
-  type NodeChange,
+  type EdgeChangeset,
   type OnNodeDrag,
 } from "@xyflow/react";
 import { AlertTriangle, Keyboard, LayoutGrid, Maximize2, Minus, Network, Plus, Redo2, Undo2 } from "lucide-react";
@@ -375,9 +374,10 @@ function CanvasArea({ model, palette, lens, detailsRef }: Props) {
     return pending.current;
   }, [flushSelection]);
 
-  const onNodesChange = useCallback((changes: NodeChange<ArchNode>[]) => {
+  const onNodesChange = useCallback((changeset: NodeChangeset<ArchNode>) => {
+    const changes = [...changeset];
     const rest = changes.filter((c) => c.type !== "select" && c.type !== "remove");
-    if (rest.length) setNodes((ns) => applyNodeChanges(rest, ns));
+    if (rest.length) setNodes((ns) => new NodeChangeset<ArchNode>(rest).applyTo(ns));
     const sel = changes.filter((c) => c.type === "select");
     if (sel.length) {
       const p = startPending();
@@ -385,7 +385,8 @@ function CanvasArea({ model, palette, lens, detailsRef }: Props) {
     }
   }, [startPending]);
 
-  const onEdgesChange = useCallback((changes: EdgeChange<ArchEdgeT>[]) => {
+  const onEdgesChange = useCallback((changeset: EdgeChangeset<ArchEdgeT>) => {
+    const changes = [...changeset];
     const sel = changes.filter((c) => c.type === "select");
     if (!sel.length) return;
     const p = startPending();
@@ -668,7 +669,7 @@ function CanvasArea({ model, palette, lens, detailsRef }: Props) {
             onMove={(_, v) => setZoom(v.zoom)}
             connectionMode={ConnectionMode.Loose}
             zIndexMode="manual"
-            colorMode={resolved === "dark" ? "dark" : "light"}
+            forceColorMode={resolved === "dark" ? "dark" : "light"}
             deleteKeyCode={null}
             panOnScroll
             zoomOnScroll={false}
