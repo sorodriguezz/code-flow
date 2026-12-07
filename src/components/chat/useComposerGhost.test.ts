@@ -14,6 +14,12 @@ describe("ghostWanted", () => {
     expect(ghostWanted("primera línea\nseg", 17, 17)).toBe(true);
   });
 
+  it("waits for a word after a file's marker", () => {
+    expect(ghostWanted("hola [[1]] ", 11, 11)).toBe(false);
+    expect(ghostWanted("hola [[1]]", 10, 10)).toBe(false);
+    expect(ghostWanted("hola [[1]] compara", 18, 18)).toBe(true);
+  });
+
   it("leaves slash commands alone", () => {
     expect(ghostWanted("/compact algo", 13, 13)).toBe(false);
   });
@@ -79,6 +85,12 @@ describe("ghostTidy", () => {
     expect(out.length).toBeLessThanOrEqual(160);
     expect(long.startsWith(out)).toBe(true);
     expect(out.endsWith(" ")).toBe(false);
+  });
+
+  it("offers nothing when the model answered with bytes instead of words", () => {
+    expect(ghostTidy("\u0001\u0002\u0003\u0004", "hola")).toBe("");
+    expect(ghostTidy(" que cuadre \uFFFD\uFFFD", "hola")).toBe("");
+    expect(ghostTidy(" \uE000\uE001\uE002", "hola")).toBe("");
   });
 
   it("leaves an ordinary suggestion alone", () => {

@@ -15,6 +15,7 @@ pub mod app_ops;
 pub mod bridge;
 pub mod builder;
 pub mod catalog;
+pub mod chat_tools;
 pub mod connectors;
 pub mod engine;
 pub mod expr;

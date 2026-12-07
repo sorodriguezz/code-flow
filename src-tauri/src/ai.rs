@@ -743,9 +743,28 @@ pub fn chat_turn_rules(conn: &rusqlite::Connection) -> String {
     let mode = crate::db::queries::get_setting(conn, ANSWER_LENGTH_KEY).ok().flatten().unwrap_or_default();
     let mut rules = answer_length_rules(&mode).unwrap_or_default().to_string();
     rules.push_str(QUESTION_RULES);
+    rules.push_str(GIT_RULES);
+    rules.push_str(MEMORY_RULES);
     rules.push_str(crate::chat_refs::artifacts::ARTIFACT_RULES);
     rules
 }
+
+/// What no memory ever holds (user, 2026-12-07) — CodeFlow's memories and the CLI's own memory
+/// files alike. `ai_memory::refuse_sensitive` refuses what a pattern can find; this is the rest,
+/// which only the model can judge: a patient's or a person's details, an organisation's private data.
+pub const MEMORY_RULES: &str = "\n\nMemory: never save to any memory — CodeFlow's (memory_write) or your own memory files — a \
+password, key, token or any other secret, nor personal or sensitive data about people, patients or organisations (names \
+tied to health, IDs such as a RUT, e-mails, phones, addresses, bank or card numbers, diagnoses, salaries). Save the rule \
+or the fact without them («the prod password is in the keyring», not the password); if the point cannot be kept without \
+them, do not save it and say why.";
+
+/// Commits, pushes and pull requests only when the user asks for one (user, 2026-12-07): a chat
+/// that changed files leaves them in the working tree. Said with the chat's other rules, once a
+/// session, whatever the engine — Claude Code's own habit of offering a commit is not the app's.
+/// Each is its own request: being asked to commit is not being asked to push or to open a PR.
+pub const GIT_RULES: &str = "\n\nGit: never commit, push or open, update or merge a pull request unless the user asks for \
+that one in this conversation. When you changed files, leave them uncommitted and stop; do not offer to commit. A request \
+for one is not a request for the others: asked to commit, do not push; asked to push, do not open a PR.";
 
 const FIX_FINDING_SYSTEM_PROMPT: &str =
     "Eres un desarrollador senior aplicando una corrección de code review directamente en el \
@@ -1044,8 +1063,11 @@ pub struct AiInvocation<'a> {
 /// telling it where the file is. Both chats write it, word for word — the frontend reads it back
 /// out of a stored question to show the files as chips (`lib/attachmentNote.ts`), so its wording is
 /// a format, not prose to be polished in one place.
+/// Each file carries its number, `[[n]]`, as the composer put it in the text where the person
+/// wanted it («haz que [[1]] cuadre con [[2]]»): the text and the list say the same file the same way.
+/// The heading stays word for word — `team::chat` and `lib/attachmentNote.ts` split on it.
 pub fn attachment_note(attachments: &[AiAttachment]) -> String {
-    let list = attachments.iter().map(|a| format!("- {} ({})", a.name, a.path)).collect::<Vec<_>>().join("\n");
+    let list = attachments.iter().enumerate().map(|(i, a)| format!("- [[{}]] {} ({})", i + 1, a.name, a.path)).collect::<Vec<_>>().join("\n");
     format!("\n\nArchivos adjuntos a este mensaje (léelos con tu herramienta de lectura de archivos):\n{list}")
 }
 
@@ -1149,7 +1171,10 @@ pub fn note_mentions(message: &str) -> Vec<String> {
         let after = &rest[start + 2..];
         let Some(end) = after.find("]]") else { break };
         let title = after[..end].split('|').next().unwrap_or_default().trim().to_string();
-        if !title.is_empty() && !title.contains('\n') && !out.iter().any(|t| t.eq_ignore_ascii_case(&title)) {
+        // `[[2]]` is an attachment's marker (the composer's, `ai::attachment_note`), never a note —
+        // nor does it take one of the few places a turn has for notes.
+        let marker = title.chars().all(|c| c.is_ascii_digit());
+        if !title.is_empty() && !marker && !title.contains('\n') && !out.iter().any(|t| t.eq_ignore_ascii_case(&title)) {
             out.push(title);
         }
         if out.len() >= MAX_NOTE_MENTIONS {
@@ -4935,6 +4960,53 @@ pub const DEFAULT_DBML_PROMPT: &str = concat!(
      estado estado_pedido [not null, default: 'pendiente']\n  total decimal(10,2) [not null]\n}"
 );
 
+/// The system prompt behind "Draw with AI" for a diagram whose format is `mermaid`.
+///
+/// **The document is the answer**, as with DBML: Mermaid is text, the editor renders it. And unlike
+/// the other dialects, the answer *replaces* the source rather than being added to it — a Mermaid
+/// file is one diagram, and "add a validation step" only makes sense as the whole diagram again with
+/// the step in it. So the current source goes in as context and the whole updated one comes back;
+/// the frontend renders it before offering it, and the app keeps the old one for undo.
+pub const DEFAULT_MERMAID_PROMPT: &str = concat!(
+    "Escribes diagramas en Mermaid (versión 11). Devuelves EXCLUSIVAMENTE el código Mermaid del \
+     diagrama completo: ni saludo, ni explicación, ni ```mermaid alrededor.\n\n\
+     REGLAS\n\
+     - La primera línea declara el tipo. Elige el que mejor cuente lo pedido: `flowchart TD` o \
+     `flowchart LR` (procesos, arquitectura), `sequenceDiagram` (mensajes entre partes en el tiempo), \
+     `classDiagram`, `stateDiagram-v2`, `erDiagram`, `gantt`, `mindmap`, `timeline`, `pie`, `journey`.\n\
+     - Si te dan el código actual como contexto, devuelve el diagrama ENTERO ya cambiado: conserva \
+     el tipo, los ids y todo lo que la instrucción no pide cambiar. Si la instrucción pide otro \
+     diagrama distinto, escríbelo desde cero.\n\
+     - Ids cortos, sin espacios ni tildes (`api`, `db_pedidos`). El texto visible va en la etiqueta: \
+     `api[\"API de pedidos\"]`.\n\
+     - Toda etiqueta con espacios, tildes, paréntesis, dos puntos, comas o símbolos va entre comillas \
+     dobles. Nunca uses comillas dobles dentro de una etiqueta.\n\
+     - Una sentencia por línea, sangría de dos espacios dentro de `subgraph`, `loop`, `alt` y similares, \
+     y cada bloque se cierra con `end`.\n\
+     - Nada de `%%{init}`, `click`, `style` con colores fijos ni HTML: CodeFlow aplica el tema.\n\
+     - Las etiquetas y notas, en el MISMO IDIOMA que la instrucción. Conserva tal cual nombres de \
+     código, rutas y protocolos.\n\
+     - Entre 3 y 25 nodos o participantes. Si piden más, quédate con lo esencial.\n\n\
+     EJEMPLO\n\
+     flowchart LR\n  cliente[\"Cliente web\"] -->|\"HTTPS\"| api[\"API de pedidos\"]\n  \
+     api --> db[(\"Base de pedidos\")]\n  api -.->|\"evento\"| cola[\"Cola de pagos\"]"
+);
+
+/// A Mermaid reply reduced to the source: the inside of the first ```` ``` ```` fence when the model
+/// wrapped it in one (with or without prose around it), the reply itself otherwise.
+fn mermaid_answer(reply: &str) -> String {
+    let text = reply.trim();
+    if let Some(open) = text.find("```") {
+        let after = &text[open + 3..];
+        if let Some(nl) = after.find('\n') {
+            let body = &after[nl + 1..];
+            let body = body.find("```").map_or(body, |close| &body[..close]);
+            return body.trim().to_string();
+        }
+    }
+    text.to_string()
+}
+
 /// Asks an engine to describe a diagram, as JSON for the frontend to lay out.
 ///
 /// **The engine never places anything.** Models are poor at coordinates and worse at being
@@ -4964,13 +5036,18 @@ pub async fn draw_diagram(
         return Err("Escribe qué diagrama quieres".to_string());
     }
     let schema_dialect = format == "dbml";
+    let mermaid_dialect = format == "mermaid";
     let context: String = outline.chars().take(MAX_DIAGRAM_CONTEXT_CHARS).collect();
     let existing = if context.trim().is_empty() {
-        if schema_dialect {
+        if mermaid_dialect {
+            "\n\n(El diagrama está vacío.)".to_string()
+        } else if schema_dialect {
             "\n\n(El esquema está vacío.)".to_string()
         } else {
             "\n\n(El lienzo está vacío.)".to_string()
         }
+    } else if mermaid_dialect {
+        format!("\n\n=== CÓDIGO MERMAID ACTUAL (contexto) ===\n{context}")
     } else if schema_dialect {
         format!("\n\n=== ESQUEMA ACTUAL (contexto) ===\n{context}")
     } else {
@@ -4980,15 +5057,22 @@ pub async fn draw_diagram(
         format!("TÍTULO DEL DIAGRAMA: {title}{existing}\n\n=== INSTRUCCIÓN ===\n{instruction}");
 
     let mut inv = AiInvocation::new(
-        if schema_dialect {
+        if mermaid_dialect {
+            "Escribe en Mermaid el diagrama pedido, completo."
+        } else if schema_dialect {
             "Escribe en DBML el esquema pedido."
         } else {
             "Describe el diagrama pedido como JSON de nodos y aristas."
         },
         &stdin_payload,
     );
-    inv.system_prompt =
-        Some(if schema_dialect { DEFAULT_DBML_PROMPT } else { DEFAULT_DIAGRAM_PROMPT });
+    inv.system_prompt = Some(if mermaid_dialect {
+        DEFAULT_MERMAID_PROMPT
+    } else if schema_dialect {
+        DEFAULT_DBML_PROMPT
+    } else {
+        DEFAULT_DIAGRAM_PROMPT
+    });
     inv.model = model;
     inv.task = task::DIAGRAM_DRAW;
     inv.text_only = true;
@@ -5005,6 +5089,10 @@ pub async fn draw_diagram(
     // unaffected, and so a genuinely unusable reply still reaches the frontend as itself rather
     // than as an empty string. What comes back is still only *probably* JSON — the frontend
     // validates it against the schema before anything is drawn.
+    // Mermaid's answer is the source, which a model likes to wrap in a fence and a sentence.
+    if mermaid_dialect {
+        return Ok(mermaid_answer(&run.text));
+    }
     let text = strip_code_fence(&run.text);
     // A schema's answer is the text itself: there is no object to dig out, and `json_answer` run
     // over DBML would find the first `{` — a table body — and hand back half a table.
@@ -8381,6 +8469,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_chat_turn_is_told_not_to_commit_push_or_open_a_pr_unasked() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::migrations::run(&conn).unwrap();
+        let rules = chat_turn_rules(&conn);
+        assert!(rules.contains(GIT_RULES));
+        assert!(rules.contains(MEMORY_RULES) && MEMORY_RULES.contains("patients") && MEMORY_RULES.contains("password"));
+        for word in ["commit", "push", "pull request", "unless the user asks"] {
+            assert!(GIT_RULES.contains(word), "{word}");
+        }
+    }
+
+    #[test]
+    fn a_mermaid_reply_is_dug_out_of_its_fence_and_prose() {
+        let wrapped = "Aquí está:\n```mermaid\nflowchart LR\n  a --> b\n```\nListo.";
+        assert_eq!(mermaid_answer(wrapped), "flowchart LR\n  a --> b");
+        assert_eq!(mermaid_answer("  sequenceDiagram\n  a->>b: hola\n"), "sequenceDiagram\n  a->>b: hola");
+        // An unclosed fence still gives what follows it.
+        assert_eq!(mermaid_answer("```\npie\n  \"a\" : 1"), "pie\n  \"a\" : 1");
+    }
+
+    #[test]
+    fn the_mermaid_prompt_asks_for_the_whole_diagram_and_no_fence() {
+        assert!(DEFAULT_MERMAID_PROMPT.contains("diagrama ENTERO"));
+        assert!(DEFAULT_MERMAID_PROMPT.contains("ni ```mermaid alrededor"));
+    }
+
+    #[test]
     fn stale_sessions_are_told_apart_from_other_failures() {
         assert!(is_stale_session_error("Error: No conversation found with session ID: 4f1c"));
         assert!(is_stale_session_error("Error: Session not found"));
@@ -9807,6 +9922,14 @@ mod mention_tests {
         assert_eq!(note_mentions("mira [[Plan Q4]] y [[ plan q4 ]] y [[Diseño|alias]]"), vec!["Plan Q4".to_string(), "Diseño".to_string()]);
         assert!(note_mentions("un [[ sin cierre").is_empty());
         assert_eq!(note_mentions("[[a]] [[b]] [[c]] [[d]]").len(), 3);
+        // The note numbers each file the way the composer's markers say it.
+        let files = [
+            AiAttachment { path: "/s/a.png".into(), name: "a.png".into(), is_image: true },
+            AiAttachment { path: "/s/b.pdf".into(), name: "b.pdf".into(), is_image: false },
+        ];
+        assert!(attachment_note(&files).ends_with("\n- [[1]] a.png (/s/a.png)\n- [[2]] b.pdf (/s/b.pdf)"), "{}", attachment_note(&files));
+        // An attachment's marker is not a note, and leaves the notes their places.
+        assert_eq!(note_mentions("haz que [[1]] cuadre con [[2]] según [[Guía]] y [[3]]"), vec!["Guía".to_string()]);
     }
 
     #[test]

@@ -1663,6 +1663,13 @@ pub async fn send_chat_message(
             let team_turn = conversation_id.as_deref().is_some_and(|id| crate::team::is_team_conversation(&conn, id));
             let rules = if team_turn { crate::chat_refs::artifacts::ARTIFACT_RULES.to_string() } else { ai::chat_turn_rules(&conn) };
             engine_message.push_str(said.say("rules", &rules));
+            // HDP, only where the person turned it on: what it is, its rules in order and the ids of
+            // the standards (`standards::brief`), said once to a session; the detail is on demand.
+            // Here and not in the code map server's instructions, which Claude Code cuts at 4096
+            // characters (`standards::tools::POINTER`); every engine reads the turn.
+            if crate::harness::enabled_for(&conn, &project) {
+                engine_message.push_str(said.say("standards", &crate::standards::brief(&conn, Some(&project), &[])));
+            }
             // What the user pinned to this conversation (`context::pinned`): a file of this
             // repository, a note, a few lines of instructions — each said once to a session.
             let pins = crate::context::pinned::load(&conn, &said_key);

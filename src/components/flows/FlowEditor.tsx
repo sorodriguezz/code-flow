@@ -17,7 +17,7 @@ import {
   type NodeChangeset,
   type NodeTypes,
 } from "@xyflow/react";
-import { ChevronDown, ClipboardPaste, Copy, CopyPlus, Globe, History, KeyRound, Map as MapIcon, Network, Palette, PanelTop, Pencil, Pin, PinOff, Play, Plus, Power, Redo2, Scan, Scissors, ScrollText, Search, Settings2, ShieldAlert, Square, StepForward, StickyNote, Trash2, Undo2, Users, X, ZoomIn, ZoomOut } from "lucide-react";
+import { ChevronDown, ClipboardPaste, Copy, CopyPlus, Globe, History, KeyRound, Layers, Map as MapIcon, MoreHorizontal, Network, Palette, PanelTop, Pencil, Pin, PinOff, Play, Plus, Power, Redo2, Scan, Scissors, ScrollText, Search, Settings2, ShieldAlert, Square, StepForward, StickyNote, Trash2, Undo2, Users, X, ZoomIn, ZoomOut } from "lucide-react";
 import { AiSparkles } from "../common/AiGlyph";
 import { ThinkingOrb } from "../common/ThinkingOrb";
 import { Button, iconButtonClass } from "../common/Button";
@@ -304,6 +304,23 @@ function Editor() {
   const palette = useFlowsStore((s) => s.palette);
   const setPalette = useFlowsStore((s) => s.setPalette);
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
+  /**
+   * How much the toolbar has to give up to fit. Everything in it used to stay at full size, so a
+   * narrow editor (the sidebar and the chat open beside it) cut the right end off — the switch and
+   * Run went first (user report, 2026-12-07). Narrower, the switch drops its word; narrower still,
+   * the save status goes and the editing tools fold into a "⋯" menu. Undo, redo, the assistant and
+   * Run always stay.
+   */
+  const [toolbarWidth, setToolbarWidth] = useState(Infinity);
+  const toolbarObserver = useRef<ResizeObserver | null>(null);
+  const toolbarRef = useCallback((element: HTMLElement | null) => {
+    toolbarObserver.current?.disconnect();
+    toolbarObserver.current = null;
+    if (!element || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => setToolbarWidth(entry.contentRect.width));
+    observer.observe(element);
+    toolbarObserver.current = observer;
+  }, []);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const wrapper = useRef<HTMLDivElement>(null);
@@ -1076,6 +1093,28 @@ function Editor() {
 
   if (!spec) return null;
 
+  /** The word beside the switch goes first, then the tools fold into the menu — see `toolbarWidth`. */
+  const toolbarCompact = toolbarWidth < 1040;
+  const toolbarTight = toolbarWidth < 920;
+  /** The last step: Run keeps its triangle and drops its word (its tooltip still has it). */
+  const toolbarNarrow = toolbarWidth < 660;
+  const openToolsMenu = (event: ReactMouseEvent<HTMLButtonElement>) => {
+    const box = event.currentTarget.getBoundingClientRect();
+    const items: MenuItem[] = [
+      ...(pane === "editor"
+        ? [
+            { label: t("flows.addNote"), icon: StickyNote, onClick: () => addNoteAt(null) },
+            { label: t("flows.tidy"), icon: Network, disabled: spec.nodes.length < 2, onClick: tidy },
+            { label: t("flows.history"), icon: History, onClick: () => setHistoryOpen(true) },
+            { label: t("flows.settingsDialog.title"), icon: Settings2, onClick: () => setSettingsOpen(true) },
+            { label: t("flows.log.title"), icon: ScrollText, onClick: () => useFlowRunsStore.getState().setLogOpen(!logOpen) },
+          ]
+        : []),
+      { label: t("flows.vault.title"), icon: KeyRound, separated: pane === "editor", onClick: () => useFlowVaultStore.getState().openDialog("variables") },
+    ];
+    setMenu({ x: box.left, y: box.bottom + 4, items });
+  };
+
   const status = saving ? t("flows.saving") : dirty ? t("flows.unsaved") : savedAt ? t("flows.saved") : "";
 
   const names = Object.fromEntries(spec.nodes.map((n) => [n.id, n.name]));
@@ -1084,7 +1123,7 @@ function Editor() {
   return (
     <CanvasActionsContext.Provider value={actions}>
       <div className="flex h-full min-h-0 flex-col">
-        <header className={toolbarClass} data-tour="flows-toolbar">
+        <header ref={toolbarRef} className={toolbarClass} data-tour="flows-toolbar">
           <button
             type="button"
             className="min-w-[56px] truncate rounded-md px-1 text-[14px] font-semibold text-[var(--cf-text)] hover:bg-[var(--cf-hover)]"
@@ -1105,10 +1144,10 @@ function Editor() {
           )}
           {meta?.scope === "shared" && (
             <span className="shrink-0 text-[var(--cf-text-muted)]" title={t("scope.sharedBadge")}>
-              <Users size={13} />
+              <Layers size={13} />
             </span>
           )}
-          <span className="shrink-0 text-[11px] text-[var(--cf-text-faint)]">{status}</span>
+          {!toolbarTight && <span className="shrink-0 text-[11px] text-[var(--cf-text-faint)]">{status}</span>}
           <span className="flex-1" />
           <Segmented
             options={[
@@ -1149,6 +1188,8 @@ function Editor() {
                 <Redo2 size={15} />
               </button>
               <span className="mx-1 h-[18px] w-px shrink-0 bg-[var(--cf-border)]" />
+              {!toolbarTight && (
+              <>
               <button
                 type="button"
                 className={iconButtonClass({ size: "sm" })}
@@ -1197,8 +1238,22 @@ function Editor() {
               >
                 <ScrollText size={15} />
               </button>
+              </>
+              )}
             </>
           )}
+          {toolbarTight ? (
+            <button
+              type="button"
+              className={iconButtonClass({ size: "sm", active: logOpen })}
+              title={t("flows.moreTools")}
+              aria-label={t("flows.moreTools")}
+              aria-haspopup="menu"
+              onClick={openToolsMenu}
+            >
+              <MoreHorizontal size={15} />
+            </button>
+          ) : (
           <button
             type="button"
             className={iconButtonClass({ size: "sm" })}
@@ -1208,6 +1263,7 @@ function Editor() {
           >
             <KeyRound size={15} />
           </button>
+          )}
           {pane === "editor" && (
             <button
               type="button"
@@ -1266,6 +1322,7 @@ function Editor() {
               active={meta.active}
               automatic={triggers.some((n) => n.type !== "trigger.manual")}
               trusted={meta.trusted}
+              compact={toolbarCompact}
             />
           )}
           {running ? (
@@ -1285,7 +1342,7 @@ function Editor() {
                 onClick={() => void runFlow({ kind: "full" })}
               >
                 <Play size={12} />
-                {t("flows.run.run")}
+                {toolbarNarrow ? <span className="sr-only">{t("flows.run.run")}</span> : t("flows.run.run")}
               </Button>
               {triggers.length > 1 && (
                 <Button
@@ -1488,7 +1545,20 @@ function Editor() {
  * Active or paused: whether the flow's automatic triggers listen. A flow with only a manual trigger
  * has nothing to switch on, and says so instead of failing.
  */
-function ActiveSwitch({ flowId, active, automatic, trusted }: { flowId: string; active: boolean; automatic: boolean; trusted: boolean }) {
+function ActiveSwitch({
+  flowId,
+  active,
+  automatic,
+  trusted,
+  compact = false,
+}: {
+  flowId: string;
+  active: boolean;
+  automatic: boolean;
+  trusted: boolean;
+  /** Only the switch, without «Activo»/«Pausado» — a narrow toolbar. The hint still says which. */
+  compact?: boolean;
+}) {
   const t = useT();
   const [busy, setBusy] = useState(false);
   return (
@@ -1523,7 +1593,13 @@ function ActiveSwitch({ flowId, active, automatic, trusted }: { flowId: string; 
           style={{ transform: `translateX(${active ? 14 : 2}px)` }}
         />
       </span>
-      {active ? t("flows.active.on") : t("flows.active.off")}
+      {compact ? (
+        <span className="sr-only">{active ? t("flows.active.on") : t("flows.active.off")}</span>
+      ) : active ? (
+        t("flows.active.on")
+      ) : (
+        t("flows.active.off")
+      )}
     </button>
   );
 }

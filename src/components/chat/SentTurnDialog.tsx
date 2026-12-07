@@ -28,6 +28,8 @@ export const SENT_KIND_KEY: Record<string, TranslationKey> = {
   ...Object.fromEntries(Array.from({ length: 8 }, (_, slot) => [`pinned_${slot + 1}`, "chat.sent.kind.pinned" as const])),
   attached: "chat.sent.kind.attached",
   skills: "chat.sent.kind.skills",
+  // HDP's core rules, index and layout (`standards::instructions`), said once to a session.
+  standards: "chat.sent.kind.standards",
   data: "chat.sent.kind.data",
 };
 

@@ -34,6 +34,7 @@ import {
   emptyDoc,
   FORMAT_DBML,
   FORMAT_EXCALIDRAW,
+  FORMAT_MERMAID,
   FORMAT_MXGRAPH,
 } from "../lib/diagrams/doc";
 // The schema dialect's half of `appendCells`. Light — `lib/dbml`'s index deliberately does not
@@ -146,7 +147,9 @@ export interface DiagramDraft {
  */
 export type DiagramAiResult =
   | { format: "mxgraph"; graph: AiGraph }
-  | { format: "dbml"; dbml: string };
+  | { format: "dbml"; dbml: string }
+  /** A Mermaid diagram's whole source, already rendered once: it replaces the code rather than adding to it. */
+  | { format: "mermaid"; source: string };
 
 export type DiagramAiRun = {
   /** The run id, so a panel re-opened long afterwards can still stop what it started — and so a
@@ -1371,11 +1374,15 @@ export const useDiagramsStore = create<DiagramsState>((set, get) => ({
     // A whiteboard's scene gets the generation beside what is drawn (`appendScene`), and its editor
     // notices a document it did not write itself, so it needs no `pendingLoad` either.
     const isDrawing = draft.format === FORMAT_MXGRAPH;
+    // A Mermaid file is one diagram, so its generation is the whole source again: it replaces, and
+    // `undoGeneration` below is what gives the old one back. Its editor notices the new document.
     const combined = isDrawing
       ? appendCells(draft.doc, doc)
       : draft.format === FORMAT_EXCALIDRAW
         ? appendScene(draft.doc, doc)
-        : mergeDbml(draft.doc, doc);
+        : draft.format === FORMAT_MERMAID
+          ? doc
+          : mergeDbml(draft.doc, doc);
     if (combined === draft.doc) return false;
     set({
       draft: { ...draft, doc: combined, dirty: true },

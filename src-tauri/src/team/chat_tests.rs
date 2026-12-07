@@ -426,7 +426,7 @@ fn a_message_sent_without_files_is_kept_as_it_was_written() {
     };
     let kept = stored_question("mira esto", &[file]);
     assert!(kept.starts_with("mira esto\n\nArchivos adjuntos a este mensaje"), "{kept}");
-    assert!(kept.ends_with("- captura.png (/state/a3f19c2e-captura.png)"), "{kept}");
+    assert!(kept.ends_with("- [[1]] captura.png (/state/a3f19c2e-captura.png)"), "{kept}");
 }
 
 #[test]

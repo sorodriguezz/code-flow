@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Editor, { type Monaco } from "@monaco-editor/react";
 import { AlertTriangle, Download, History, LayoutTemplate, Maximize2, Minus, Plus } from "lucide-react";
 import { iconButtonClass } from "../common/Button";
+import { AiSparkles } from "../common/AiGlyph";
 import { ContextMenu, type MenuItem } from "../common/ContextMenu";
 import { Tooltip } from "../common/Tooltip";
 import { ViewSkeleton } from "../common/ViewSkeleton";
@@ -44,10 +45,13 @@ export function MermaidEditor({
   diagramId,
   onSaveAsTemplate,
   onHistory,
+  onAskAi,
 }: {
   diagramId: string;
   onSaveAsTemplate: () => void;
   onHistory: () => void;
+  /** Opens «Dibujar con IA», which writes the whole source again from an instruction. */
+  onAskAi?: () => void;
 }) {
   const t = useT();
   const doc = useDiagramsStore((s) => (s.draft?.id === diagramId ? s.draft.doc : null));
@@ -164,6 +168,16 @@ export function MermaidEditor({
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex h-9 shrink-0 items-center gap-0.5 border-b border-[var(--cf-border)] px-2">
         <span className="mr-auto truncate text-[11px] text-[var(--cf-text-muted)]">Mermaid</span>
+        {onAskAi && (
+          <>
+            <Tooltip label={t("diagrams.ai.titleMermaid")}>
+              <button type="button" className={`${iconButtonClass()} text-[var(--cf-accent)]`} onClick={onAskAi}>
+                <AiSparkles size={14} />
+              </button>
+            </Tooltip>
+            <span className="mx-1 h-4 w-px bg-[var(--cf-border)]" />
+          </>
+        )}
         <Tooltip label={t("diagrams.zoomOut")}>
           <button type="button" className={iconButtonClass()} onClick={() => setZoom((z) => Math.max(0.25, z / 1.25))}>
             <Minus size={14} />

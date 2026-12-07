@@ -1,0 +1,287 @@
+//! The workspace's flows, for the chats: list them, read one, and — on a turn that may act — change
+//! one. Their own tools rather than a door through `app_call`, because that door was never found: a
+//! model asked to fix a flow's folder answered, twice, that none of its tools edits a flow and
+//! offered to write into the database with the app closed (user report, 2026-12-07). Claude Code
+//! shows a server's tools by name until one is loaded, and "flow" was not in any name.
+//!
+//! What a change goes through is what the editor's own save goes through (`flow_queries::save_spec`,
+//! then the triggers re-armed), with two differences: it never carries trust — a command the model
+//! wrote waits for the user's review — and it is checked against the version that was read, so a
+//! change made meanwhile in the editor is not written over. The open editor shows it at once
+//! (`flows:edited`), and the flow's history keeps the version before it.
+
+use serde_json::{json, Map, Value};
+use tauri::Emitter;
+
+use crate::db::flow_queries::{self, FlowMeta};
+use crate::flows::{spec, triggers};
+
+const TOOLS: [&str; 3] = ["flow_list", "flow_read", "flow_update"];
+
+pub fn is_tool(name: &str) -> bool {
+    TOOLS.contains(&name)
+}
+
+/// One line for the map server's instructions: short and early (Claude Code cuts at 4096).
+pub const INSTRUCTIONS: &str = " The workspace's CodeFlow flows (automations) are yours to read and fix: flow_list, flow_read, and \
+flow_update to change a node's parameters, rename or disable it, or save the whole document — the open editor shows it at once.";
+
+pub fn schemas(acts: bool) -> Vec<Value> {
+    let flow = json!({"type": "string", "description": "The flow's id or name"});
+    let mut tools = vec![
+        json!({
+            "name": "flow_list",
+            "description": "List the CodeFlow flows (automations) this workspace has: id, name, whether it is active (its triggers listen), whether what it runs is trusted, and how many nodes it has.",
+            "inputSchema": {"type": "object", "properties": {}},
+            "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
+        }),
+        json!({
+            "name": "flow_read",
+            "description": "Read a CodeFlow flow: its nodes (id, type, name, params, disabled), connections, settings and version. Read it before flow_update.",
+            "inputSchema": {"type": "object", "properties": {"flow": flow}, "required": ["flow"]},
+            "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
+        }),
+    ];
+    if acts {
+        tools.push(json!({
+            "name": "flow_update",
+            "description": "Change a CodeFlow flow and save it — the open editor shows it at once and the flow's history keeps the previous version. Either `changes` (each names a node by id or name: `params` are merged into its parameters, a null value removes one; `name` renames it; `disabled` switches it) or `spec`, the whole document as flow_read returned it. Pass the `version` flow_read gave: a flow changed since is not written over. A change to what the flow runs (a script, a command, a query) leaves it waiting for the user's review before it runs again.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "flow": flow,
+                    "version": {"type": "integer", "description": "The version flow_read returned"},
+                    "changes": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "node": {"type": "string", "description": "The node's id or name"},
+                                "params": {"type": "object"},
+                                "name": {"type": "string"},
+                                "disabled": {"type": "boolean"},
+                            },
+                            "required": ["node"],
+                        },
+                    },
+                    "spec": {"type": "string", "description": "The whole flow document, as JSON text"},
+                },
+                "required": ["flow"],
+            },
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false},
+        }));
+    }
+    tools
+}
+
+pub struct Caller {
+    pub root: String,
+    pub session: String,
+    pub acts: bool,
+}
+
+fn workspace_of(caller: &Caller) -> Result<String, String> {
+    let app = crate::ai_usage::app().ok_or("CodeFlow is not running")?;
+    crate::agentcli::place::of(app, &caller.root, &caller.session).workspace_id.ok_or_else(|| "This run is not in a CodeFlow workspace".to_string())
+}
+
+fn with_conn<T>(f: impl FnOnce(&rusqlite::Connection) -> Result<T, String>) -> Result<T, String> {
+    crate::ai_usage::with_conn(f).unwrap_or_else(|| Err("CodeFlow's database is not available".into()))
+}
+
+/// The flow `which` names — by id, else by name, case aside — among those the workspace reaches.
+fn find(conn: &rusqlite::Connection, workspace: &str, which: &str) -> Result<FlowMeta, String> {
+    let which = which.trim();
+    let flows = flow_queries::load_tree(conn, workspace).map_err(|e| e.to_string())?.flows;
+    flows
+        .iter()
+        .find(|f| f.id == which)
+        .or_else(|| flows.iter().find(|f| f.name.eq_ignore_ascii_case(which)))
+        .filter(|f| f.reaches(workspace))
+        .cloned()
+        .ok_or_else(|| format!("No flow {which:?} in this workspace — flow_list lists them"))
+}
+
+pub async fn call(caller: &Caller, name: &str, args: &Value) -> Result<String, String> {
+    let workspace = workspace_of(caller)?;
+    let text = |k: &str| args.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    match name {
+        "flow_list" => with_conn(|conn| {
+            let flows = flow_queries::load_tree(conn, &workspace).map_err(|e| e.to_string())?.flows;
+            let rows: Vec<Value> = flows
+                .iter()
+                .filter(|f| f.reaches(&workspace))
+                .map(|f| json!({"id": f.id, "name": f.name, "active": f.active, "trusted": f.trusted, "nodes": f.node_count}))
+                .collect();
+            Ok(serde_json::to_string_pretty(&json!({"flows": rows})).unwrap_or_default())
+        }),
+        "flow_read" => {
+            let which = text("flow").ok_or("flow is required")?;
+            with_conn(|conn| {
+                let meta = find(conn, &workspace, which)?;
+                let row = flow_queries::get_flow(conn, &meta.id).map_err(|e| e.to_string())?.ok_or("the flow is gone")?;
+                let document: Value = serde_json::from_str(&row.spec).unwrap_or(Value::String(row.spec.clone()));
+                Ok(serde_json::to_string_pretty(&json!({
+                    "id": meta.id, "name": meta.name, "version": meta.version, "active": meta.active, "trusted": meta.trusted,
+                    "spec": document,
+                }))
+                .unwrap_or_default())
+            })
+        }
+        "flow_update" => {
+            if !caller.acts {
+                return Err("flow_update changes a flow, and this is plan mode: read it with flow_read and say what you would change".into());
+            }
+            let which = text("flow").ok_or("flow is required")?;
+            let (meta, current) = with_conn(|conn| {
+                let meta = find(conn, &workspace, which)?;
+                let row = flow_queries::get_flow(conn, &meta.id).map_err(|e| e.to_string())?.ok_or("the flow is gone")?;
+                Ok((meta, row.spec))
+            })?;
+            let version = args.get("version").and_then(Value::as_i64);
+            let (next, said) = match (text("spec"), args.get("changes").and_then(Value::as_array)) {
+                (Some(whole), _) => (whole.to_string(), vec!["the whole document".to_string()]),
+                (None, Some(changes)) if !changes.is_empty() => apply_changes(&current, changes)?,
+                _ => return Err("Give `changes` (a node and what to change in it) or `spec` (the whole document)".into()),
+            };
+            let parsed = spec::parse(&next)?;
+            let derived = spec::derive(&parsed);
+            let saved = with_conn(|conn| {
+                flow_queries::save_spec(conn, &meta.id, &next, &derived, version, false).map_err(|e| e.to_string())
+            })?;
+            if saved.conflict {
+                return Err(format!(
+                    "Not saved: {:?} changed since version {} was read (it is at {} now) — read it again with flow_read",
+                    meta.name,
+                    version.unwrap_or_default(),
+                    saved.meta.as_ref().map_or(0, |m| m.version)
+                ));
+            }
+            let mut after = saved.meta.ok_or("the flow was deleted meanwhile")?;
+            // An active flow listens with what was saved, as after the editor's own save.
+            let mut disarmed = None;
+            if let Some(app) = crate::ai_usage::app() {
+                if after.active {
+                    if let Err(error) = triggers::arm(app, &after.id) {
+                        triggers::disarm(app, &after.id);
+                        if let Ok(Some(off)) = with_conn(|conn| flow_queries::set_active(conn, &after.id, false).map_err(|e| e.to_string())) {
+                            after = off;
+                        }
+                        disarmed = Some(error);
+                    }
+                }
+                let _ = app.emit("flows:edited", json!({"flowId": after.id, "workspaceId": workspace}));
+            }
+            let mut out = format!("Saved {:?} (version {}): {}.", after.name, after.version, said.join("; "));
+            if meta.trusted && !after.trusted {
+                out.push_str(" What it runs changed, so it waits for the user's review (Trust in the flow's toolbar) before it runs again: tell them.");
+            }
+            if let Some(error) = disarmed {
+                out.push_str(&format!(" Its triggers could not be armed with the new document, so it was paused: {error}"));
+            }
+            Ok(out)
+        }
+        _ => Err(format!("unknown tool {name}")),
+    }
+}
+
+/// `document` with `changes` applied, and a line per change for the answer.
+fn apply_changes(document: &str, changes: &[Value]) -> Result<(String, Vec<String>), String> {
+    let mut doc: Value = serde_json::from_str(document).map_err(|e| format!("The saved flow is not readable: {e}"))?;
+    let nodes = doc.get_mut("nodes").and_then(Value::as_array_mut).ok_or("The flow has no nodes")?;
+    let mut said = Vec::new();
+    for change in changes {
+        let which = change.get("node").and_then(Value::as_str).map(str::trim).unwrap_or_default();
+        if which.is_empty() {
+            return Err("Each change names its node (id or name)".into());
+        }
+        let at = nodes
+            .iter()
+            .position(|n| n.get("id").and_then(Value::as_str) == Some(which))
+            .or_else(|| nodes.iter().position(|n| n.get("name").and_then(Value::as_str).is_some_and(|name| name.eq_ignore_ascii_case(which))))
+            .ok_or_else(|| {
+                let names: Vec<&str> = nodes.iter().filter_map(|n| n.get("name").and_then(Value::as_str)).collect();
+                format!("No node {which:?} in this flow; its nodes are: {}", names.join(", "))
+            })?;
+        let node = nodes[at].as_object_mut().ok_or("A node of the flow is not an object")?;
+        let label = node.get("name").and_then(Value::as_str).unwrap_or(which).to_string();
+        let mut parts = Vec::new();
+        if let Some(params) = change.get("params").and_then(Value::as_object) {
+            let target = node.entry("params").or_insert_with(|| Value::Object(Map::new()));
+            if !target.is_object() {
+                *target = Value::Object(Map::new());
+            }
+            let target = target.as_object_mut().expect("made an object above");
+            for (key, value) in params {
+                if value.is_null() {
+                    target.remove(key);
+                } else {
+                    target.insert(key.clone(), value.clone());
+                }
+            }
+            let keys: Vec<&str> = params.keys().map(String::as_str).collect();
+            parts.push(format!("params {}", keys.join(", ")));
+        }
+        if let Some(name) = change.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            node.insert("name".into(), Value::String(name.to_string()));
+            parts.push(format!("renamed to {name:?}"));
+        }
+        if let Some(disabled) = change.get("disabled").and_then(Value::as_bool) {
+            node.insert("disabled".into(), Value::Bool(disabled));
+            parts.push(if disabled { "disabled".into() } else { "enabled".into() });
+        }
+        if parts.is_empty() {
+            return Err(format!("The change for {label:?} changes nothing: give params, name or disabled"));
+        }
+        said.push(format!("{label}: {}", parts.join(", ")));
+    }
+    Ok((serde_json::to_string(&doc).map_err(|e| e.to_string())?, said))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn doc() -> String {
+        json!({
+            "schema": 1,
+            "nodes": [
+                {"id": "n1", "type": "trigger.manual", "name": "Manual", "pos": [0, 0], "params": {}},
+                {"id": "n2", "type": "files.list", "name": "Listar carpeta local", "pos": [200, 0], "params": {"folder": "/old", "recursive": true}},
+            ],
+            "connections": [{"from": "n1", "to": "n2"}],
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn a_change_merges_into_the_nodes_params_by_name_or_id() {
+        let (next, said) = apply_changes(&doc(), &[json!({"node": "listar carpeta local", "params": {"folder": "/new", "recursive": null}})]).unwrap();
+        let value: Value = serde_json::from_str(&next).unwrap();
+        assert_eq!(value["nodes"][1]["params"], json!({"folder": "/new"}));
+        assert_eq!(said, vec!["Listar carpeta local: params folder, recursive".to_string()]);
+        let (next, _) = apply_changes(&next, &[json!({"node": "n1", "name": "Inicio", "disabled": true})]).unwrap();
+        let value: Value = serde_json::from_str(&next).unwrap();
+        assert_eq!(value["nodes"][0]["name"], "Inicio");
+        assert_eq!(value["nodes"][0]["disabled"], true);
+        // Still a flow the app reads.
+        assert!(spec::parse(&next).is_ok());
+    }
+
+    #[test]
+    fn an_unknown_node_says_which_there_are_and_an_empty_change_is_refused() {
+        let missing = apply_changes(&doc(), &[json!({"node": "Nada", "params": {"a": 1}})]).unwrap_err();
+        assert!(missing.contains("Manual") && missing.contains("Listar carpeta local"), "{missing}");
+        assert!(apply_changes(&doc(), &[json!({"node": "n2"})]).unwrap_err().contains("changes nothing"));
+    }
+
+    #[test]
+    fn the_tools_name_flows_and_only_an_acting_turn_may_change_one() {
+        let names = |acts| schemas(acts).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(names(false), vec!["flow_list", "flow_read"]);
+        assert_eq!(names(true), vec!["flow_list", "flow_read", "flow_update"]);
+        assert!(INSTRUCTIONS.len() < 300, "{}", INSTRUCTIONS.len());
+        assert!(schemas(false).iter().all(|t| t["annotations"]["readOnlyHint"] == true));
+        assert_eq!(schemas(true)[2]["annotations"]["readOnlyHint"], false);
+    }
+}

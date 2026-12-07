@@ -32,7 +32,7 @@ pub fn schemas(acts: bool) -> Vec<Value> {
     if acts {
         out.push(json!({
             "name": WRITE,
-            "description": "Create, edit, approve, revoke or delete a memory in CodeFlow's shared memory store (Settings > Memory), not the CLI's private files. When the user explicitly asks to save or manage memories, set user_requested=true: a create is approved immediately and edits/deletes are allowed. Otherwise only create is allowed and saves a candidate for review. Infer the content from the conversation when the user says save this; call the tool before claiming it was saved. Never store secrets. Scope defaults to this project, or this workspace in a workspace chat; global requires an explicit user request.",
+            "description": "Create, edit, approve, revoke or delete a memory in CodeFlow's shared memory store (Settings > Memory), not the CLI's private files. When the user explicitly asks to save or manage memories, set user_requested=true: a create is approved immediately and edits/deletes are allowed. Otherwise only create is allowed and saves a candidate for review. Infer the content from the conversation when the user says save this; call the tool before claiming it was saved. Never store secrets (passwords, keys, tokens) nor personal or sensitive data about people, patients or organisations: such a write is refused. Scope defaults to this project, or this workspace in a workspace chat; global requires an explicit user request.",
             "inputSchema": {"type": "object", "properties": {
                 "action": {"type": "string", "enum": ["create", "edit", "approve", "revoke", "delete"]},
                 "user_requested": {"type": "boolean"},

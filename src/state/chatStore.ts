@@ -795,8 +795,9 @@ interface ChatState {
    * the copy. They go with the next question and leave the box when it is sent or queued.
    */
   attachments: Record<string, ChatAttachment[]>;
-  attachFilePath: (conversationId: string, sourcePath: string) => Promise<void>;
-  attachFileBytes: (conversationId: string, name: string, data: Uint8Array) => Promise<void>;
+  /** The file staged, or `null` when it could not be (the toast says why). */
+  attachFilePath: (conversationId: string, sourcePath: string) => Promise<ChatAttachment | null>;
+  attachFileBytes: (conversationId: string, name: string, data: Uint8Array) => Promise<ChatAttachment | null>;
   removeAttachment: (conversationId: string, attachmentId: string) => void;
   /** Takes a queued message out for good — and the copies of its images with it. */
   discardQueued: (conversationId: string, itemId: string) => void;
@@ -918,8 +919,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
     try {
       const file = await repoChatAttachFile(conversationId, sourcePath);
       set((s) => ({ attachments: { ...s.attachments, [conversationId]: [...(s.attachments[conversationId] ?? []), file] } }));
+      return file;
     } catch (e) {
       pushErrorToast(String(e));
+      return null;
     }
   },
 
@@ -927,8 +930,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
     try {
       const file = await repoChatAttachBytes(conversationId, name, Array.from(data));
       set((s) => ({ attachments: { ...s.attachments, [conversationId]: [...(s.attachments[conversationId] ?? []), file] } }));
+      return file;
     } catch (e) {
       pushErrorToast(String(e));
+      return null;
     }
   },
 

@@ -566,6 +566,7 @@ export function DiagramsView() {
                     diagramId={activeId}
                     onSaveAsTemplate={saveAsTemplate}
                     onHistory={() => setHistoryOpen(true)}
+                    onAskAi={() => setAiOpen(true)}
                   />
                 </Suspense>
               ) : isWhiteboard ? (
@@ -595,7 +596,7 @@ export function DiagramsView() {
                   chrome around it — would straddle a switch to the next; without `diagramId`, a
                   generation could only ever be applied to the diagram that happened to be open
                   when it came back. */}
-              {aiOpen && !isArchify && !isMermaid && (
+              {aiOpen && !isArchify && (
                 <DiagramAiPanel
                   key={activeId}
                   diagramId={activeId}

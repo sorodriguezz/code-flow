@@ -31,6 +31,7 @@ import {
   Table2,
   Trash2,
   Upload,
+  Layers,
   Users,
   Waypoints,
   X,
@@ -378,7 +379,7 @@ export function FlowExplorer() {
         )}
         {flow.scope === "shared" && (
           <span className="shrink-0 text-[var(--cf-text-faint)]" title={t("scope.sharedBadge")}>
-            <Users size={12} />
+            <Layers size={12} />
           </span>
         )}
         {linkBadge(flow.id)}

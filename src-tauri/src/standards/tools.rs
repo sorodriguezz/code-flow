@@ -45,11 +45,11 @@ pub fn schemas(acts: bool) -> Vec<Value> {
     let mut tools = vec![
         json!({
             "name": STANDARDS_GET,
-            "description": "The full text of engineering standards by id (from the index in your instructions), or of the repository's own skills (repo:<name>). Each one is given once per conversation; asking again answers that you already have it, unless again is true (after your context was compacted).",
+            "description": "HDP's engineering standards. With ids: the full text of standards by id (from the index), or of the repository's own skills (repo:<name>); each one is given once per conversation, and asking again answers that you already have it, unless again is true (after your context was compacted). With no ids: the core rules, the index of the standards that apply here, the repository's own skills and rules and where each kind of file lives.",
             "inputSchema": object(json!({
-                "ids": { "type": "array", "items": { "type": "string" }, "description": "Standard ids, e.g. [\"nestjs\", \"error-handling\"]." },
+                "ids": { "type": "array", "items": { "type": "string" }, "description": "Standard ids, e.g. [\"nestjs\", \"error-handling\"]. Leave out for the index." },
                 "again": { "type": "boolean", "description": "Give them again even if already given in this conversation." }
-            }), &["ids"]),
+            }), &[]),
             "annotations": read_only(),
         }),
         json!({
@@ -120,9 +120,16 @@ pub fn offered(root: &str, session: &str) -> bool {
     .unwrap_or(false)
 }
 
-/// The instructions a run is given: the core rules, the index and the layout.
-pub fn instructions(root: &str, session: &str) -> String {
-    let Some(place) = place(root, session) else { return String::new() };
+/// What the code map server's instructions say of the standards: that HDP is on, by the name the
+/// person knows it by, and where the index is. Short on purpose — Claude Code keeps only the first
+/// 4096 characters of a server's instructions (`CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH`, checked
+/// against 2.1.337), and the whole index there pushed itself and everything after it past the cut
+/// (2026-12-07: a chat with HDP on answered that it did not know HDP). A chat's turn carries
+/// [`crate::standards::brief`], once to a session; standards_get with no ids gives the whole index.
+pub const POINTER: &str = "\n\nHDP is on here: CodeFlow's engineering standards, which the user turned on in Ajustes › Herramientas de IA › HDP (when they say HDP, this is it). Follow them as implementation rules when you write code, below the repository's own rules (AGENTS.md, CLAUDE.md, its skills). A chat brings the core rules with the conversation; if they are not there, call standards_get with no ids once for the rules, the standards that apply and where each kind of file lives. standards_get opens a standard; standards_review checks your change before you say you are done.";
+
+/// The core rules, the index and — for a run in a repository — its skills, rules and layout.
+fn index(place: &Place) -> String {
     crate::ai_usage::with_conn(|conn| {
         let mut home = place.home.clone();
         // A team member's worktree: the layout is read where it works, which is the same commit history.
@@ -211,7 +218,7 @@ fn applicable(place: &Place) -> Vec<crate::standards::Standard> {
 fn get(place: &Place, conversation: &str, args: &Value) -> Result<String, String> {
     let ids: Vec<String> = args.get("ids").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(|s| s.trim().to_string()).collect()).unwrap_or_default();
     if ids.is_empty() {
-        return Err("ids is required: the ids from the standards index".into());
+        return Ok(index(place));
     }
     let again = args.get("again").and_then(Value::as_bool).unwrap_or(false);
     let all = crate::standards::catalog();
@@ -400,6 +407,21 @@ pub fn without_standalone(mut block: Vec<String>, cwd: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pointer_names_hdp_and_stays_short() {
+        // It rides the code map server's instructions, which Claude Code cuts at 4096 characters
+        // together with everything else said there.
+        assert!(POINTER.contains("HDP") && POINTER.contains("standards_get with no ids"), "{POINTER}");
+        assert!(POINTER.chars().count() < 700, "{} chars", POINTER.chars().count());
+    }
+
+    #[test]
+    fn standards_get_asks_for_no_ids() {
+        let tools = schemas(false);
+        let get = tools.iter().find(|t| t["name"] == STANDARDS_GET).unwrap();
+        assert_eq!(get["inputSchema"]["required"], json!([]), "with no ids it gives the index");
+    }
 
     #[test]
     fn verify_changes_is_only_offered_to_a_run_that_may_act() {

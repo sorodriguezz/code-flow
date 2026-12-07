@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { FlaskConical, Globe, KeyRound, Pencil, Plug, Plus, Trash2, Users, Variable } from "lucide-react";
+import { FlaskConical, Globe, KeyRound, Layers, Pencil, Plug, Plus, Trash2, Variable } from "lucide-react";
 import { useScopeShareStore } from "../../state/scopeShareStore";
 import { ApiModal } from "../api/ApiModal";
 import { Button, iconButtonClass } from "../common/Button";
@@ -114,7 +114,7 @@ function VariablesTab() {
               )}
               {variable.scope === "shared" && (
                 <span title={t("scope.sharedBadge")}>
-                  <Users size={12} className="text-[var(--cf-text-faint)]" />
+                  <Layers size={12} className="text-[var(--cf-text-faint)]" />
                 </span>
               )}
               <span className="flex opacity-0 transition-opacity group-hover:opacity-100">
@@ -138,7 +138,7 @@ function VariablesTab() {
                     )
                   }
                 >
-                  <Users size={12} />
+                  <Layers size={12} />
                 </button>
                 <button type="button" className={iconButtonClass({ size: "xs" })} title={t("common.edit")} aria-label={t("common.edit")} onClick={() => setEditing({ id: variable.id, name: variable.name, value: variable.value })}>
                   <Pencil size={12} />
@@ -567,7 +567,7 @@ function CredentialsTab() {
           {credential.scope === "global" && <Globe size={12} className="shrink-0 text-[var(--cf-text-faint)]" />}
           {credential.scope === "shared" && (
             <span title={t("scope.sharedBadge")} className="shrink-0">
-              <Users size={12} className="text-[var(--cf-text-faint)]" />
+              <Layers size={12} className="text-[var(--cf-text-faint)]" />
             </span>
           )}
           <span className="flex opacity-0 transition-opacity group-hover:opacity-100">
@@ -614,7 +614,7 @@ function CredentialsTab() {
                 )
               }
             >
-              <Users size={12} />
+              <Layers size={12} />
             </button>
             <button type="button" className={iconButtonClass({ size: "xs" })} title={t("common.edit")} aria-label={t("common.edit")} onClick={() => edit(credential)}>
               <Pencil size={12} />

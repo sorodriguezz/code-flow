@@ -32,6 +32,25 @@ export function FlowsActivity() {
     );
   }, []);
 
+  // A flow the chat changed (`flows::chat_tools`, `flows:edited`): the tree re-reads and the open
+  // canvas takes it, unless it has edits of its own — then its next save asks, as for a teammate's.
+  useEffect(() => {
+    let off: (() => void) | undefined;
+    let gone = false;
+    void import("@tauri-apps/api/event").then(({ listen }) =>
+      listen<{ flowId: string }>("flows:edited", (event) => {
+        void import("../../state/flowsStore").then(({ useFlowsStore }) => useFlowsStore.getState().reloadShared(event.payload.flowId));
+      }).then((unlisten) => {
+        if (gone) unlisten();
+        else off = unlisten;
+      }),
+    );
+    return () => {
+      gone = true;
+      off?.();
+    };
+  }, []);
+
   if (armed.length === 0 && runningCount === 0) return null;
   const next = armed
     .flatMap((flow) => flow.triggers.filter((tr) => tr.next).map((tr) => ({ flow: flow.flowName, at: tr.next as string })))

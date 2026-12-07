@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { GripHorizontal, Maximize2, Minimize2, X } from "lucide-react";
 import { AiSparkles } from "../common/AiGlyph";
 import { ThinkingOrb } from "../common/ThinkingOrb";
@@ -10,7 +10,9 @@ import { registerDictationSend } from "../../state/dictationStore";
 import { diagramsDrawWithAi } from "../../lib/tauri/diagramsCommands";
 import { documentOutline, graphToMxGraph, parseAiGraph } from "../../lib/diagrams/aiLayout";
 import { isCancellation, newRunId, useAiRunStore } from "../../state/aiRunStore";
-import { FORMAT_DBML, FORMAT_EXCALIDRAW } from "../../lib/diagrams/doc";
+import { FORMAT_DBML, FORMAT_EXCALIDRAW, FORMAT_MERMAID } from "../../lib/diagrams/doc";
+import { renderMermaid } from "../../lib/diagrams/mermaidRuntime";
+import { useThemeStore } from "../../state/themeStore";
 import { sceneOutline } from "../../lib/diagrams/excalidraw";
 import { pointExcalidrawAtBundledFonts } from "../../lib/diagrams/excalidrawAssets";
 import { readLayout } from "../../lib/dbml/layout";
@@ -76,6 +78,9 @@ export function DiagramAiPanel({ diagramId, onClose }: { diagramId: string; onCl
   const isSchema = format === FORMAT_DBML;
   /** A whiteboard is asked for the same graph a drawing is; only how it is written out differs. */
   const isWhiteboard = format === FORMAT_EXCALIDRAW;
+  /** A Mermaid diagram is asked for its whole source again, which replaces the code. */
+  const isMermaid = format === FORMAT_MERMAID;
+  const dark = useThemeStore((s) => s.resolved === "dark");
   const t = useT();
 
   const [instruction, setInstruction] = useState("");
@@ -108,6 +113,24 @@ export function DiagramAiPanel({ diagramId, onClose }: { diagramId: string; onCl
       cancelled = true;
     };
   }, [result]);
+
+  /** The generated Mermaid, drawn, for the preview — re-rendered on mount like the DBML above. */
+  const [mermaidSvg, setMermaidSvg] = useState("");
+  useEffect(() => {
+    if (result?.format !== "mermaid") {
+      setMermaidSvg("");
+      return;
+    }
+    let cancelled = false;
+    renderMermaid(result.source, dark).then(
+      (svg) => !cancelled && setMermaidSvg(svg),
+      () => !cancelled && setMermaidSvg(""),
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [result, dark]);
+  const mermaidPreview = useMemo(() => ({ __html: mermaidSvg }), [mermaidSvg]);
 
   const panel = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -221,7 +244,10 @@ export function DiagramAiPanel({ diagramId, onClose }: { diagramId: string; onCl
         // For a drawing: labels, never the document — see `documentOutline`, and `sceneOutline` for
         // a whiteboard. For a schema: the DBML itself, minus the layout comment, because DBML *is*
         // names and there is no geometry in it to spend the engine's context on.
-        outline: isSchema
+        // For Mermaid: the source itself, which is what the answer has to be a new version of.
+        outline: isMermaid
+          ? draft.doc
+          : isSchema
           ? readLayout(draft.doc).source
           : isWhiteboard
             ? sceneOutline(draft.doc)
@@ -231,7 +257,11 @@ export function DiagramAiPanel({ diagramId, onClose }: { diagramId: string; onCl
         runId: id,
         workspaceId,
       });
-      const parsed = isSchema ? await validateDbml(raw) : asDrawing(parseAiGraph(raw));
+      const parsed = isMermaid
+        ? await validateMermaid(raw, dark)
+        : isSchema
+          ? await validateDbml(raw)
+          : asDrawing(parseAiGraph(raw));
       if ("error" in parsed) {
         // A model answering with something unusable is an ordinary outcome, so it is a message in
         // the panel rather than a thrown error: the instruction is still there to be adjusted.
@@ -299,7 +329,9 @@ export function DiagramAiPanel({ diagramId, onClose }: { diagramId: string; onCl
     const result = run.result;
     if (isWhiteboard) pointExcalidrawAtBundledFonts();
     const doc =
-      result.format === "dbml"
+      result.format === "mermaid"
+        ? result.source
+        : result.format === "dbml"
         ? result.dbml
         : isWhiteboard
           ? (await import("../../lib/diagrams/excalidrawGraph")).graphToExcalidraw(result.graph)
@@ -374,7 +406,9 @@ export function DiagramAiPanel({ diagramId, onClose }: { diagramId: string; onCl
           rows={3}
           autoFocus
           disabled={busy}
-          placeholder={t(isSchema ? "diagrams.ai.dbmlPlaceholder" : "diagrams.ai.placeholder")}
+          placeholder={t(
+            isMermaid ? "diagrams.ai.mermaidPlaceholder" : isSchema ? "diagrams.ai.dbmlPlaceholder" : "diagrams.ai.placeholder",
+          )}
           className="w-full resize-none rounded-md border border-[var(--cf-field-border)] bg-[var(--cf-field)] px-2 py-1.5 text-[12px] text-[var(--cf-text)] outline-none placeholder:text-[var(--cf-text-muted)] focus:border-[var(--cf-accent)] disabled:opacity-60"
         />
 
@@ -382,7 +416,9 @@ export function DiagramAiPanel({ diagramId, onClose }: { diagramId: string; onCl
           <div className="flex flex-col gap-1.5 rounded-md border border-[var(--cf-border)] bg-[var(--cf-field)] p-2">
             <div className="flex items-center gap-1.5">
               <span className="flex-1 truncate text-[10.5px] font-medium uppercase tracking-wide text-[var(--cf-text-muted)]">
-                {result.format === "dbml"
+                {result.format === "mermaid"
+                  ? t("diagrams.ai.previewMermaid", { kind: mermaidKind(result.source) })
+                  : result.format === "dbml"
                   ? t("diagrams.ai.previewSchema", {
                       tables: String(preview.tables.length),
                       refs: String(preview.refs.length),
@@ -415,7 +451,17 @@ export function DiagramAiPanel({ diagramId, onClose }: { diagramId: string; onCl
                 zoomed ? "max-h-[260px] overflow-auto p-1" : "h-[168px] p-1"
               }`}
             >
-              {result.format === "dbml" ? (
+              {result.format === "mermaid" ? (
+                // The same renderer the editor draws with, so this is what the code will look like.
+                <div
+                  className={
+                    zoomed
+                      ? "cf-mermaid-preview [&>svg]:!max-w-none"
+                      : "cf-mermaid-preview flex h-full w-full items-center justify-center [&>svg]:!h-full [&>svg]:!max-w-full"
+                  }
+                  dangerouslySetInnerHTML={mermaidPreview}
+                />
+              ) : result.format === "dbml" ? (
                 // The same canvas the workbench draws on, read-only and un-selectable: a preview
                 // rendered by a second renderer would be a picture of something other than what
                 // Add-to-canvas is about to produce.
@@ -490,7 +536,7 @@ export function DiagramAiPanel({ diagramId, onClose }: { diagramId: string; onCl
                 disabled={!canApply}
                 className={buttonClass({ variant: "primary", size: "sm" })}
               >
-                {t("diagrams.ai.apply")}
+                {t(isMermaid ? "diagrams.ai.applyMermaid" : "diagrams.ai.apply")}
               </button>
             </>
           ) : (
@@ -541,4 +587,30 @@ async function validateDbml(
   if (parsed.error) return { error: "dbml" };
   if (parsed.tables.length === 0 && parsed.enums.length === 0) return { error: "tables" };
   return { result: { format: "dbml", dbml: text } };
+}
+
+/**
+ * The generated Mermaid, checked before it is offered: the reply with any fence taken off, and
+ * rendered once by the real renderer — what will not draw is not offered. Same contract as
+ * `validateDbml`.
+ */
+async function validateMermaid(raw: string, dark: boolean): Promise<{ result: DiagramAiResult } | { error: "empty" | "mermaid" }> {
+  const text = raw
+    .trim()
+    .replace(/^```[\w-]*\n/, "")
+    .replace(/\n?```$/, "")
+    .trim();
+  if (!text) return { error: "empty" };
+  try {
+    await renderMermaid(text, dark);
+  } catch {
+    return { error: "mermaid" };
+  }
+  return { result: { format: "mermaid", source: `${text}\n` } };
+}
+
+/** The diagram's type as its source declares it — the first word of the first line that is not a comment. */
+function mermaidKind(source: string): string {
+  const line = source.split("\n").find((each) => each.trim() && !each.trim().startsWith("%%")) ?? "";
+  return line.trim().split(/\s+/)[0] || "Mermaid";
 }

@@ -46,10 +46,14 @@ const BUILTIN: &[(&str, &str)] = &[
     ("python", include_str!("library/python.md")),
 ];
 
+/// What HDP is, by the name the person knows it by: without it, «¿conoces HDP?» found nothing to
+/// tie the name to, since what the agent was given only said «standards».
+pub const ABOUT: &str = "HDP is what the user calls this (Ajustes › Herramientas de IA › HDP, which they turned on here): CodeFlow's engineering standards, which you follow as implementation rules whenever you write code here, in the order of the core rules below. The checks the user approved (lint, types, tests) run on their own after a turn that changed files. When the user asks about HDP, this is it.";
+
 /// The few rules an agent keeps in front of it. The standards are the detail.
 pub const CORE_RULES: &str = "\
 1. The repository's own rules (AGENTS.md, CLAUDE.md, its skills and templates) win over these standards; these standards win over copying existing code that breaks them.
-2. Before creating a file or folder, find where its peers live (the layout below) and put it beside them, with the same naming. Do not create top-level folders, generic `utils` files or duplicates of an existing folder unless asked.
+2. Before creating a file or folder, find where its peers live (the repository's layout) and put it beside them, with the same naming. Do not create top-level folders, generic `utils` files or duplicates of an existing folder unless asked.
 3. Make the smallest change that does the job: no speculative abstractions, no unrequested refactors or renames, no unrelated cleanup.
 4. Before writing a kind of code, open the standards for it with standards_get (each one once per conversation; it remembers what you already have).
 5. Never delete, skip or weaken a test or a check to make a change pass.
@@ -314,7 +318,7 @@ fn clip(text: &str, limit: usize) -> String {
 /// workspace chat, `repositories` (each with standards on). Short on purpose: the index, not the
 /// standards.
 pub fn instructions(conn: &rusqlite::Connection, home: Option<&Project>, repositories: &[Project]) -> String {
-    let mut out = format!("\n\n[Engineering standards — CodeFlow]\nCore rules:\n{CORE_RULES}\n");
+    let mut out = format!("\n\n[HDP — CodeFlow's engineering standards]\n{ABOUT}\nCore rules:\n{CORE_RULES}\n");
     let shown: Vec<&Project> = match home {
         Some(p) => vec![p],
         None => repositories.iter().collect(),
@@ -368,6 +372,46 @@ pub fn instructions(conn: &rusqlite::Connection, home: Option<&Project>, reposit
                 "\nRepositories with standards on: {}. Before creating files in one, call standards_structure with its name to see where each kind of file lives, and read its AGENTS.md if it has one.\n",
                 names.join(", ")
             ));
+        }
+        None => {}
+    }
+    out
+}
+
+/// What a chat's turn carries of HDP, once to a session: what it is, its rules in order of
+/// precedence, and the ids of the standards that apply — the rest on demand (`standards_get` with
+/// no ids gives [`instructions`]: each standard's summary, the skills and the layout). A third of
+/// the whole index: the user asked for a chat that knows HDP and follows it at the least cost.
+pub fn brief(conn: &rusqlite::Connection, home: Option<&Project>, repositories: &[Project]) -> String {
+    let mut out = format!("\n\n[HDP — CodeFlow's engineering standards]\n{ABOUT}\nCore rules:\n{CORE_RULES}\n");
+    let shown: Vec<&Project> = match home {
+        Some(p) => vec![p],
+        None => repositories.iter().collect(),
+    };
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let ids: Vec<String> = shown.iter().flat_map(|p| for_repository(conn, p)).filter(|s| seen.insert(s.id.clone())).map(|s| s.id).collect();
+    if !ids.is_empty() {
+        out.push_str(&format!("Standards here: {}. standards_get with their ids opens them; with no ids it gives what each one covers, the repository's skills and where each kind of file lives.\n", ids.join(", ")));
+    }
+    match home {
+        Some(project) => {
+            let root = Path::new(&project.local_path);
+            let rules = rule_files(root);
+            if !rules.is_empty() {
+                out.push_str(&format!("Repository rules, above the standards: {} (read them whole before changing code).\n", rules.join(", ")));
+            }
+            let skills: Vec<String> = repo_skills(root).into_iter().take(20).map(|s| s.id).collect();
+            if !skills.is_empty() {
+                out.push_str(&format!("The repository's own skills, above the standards: {}.\n", skills.join(", ")));
+            }
+            let arch = crate::harness::architecture::status(conn, project);
+            if arch.approved && !arch.rules.rules.is_empty() {
+                out.push_str("It has approved architecture rules (which module may import which): standards_get with no ids lists them, and verify_changes checks them.\n");
+            }
+        }
+        None if !repositories.is_empty() => {
+            let names: Vec<&str> = repositories.iter().map(|p| p.name.as_str()).collect();
+            out.push_str(&format!("Repositories with HDP on: {}. Before creating files in one, call standards_structure with its name, and read its AGENTS.md if it has one.\n", names.join(", ")));
         }
         None => {}
     }
@@ -464,9 +508,14 @@ mod tests {
         .unwrap();
         let text = instructions(&conn, Some(&project), &[]);
         assert!(text.contains("- nestjs — ") && text.contains("- project-structure — "), "{text}");
+        assert!(text.contains("[HDP") && text.contains("HDP is what the user calls this"), "named the way the person knows it: {text}");
         assert!(!text.contains("- react — ") && !text.contains("## Haz"), "only the index, never a standard's body: {text}");
         assert!(text.contains("repo:naming") && text.contains("AGENTS.md"), "{text}");
         assert!(text.contains("*.controller.ts (3): src/app/modules/*/"), "{text}");
+        let short = brief(&conn, Some(&project), &[]);
+        assert!(short.contains("[HDP") && short.contains("nestjs") && short.contains("repo:naming") && short.contains("AGENTS.md"), "{short}");
+        assert!(!short.contains("- nestjs — ") && !short.contains("src/app/modules"), "ids only, the detail on demand: {short}");
+        assert!(short.len() * 2 < text.len(), "the brief is {} chars, the index {}", short.len(), text.len());
         // About 4 characters a token: the whole block stays near 2k tokens.
         assert!(text.len() < 9000, "{} chars", text.len());
 

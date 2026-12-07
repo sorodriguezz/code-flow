@@ -7,6 +7,8 @@ import { FlowAssistantPicker } from "./FlowAssistantPicker";
 import { EffortPicker } from "./EffortPicker";
 import { useTextMenu } from "../common/TextMenu";
 import { AttachmentBar } from "./AttachmentBar";
+import { useAttachmentMarkers } from "./useAttachmentMarkers";
+import { hasMarkers, MarkerOverlay, NO_WRITING_SUGGESTIONS } from "./MarkerOverlay";
 import { QueuedMessages, type ComposerQueue } from "./QueuedMessages";
 import { ComposerNotice } from "./ComposerNotice";
 import { ChatCapabilities } from "./ChatCapabilities";
@@ -110,9 +112,9 @@ export function ChatComposer({
   /** Copies a file the user picked. Absent only where the surface declines files outright (the ask
    *  box), and the paperclip is then not drawn at all. The empty state *does* pass one: the file is
    *  staged and moved into the conversation the first message creates. */
-  onAttachPath?: (path: string) => Promise<void>;
+  onAttachPath?: (path: string) => Promise<unknown>;
   /** Stores bytes with no file behind them, which is what a pasted screenshot is. */
-  onAttachBytes?: (name: string, data: Uint8Array) => Promise<void>;
+  onAttachBytes?: (name: string, data: Uint8Array) => Promise<unknown>;
   onRemoveAttachment?: (attachmentId: string) => void;
   /** What this conversation's pinned context may be chosen from. Absent where there is no
    *  conversation to pin to yet (the empty state) or none at all (the ask box): the pin is then not
@@ -173,6 +175,20 @@ export function ChatComposer({
   /** The box's own Cut / Copy / Paste, in place of the webview's menu. */
   const textMenu = useTextMenu();
   const boxRef = useRef<HTMLTextAreaElement>(null);
+  // Each file staged — the attach callbacks answer something truthy when it was — also puts its
+  // `[[n]]` in the text where the caret was; removing either one takes the other with it.
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const markers = useAttachmentMarkers({
+    boxRef,
+    draft: () => draftRef.current,
+    setDraft: (text) => {
+      draftRef.current = text;
+      onDraftChange(text);
+    },
+    staged: attachments,
+    remove: (id) => onRemoveAttachment?.(id),
+  });
   const composerRef = useRef<HTMLDivElement>(null);
   const [imageNotice, setImageNotice] = useState<string | null>(null);
   const [pinsOpen, setPinsOpen] = useState(false);
@@ -306,7 +322,7 @@ export function ChatComposer({
       // it is how the backend decides this is an image, and how several engines decide what they
       // are looking at.
       const extension = (file.type.split("/")[1] ?? "png").replace(/[^a-z0-9]/gi, "") || "png";
-      void onAttachBytes(`${t("chat.pastedName")}.${extension}`, new Uint8Array(buffer));
+      void markers.attachAll([() => onAttachBytes(`${t("chat.pastedName")}.${extension}`, new Uint8Array(buffer))]);
     });
   };
 
@@ -319,9 +335,7 @@ export function ChatComposer({
     const paths = typeof picked === "string" ? [picked] : Array.isArray(picked) ? picked : [];
     if (paths.length === 0) return;
     setImageNotice(null);
-    for (const path of paths) {
-      await onAttachPath(path);
-    }
+    await markers.attachAll(paths.map((path) => () => onAttachPath(path)));
     boxRef.current?.focus();
   };
 
@@ -340,7 +354,7 @@ export function ChatComposer({
           : t("chat.attachImageBlind", { provider: providerDisplayLabel(provider, t) }),
       );
       void (async () => {
-        for (const path of paths) await onAttachPath(path);
+        await markers.attachAll(paths.map((path) => () => onAttachPath(path)));
         boxRef.current?.focus();
       })().catch((error: unknown) => pushErrorToast(String(error)));
     },
@@ -422,39 +436,48 @@ export function ChatComposer({
           {pinScope && <PinnedChips scope={pinScope} onOpen={() => setPinsOpen(true)} />}
           <AttachmentBar
             files={attachments}
+            numbered
             canSeeImages={caps.acceptsImages}
             providerLabel={providerDisplayLabel(provider, t)}
-            onRemove={(id) => onRemoveAttachment?.(id)}
+            onRemove={markers.removeStaged}
           />
           {skill && <SkillChip name={skill.name} onRemove={() => setSkill(null)} />}
-          <textarea
-            ref={boxRef}
-            data-ai-input="inline"
-            value={draft}
-            rows={1}
-            disabled={disabled}
-            onChange={(e) => onDraftChange(e.target.value)}
-            onPaste={onPaste}
-            onContextMenu={textMenu.onField}
-            onKeyDown={(e) => {
-              // The `/` menu, while it is open: arrows walk it, Enter/Tab pick, Escape hides it.
-              if (menuOpen && slashKeys.current?.(e)) return;
-              // `isComposing` covers the IME case; `keyCode === 229` is the same condition for the
-              // browsers that still report composition that way, and costs one comparison.
-              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-                e.preventDefault();
-                submit();
+          {/* With a marker in the text the layer draws it, in colour, and the box only its caret. */}
+          <div className="relative flex flex-col">
+            <MarkerOverlay boxRef={boxRef} text={draft} staged={attachments.length} />
+            <textarea
+              ref={boxRef}
+              data-ai-input="inline"
+              {...NO_WRITING_SUGGESTIONS}
+              value={draft}
+              rows={1}
+              disabled={disabled}
+              onChange={(e) => markers.edit(e.target.value, e.target.selectionStart)}
+              onSelect={(e) => markers.snap(e.currentTarget)}
+              onPaste={onPaste}
+              onContextMenu={textMenu.onField}
+              onKeyDown={(e) => {
+                // The `/` menu, while it is open: arrows walk it, Enter/Tab pick, Escape hides it.
+                if (menuOpen && slashKeys.current?.(e)) return;
+                // `isComposing` covers the IME case; `keyCode === 229` is the same condition for the
+                // browsers that still report composition that way, and costs one comparison.
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                  e.preventDefault();
+                  submit();
+                }
+              }}
+              placeholder={
+                disabled
+                  ? disabledReason
+                  : sending && queue
+                    ? t("chat.queuePlaceholder")
+                    : t("chat.composerPlaceholder")
               }
-            }}
-            placeholder={
-              disabled
-                ? disabledReason
-                : sending && queue
-                  ? t("chat.queuePlaceholder")
-                  : t("chat.composerPlaceholder")
-            }
-            className="max-h-[260px] resize-none bg-transparent px-2 py-1 text-[14px] leading-[1.6] outline-none placeholder:text-[var(--cf-text-muted)] disabled:opacity-60"
-          />
+              className={`relative max-h-[260px] resize-none bg-transparent px-2 py-1 text-[14px] leading-[1.6] outline-none placeholder:text-[var(--cf-text-muted)] disabled:opacity-60 ${
+                hasMarkers(draft, attachments.length) ? "text-transparent caret-[var(--cf-text)]" : ""
+              }`}
+            />
+          </div>
           {textMenu.menu}
 
           {dictating ? (

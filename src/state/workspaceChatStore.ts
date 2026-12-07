@@ -182,8 +182,9 @@ interface WsChatState {
   listByWorkspace: Record<string, ChatConversation[]>;
   /** Images waiting in each conversation's composer, sent with its next question. */
   attachments: Record<string, ChatAttachment[]>;
-  attachFilePath: (conversationId: string, sourcePath: string) => Promise<void>;
-  attachFileBytes: (conversationId: string, name: string, data: Uint8Array) => Promise<void>;
+  /** The file staged, or `null` when it could not be (the toast says why). */
+  attachFilePath: (conversationId: string, sourcePath: string) => Promise<ChatAttachment | null>;
+  attachFileBytes: (conversationId: string, name: string, data: Uint8Array) => Promise<ChatAttachment | null>;
   removeAttachment: (conversationId: string, attachmentId: string) => void;
   /** Opens a session in memory — a fresh one, or one read back from disk. `fresh: false` says the
    *  transcript is still to be read, so the chat shows it loading rather than empty. */
@@ -768,8 +769,10 @@ export const useWorkspaceChatStore = create<WsChatState>((set, get) => {
       try {
         const file = await chatAttachFile(conversationId, sourcePath);
         set((s) => ({ attachments: { ...s.attachments, [conversationId]: [...(s.attachments[conversationId] ?? []), file] } }));
+      return file;
       } catch (e) {
         pushErrorToast(String(e));
+      return null;
       }
     },
 
@@ -777,8 +780,10 @@ export const useWorkspaceChatStore = create<WsChatState>((set, get) => {
       try {
         const file = await chatAttachBytes(conversationId, name, Array.from(data));
         set((s) => ({ attachments: { ...s.attachments, [conversationId]: [...(s.attachments[conversationId] ?? []), file] } }));
+      return file;
       } catch (e) {
         pushErrorToast(String(e));
+      return null;
       }
     },
 

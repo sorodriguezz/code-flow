@@ -46,6 +46,9 @@ import { pushErrorToast, useToastStore } from "../../state/toastStore";
 import { findTheme } from "../../lib/codeThemes";
 import { useThemeStore } from "../../state/themeStore";
 import { ImageChipHover } from "./ImageChipHover";
+import { AttachmentNumber } from "./AttachmentBar";
+import { Tooltip } from "../common/Tooltip";
+import { markersIn } from "../../lib/attachmentMarkers";
 import { TurnChangesCard, type TurnChangePart } from "../ai/TurnReview";
 import type { ContextSource } from "../../lib/editorContext";
 
@@ -621,25 +624,8 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
               {message.skill}
             </span>
           )}
-          {sentFiles.length > 0 && (
-            <span className="mb-1 flex flex-wrap gap-1 whitespace-normal">
-              {sentFiles.map((file) => {
-                const chip = "flex min-w-0 max-w-full items-center gap-1 rounded border border-[var(--cf-border)] bg-[var(--cf-surface)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--cf-text-muted)]";
-                return file.isImage ? (
-                  <ImageChipHover key={file.path} path={file.path} name={file.name} className={chip}>
-                    <ImageIcon size={11} className="shrink-0" />
-                    <span className="truncate">{file.name}</span>
-                  </ImageChipHover>
-                ) : (
-                  <span key={file.path} title={file.path} className={chip}>
-                    <FileText size={11} className="shrink-0" />
-                    <span className="truncate">{file.name}</span>
-                  </span>
-                );
-              })}
-            </span>
-          )}
-          {body}
+          {sentFiles.length > 0 && <SentFileChips files={sentFiles} text={typeof body === "string" ? body : ""} />}
+          {sentFiles.length > 0 && typeof body === "string" ? withAttachmentRefs(body, sentFiles) : body}
         </div>
         {/* Written while the answer was being made, and read by the model in that same turn. Each
             its own small bubble under the question, dashed-edged like the queue it came from. */}
@@ -657,26 +643,8 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
                   key={index}
                   className={`min-w-0 select-text wrap-anywhere border border-dashed border-[var(--cf-border-strong)] bg-[color-mix(in_oklab,var(--cf-text)_4%,var(--cf-surface))] text-[var(--cf-text)] ${userShell}`}
                 >
-                  {files.length > 0 && (
-                    <span className="mb-1 flex flex-wrap gap-1 whitespace-normal">
-                      {/* The same chips as the question's: an image previews on hover, not a path. */}
-                      {files.map((file) => {
-                        const chip = "flex min-w-0 max-w-full items-center gap-1 rounded border border-[var(--cf-border)] bg-[var(--cf-surface)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--cf-text-muted)]";
-                        return file.isImage ? (
-                          <ImageChipHover key={file.path} path={file.path} name={file.name} className={chip}>
-                            <ImageIcon size={11} className="shrink-0" />
-                            <span className="truncate">{file.name}</span>
-                          </ImageChipHover>
-                        ) : (
-                          <span key={file.path} title={file.path} className={chip}>
-                            <FileText size={11} className="shrink-0" />
-                            <span className="truncate">{file.name}</span>
-                          </span>
-                        );
-                      })}
-                    </span>
-                  )}
-                  {text}
+                  {files.length > 0 && <SentFileChips files={files} text={text} />}
+                  {files.length > 0 ? withAttachmentRefs(text, files) : text}
                   {/* «Visto»: the model took it in this very turn — the reason it is here at all. */}
                   <span className="mt-0.5 flex justify-end">
                     <SteerTicks stage="read" showLabel />
@@ -1372,4 +1340,84 @@ export function dayDivider(
   const before = parseStamp(previous?.createdAt);
   if (before && before.toDateString() === when.toDateString()) return null;
   return when.toLocaleDateString(locale, { day: "numeric", month: "long", year: "numeric" });
+}
+
+/**
+ * What hovering a file that is not an image shows — an image shows itself (`ImageChipHover`): its
+ * icon and name, and under them the folder it was attached from, so two files of one name are told
+ * apart and you know which copy the model read.
+ */
+function FileHover({ file, children }: { file: { name: string; path: string }; children: ReactNode }) {
+  const cut = Math.max(file.path.lastIndexOf("/"), file.path.lastIndexOf("\\"));
+  const folder = cut > 0 ? file.path.slice(0, cut) : file.path;
+  return (
+    <Tooltip
+      label={file.name}
+      description={<span className="break-all font-mono text-[10.5px]">{folder}</span>}
+      leading={<FileText size={12} className="shrink-0" />}
+    >
+      {children}
+    </Tooltip>
+  );
+}
+
+/**
+ * The files sent with a message that its text does not already point at. A file whose `[[n]]` is
+ * in the text is drawn there, with its name and preview on hover, and a chip above saying the same
+ * again was redundant (user report, 2026-12-07). What is left — a message from before the markers,
+ * or a file whose marker was taken out — still gets its chip, so no file goes unseen.
+ */
+function SentFileChips({ files, text }: { files: readonly { name: string; path: string; isImage: boolean }[]; text: string }) {
+  const inText = markersIn(text);
+  const unmarked = files.map((file, index) => ({ file, n: index + 1 })).filter(({ n }) => !inText.has(n));
+  if (unmarked.length === 0) return null;
+  const chip = "flex min-w-0 max-w-full items-center gap-1 rounded border border-[var(--cf-border)] bg-[var(--cf-surface)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--cf-text-muted)]";
+  // The number only when some file is in the text: then it says which ones these are.
+  const numbered = unmarked.length < files.length;
+  return (
+    <span className="mb-1 flex flex-wrap gap-1 whitespace-normal">
+      {unmarked.map(({ file, n }) =>
+        file.isImage ? (
+          <ImageChipHover key={file.path} path={file.path} name={file.name} className={chip}>
+            {numbered && <AttachmentNumber n={n} />}
+            <ImageIcon size={11} className="shrink-0" />
+            <span className="truncate">{file.name}</span>
+          </ImageChipHover>
+        ) : (
+          <FileHover key={file.path} file={file}>
+            <span className={chip}>
+              {numbered && <AttachmentNumber n={n} />}
+              <FileText size={11} className="shrink-0" />
+              <span className="truncate">{file.name}</span>
+            </span>
+          </FileHover>
+        ),
+      )}
+    </span>
+  );
+}
+
+/**
+ * A question's text with each `[[n]]` of its files (`lib/attachmentMarkers`) drawn as the file's
+ * number, in line with the words: its name on hover, and an image's preview. A number with no file
+ * behind it stays text.
+ */
+function withAttachmentRefs(text: string, files: readonly { name: string; path: string; isImage: boolean }[]): ReactNode {
+  const parts = text.split(/(\[\[\d+\]\])/);
+  if (parts.length === 1) return text;
+  return parts.map((part, index) => {
+    const n = /^\[\[(\d+)\]\]$/.exec(part)?.[1];
+    const file = n ? files[Number(n) - 1] : undefined;
+    if (!file) return part;
+    const pill = "mx-px inline-flex h-4 min-w-4 items-center justify-center relative -top-px rounded bg-[color-mix(in_oklab,var(--cf-accent)_18%,transparent)] px-1 align-middle font-mono text-[10px] font-semibold text-[var(--cf-accent)]";
+    return file.isImage ? (
+      <ImageChipHover key={index} path={file.path} name={file.name} className={pill}>
+        {n}
+      </ImageChipHover>
+    ) : (
+      <FileHover key={index} file={file}>
+        <span className={pill}>{n}</span>
+      </FileHover>
+    );
+  });
 }

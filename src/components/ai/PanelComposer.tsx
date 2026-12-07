@@ -2,6 +2,9 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboa
 import { ArrowUp, ListPlus, Pencil, Square } from "lucide-react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { AttachmentBar } from "../chat/AttachmentBar";
+import { shiftMarkers } from "../../lib/attachmentMarkers";
+import { useAttachmentMarkers } from "../chat/useAttachmentMarkers";
+import { hasMarkers, MarkerOverlay, NO_WRITING_SUGGESTIONS } from "../chat/MarkerOverlay";
 import { SkillChip } from "../chat/ChatComposer";
 import { CommandMenu, appCommandFor, type ChatAppCommand, type CommandSurface } from "../chat/CommandMenu";
 import { ComposerPlusMenu } from "../chat/ComposerPlusMenu";
@@ -49,8 +52,9 @@ export interface ComposerOps {
   cancelEdit: () => void;
   runAppCommand: (command: ChatAppCommand, args: string) => void;
   stop: () => void;
-  attachPath: (path: string) => Promise<void>;
-  attachBytes: (name: string, data: Uint8Array) => Promise<void>;
+  /** The file staged, or `null` when it could not be — only a staged file gets its `[[n]]`. */
+  attachPath: (path: string) => Promise<ChatAttachment | null>;
+  attachBytes: (name: string, data: Uint8Array) => Promise<ChatAttachment | null>;
   removeAttachment: (id: string) => void;
   discardQueued: (id: string) => void;
   /** Takes a queued message back out; its files return to the composer with it. */
@@ -240,8 +244,20 @@ export function PanelComposer(props: PanelComposerProps) {
   const readsImages = useModelReadsImages(provider, model);
   const providerLabel = providerDisplayLabel(provider, t);
   const noteBlindImage = () => useToastStore.getState().pushToast(t("chat.attachImageBlind", { provider: providerLabel }), "info");
+  // Each file staged also puts its `[[n]]` in the text, where the caret was, so the message can say
+  // which file it means; removing either one takes the other with it (`useAttachmentMarkers`).
+  const markers = useAttachmentMarkers({
+    boxRef,
+    draft: () => useAiPanelStore.getState().drafts[tabKey] ?? "",
+    setDraft: (text, at) => {
+      setDraft(text);
+      setCaret(at);
+    },
+    staged,
+    remove: (id) => ops.current.removeAttachment(id),
+  });
   const attachPaths = async (paths: string[]) => {
-    for (const path of paths) await ops.current.attachPath(path);
+    await markers.attachAll(paths.map((path) => () => ops.current.attachPath(path)));
     boxRef.current?.focus();
   };
   const attachFiles = async () => {
@@ -293,7 +309,7 @@ export function PanelComposer(props: PanelComposerProps) {
     event.preventDefault();
     if (!readsImages) noteBlindImage();
     const extension = (file.type.split("/")[1] ?? "png").replace(/[^a-z0-9]/gi, "") || "png";
-    void file.arrayBuffer().then((buffer) => ops.current.attachBytes(`${t("chat.pastedName")}.${extension}`, new Uint8Array(buffer)));
+    void markers.attachAll([async () => ops.current.attachBytes(`${t("chat.pastedName")}.${extension}`, new Uint8Array(await file.arrayBuffer()))]);
   };
   /** Right-click in the box: Cut / Copy / Paste. */
   const textMenu = useTextMenu();
@@ -313,7 +329,8 @@ export function PanelComposer(props: PanelComposerProps) {
       onEdit: (id) => {
         const item = ops.current.takeQueued(id);
         if (!item) return null;
-        const current = useAiPanelStore.getState().drafts[tabKey] ?? "";
+        // Its files go back in front of the ones staged now, so this draft's markers move up by as many.
+        const current = shiftMarkers(useAiPanelStore.getState().drafts[tabKey] ?? "", item.attachments?.length ?? 0);
         useAiPanelStore.getState().setDraft(tabKey, current.trim() ? `${item.text}\n${current}` : item.text);
         if (item.skill) setSkill(item.skill);
         boxRef.current?.focus();
@@ -487,27 +504,29 @@ export function PanelComposer(props: PanelComposerProps) {
       >
         {/* What the chat keeps in mind on every turn, above what goes with this message only. */}
         <PinnedChips scope={pinScope} onOpen={() => setPinsOpen(true)} />
-        <AttachmentBar files={staged} canSeeImages={readsImages} providerLabel={providerLabel} onRemove={(id) => ops.current.removeAttachment(id)} />
+        <AttachmentBar files={staged} numbered canSeeImages={readsImages} providerLabel={providerLabel} onRemove={markers.removeStaged} />
         {skill && <SkillChip name={skill.name} onRemove={() => setSkill(null)} />}
         <div className="relative flex flex-col">
           <GhostOverlay boxRef={boxRef} text={draft} ghost={completion.ghost} />
+          {/* With a marker in the text the layer draws it, in colour, and the box only its caret. */}
+          <MarkerOverlay boxRef={boxRef} text={draft} staged={staged.length} />
           <textarea
             ref={boxRef}
             data-ai-input="inline"
+            {...NO_WRITING_SUGGESTIONS}
             {...mentions.inputProps}
             value={draft}
             rows={1}
-            onChange={(e) => {
-              setDraft(e.target.value);
-              setCaret(e.target.selectionStart);
-            }}
-            onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
+            onChange={(e) => markers.edit(e.target.value, e.target.selectionStart)}
+            onSelect={(e) => setCaret(markers.snap(e.currentTarget))}
             onPaste={onPaste}
             onContextMenu={textMenu.onField}
             onKeyDown={onKeyDown}
             placeholder={sending ? t("chat.queuePlaceholder") : planMode ? t("assistant.planPlaceholder") : askLabel}
             aria-label={askLabel}
-            className="relative max-h-[180px] w-full resize-none bg-transparent px-1.5 py-1 text-[13px] leading-relaxed outline-none placeholder:text-[var(--cf-text-muted)]"
+            className={`relative max-h-[180px] w-full resize-none bg-transparent px-1.5 py-1 text-[13px] leading-relaxed outline-none placeholder:text-[var(--cf-text-muted)] ${
+              hasMarkers(draft, staged.length) ? "text-transparent caret-[var(--cf-text)]" : ""
+            }`}
           />
         </div>
         {/* Inside the box: what acts on this message — add to it, dictate it, send it. */}

@@ -645,7 +645,7 @@ export function WorkspaceChat({
       </div>
 
       <div className="relative shrink-0 border-t border-[var(--cf-border)] px-2.5 pb-2.5 pt-2">
-        <JumpToLatest show={showJump} newBelow={newBelow} onJump={() => toBottom(true)} />
+        <JumpToLatest show={showJump} newBelow={newBelow} working={session.sending} onJump={() => toBottom(true)} />
         {textMenu.menu}
         <PanelComposer
           surface="workspace"

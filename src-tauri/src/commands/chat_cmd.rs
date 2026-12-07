@@ -2074,6 +2074,20 @@ pub async fn chat_send(
     // How long to answer, and how to ask the user something back — `ai::chat_turn_rules`.
     if let Ok(conn) = db.0.lock() {
         engine_message.push_str(said.say("rules", &ai::chat_turn_rules(&conn)));
+        // HDP, only where the person turned it on: what it is, its rules in order and the ids of
+        // the standards (`standards::brief`), said once to a session; the detail is on demand.
+        // Here and not in the code map server's instructions, which Claude Code cuts at 4096
+        // characters (`standards::tools::POINTER`); every engine reads the turn.
+        let standards = if workspace_scope {
+            let enabled = crate::harness::enabled_projects(&conn, &conversation.workspace_id);
+            if enabled.is_empty() { String::new() } else { crate::standards::brief(&conn, None, &enabled) }
+        } else {
+            match project.as_ref() {
+                Some(p) if crate::harness::enabled_for(&conn, p) => crate::standards::brief(&conn, Some(p), &[]),
+                _ => String::new(),
+            }
+        };
+        engine_message.push_str(said.say("standards", &standards));
         // What the user pinned to this conversation (`context::pinned`): a file of a repository the
         // turn reaches, a note, a few lines of instructions — each said once to a session.
         let pins = crate::context::pinned::load(&conn, &conversation_id);

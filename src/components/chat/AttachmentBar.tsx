@@ -35,6 +35,7 @@ export function AttachmentBar({
   files,
   canSeeImages,
   providerLabel = "",
+  numbered = false,
   onRemove,
 }: {
   files: ChatAttachment[];
@@ -42,6 +43,8 @@ export function AttachmentBar({
   canSeeImages: boolean;
   /** The engine's name, for the warning on an image it cannot see. */
   providerLabel?: string;
+  /** Each chip shows its `n`, the number its `[[n]]` marker in the text carries (`lib/attachmentMarkers`). */
+  numbered?: boolean;
   onRemove: (attachmentId: string) => void;
 }) {
   const t = useT();
@@ -49,7 +52,7 @@ export function AttachmentBar({
 
   return (
     <div className="flex flex-wrap gap-1.5 px-1 pb-1.5">
-      {files.map((file) => {
+      {files.map((file, index) => {
         const blind = file.isImage && !canSeeImages;
         const className = `group flex max-w-[240px] items-center gap-1.5 rounded-md border px-2 py-1 text-[12px] ${
           blind
@@ -58,6 +61,7 @@ export function AttachmentBar({
         }`;
         const content = (
           <>
+            {numbered && <AttachmentNumber n={index + 1} />}
             {file.isImage ? (
               <ImageIcon size={12} className="shrink-0 text-[var(--cf-text-muted)]" />
             ) : (
@@ -93,5 +97,14 @@ export function AttachmentBar({
         );
       })}
     </div>
+  );
+}
+
+/** The `n` of an attachment, as its `[[n]]` marker in the text says it. */
+export function AttachmentNumber({ n }: { n: number }) {
+  return (
+    <span className="flex h-4 min-w-4 shrink-0 items-center justify-center rounded bg-[color-mix(in_oklab,var(--cf-accent)_18%,transparent)] px-1 font-mono text-[10px] font-semibold text-[var(--cf-accent)]">
+      {n}
+    </span>
   );
 }

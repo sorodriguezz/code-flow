@@ -184,33 +184,32 @@ fn age(conn: &Connection, id: &str, days: i64) {
 }
 
 #[test]
-fn duplicates_fold_into_one_and_secrets_are_redacted() {
+fn duplicates_fold_into_one_and_secrets_are_refused() {
     let conn = db();
     let a = create(&conn, new(Scope::Project, Kind::Convention, "Usar pnpm", "Nunca npm.", true)).unwrap();
     let b = create(&conn, new(Scope::Project, Kind::Convention, "usar PNPM.", "otra vez", true)).unwrap();
     assert_eq!(a.id, b.id);
     // Built at run time so the source never holds a token-shaped literal (GitHub push protection).
     let token = ["ghp_", "abcdefghijklmnopqrstuvwxyz0123456789"].concat();
-    let c = create(&conn, new(Scope::Project, Kind::Fact, "Token", &token, true)).unwrap();
-    assert!(c.body.contains("[REDACTED"));
+    // A secret is not hidden and kept: the memory is not written at all.
+    let refused = create(&conn, new(Scope::Project, Kind::Fact, "Token", &token, true)).unwrap_err();
+    assert!(refused.contains("Not saved"), "{refused}");
     assert_eq!(revisions(&conn, &a.id).unwrap().last().unwrap().action, "created");
 }
 
 #[test]
-fn evidence_is_redacted_like_the_title_and_the_body() {
+fn evidence_with_a_secret_or_personal_data_is_dropped() {
     let conn = db();
     let token = ["ghp_", "abcdefghijklmnopqrstuvwxyz0123456789"].concat();
     let mut proposal = agent("Servidor de pruebas", "Las pruebas usan el servidor de staging");
     proposal.evidence = vec![format!("log: export GITHUB_TOKEN={token}"), "src/app.ts".into(), "src/app.ts".into(), "  ".into()];
     let memory = propose(&conn, proposal).unwrap().0;
-    assert_eq!(memory.evidence.len(), 2, "blank and repeated entries are dropped");
-    assert!(memory.evidence.iter().all(|e| !e.contains("ghp_abc")), "{:?}", memory.evidence);
-    // A later proposal's evidence is redacted before it is merged in, too.
+    assert_eq!(memory.evidence, vec!["src/app.ts".to_string()], "the secret's line, blanks and repeats are dropped");
+    // A later proposal's evidence goes through the same before it is merged in.
     let mut again = agent("Servidor de pruebas", "");
-    again.evidence = vec![format!("otra pista {token}")];
+    again.evidence = vec![format!("otra pista {token}"), "escribir a ana.perez@example.com".into(), "src/staging.ts".into()];
     let memory = propose(&conn, again).unwrap().0;
-    assert_eq!(memory.evidence.len(), 3);
-    assert!(memory.evidence.iter().all(|e| !e.contains("ghp_abc")));
+    assert_eq!(memory.evidence, vec!["src/app.ts".to_string(), "src/staging.ts".to_string()]);
 }
 
 #[test]
@@ -659,4 +658,33 @@ fn repeated_reverts_propose_a_candidate() {
     // Asked again: nothing new, still one row.
     assert!(propose_from_experiences(&conn, "w1").unwrap().is_empty());
     assert_eq!(rows(&conn), 1);
+}
+
+#[test]
+fn a_memory_with_a_secret_or_personal_data_is_never_written() {
+    let conn = db();
+    for (title, body) in [
+        ("Acceso a prod", "La contraseña de prod es Hunter22!"),
+        ("Acceso", "password for staging: s3cr3t-pass"),
+        ("Paciente", "El paciente con RUT 12.345.678-5 tiene diabetes"),
+        ("Contacto", "Escribir a ana.perez@example.com para los informes"),
+        ("Pago", "Tarjeta de pruebas 4111 1111 1111 1111"),
+        ("Soporte", "Llamar al +56 9 8765 4321"),
+    ] {
+        let refused = create(&conn, new(Scope::Project, Kind::Fact, title, body, true)).unwrap_err();
+        assert!(refused.contains("Not saved"), "{body}: {refused}");
+    }
+    assert!(list(&conn, &Filter::default()).unwrap().is_empty());
+    // A rule about passwords is not a password, and an order number is not a card.
+    for (title, body) in [
+        ("Login", "La contraseña es obligatoria y se guarda en el keyring"),
+        ("Pedidos", "El pedido 1234567890123 se reprocesa con el script de colas"),
+    ] {
+        assert!(create(&conn, new(Scope::Project, Kind::Fact, title, body, true)).is_ok(), "{body}");
+    }
+    // An edit cannot put one in either.
+    let kept = create(&conn, new(Scope::Project, Kind::Fact, "Deploy", "Se despliega con make deploy", true)).unwrap();
+    let patch = Patch { body: Some("token = abcdef123456789".into()), ..Default::default() };
+    assert!(edit(&conn, &kept.id, patch, By::USER).unwrap_err().contains("Not saved"));
+    assert_eq!(get(&conn, &kept.id).unwrap().unwrap().body, "Se despliega con make deploy");
 }

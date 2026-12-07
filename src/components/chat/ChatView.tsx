@@ -144,6 +144,7 @@ export function ChatView() {
       if (!activeId) return;
       try {
         addAttachment(activeId, await chatAttachFile(activeId, path));
+        return true;
       } catch (e) {
         // The backend refuses a file that is too large, or one it cannot read. Both are worth
         // saying out loud — an attachment that silently fails to appear reads as the app losing it.
@@ -158,6 +159,7 @@ export function ChatView() {
       if (!activeId) return;
       try {
         addAttachment(activeId, await chatAttachBytes(activeId, name, Array.from(data)));
+        return true;
       } catch (e) {
         pushErrorToast(String(e));
       }
@@ -178,6 +180,7 @@ export function ChatView() {
     async (path: string) => {
       try {
         await attachPendingFile(path);
+        return true;
       } catch (e) {
         pushErrorToast(String(e));
       }
@@ -189,6 +192,7 @@ export function ChatView() {
     async (name: string, data: Uint8Array) => {
       try {
         await attachPendingBytes(name, data);
+        return true;
       } catch (e) {
         pushErrorToast(String(e));
       }

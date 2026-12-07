@@ -14,6 +14,13 @@ describe("splitAttachmentNote", () => {
     ]);
   });
 
+  it("reads the numbered lines the composer's markers point at", () => {
+    const stored = `haz que [[1]] cuadre con [[2]]${HEAD}- [[1]] a.png (/s/a.png)\n- [[2]] b.pdf (/s/b.pdf)`;
+    const { text, files } = splitAttachmentNote(stored);
+    expect(text).toBe("haz que [[1]] cuadre con [[2]]");
+    expect(files.map((file) => file.name)).toEqual(["a.png", "b.pdf"]);
+  });
+
   it("keeps a path with spaces and parentheses whole", () => {
     const stored = `mira${HEAD}- foto.JPG (/Users/a b/Library/App (1)/c-foto.JPG)`;
     expect(splitAttachmentNote(stored).files[0]).toEqual({

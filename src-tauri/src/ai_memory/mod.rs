@@ -393,11 +393,16 @@ fn live_in(conn: &Connection, place: &Place) -> rusqlite::Result<Vec<Memory>> {
     Ok(rows)
 }
 
-/// Evidence as stored: each entry redacted (a key in a log line is still a key), trimmed, capped,
-/// without repeats.
+/// Evidence as stored: trimmed, capped, without repeats, and **without any entry that holds a secret
+/// or personal data** ([`sensitive_kind`]) — dropped, not redacted: it is where the memory came from
+/// (a log line, a path), gathered by the writer rather than said, so losing one costs a pointer while
+/// keeping it would keep the data. The redaction stays behind it for what no pattern of ours reads.
 fn clean_evidence(items: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for item in items {
+        if sensitive_kind(item).is_some() {
+            continue;
+        }
         let item = crate::secret_scan::redact(item.trim()).0;
         let item: String = item.chars().take(MAX_EVIDENCE_CHARS).collect();
         if item.is_empty() || out.contains(&item) {
@@ -425,9 +430,63 @@ fn merge_evidence(existing: &[String], more: &[String]) -> Vec<String> {
     out
 }
 
+/// **A memory never holds a secret or anyone's personal data** (user, 2026-12-07: «JAMÁS debe guardar
+/// nada en memoria sobre secretos ni datos personales ni datos sensibles de personas, pacientes ni
+/// entidades, sobre todo contraseñas»). Not hidden and kept, as a redacted key used to be: the whole
+/// write is refused and says what it found, whoever wrote it — the chat, a flow, the pane — so the
+/// writer can say it again without the data. What a pattern can find is found here: credentials
+/// (the secret scan's rules, the providers' key shapes, `password=…`, «la contraseña es …»), e-mail
+/// addresses, RUTs, card numbers, IBANs and phone numbers, each checked (check digit, Luhn, mod 97).
+/// A patient's diagnosis or a person's name is not a pattern: that half is the chat's rule
+/// (`ai::MEMORY_RULES`).
+pub(crate) fn refuse_sensitive(text: &str) -> Result<(), String> {
+    match sensitive_kind(text) {
+        None => Ok(()),
+        Some(kind) => Err(format!(
+            "Not saved: the memory contains {kind}. Memories never keep secrets or personal data — say it again without it \
+             (\"the database password is in the keyring\", not the password)."
+        )),
+    }
+}
+
+/// What kind of sensitive data `text` holds, in words, or `None`.
+pub(crate) fn sensitive_kind(text: &str) -> Option<&'static str> {
+    if text.trim().is_empty() {
+        return None;
+    }
+    if crate::secret_scan::redact(text).1 > 0 || SPOKEN_PASSWORD.is_match(text) {
+        return Some("a password, key or token");
+    }
+    let kinds: Vec<String> = ["secret", "email", "rut", "card", "iban", "phone"].iter().map(|k| k.to_string()).collect();
+    let detectors = crate::flows::nodes::redact::detectors(&kinds, &[]).ok()?;
+    let mut found = std::collections::BTreeMap::new();
+    crate::flows::nodes::redact::redact_text(text, &detectors, crate::flows::nodes::redact::Mode::Placeholder, "", &mut found);
+    let first = ["secret", "rut", "card", "iban", "email", "phone"].into_iter().find(|kind| found.contains_key(*kind))?;
+    Some(match first {
+        "secret" => "a password, key or token",
+        "rut" => "a RUT",
+        "card" => "a card number",
+        "iban" => "a bank account number",
+        "email" => "an e-mail address",
+        _ => "a phone number",
+    })
+}
+
+/// A password said in words — «la contraseña es Hunter22!», "password for prod: s3cret" — which no
+/// `key=value` rule reads. The value must look like one (six or more characters with a digit or a
+/// symbol), so «la contraseña es obligatoria» is a rule about passwords, not one.
+static SPOKEN_PASSWORD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(
+        r"(?i)\b(?:contraseña|clave|password|passphrase|passwd|pin)\b[^\n.]{0,40}?(?:\bes\b|\bis\b|\bera\b|\bwas\b|:|=)\s*[«\x22'`]?(?P<v>[^\s«»\x22'`]*[0-9!@#$%^&*_+\-=?][^\s«»\x22'`]*)",
+    )
+    .expect("a shipped pattern compiles")
+});
+
 /// Title, body and evidence as stored: redacted first — a key is never a memory — and a title made
 /// from the body when only a body was given.
 fn cleaned(input: &NewMemory) -> Result<(String, String, Vec<String>), String> {
+    refuse_sensitive(&input.title)?;
+    refuse_sensitive(&input.body)?;
     let title = crate::secret_scan::redact(input.title.trim()).0;
     let body = crate::secret_scan::redact(input.body.trim()).0;
     if title.is_empty() && body.is_empty() {
@@ -790,6 +849,9 @@ pub struct Patch {
 }
 
 pub fn edit(conn: &Connection, id: &str, patch: Patch, by: By) -> Result<Memory, String> {
+    for text in [patch.title.as_deref(), patch.body.as_deref()].into_iter().flatten() {
+        refuse_sensitive(text)?;
+    }
     let current = get(conn, id).map_err(|e| e.to_string())?.ok_or("memory not found")?;
     let title = patch.title.map(|t| crate::secret_scan::redact(t.trim()).0).unwrap_or(current.title.clone());
     let body = patch.body.map(|b| crate::secret_scan::redact(b.trim()).0).unwrap_or(current.body.clone());

@@ -7,7 +7,7 @@ import {
   BookOpen,
   GitBranch,
   Globe,
-  Users,
+  Layers,
   Lock,
   Mic,
   Pin,
@@ -209,7 +209,7 @@ export const NoteTreeRow = memo(function NoteTreeRow({
         <Globe size={10} className="shrink-0 text-[var(--cf-text-muted)]" />
       )}
       {isBook && row.book.scope === "shared" && (
-        <Users size={10} aria-label={translate("scope.sharedBadge")} className="shrink-0 text-[var(--cf-text-muted)]" />
+        <Layers size={10} aria-label={translate("scope.sharedBadge")} className="shrink-0 text-[var(--cf-text-muted)]" />
       )}
 
       {isBook && row.book.local_only && <Lock size={10} className="shrink-0 text-[var(--cf-text-muted)]" />}

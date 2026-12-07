@@ -21,10 +21,11 @@ export interface NotedFile {
   isImage: boolean;
 }
 
-/** One `- name (path)` line. A stored name is sanitised to `[A-Za-z0-9._-]`, so it never holds a
- *  space and the first ` (` is where the path begins, whatever the path itself contains. */
+/** One `- [[n]] name (path)` line — or `- name (path)`, as notes were written before the numbers.
+ *  A stored name is sanitised to `[A-Za-z0-9._-]`, so it never holds a space and the first ` (` is
+ *  where the path begins, whatever the path itself contains. */
 function parseLine(line: string): NotedFile | null {
-  const match = /^- (\S+) \((.+)\)$/.exec(line.trim());
+  const match = /^- (?:\[\[\d+\]\] )?(\S+) \((.+)\)$/.exec(line.trim());
   if (!match) return null;
   const [, name, path] = match;
   return { name, path, isImage: IMAGE.test(name) };

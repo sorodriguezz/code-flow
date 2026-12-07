@@ -50,6 +50,9 @@ const MIN_LINE_CHARS = 3;
 export function ghostWanted(text: string, start: number, end: number): boolean {
   if (start !== end || end !== text.length) return false;
   if (text.trimStart().startsWith("/")) return false;
+  // A file just attached put its `[[n]]` at the caret (`lib/attachmentMarkers`): nothing was typed
+  // to continue, and a code model shown a bare marker answers with bytes, not words.
+  if (/\[\[\d+\]\]\s*$/.test(text)) return false;
   const line = text.slice(text.lastIndexOf("\n") + 1);
   return line.trim().length >= MIN_LINE_CHARS;
 }
@@ -96,6 +99,10 @@ const LOOP_WORDS = 4;
  * sentence, and at [`MAX_GHOST_CHARS`].
  */
 export function ghostTidy(answer: string, draft: string): string {
+  // Text, or nothing: a character that is no letter, mark, number, punctuation, symbol or space — a
+  // control, an unassigned or private-use code point, the replacement character — means the model
+  // answered with bytes, and the box drew a row of empty boxes (user report, 2026-12-07).
+  if (/[^\p{L}\p{M}\p{N}\p{P}\p{S}\p{Zs}]|[\uFFFC\uFFFD]/u.test(answer.replace(/[\t ]/g, " "))) return "";
   const words = [...answer.matchAll(/\S+/g)];
   const norm = (w: string) => w.toLocaleLowerCase().replace(/[.,;:!?¡¿"'()]/g, "");
   const tail = draft.split(/\s+/).filter(Boolean).slice(-40).map(norm);
@@ -276,28 +283,17 @@ export function useComposerGhost({
 }
 
 /**
- * Draws `ghost` after `text`, laid out exactly like the textarea it sits behind.
- *
- * Put it in a `relative` wrapper *before* the textarea, whose background is transparent: the ghost
- * shows through, and the caret, selection and clicks stay the textarea's. The metrics are copied
- * from the textarea's computed style rather than restated, so the wrap points match whatever
- * classes each composer gives its box.
+ * A layer drawn over a textarea with the same font, padding and scroll, so text in it lands on the
+ * textarea's own glyphs — the ghost after the caret, the attachments' markers in colour. Measured
+ * while `active`, and kept scrolled with the box.
  */
-export function GhostOverlay({
-  boxRef,
-  text,
-  ghost,
-}: {
-  boxRef: RefObject<HTMLTextAreaElement | null>;
-  text: string;
-  ghost: string | null;
-}) {
+export function useMirrorLayer(boxRef: RefObject<HTMLTextAreaElement | null>, active: boolean, text: string) {
   const layerRef = useRef<HTMLDivElement>(null);
   const [style, setStyle] = useState<CSSProperties>({});
 
   useLayoutEffect(() => {
     const box = boxRef.current;
-    if (!box || !ghost) return;
+    if (!box || !active) return;
     const css = getComputedStyle(box);
     const borders = parseFloat(css.borderLeftWidth) + parseFloat(css.borderRightWidth);
     // A scrollbar narrows the textarea's text column; the layer has none, so it pads by as much.
@@ -317,7 +313,7 @@ export function GhostOverlay({
     });
     const layer = layerRef.current;
     if (layer) layer.scrollTop = box.scrollTop;
-  }, [boxRef, text, ghost]);
+  }, [boxRef, text, active]);
 
   useEffect(() => {
     const box = boxRef.current;
@@ -329,6 +325,27 @@ export function GhostOverlay({
     return () => box.removeEventListener("scroll", sync);
   }, [boxRef]);
 
+  return { layerRef, style };
+}
+
+/**
+ * Draws `ghost` after `text`, laid out exactly like the textarea it sits behind.
+ *
+ * Put it in a `relative` wrapper *before* the textarea, whose background is transparent: the ghost
+ * shows through, and the caret, selection and clicks stay the textarea's. The metrics are copied
+ * from the textarea's computed style rather than restated, so the wrap points match whatever
+ * classes each composer gives its box.
+ */
+export function GhostOverlay({
+  boxRef,
+  text,
+  ghost,
+}: {
+  boxRef: RefObject<HTMLTextAreaElement | null>;
+  text: string;
+  ghost: string | null;
+}) {
+  const { layerRef, style } = useMirrorLayer(boxRef, Boolean(ghost), text);
   if (!ghost) return null;
   return (
     <div

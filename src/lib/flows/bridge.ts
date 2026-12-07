@@ -85,7 +85,8 @@ export const SERVICE_LIST_COMMANDS = new Set([
 
 /** What the window would have re-read after making the call itself. Never fails the call: the
  *  command already ran, and a list that refreshes late is not the model's error to report. */
-async function afterAppInvoke(command: string): Promise<void> {
+async function afterAppInvoke(command: string, args: Record<string, unknown>): Promise<void> {
+  if (command.startsWith("flows_")) return afterFlowCommand(command, args);
   if (!SERVICE_LIST_COMMANDS.has(command)) return;
   try {
     const [{ useServicesStore }, { useWorkspaceStore }] = await Promise.all([
@@ -98,6 +99,29 @@ async function afterAppInvoke(command: string): Promise<void> {
     // The next load (opening the panel, switching workspace) reads it.
   }
 }
+
+/**
+ * A flow the model changed, put on screen: the flow it saved replaces the open canvas when the user
+ * has nothing unsaved there (`reloadShared` — the path a teammate's version takes; with unsaved
+ * edits the next save conflicts and asks), and the tree re-reads after anything that renames,
+ * moves, creates or deletes one. Without it the editor kept the old document and its autosave
+ * would have written it back over the model's change.
+ */
+async function afterFlowCommand(command: string, args: Record<string, unknown>): Promise<void> {
+  if (FLOW_READS.test(command)) return;
+  try {
+    const { useFlowsStore } = await import("../../state/flowsStore");
+    const store = useFlowsStore.getState();
+    const id = typeof args.id === "string" ? args.id : typeof args.flowId === "string" ? args.flowId : null;
+    if (command === "flows_save_flow" && id) await store.reloadShared(id);
+    else await store.refresh();
+  } catch {
+    // The next load (opening the flow, switching workspace) reads it.
+  }
+}
+
+/** The flow commands that change nothing on screen: reads, runs and their logs. */
+const FLOW_READS = /^flows_(get|list|load|node_catalog|connectors|connector_options|context|metrics|failed_runs|active_runs|armed_names|preview|trigger_status|run|retry_run|cancel_run|tests_|table_rows|tables_list|version_content|webhook_base|mcp_info|missing_programs|ai_|local_models|chat_assistants|cli_command|published_nodes|run_)/;
 
 const handlers: Record<string, Handler> = {
   "dbml.fromSchema": dbmlAnswer,
@@ -115,7 +139,7 @@ const handlers: Record<string, Handler> = {
     const { command, args } = payload as { command: string; args: Record<string, unknown> };
     const { invoke } = await import("@tauri-apps/api/core");
     const answer = await invoke(command, args ?? {});
-    await afterAppInvoke(command);
+    await afterAppInvoke(command, args ?? {});
     return answer;
   },
   /** A saved request as a complete curl line, nothing sent (`api_request_curl`). */

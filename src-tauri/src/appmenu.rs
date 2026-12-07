@@ -34,9 +34,10 @@
 /// Every id this menu's own items carry. Anything else reaching the handler is another menu's item
 /// — the tray's, which Tauri delivers to every global menu listener — and must be left alone: see
 /// `tray::tray_action` for what answering it used to do.
-const APP_MENU_IDS: [&str; 13] = [
+const APP_MENU_IDS: [&str; 14] = [
     "edit-undo",
     "edit-redo",
+    "edit-redo-y",
     "edit-select-all",
     "close-window",
     "quit",
@@ -60,7 +61,7 @@ fn is_app_menu_item(id: &str) -> bool {
 fn menu_chord(id: &str) -> Option<&'static str> {
     Some(match id {
         "edit-undo" => "undo",
-        "edit-redo" => "redo",
+        "edit-redo" | "edit-redo-y" => "redo",
         "edit-select-all" => "selectAll",
         "close-window" => "closeWindow",
         _ => return None,
@@ -221,6 +222,10 @@ fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     // The app's own, not `PredefinedMenuItem`'s — see the module note.
     let undo = MenuItem::with_id(app, "edit-undo", words.undo, true, Some("Cmd+Z"))?;
     let redo = MenuItem::with_id(app, "edit-redo", words.redo, true, Some("Cmd+Shift+Z"))?;
+    // ⌘Y too, the redo Windows taught everyone: under the multiwebview a ⌘-chord with no item here
+    // never reaches the page at all, so the canvases' and fields' own ⌘Y answered nothing on macOS.
+    // Both items forward the same chord; the menu showing both says each works.
+    let redo_y = MenuItem::with_id(app, "edit-redo-y", words.redo, true, Some("Cmd+Y"))?;
     let select_all = MenuItem::with_id(app, "edit-select-all", words.select_all, true, Some("Cmd+A"))?;
     let close_window = MenuItem::with_id(app, "close-window", words.close_window, true, Some("Cmd+W"))?;
 
@@ -231,6 +236,7 @@ fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         &[
             &undo,
             &redo,
+            &redo_y,
             &PredefinedMenuItem::separator(app)?,
             &PredefinedMenuItem::cut(app, Some(words.cut))?,
             &PredefinedMenuItem::copy(app, Some(words.copy))?,
@@ -393,7 +399,7 @@ mod tests {
     /// Each forwarded item names a chord `lib/menuChords.ts` knows, and is one of the menu's own.
     #[test]
     fn the_forwarded_items_name_the_chords_the_page_replays() {
-        for (id, chord) in [("edit-undo", "undo"), ("edit-redo", "redo"), ("edit-select-all", "selectAll"), ("close-window", "closeWindow")] {
+        for (id, chord) in [("edit-undo", "undo"), ("edit-redo", "redo"), ("edit-redo-y", "redo"), ("edit-select-all", "selectAll"), ("close-window", "closeWindow")] {
             assert_eq!(menu_chord(id), Some(chord));
             assert!(is_app_menu_item(id));
         }

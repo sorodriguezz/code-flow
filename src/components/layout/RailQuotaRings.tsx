@@ -16,13 +16,15 @@ const R_OUTER = SIZE / 2 - STROKE / 2 - 0.5;
 const R_INNER = R_OUTER - STROKE - 1.25;
 const MIN_USED_PERCENT = 0;
 const MAX_USED_PERCENT = 100;
-const YELLOW_THRESHOLD_PERCENT = 50;
-const ORANGE_THRESHOLD_PERCENT = 75;
+/** Yellow from 75% used, red past 90% — and nothing in between (user, 2026-12-07). It went yellow at
+ *  half, orange at three quarters and red only when nothing was left, which warned too early and
+ *  then too late. */
+const YELLOW_THRESHOLD_PERCENT = 75;
+const RED_THRESHOLD_PERCENT = 90;
 const WARNING_STROKE = STROKE + 0.5;
 const RING_STYLE = {
   normal: { severity: "normal", stroke: "color-mix(in oklab, var(--cf-accent) 60%, transparent)", width: STROKE, glow: undefined },
   yellow: { severity: "yellow", stroke: "#eab308", width: WARNING_STROKE, glow: "drop-shadow(0 0 2px rgba(234,179,8,0.7))" },
-  orange: { severity: "orange", stroke: "#f97316", width: WARNING_STROKE, glow: "drop-shadow(0 0 2px rgba(249,115,22,0.7))" },
   red: { severity: "critical", stroke: "#ef4444", width: WARNING_STROKE, glow: "drop-shadow(0 0 2px rgba(239,68,68,0.75))" },
 };
 const SESSION_SEGMENTS = 5;
@@ -40,8 +42,7 @@ const TRACK_STROKE = "var(--cf-border)";
 const SEGMENT_CLASS_NAME = "cf-quota-segment";
 
 function ringStyleFor(used: number) {
-  if (used >= MAX_USED_PERCENT) return RING_STYLE.red;
-  if (used >= ORANGE_THRESHOLD_PERCENT) return RING_STYLE.orange;
+  if (used > RED_THRESHOLD_PERCENT) return RING_STYLE.red;
   if (used >= YELLOW_THRESHOLD_PERCENT) return RING_STYLE.yellow;
   return RING_STYLE.normal;
 }

@@ -16,7 +16,7 @@
  * `NoteExplorer` and the group chooser in `DbExplorer` already use.
  */
 
-import { Globe, House, FolderInput, Users } from "lucide-react";
+import { FolderInput, Globe, House, Layers } from "lucide-react";
 
 import type { MenuItem } from "../components/common/ContextMenu";
 import { translate } from "../state/languageStore";
@@ -102,7 +102,7 @@ export function scopeMenuItems({
   if (share) {
     items.push({
       label: translate("scope.shareWith"),
-      icon: Users,
+      icon: Layers,
       onClick: () => {
         const home = share.home ?? useWorkspaceStore.getState().activeWorkspaceId ?? "";
         useScopeShareStore.getState().open({

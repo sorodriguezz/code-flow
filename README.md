@@ -12,7 +12,7 @@ and watch its build; test the endpoint, query the database, look inside the brok
 machine or the container it runs on without leaving the window. **You decide which model does
 what.**
 
-![version](https://img.shields.io/badge/version-3.0.1-6C5CE7)
+![version](https://img.shields.io/badge/version-3.0.2-6C5CE7)
 ![platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-2D3436)
 ![providers](https://img.shields.io/badge/AI-7%20engines-00B894)
 ![languages](https://img.shields.io/badge/languages-EN%20%7C%20ES-0984E3)
@@ -59,7 +59,7 @@ workspace: Keyring, Chat, Containers and Tools.
 | **Specs** | Documentation, stories, acceptance criteria and tests, written here and published where your team reads them |
 | **Remote** | SSH hosts with their shells, tunnels, files and screens, plus S3 and Azure storage |
 | **Notes** | Markdown notebooks with tags, templates, an AI panel and recorded meetings |
-| **Diagrams** | Flowcharts, ER diagrams and whiteboards — DBML and the full draw.io |
+| **Diagrams** | Flowcharts, ER diagrams, whiteboards and Mermaid — DBML, the full draw.io, and Draw with AI in all of them |
 | **Keyring** | Llavero: passwords, keys, cards and documents, encrypted under a master password |
 | **Chat** | Conversations with your AI CLIs in one list, with or without a repository |
 | **Flows** | Node-based automations: schedules, scripts, APIs and AI |
@@ -285,6 +285,12 @@ same box to write in.
   credentials.
 - **Pinned context**: a file, a note or instructions a chat keeps in mind without pasting them
   again. They travel once per engine session, and again only when they change.
+- **Attachments numbered in the text**: an image, a document or any file you attach, paste or drop
+  shows above the box and leaves its marker `[[1]]`, `[[2]]`… where the caret was, so you can write
+  "make [[1]] match [[2]]" without naming files. The marker shows in colour and is deleted
+  whole if you touch any part of it. Removing the attachment deletes its marker,
+  deleting the marker removes the attachment, and the others are renumbered. In the sent message,
+  each marker shows its file on hover.
 - **An approval says which chat is asking**, and shows up in the window that chat is in.
 - **«Ask the chat»** from the file tree, Changes, a log, a database result, an API client response
   or a note. It leaves the text in the box; it never sends by itself.
@@ -406,8 +412,11 @@ workspace or for one repository, and the repository's setting wins.
 
 - **Engineering standards, matched to the stack**: clean code, SOLID, layered architecture, design
   patterns, error handling, security, testing, debugging, API design, dependencies and SQL, plus
-  guides for TypeScript, NestJS, React, Java and Python. The AI gets a short index and opens a
-  standard only when it is about to write that kind of code, once per conversation.
+  guides for TypeScript, NestJS, React, Java and Python. Once per conversation the chat is told
+  what HDP is, its rules in order of precedence and the names of the standards that apply, with any
+  engine. It opens a standard only when it is about to write that kind of code, once per
+  conversation, and asks for the rest (what each standard covers, the layout) when it needs it.
+  Nothing of this is sent when HDP is off.
 - **The repository's own rules win.** `AGENTS.md`, `CLAUDE.md` and the repository's skills
   (`.ai/skills/`) rank above the standards, and the standards rank above copying existing code that
   has bad practices in it.

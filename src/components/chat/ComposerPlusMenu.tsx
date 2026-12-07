@@ -122,6 +122,7 @@ export function ComposerPlusMenu({
               setOpen(false);
               onPinContext();
             }}
+            title={t("chatPins.menuHint")}
             className="flex w-full items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-[12px] text-[var(--cf-text)] hover:bg-[var(--cf-hover)]"
           >
             <Pin size={13} className="shrink-0 text-[var(--cf-text-muted)]" />

@@ -1946,7 +1946,7 @@
 {"name":"flows_save_flow","area":"flows","risk":"write","args":[{"name":"id","type":"String","optional":false},
 {"name":"spec","type":"String","optional":false},
 {"name":"expectedVersion","type":"Option<i64>","optional":true},
-{"name":"keepTrust","type":"Option<bool>","optional":true}],"returns":"Result<FlowSaved, String>","doc":"The autosave path."},
+{"name":"keepTrust","type":"Option<bool>","optional":true}],"returns":"Result<FlowSaved, String>","doc":"Saves a flow's whole document — `spec` as `flows_get_flow` returns it, every node and connection — and is the editor's autosave path."},
 {"name":"flows_save_template","area":"flows","risk":"write","args":[{"name":"flowId","type":"String","optional":false},
 {"name":"name","type":"String","optional":false},
 {"name":"replace","type":"Option<String>","optional":true}],"returns":"Result<flow_queries::FlowTemplateMeta, String>","doc":"Saves a flow as a template: a new one, or over `replace`."},

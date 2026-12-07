@@ -13,7 +13,7 @@ import {
   FolderCode,
   FolderOpen,
   Globe,
-  Users,
+  Layers,
   Grid2x2X,
   FolderPlus,
   Hash,
@@ -1313,7 +1313,7 @@ function ConnectionBranch({
                   aria-label={t(row.scope === "shared" ? "scope.sharedBadge" : "scope.globalBadge")}
                   className="flex shrink-0 items-center text-[var(--cf-text-faint)]"
                 >
-                  {row.scope === "shared" ? <Users size={12} /> : <Globe size={12} />}
+                  {row.scope === "shared" ? <Layers size={12} /> : <Globe size={12} />}
                 </span>
               )}
             </span>

@@ -2045,6 +2045,17 @@ async fn answer(access: &Access, message: Value) -> Option<Value> {
             // Said only where there is something to say: a workspace without reference repositories
             // is told nothing about them, nor one without contexts waiting about those.
             let mut instructions = instructions.to_string();
+            // HDP first, and only a pointer: what comes late in a long text is what Claude Code cuts
+            // (`standards::tools::POINTER`).
+            if !access.codi && !access.grounding && crate::standards::tools::offered(&access.root, &access.session) {
+                instructions.push_str(crate::standards::tools::POINTER);
+            }
+            // The rest of the app, said early for the same reason: a model that never opened
+            // app_commands told the user it had no tool that edits a flow (2026-12-07).
+            if !access.codi && !access.grounding {
+                instructions.push_str(crate::flows::chat_tools::INSTRUCTIONS);
+                instructions.push_str(crate::app_gateway::POINTER);
+            }
             if !access.codi && !access.grounding && contexts_waiting(&access.root).await > 0 {
                 instructions.push_str(&format!(
                     " Some of the workspace's contexts are listed by name instead of included: {} reads one when the question needs it.",
@@ -2074,9 +2085,6 @@ async fn answer(access: &Access, message: Value) -> Option<Value> {
                      answer to filter — app_run runs them as one short script and hands back only what it returns, which saves the \
                      round trips and the tokens; one or two calls are app_call's.",
                 );
-            }
-            if !access.codi && !access.grounding && crate::standards::tools::offered(&access.root, &access.session) {
-                instructions.push_str(&crate::standards::tools::instructions(&access.root, &access.session));
             }
             if !access.codi && !access.grounding && crate::design::tools::has_designs(&access.root, &access.session) {
                 instructions.push_str(crate::design::tools::INSTRUCTIONS);
@@ -2176,6 +2184,10 @@ async fn answer(access: &Access, message: Value) -> Option<Value> {
             if !access.grounding {
                 tools.extend(crate::design::tools::schemas(access.acts));
             }
+            // The workspace's flows (`flows::chat_tools`): read and, on a turn that may act, fixed.
+            if !access.grounding {
+                tools.extend(crate::flows::chat_tools::schemas(access.acts));
+            }
             // «Hilo» (`crate::links`): what a note, a story, a design, a ticket or a pull request
             // is tied to — read under the rules for what leaves the computer.
             if !access.grounding {
@@ -2235,6 +2247,16 @@ async fn answer(access: &Access, message: Value) -> Option<Value> {
                     conversation: access.run.as_deref().and_then(crate::chat_refs::delegate::conversation_of_run).map(|(conv, _)| conv),
                 };
                 return Some(match crate::design::tools::call(&caller, name, &args).await {
+                    Ok(text) => text_result(id, text, false),
+                    Err(error) => text_result(id, error, true),
+                });
+            }
+            if crate::flows::chat_tools::is_tool(name) {
+                if access.grounding {
+                    return Some(text_result(id, format!("{name} is not available to this run"), true));
+                }
+                let caller = crate::flows::chat_tools::Caller { root: access.root.clone(), session: access.session.clone(), acts: access.acts };
+                return Some(match crate::flows::chat_tools::call(&caller, name, &args).await {
                     Ok(text) => text_result(id, text, false),
                     Err(error) => text_result(id, error, true),
                 });
@@ -2528,7 +2550,7 @@ mod tests {
         // so does the whole app (`app_gateway`).
         let own: Vec<String> = tool_names(&reply)
             .into_iter()
-            .filter(|n| !INFRA_TOOLS.contains(&n.as_str()) && !crate::chat_refs::is_tool(n) && !crate::app_gateway::is_tool(n) && !crate::browser_tools::is_tool(n) && !crate::team::designer::is_tool(n) && !crate::crew::board_tools::is_tool(n) && !crate::design::tools::is_tool(n) && !crate::links::tools::is_tool(n) && n != PERMISSION_PROMPT_TOOL)
+            .filter(|n| !INFRA_TOOLS.contains(&n.as_str()) && !crate::chat_refs::is_tool(n) && !crate::app_gateway::is_tool(n) && !crate::browser_tools::is_tool(n) && !crate::team::designer::is_tool(n) && !crate::crew::board_tools::is_tool(n) && !crate::design::tools::is_tool(n) && !crate::flows::chat_tools::is_tool(n) && !crate::links::tools::is_tool(n) && n != PERMISSION_PROMPT_TOOL)
             .collect();
         // The map's queries are there too, each naming one of the workspace's repositories in `repo`.
         let expected: Vec<&str> = ["search_knowledge", "recall", "read_note"]
@@ -2648,7 +2670,7 @@ mod tests {
         // as in the workspace chat's test. This counted them as they were added and went stale.
         let own: Vec<String> = tool_names(&reply)
             .into_iter()
-            .filter(|n| !INFRA_TOOLS.contains(&n.as_str()) && !crate::chat_refs::is_tool(n) && !crate::app_gateway::is_tool(n) && !crate::browser_tools::is_tool(n) && !crate::team::designer::is_tool(n) && !crate::crew::board_tools::is_tool(n) && !crate::design::tools::is_tool(n) && !crate::links::tools::is_tool(n) && n != PERMISSION_PROMPT_TOOL)
+            .filter(|n| !INFRA_TOOLS.contains(&n.as_str()) && !crate::chat_refs::is_tool(n) && !crate::app_gateway::is_tool(n) && !crate::browser_tools::is_tool(n) && !crate::team::designer::is_tool(n) && !crate::crew::board_tools::is_tool(n) && !crate::design::tools::is_tool(n) && !crate::flows::chat_tools::is_tool(n) && !crate::links::tools::is_tool(n) && n != PERMISSION_PROMPT_TOOL)
             .collect();
         let expected: Vec<&str> = MAP_TOOLS
             .iter()

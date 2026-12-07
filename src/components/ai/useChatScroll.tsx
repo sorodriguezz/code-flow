@@ -70,21 +70,51 @@ export function useChatScroll({ conversationId, active, pulse }: { conversationI
   return { scrollRef, contentRef, onScroll, toBottom, showJump, newBelow };
 }
 
-/** The round ↓ above the composer, with a dot when something landed below while reading above. */
-export function JumpToLatest({ show, newBelow, onJump }: { show: boolean; newBelow: boolean; onJump: () => void }) {
+/**
+ * The round ↓ above the composer, with a dot when something landed below while reading above.
+ * While the chat is answering (`working`) the arrow gives way to three moving dots, so a reader
+ * scrolled up sees the reply is still being written; a click still goes down to it.
+ */
+export function JumpToLatest({
+  show,
+  newBelow,
+  working = false,
+  onJump,
+}: {
+  show: boolean;
+  newBelow: boolean;
+  working?: boolean;
+  onJump: () => void;
+}) {
   const t = useT();
   if (!show) return null;
-  const label = newBelow ? t("chat.jumpToLatestNew") : t("chat.jumpToLatest");
+  const label = working ? t("chat.jumpToLatestWorking") : newBelow ? t("chat.jumpToLatestNew") : t("chat.jumpToLatest");
   return (
     <button
       type="button"
       onClick={onJump}
       title={label}
       aria-label={label}
-      className="absolute bottom-full left-1/2 z-10 mb-2 flex h-8 w-8 -translate-x-1/2 items-center justify-center rounded-full border border-[var(--cf-border)] bg-[var(--cf-surface-raised)] text-[var(--cf-text)] shadow-[var(--cf-shadow)] transition-colors hover:bg-[var(--cf-hover)]"
+      className={`absolute bottom-full left-1/2 z-10 mb-2 flex h-8 -translate-x-1/2 items-center justify-center rounded-full border border-[var(--cf-border)] bg-[var(--cf-surface-raised)] text-[var(--cf-text)] shadow-[var(--cf-shadow)] transition-colors hover:bg-[var(--cf-hover)] ${
+        working ? "px-3" : "w-8"
+      }`}
     >
-      <ArrowDown size={15} />
-      {newBelow && <span aria-hidden className="absolute right-0.5 top-0.5 h-2 w-2 rounded-full bg-[var(--cf-accent-fill)]" />}
+      {working ? (
+        <span aria-hidden className="flex items-center gap-[3px]">
+          {[0, 1, 2].map((i) => (
+            <span
+              key={i}
+              className="cf-bounce-dot h-1 w-1 rounded-full bg-[var(--cf-accent-fill)]"
+              style={{ animationDelay: `${i * 0.15}s` }}
+            />
+          ))}
+        </span>
+      ) : (
+        <>
+          <ArrowDown size={15} />
+          {newBelow && <span aria-hidden className="absolute right-0.5 top-0.5 h-2 w-2 rounded-full bg-[var(--cf-accent-fill)]" />}
+        </>
+      )}
     </button>
   );
 }

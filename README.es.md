@@ -12,7 +12,7 @@ request y mira su build; prueba el endpoint, consulta la base de datos, mira den
 entra a la máquina o al contenedor donde corre, sin salir de la ventana. **Tú decides qué modelo
 hace qué.**
 
-![versión](https://img.shields.io/badge/versión-3.0.1-6C5CE7)
+![versión](https://img.shields.io/badge/versión-3.0.2-6C5CE7)
 ![plataforma](https://img.shields.io/badge/plataforma-Windows%20%7C%20macOS-2D3436)
 ![proveedores](https://img.shields.io/badge/IA-7%20motores-00B894)
 ![idiomas](https://img.shields.io/badge/idiomas-EN%20%7C%20ES-0984E3)
@@ -59,7 +59,7 @@ workspace: Llavero, Chat, Contenedores y Herramientas.
 | **Especificación** | Documentación, historias, criterios de aceptación y pruebas, escritas aquí y publicadas donde tu equipo las lee |
 | **Remoto** | Hosts SSH con sus shells, túneles, archivos y pantallas, más almacenamiento en S3 y Azure |
 | **Notas** | Cuadernos en Markdown con etiquetas, plantillas, panel de IA y reuniones grabadas |
-| **Diagramas** | Diagramas de flujo, ER y pizarras — DBML y draw.io completo |
+| **Diagramas** | Diagramas de flujo, ER, pizarras y Mermaid — DBML, draw.io completo y «Dibujar con IA» en todos |
 | **Llavero** | Contraseñas, claves, tarjetas y documentos, cifrados con una contraseña maestra |
 | **Chat** | Conversaciones con tus CLI de IA en una sola lista, con o sin repositorio |
 | **Flujos** | Automatizaciones con nodos: horarios, scripts, APIs e IA |
@@ -288,6 +288,11 @@ misma caja para escribir.
   dirección ni sus credenciales.
 - **Contexto fijado**: un archivo, una nota o unas instrucciones que un chat tiene presentes sin
   volver a pegarlas. Viajan una vez por sesión del motor, y de nuevo solo si cambian.
+- **Adjuntos con número en el texto**: una imagen, un documento o cualquier archivo que adjuntas,
+  pegas o arrastras aparece arriba de la caja y deja su marcador `[[1]]`, `[[2]]`… donde estaba el
+  cursor. Así puedes escribir «haz que [[1]] cuadre con [[2]]» sin nombrar archivos. El marcador se ve
+  en color y se borra entero si tocas cualquier parte. Quitar el adjunto borra su marcador, borrar el marcador quita el adjunto, y los demás se renumeran. En el
+  mensaje enviado, cada marcador muestra el archivo al pasar el mouse.
 - **Una aprobación dice qué chat la pide**, y aparece en la ventana donde está ese chat.
 - **«Preguntar al chat»** desde el árbol de archivos, Cambios, un log, un resultado de base de
   datos, una respuesta del cliente de API o una nota. Deja el texto en la caja; nunca lo envía solo.
@@ -415,8 +420,11 @@ IA › HDP**, para todo un workspace o para un repositorio, y el ajuste del repo
 
 - **Estándares de ingeniería, según el stack**: código limpio, SOLID, arquitectura en capas,
   patrones de diseño, manejo de errores, seguridad, testing, depuración, diseño de APIs,
-  dependencias y SQL, más guías de TypeScript, NestJS, React, Java y Python. La IA recibe un índice
-  corto y abre un estándar solo cuando va a escribir ese tipo de código, una vez por conversación.
+  dependencias y SQL, más guías de TypeScript, NestJS, React, Java y Python. Una vez por
+  conversación el chat recibe qué es HDP, sus reglas en orden de precedencia y los nombres de los
+  estándares que aplican, con cualquier motor. Abre un estándar solo cuando va a escribir ese tipo de
+  código, una vez por conversación, y pide lo demás (qué cubre cada estándar, la estructura) cuando
+  lo necesita. Con HDP apagado no se envía nada de esto.
 - **Las reglas del repositorio mandan.** `AGENTS.md`, `CLAUDE.md` y las skills del propio
   repositorio (`.ai/skills/`) ganan sobre los estándares, y los estándares ganan sobre copiar código
   existente con malas prácticas.

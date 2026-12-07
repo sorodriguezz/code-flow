@@ -154,8 +154,9 @@ pub fn flows_create_flow(
         .map_err(|e| e.to_string())
 }
 
-/// The autosave path. Validated before the lock is taken: parsing a large flow is not something to
-/// hold the whole database's connection for.
+/// Saves a flow's whole document — `spec` as `flows_get_flow` returns it, every node and connection
+/// — and is the editor's autosave path. Validated before the lock is taken: parsing a large flow is
+/// not something to hold the whole database's connection for.
 /// `keep_trust: false` is the save of a change the user did not write — an accepted AI proposal:
 /// a trusted flow whose commands change that way goes back to "not reviewed". Absent means `true`.
 #[tauri::command]

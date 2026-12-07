@@ -35,6 +35,7 @@ import {
   Star,
   Trash2,
   Unlink,
+  Layers,
   Users,
 } from "lucide-react";
 import { EmptyState } from "../common/EmptyState";
@@ -523,7 +524,7 @@ function TreeRowBase({
           title={t(global === "shared" ? "scope.sharedBadge" : "scope.globalBadge")}
           className="flex h-5 w-5 shrink-0 items-center justify-center text-[var(--cf-text-faint)]"
         >
-          {global === "shared" ? <Users size={13} /> : <Globe size={13} />}
+          {global === "shared" ? <Layers size={13} /> : <Globe size={13} />}
         </span>
       )}
 

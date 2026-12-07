@@ -72,6 +72,12 @@ struct Command {
 
 static CATALOG: LazyLock<Vec<Command>> = LazyLock::new(|| serde_json::from_str(include_str!("app_catalog.json")).unwrap_or_default());
 
+/// The line the map server's instructions carry about the rest of the app (`codemap::mcp`): short,
+/// and early, since Claude Code cuts long instructions. A model that had not looked at
+/// `app_commands` told the user none of its tools edits a flow (2026-12-07).
+pub const POINTER: &str = " The rest of CodeFlow (notes, boards, pull requests, remote hosts…) is in app_commands and \
+app_call: look there before saying something in the app cannot be done.";
+
 pub const LIST_TOOL: &str = "app_commands";
 pub const CALL_TOOL: &str = "app_call";
 /// The script — see `crate::app_script`. Offered only where the run's provider has scripts on
@@ -545,6 +551,18 @@ pub(crate) fn admit(scope: &Scope, name: &str, raw_args: Option<&Value>) -> Resu
         Some(_) => return Err("args must be an object".into()),
     };
     keep_models_switch(name, &mut call_args);
+    // **A flow a model saves never carries trust.** Trust says the user looked at what the flow runs;
+    // the editor's own autosave keeps it because the user wrote the change. A model's change keeps it
+    // only where it did not touch what runs (the hash still matches), so a changed command waits for
+    // the user's review like an accepted AI proposal does (`flow_queries::save_spec`).
+    if name == "flows_save_flow" {
+        call_args.insert("keepTrust".into(), Value::Bool(false));
+    }
+    if command.area == "flows" {
+        if let Some(why) = flow_elsewhere(scope, &call_args) {
+            return Err(format!("Not called: {why}."));
+        }
+    }
     let risk = risk_of_call(command, &call_args);
     let missing: Vec<&str> = command.args.iter().filter(|a| !a.optional && !call_args.contains_key(&a.name)).map(|a| a.name.as_str()).collect();
     if !missing.is_empty() {
@@ -604,6 +622,19 @@ const CONTAINER_ACTIONS_UNDONE: &[&str] = &["start", "stop", "restart", "pause",
 /// How risky this call is: the catalogue's risk, read off the name, raised by what the arguments say
 /// where one command does very different things — `containers_act` starts a container or deletes a
 /// cluster's pods by its `action` (2026-11-24).
+/// The commands that commit, or open or merge a pull request — see [`risk_of_call`]. Pushes are
+/// `destructive` in the catalogue already.
+const GIT_PUBLISHING: &[&str] = &[
+    "commit",
+    "amend_commit",
+    "collab_commit",
+    "scaffold_initial_commit",
+    "create_pull_request",
+    "merge_pull_request",
+    "merge_pr_link",
+    "act_on_pull_request",
+];
+
 fn risk_of_call(command: &Command, args: &serde_json::Map<String, Value>) -> String {
     if command.name == "containers_act" {
         let action = args.get("action").and_then(Value::as_str).unwrap_or_default();
@@ -614,6 +645,12 @@ fn risk_of_call(command: &Command, args: &serde_json::Map<String, Value>) -> Str
     // A team whose members ask nothing (`team::Policy::permissions`): saving one like that, or
     // starting a run with it, is the user's to approve — a model does not hand agents «Completo».
     let full = |policy: Option<&Value>| policy.and_then(|p| p.get("permissions")).and_then(Value::as_str) == Some(crate::team::FULL_PERMISSIONS);
+    // What leaves the working tree for the repository's history or for the team — a commit, a pull
+    // request, its merge — is the user's yes, like a push already is: the chat does it only when
+    // asked (user, 2026-12-07), and asking is answered by the approval, not by the model's reading.
+    if GIT_PUBLISHING.contains(&command.name.as_str()) {
+        return "destructive".into();
+    }
     match command.name.as_str() {
         "team_save" if full(args.get("team").and_then(|team| team.get("policy"))) => return "destructive".into(),
         "team_start" if full(args.get("policy")) => return "destructive".into(),
@@ -664,6 +701,15 @@ pub(crate) async fn invoke_within(app: &AppHandle, admitted: &Admitted, timeout:
 /// sets on it. A model may save one (asked first), but not move that switch: a record it saves
 /// keeps the switch it had, and a new one is born closed — done before the person is asked, so what
 /// they approve is what is saved.
+/// A flow named by id (`id`, `flowId`) that the run's workspace does not reach — its home, a global
+/// one, or one shared with it. An id that is not a flow's (a folder, a run, a credential) says nothing.
+fn flow_elsewhere(scope: &Scope, args: &serde_json::Map<String, Value>) -> Option<String> {
+    let workspace = scope.workspace_id.as_deref()?;
+    let id = ["id", "flowId"].iter().find_map(|key| args.get(*key).and_then(Value::as_str))?;
+    let meta = crate::ai_usage::with_conn(|conn| crate::db::flow_queries::get_meta(conn, id).ok().flatten()).flatten()?;
+    (!meta.reaches(workspace)).then(|| format!("the flow {:?} belongs to another workspace", meta.name))
+}
+
 fn keep_models_switch(name: &str, args: &mut serde_json::Map<String, Value>) {
     let key = match name {
         "messaging_save_connection" => "connection",
@@ -1004,6 +1050,29 @@ mod tests {
         assert!(cut.len() < MAX_ANSWER + 100, "{}", cut.len());
         assert!(cut.ends_with("one item]"), "{}", &cut[cut.len() - 40..]);
         assert_eq!(clip("corto".into()), "corto");
+    }
+
+    #[test]
+    fn committing_and_pull_requests_wait_for_the_users_yes() {
+        for name in GIT_PUBLISHING {
+            let command = CATALOG.iter().find(|c| c.name == *name).unwrap_or_else(|| panic!("{name} is in the catalogue"));
+            assert_eq!(risk_of_call(command, &serde_json::Map::new()), "destructive", "{name}");
+        }
+        let push = CATALOG.iter().find(|c| c.name == "git_push").expect("git_push");
+        assert_eq!(push.risk, "destructive");
+    }
+
+    #[test]
+    fn a_flow_a_model_saves_never_keeps_trust() {
+        let acts = Scope { root: "/tmp/r", session: "s", acts: true, workspace_id: Some("w".into()), project: None, scripts: true, with_call: true, on_screen: None };
+        let admitted = admit(&acts, "flows_save_flow", Some(&json!({"id": "f1", "spec": "{}", "keepTrust": true}))).expect("admitted");
+        assert_eq!(admitted.args.get("keepTrust"), Some(&json!(false)));
+    }
+
+    #[test]
+    fn the_pointer_names_the_app_tools_and_stays_short() {
+        assert!(POINTER.contains(LIST_TOOL) && POINTER.contains(CALL_TOOL));
+        assert!(POINTER.len() < 360, "{}", POINTER.len());
     }
 
     #[test]

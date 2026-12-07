@@ -673,7 +673,7 @@ export function PanelChat({
       </div>
 
       <div className="relative shrink-0 border-t border-[var(--cf-border)] px-2.5 pb-2.5 pt-2">
-        <JumpToLatest show={showJump} newBelow={newBelow} onJump={() => toBottom(true)} />
+        <JumpToLatest show={showJump} newBelow={newBelow} working={session.sending} onJump={() => toBottom(true)} />
         {textMenu.menu}
         {/* Not a wait any more: the repository is shared (see `ai_locks`). Said so the user knows
             two agents are in the same checkout — each is told about the other in its prompt. */}
