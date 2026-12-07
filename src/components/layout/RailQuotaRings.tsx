@@ -16,9 +16,9 @@ const R_OUTER = SIZE / 2 - STROKE / 2 - 0.5;
 const R_INNER = R_OUTER - STROKE - 1.25;
 const MIN_USED_PERCENT = 0;
 const MAX_USED_PERCENT = 100;
-/** Yellow from 75% used, red past 90% — and nothing in between (user, 2026-12-07). It went yellow at
+/** Yellow from 75% used, red from 90% — and nothing in between (user, 2026-12-07). It went yellow at
  *  half, orange at three quarters and red only when nothing was left, which warned too early and
- *  then too late. */
+ *  then too late. Both include their own number: a ring reading "90%" is red. */
 const YELLOW_THRESHOLD_PERCENT = 75;
 const RED_THRESHOLD_PERCENT = 90;
 const WARNING_STROKE = STROKE + 0.5;
@@ -41,9 +41,13 @@ const SVG_NO_FILL = "none";
 const TRACK_STROKE = "var(--cf-border)";
 const SEGMENT_CLASS_NAME = "cf-quota-segment";
 
+/** Judged on the percent as it is shown (`formatUsed` rounds up), so the color never disagrees with
+ *  the number beside it: 89.2% reads "90%" and is red, as the number says. It was `> 90` on the raw
+ *  value, so a ring reading "90%" stayed yellow (user report, 2026-12-07). */
 function ringStyleFor(used: number) {
-  if (used > RED_THRESHOLD_PERCENT) return RING_STYLE.red;
-  if (used >= YELLOW_THRESHOLD_PERCENT) return RING_STYLE.yellow;
+  const shown = Math.ceil(used);
+  if (shown >= RED_THRESHOLD_PERCENT) return RING_STYLE.red;
+  if (shown >= YELLOW_THRESHOLD_PERCENT) return RING_STYLE.yellow;
   return RING_STYLE.normal;
 }
 

@@ -2350,7 +2350,7 @@ pre {
     90deg,
     var(--cf-text-muted) 0%,
     var(--cf-text-muted) 38%,
-    color-mix(in oklab, var(--cf-ai-a) 45%, var(--cf-text)) 50%,
+    color-mix(in oklab, var(--cf-accent) 45%, var(--cf-text)) 50%,
     var(--cf-text-muted) 62%,
     var(--cf-text-muted) 100%
   );
@@ -2403,7 +2403,7 @@ pre {
 }
 @keyframes cf-runstep-ping {
   0% {
-    box-shadow: 0 0 0 0 color-mix(in oklab, var(--cf-ai-a) 60%, transparent);
+    box-shadow: 0 0 0 0 color-mix(in oklab, var(--cf-accent) 60%, transparent);
   }
   70%,
   100% {
@@ -2471,7 +2471,7 @@ pre {
   /* Still, but still the accent: a run's headline keeps saying "working" without the sweep. */
   .cf-text-shimmer {
     animation: none;
-    color: color-mix(in oklab, var(--cf-ai-a) 55%, var(--cf-text));
+    color: color-mix(in oklab, var(--cf-accent) 55%, var(--cf-text));
     background: none;
   }
   .cf-run-label-in,

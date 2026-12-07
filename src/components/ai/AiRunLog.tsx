@@ -578,7 +578,7 @@ function SubagentLanes({ lanes, running, compact }: { lanes: SubagentLane[]; run
         // Over without a word of its end: the run stopped (or was stopped) before it reported.
         const unfinished = !running && lane.status === "live";
         const state = live
-          ? { label: t("ai.laneLive"), color: "text-[var(--cf-ai-a)]", fill: "cf-runstep-live bg-[var(--cf-ai-a)]" }
+          ? { label: t("ai.laneLive"), color: "text-[var(--cf-accent)]", fill: "cf-runstep-live bg-[var(--cf-accent)]" }
           : unfinished
             ? { label: t("ai.laneUnfinished"), color: "text-[var(--cf-text-faint)]", fill: "bg-[var(--cf-border-strong)]" }
             : lane.status === "failed"
@@ -626,7 +626,7 @@ function SubagentLanes({ lanes, running, compact }: { lanes: SubagentLane[]; run
               {/* The row's bottom edge: moving while it works, full once it is over. */}
               <span className="absolute inset-x-0 bottom-0 block h-[2px] overflow-hidden bg-[var(--cf-border)]">
                 {live ? (
-                  <span className="cf-lane-progress absolute inset-y-0 left-0 w-1/3 bg-[var(--cf-ai-a)]" />
+                  <span className="cf-lane-progress absolute inset-y-0 left-0 w-1/3 bg-[var(--cf-accent)]" />
                 ) : (
                   <span className={`absolute inset-0 ${state.fill}`} />
                 )}
@@ -685,7 +685,7 @@ function StepRow({
     step.error
       ? "bg-[var(--cf-warning)]"
       : status === "run"
-        ? "cf-runstep-live bg-[var(--cf-ai-a)]"
+        ? "cf-runstep-live bg-[var(--cf-accent)]"
         : status === "wait"
           ? "bg-[var(--cf-warning)]"
           : status === "stop" || step.kind !== "tool"
@@ -724,7 +724,7 @@ function StepRow({
         <span className="relative flex shrink-0 items-center gap-1 font-mono text-[10px] text-[var(--cf-text-faint)]" title={`${step.ms} ms`}>
           <span
             aria-hidden
-            className="h-1 rounded-full bg-[var(--cf-ai-a)] opacity-60"
+            className="h-1 rounded-full bg-[var(--cf-accent)] opacity-60"
             style={{ width: `${Math.max(3, Math.round((Math.min(step.ms, slowest ?? step.ms) / (slowest ?? step.ms)) * 36))}px` }}
           />
           {formatThoughtTime(step.ms)}

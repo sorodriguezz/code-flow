@@ -145,7 +145,7 @@ function StatusPill({ status, script, live }: { status: ScriptStatus; script: Ap
   if (status === "running") {
     // A run that ended without the script's last record (killed with the app) is not still running.
     return live ? (
-      <span className={`${base} text-[var(--cf-ai-a)]`}>
+      <span className={`${base} text-[var(--cf-accent)]`}>
         <Loader2 size={10} className="animate-spin" aria-hidden />
         <span className="cf-text-shimmer">{t(STATUS_LABEL.running)}</span>
       </span>
@@ -215,7 +215,7 @@ function CallList({ script, live }: { script: AppScript; live: boolean }) {
           <span className="flex items-center gap-1.5 font-mono text-[10px] tabular-nums text-[var(--cf-text-faint)]" title={`${call.ms} ms`}>
             <span
               aria-hidden
-              className="hidden h-1 rounded-full bg-[var(--cf-ai-a)] opacity-50 min-[420px]:block"
+              className="hidden h-1 rounded-full bg-[var(--cf-accent)] opacity-50 min-[420px]:block"
               style={{ width: `${Math.max(2, Math.round((call.ms / slowest) * 28))}px` }}
             />
             {formatMs(call.ms)}
@@ -226,7 +226,7 @@ function CallList({ script, live }: { script: AppScript; live: boolean }) {
       {!script.done && live && (
         <li className="grid grid-cols-[14px_minmax(0,1fr)] items-center gap-x-2 px-1.5 py-[3px]">
           <span className="flex justify-center">
-            <span className="cf-runstep-live h-1.5 w-1.5 rounded-full bg-[var(--cf-ai-a)]" />
+            <span className="cf-runstep-live h-1.5 w-1.5 rounded-full bg-[var(--cf-accent)]" />
           </span>
           <span className="cf-text-shimmer text-[11px] text-[var(--cf-text-muted)]">{t("ai.script.working")}</span>
         </li>

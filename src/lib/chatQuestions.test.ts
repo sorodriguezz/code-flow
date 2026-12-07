@@ -18,6 +18,20 @@ describe("chatQuestions", () => {
     ]);
   });
 
+  it("reads several questions wrapped in a preguntas object, fenced or bare", () => {
+    const body = '{"preguntas":[\n{"pregunta":"¿Seguimos?","opciones":["Sí","No"]},\n{"pregunta":"¿Cómo se publica?","opciones":["Privado","Público"]}\n]}';
+    const expected = [
+      { question: "¿Seguimos?", options: ["Sí", "No"], multiple: false },
+      { question: "¿Cómo se publica?", options: ["Privado", "Público"], multiple: false },
+    ];
+    expect(splitQuestions(`Falta decidir:\n\n\`\`\`pregunta\n${body}\n\`\`\``)).toEqual({ text: "Falta decidir:", questions: expected });
+    expect(splitQuestions(`Falta decidir:\n${body}`)).toEqual({ text: "Falta decidir:", questions: expected });
+    expect(splitQuestions('```json\n{"questions": [{"question": "Which?"}]}\n```').questions).toEqual([{ question: "Which?", options: [], multiple: false }]);
+    // A json payload with a preguntas list of plain data is still not a question.
+    const data = '```json\n{"preguntas": [{"id": 1}]}\n```';
+    expect(splitQuestions(data)).toEqual({ text: data, questions: [] });
+  });
+
   it("leaves a block that is not a question as it was", () => {
     const text = "```pregunta\nno es json\n```";
     expect(splitQuestions(text)).toEqual({ text, questions: [] });

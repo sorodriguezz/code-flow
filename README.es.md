@@ -12,7 +12,7 @@ request y mira su build; prueba el endpoint, consulta la base de datos, mira den
 entra a la máquina o al contenedor donde corre, sin salir de la ventana. **Tú decides qué modelo
 hace qué.**
 
-![versión](https://img.shields.io/badge/versión-3.0.2-6C5CE7)
+![versión](https://img.shields.io/badge/versión-3.0.3-6C5CE7)
 ![plataforma](https://img.shields.io/badge/plataforma-Windows%20%7C%20macOS-2D3436)
 ![proveedores](https://img.shields.io/badge/IA-7%20motores-00B894)
 ![idiomas](https://img.shields.io/badge/idiomas-EN%20%7C%20ES-0984E3)

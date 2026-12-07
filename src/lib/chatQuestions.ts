@@ -50,8 +50,21 @@ function readOne(raw: unknown, strict: boolean): ChatQuestion | null {
   return { question: question.trim(), options, multiple: value.multiple === true || value.multiple === "true" };
 }
 
+/**
+ * Several questions wrapped in an object — `{"preguntas": [{…}, {…}]}` — read as the array inside.
+ * Asked for one block per question, a model with three to ask wrote them this way and the block
+ * stayed on screen as raw JSON (user report, 2026-12-07).
+ */
+function unwrap(parsed: unknown): unknown {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return parsed;
+  const value = parsed as Record<string, unknown>;
+  const listed = value.preguntas ?? value.questions;
+  return Array.isArray(listed) ? listed : parsed;
+}
+
 function readAll(parsed: unknown, strict: boolean): ChatQuestion[] {
-  return (Array.isArray(parsed) ? parsed : [parsed]).map((raw) => readOne(raw, strict)).filter((q): q is ChatQuestion => q !== null);
+  const value = unwrap(parsed);
+  return (Array.isArray(value) ? value : [value]).map((raw) => readOne(raw, strict)).filter((q): q is ChatQuestion => q !== null);
 }
 
 /**

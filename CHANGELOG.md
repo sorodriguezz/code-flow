@@ -16,6 +16,15 @@ Cómo usarlo:
   y el workflow deja un aviso.
 -->
 
+## 3.0.3
+
+### 🐛 Corregido
+
+- **Los subagentes y los pasos en curso usan tu color de acento.** Mientras el chat trabaja, las filas de subagentes («En curso», el punto y la barra que avanza), el punto del paso actual, las barras de duración y el brillo del texto «trabajando» salían siempre en morado, aunque hubieras elegido otro color de acento. Ahora toman el acento que tengas configurado. Lo terminado sigue en verde y lo fallido en rojo.
+- **Los anillos de consumo se ponen rojos al 90%.** Un anillo que marcaba «90%» seguía amarillo, porque el rojo empezaba recién pasado el 90%. Ahora es amarillo desde el 75% y rojo desde el 90%, ambos incluidos, y el color siempre coincide con el número que se muestra, también en la barra de la ventana que se abre al pasar el mouse.
+- **Las flechas ya no escriben cuadritos en los campos de texto (macOS).** Al apretar ← o → en un buscador o cualquier campo, sobre todo al inicio o al final del texto o con el campo vacío, aparecían caracteres ilegibles (cuadritos) en vez de moverse el cursor. Pasaba también con Inicio y Fin. Ahora esas teclas ya no escriben nada en el campo.
+- **Las preguntas del chat agrupadas se ven como tarjeta.** Cuando el modelo hacía varias preguntas juntas dentro de un mismo bloque (`{"preguntas": [...]}`), el chat las mostraba como un bloque de código con el JSON crudo en vez de la tarjeta con las opciones. Ahora ese formato también se muestra como tarjeta, con cada pregunta y sus opciones, igual que cuando vienen por separado.
+
 ## 3.0.2
 
 ### ✨ Nuevo

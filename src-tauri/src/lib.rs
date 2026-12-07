@@ -18,6 +18,7 @@ mod autostart;
 mod background;
 mod api;
 mod appmenu;
+mod macos_keys;
 mod ai_locks;
 mod ai_memory;
 mod ai_accounts;
@@ -1005,9 +1006,13 @@ pub fn run() {
             // from launching — so it reports through the settings screen instead. See its comment.
             remotectl::bridge::attach(app.handle());
             remotectl::autostart(app.handle());
+            // Arrow keys that typed boxes into fields: see `macos_keys`. Here for a window built
+            // during setup, and again on every window event for one built after it.
+            macos_keys::install();
             Ok(())
         })
         .on_window_event(|window, event| {
+            macos_keys::install();
             // Where the window is and how big, kept current as it happens rather than asked for
             // at the end: by the time the app is quitting, a window may already be gone, and on
             // the close path below it is about to be hidden — which is not a size to reopen at.
