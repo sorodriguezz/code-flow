@@ -285,7 +285,7 @@ function EngineStopped({ runtime }: { runtime: RuntimeInfo }) {
         <button
           onClick={() => void startRuntime(runtime)}
           disabled={starting}
-          className="flex h-6 shrink-0 items-center gap-1 rounded-md bg-[var(--cf-accent)] px-2 text-[11.5px] font-medium text-white hover:opacity-90 disabled:opacity-60"
+          className="flex h-6 shrink-0 items-center gap-1 rounded-md bg-[var(--cf-accent-fill)] px-2 text-[11.5px] font-semibold text-[var(--cf-on-accent)] hover:opacity-90 disabled:opacity-60"
         >
           {starting && <Loader2 size={10} className="animate-spin" />}
           {starting ? t("containers.startingRuntime") : t("containers.startRuntime")}

@@ -43,8 +43,7 @@ import { OutputBar } from "./OutputBar";
 import type { ChatOutput } from "../../lib/tauri/chatCommands";
 import { writeFileBytes } from "../../lib/tauri/commands";
 import { pushErrorToast, useToastStore } from "../../state/toastStore";
-import { findTheme } from "../../lib/codeThemes";
-import { useThemeStore } from "../../state/themeStore";
+import { activeScheme, useThemeStore } from "../../state/themeStore";
 import { ImageChipHover } from "./ImageChipHover";
 import { AttachmentNumber } from "./AttachmentBar";
 import { Tooltip } from "../common/Tooltip";
@@ -999,31 +998,22 @@ function useCodeBlockActions(markup: { __html: string } | null, labels: CodeBloc
   const { copy: copyLabel, copyShort, copied, copyFailed, save: saveLabel, fileStem, insert: insertLabel, apply: applyLabel } = labels;
   const ref = useRef<HTMLDivElement>(null);
 
-  // The active code scheme, so a block in an answer is coloured exactly like the same code in the
-  // editor. Read from the two halves rather than a derived object, because a selector returning a
-  // fresh object would re-run this effect on every unrelated store write.
-  const mode = useThemeStore((s) => s.resolved);
-  const themeId = useThemeStore((s) => (s.resolved === "dark" ? s.darkThemeId : s.lightThemeId));
-
+  // Coloured once per markup, not again on a theme switch: the spans carry references to the scheme
+  // in force (`syntaxColour`), so a switch recolours every block already on screen through CSS alone.
+  // Re-tokenizing them all was synchronous work in front of the switch's first frame, in every
+  // bubble of every open chat (user, 2026-12-07: "no es fluido").
   useLayoutEffect(() => {
     const host = ref.current;
     if (!host || markup === null) return;
-    // Clearing the done-marker is what makes a theme switch recolour blocks that are already on
-    // screen. It is safe to run over spans this already produced: `textContent` still reads back
-    // the original source, so the second pass tokenizes the same text and replaces the children.
-    for (const code of Array.from(host.querySelectorAll("pre > code[data-cf-hl]"))) {
-      code.removeAttribute("data-cf-hl");
-    }
-    const theme = findTheme(themeId, mode);
     // Fire-and-forget: Monaco is a 4.4 MB chunk, loaded on the first code block of the session, and
     // the text is already on screen and readable while it arrives. No cancellation to do — the
     // function walks whatever nodes are still there when it resolves, and an unmounted bubble's
-    // query simply comes back empty. Idempotent through the same marker, which is what lets the
-    // observer call it again: a block already coloured is skipped, not tokenized twice.
-    const paint = () => void highlightCodeBlocks(host, theme).catch(() => {});
+    // query simply comes back empty. Idempotent through the `data-cf-hl` marker, which is what lets
+    // the observer call it again: a block already coloured is skipped, not tokenized twice.
+    const paint = () => void highlightCodeBlocks(host, activeScheme(useThemeStore.getState())).catch(() => {});
     paint();
     return onMarkupReplaced(host, paint);
-  }, [markup, themeId, mode]);
+  }, [markup]);
 
   useLayoutEffect(() => {
     const host = ref.current;

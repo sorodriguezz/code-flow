@@ -12,7 +12,7 @@ and watch its build; test the endpoint, query the database, look inside the brok
 machine or the container it runs on without leaving the window. **You decide which model does
 what.**
 
-![version](https://img.shields.io/badge/version-3.0.3-6C5CE7)
+![version](https://img.shields.io/badge/version-3.0.4-6C5CE7)
 ![platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-2D3436)
 ![providers](https://img.shields.io/badge/AI-7%20engines-00B894)
 ![languages](https://img.shields.io/badge/languages-EN%20%7C%20ES-0984E3)

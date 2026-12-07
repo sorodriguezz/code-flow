@@ -6,6 +6,7 @@
 // and require us to say something specific to whoever installs an Official Build:
 //
 //   MPL-2.0 §3.2(a)   tell recipients of the Executable Form where to get the Source Code Form
+//   EPL-2.0 §3.2(a)   the same, for Program distributed in Object Code form
 //
 // (The Java runtime and the JDBC drivers used to be listed here too, with obligations of their own.
 // They no longer ship: the app downloads them from their publishers when a connection first needs
@@ -167,17 +168,22 @@ const NATIVE = {
         path: "deps/llhttp/",
         proof: ["libgit2/deps/llhttp/LICENSE-MIT", ["This software is licensed under the MIT License."]],
       },
+      // PCRE2 since libgit2 1.9 (libgit2-sys 0.18.8): the bundled PCRE 8 is gone from `deps/`. Built
+      // without `SUPPORT_JIT`, so the JIT compiler's separate 2-clause licence does not apply.
       {
-        library: "PCRE",
+        library: "PCRE2",
         version: (dir) => {
-          const text = readIn(dir, "libgit2/deps/pcre/pcre.h");
-          const major = text.match(/define PCRE_MAJOR\s+(\d+)/)?.[1];
-          const minor = text.match(/define PCRE_MINOR\s+(\d+)/)?.[1];
-          return major && minor ? `${major}.${minor}` : fail("could not read PCRE's version out of libgit2-sys");
+          const text = readIn(dir, "libgit2/deps/pcre2/pcre2.h");
+          const major = text.match(/define PCRE2_MAJOR\s+(\d+)/)?.[1];
+          const minor = text.match(/define PCRE2_MINOR\s+(\d+)/)?.[1];
+          return major && minor ? `${major}.${minor}` : fail("could not read PCRE2's version out of libgit2-sys");
         },
-        licence: "BSD-3-Clause",
-        path: "deps/pcre/",
-        proof: ["libgit2/deps/pcre/LICENCE", ['distributed under the terms of the "BSD" licence', "Neither the name of the University of Cambridge"]],
+        licence: "BSD-3-Clause WITH PCRE2-exception",
+        path: "deps/pcre2/",
+        proof: [
+          "libgit2/deps/pcre2/LICENCE.md",
+          ['distributed under the terms of the "BSD"', "Neither the name of the University of Cambridge"],
+        ],
       },
       {
         library: "SHA-1 collision detection (sha1dc)",
@@ -199,14 +205,6 @@ const NATIVE = {
         open: "xdiff",
       },
     ],
-  },
-  "libssh2-sys": {
-    library: "libssh2",
-    version: (dir) => scrapeIn(dir, "libssh2/include/libssh2.h", /define LIBSSH2_VERSION\s+"([^"]+)"/),
-    licence: "BSD-3-Clause",
-    url: () => "https://libssh2.org/",
-    proof: ["libssh2/COPYING", ["Redistribution and use in source and binary forms", "Neither the name of the copyright holder"]],
-    on: ["macOS", "Windows"],
   },
   "libsqlite3-sys": {
     library: "SQLite",
@@ -278,11 +276,20 @@ const LINKS_REVIEWED = [
     name: "mongocrypt-sys",
     why: "declares a link to a system libmongocrypt and compiles nothing; the driver feature that would load it is off",
   },
-  { name: "defmt", why: "its build script only writes a linker script for embedded targets; it compiles nothing" },
   {
     name: "rayon-core",
     why: "`links` only keeps a second rayon-core out of the build; its build script compiles and links nothing",
   },
+  // rustls's crypto provider since the dependency bump of 2026-12 (also through quinn-proto and
+  // rustls-webpki). Read 2026-12-07.
+  {
+    name: "aws-lc-sys",
+    why:
+      "compiles AWS-LC (a BoringSSL/OpenSSL fork) with its third_party fiat, s2n-bignum and jitterentropy; " +
+      "`aws-lc/LICENSE` gives each part ISC, Apache-2.0, MIT, BSD-3-Clause (Amazon elects it over GPL-2.0 for " +
+      "jitterentropy) or MIT-0 branches, exactly the expression the crate declares, plus CC0 reference code",
+  },
+  { name: "aws-lc-rs", why: "its build script only sets cfg flags; the native code is aws-lc-sys's, listed above" },
 ];
 
 /**
@@ -301,6 +308,21 @@ const LINKS_REVIEWED = [
 const FONTS = [
   { family: "Instrument Sans", use: "the interface", package: "@fontsource-variable/instrument-sans", kind: "fontsource" },
   { family: "JetBrains Mono", use: "the editor, terminal and code", package: "@fontsource-variable/jetbrains-mono", kind: "fontsource" },
+  // The other faces offered in Apariencia › Fuentes (`src/lib/fonts.ts`), loaded only once chosen.
+  { family: "Inter", use: "the interface, when chosen", package: "@fontsource-variable/inter", kind: "fontsource" },
+  { family: "Geist", use: "the interface, when chosen", package: "@fontsource-variable/geist", kind: "fontsource" },
+  { family: "IBM Plex Sans", use: "the interface, when chosen", package: "@fontsource-variable/ibm-plex-sans", kind: "fontsource" },
+  { family: "Manrope", use: "the interface, when chosen", package: "@fontsource-variable/manrope", kind: "fontsource" },
+  { family: "Plus Jakarta Sans", use: "the interface, when chosen", package: "@fontsource-variable/plus-jakarta-sans", kind: "fontsource" },
+  { family: "DM Sans", use: "the interface, when chosen", package: "@fontsource-variable/dm-sans", kind: "fontsource" },
+  { family: "Figtree", use: "the interface, when chosen", package: "@fontsource-variable/figtree", kind: "fontsource" },
+  { family: "Onest", use: "the interface, when chosen", package: "@fontsource-variable/onest", kind: "fontsource" },
+  { family: "Mona Sans", use: "the interface, when chosen", package: "@fontsource-variable/mona-sans", kind: "fontsource" },
+  { family: "Geist Mono", use: "code, when chosen", package: "@fontsource-variable/geist-mono", kind: "fontsource" },
+  { family: "Fira Code", use: "code, when chosen", package: "@fontsource-variable/fira-code", kind: "fontsource" },
+  { family: "Cascadia Code", use: "code, when chosen", package: "@fontsource-variable/cascadia-code", kind: "fontsource" },
+  { family: "Source Code Pro", use: "code, when chosen", package: "@fontsource-variable/source-code-pro", kind: "fontsource" },
+  { family: "Roboto Mono", use: "code, when chosen", package: "@fontsource-variable/roboto-mono", kind: "fontsource" },
   { family: "Roboto", use: "text in exported PDFs", package: "pdfmake", kind: "vfs", file: "build/vfs_fonts.js", entry: "Roboto-Regular.ttf" },
   { family: "Excalifont", use: "hand-drawn text on whiteboards", package: "@excalidraw/excalidraw", kind: "woff2", file: "dist/prod/fonts/Excalifont" },
   { family: "Virgil", use: "hand-drawn text in older whiteboards", package: "@excalidraw/excalidraw", kind: "woff2", file: "dist/prod/fonts/Virgil" },
@@ -334,6 +356,13 @@ const ELECTIONS = {
   dompurify: {
     take: "Apache-2.0",
     why: "the other branch is MPL-2.0; electing Apache-2.0 keeps DOMPurify out of the source-disclosure block above, and it ships unmodified either way",
+  },
+  // Mermaid 12's ELK layout (`layout: elk`), loaded as a lazy chunk of mermaid's core. Neither branch
+  // is permissive; EPL-2.0 is the weak, file-level one — it reaches elkjs's own files only, never the
+  // program that loads them — where GPL-3.0 would reach the whole app. Decided 2026-12-07.
+  elkjs: {
+    take: "EPL-2.0",
+    why: "the other branch is GPL-3.0-or-later; EPL-2.0 binds only elkjs's own files, which ship unmodified, and asks for the source offer in the EPL-2.0 block above",
   },
 };
 
@@ -387,10 +416,16 @@ const REVIEWED = new Set([
   "Apache-2.0 WITH LLVM-exception",
   "BSD-2-Clause",
   "BSD-3-Clause",
+  // PCRE2's own: BSD-3-Clause, plus an exception that only *removes* the binary-notice condition for
+  // code PCRE2 generates at runtime (JIT output) — nothing more is asked of CodeFlow than BSD-3.
+  "BSD-3-Clause WITH PCRE2-exception",
   "BSL-1.0",
   "BlueOak-1.0.0",
   "CC0-1.0",
   "CDLA-Permissive-2.0",
+  // elkjs (see ELECTIONS). Read 2026-12-07: §3.2 — object code may go out under our own terms as
+  // long as the EPL'd source is offered and its notices are kept.
+  "EPL-2.0",
   "GPL-2.0-only WITH Classpath-exception-2.0",
   "GPL-2.0-only WITH GCC-exception-2.0",
   "ISC",
@@ -419,6 +454,10 @@ const COPYLEFT = /\b(AGPL|LGPL|GPL-[123]|SSPL|CDDL|EPL-|OSL-|CPAL)/;
 const COPYLEFT_ALLOWED = new Map([
   ["GPL-2.0-only WITH Classpath-exception-2.0", "linking to the JDK's classes does not extend the GPL to CodeFlow"],
   ["GPL-2.0-only WITH GCC-exception-2.0", "libgit2's linking exception: linking it into a program and distributing that program is unrestricted"],
+  [
+    "EPL-2.0",
+    "file-level copyleft: it covers the EPL'd files only, which ship unmodified as their own chunk, and §3.2 is met by the source offer in the EPL-2.0 block",
+  ],
 ]);
 
 /**
@@ -1152,6 +1191,7 @@ const NORMALISATION = [
 
 function render({ targets, npm, cargo, native, bundled, fonts, icons, archIcons, skills, carried, models }) {
   const mpl = [...npm, ...cargo].filter((component) => component.elected === "MPL-2.0").sort(byName);
+  const epl = [...npm, ...cargo].filter((component) => component.elected === "EPL-2.0").sort(byName);
   const elected = [...npm, ...cargo].filter((component) => ELECTIONS[component.name]).sort(byName);
   const libgit2 = native.find((row) => row.notice === "libgit2");
   const shipped = (name) => npm.some((component) => component.name === name);
@@ -1239,6 +1279,31 @@ function render({ targets, npm, cargo, native, bundled, fonts, icons, archIcons,
         "",
       );
     }
+  }
+
+  // Only written while something elects the EPL — today elkjs, through Mermaid's ELK layout.
+  if (epl.length > 0) {
+    w(
+      "### EPL-2.0 — where to get the source",
+      "",
+      "[Section 3.2 of the Eclipse Public License 2.0](https://www.eclipse.org/legal/epl-2.0/) lets the",
+      "components below reach you in Object Code form under CodeFlow's own terms, on condition that we",
+      "tell you how to obtain their Source Code, so:",
+      "",
+      "> **The Source Code of the EPL-2.0 components listed below is available to you, at no charge,",
+      "> at the project URL given for each one, at the exact version listed, under the EPL-2.0. If you",
+      "> would rather not fetch it yourself, open an issue at",
+      `> <${REPO}/issues> and we will send you a copy at no`,
+      "> charge. This offer is good for any recipient of an Official Build.**",
+      "",
+      "These components ship **unmodified**, as their own file in the frontend bundle. The EPL-2.0",
+      "covers those files only — not CodeFlow, which loads them — and where a component offers the",
+      "GPL as an alternative, the EPL-2.0 is the branch elected (see *Where a licence offered a",
+      "choice* below).",
+      "",
+      table(epl),
+      "",
+    );
   }
 
   if (libgit2) {
@@ -1442,14 +1507,13 @@ function render({ targets, npm, cargo, native, bundled, fonts, icons, archIcons,
   w(
     "## Notification sounds",
     "",
-    "Nine notification cues follow [TypeUI's notification catalogue](https://www.typeui.sh/ui-sounds/notifications)",
-    "by TypeUI / Bergside LLC. Six recordings ship in `public/sounds/typeui/`; three cues are",
-    "generated with Web Audio. Their provenance is recorded in `public/sounds/typeui/SOURCE.md`.",
+    "CodeFlow ships six recordings from [TypeUI's notification catalogue](https://www.typeui.sh/ui-sounds/notifications)",
+    "by TypeUI / Bergside LLC. Some cues play excerpts of those recordings, and one recreates a",
+    "catalogue cue with Web Audio. See `public/sounds/typeui/SOURCE.md` for provenance.",
     "These resources are governed by the [TypeUI EULA](https://www.typeui.sh/license), including",
     "its account and subscription access conditions, rather than CodeFlow's own licence or the",
     "MIT licence of TypeUI's public CLI. TypeUI and its licensors retain ownership of the resources.",
-    "Prisma, the tenth cue, is an original CodeFlow melody generated with Web Audio and covered by",
-    "CodeFlow's own licence.",
+    "Prisma and Glimmer are original CodeFlow melodies generated with Web Audio and covered by CodeFlow's own licence.",
     "",
   );
 

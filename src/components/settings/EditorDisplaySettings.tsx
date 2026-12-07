@@ -12,7 +12,7 @@ import {
   type EditorIndent,
   type EditorWhitespace,
 } from "../../state/editorDisplayStore";
-import { CODE_FONT_FAMILY } from "../../lib/monacoSetup";
+import { useCodeFontStack } from "../../state/fontStore";
 import { useShortcutChord } from "../../lib/useShortcutHint";
 import { useT } from "../../state/languageStore";
 
@@ -38,6 +38,8 @@ export function EditorDisplaySettings() {
   const fontSize = useEditorDisplayStore((s) => s.fontSize);
   const setFontSize = useEditorDisplayStore((s) => s.setFontSize);
   const display = useEditorDisplayStore();
+  // The app's code face (Apariencia › Fuentes), which the preview falls back to like the editor does.
+  const codeFontStack = useCodeFontStack();
   /** Typed freely, stored on blur/Enter — a half-typed font name or column list is not a setting. */
   const [fontDraft, setFontDraft] = useState<string | null>(null);
   const [rulersDraft, setRulersDraft] = useState<string | null>(null);
@@ -192,7 +194,7 @@ export function EditorDisplaySettings() {
         <pre
           className="mt-2 overflow-x-auto rounded-md border border-[var(--cf-border)] bg-[var(--cf-sunken)] px-3 py-2 text-[var(--cf-text)]"
           style={{
-            fontFamily: editorFontFamily(fontDraft ?? display.fontFamily, CODE_FONT_FAMILY),
+            fontFamily: editorFontFamily(fontDraft ?? display.fontFamily, codeFontStack),
             fontSize,
             fontVariantLigatures: display.ligatures ? "normal" : "none",
           }}

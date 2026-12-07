@@ -784,7 +784,7 @@ function ScreenBody({ doc, screen, width, wireframe }: { doc: DesignDoc; screen:
 function SizeLabel({ x, y, zoom, text }: { x: number; y: number; zoom: number; text: string }) {
   return (
     <div
-      className="pointer-events-none absolute whitespace-nowrap rounded bg-[var(--cf-accent)] text-white"
+      className="pointer-events-none absolute whitespace-nowrap rounded bg-[var(--cf-accent-fill)] text-[var(--cf-on-accent)]"
       style={{ left: x, top: y + 6 / zoom, transform: "translateX(-50%)", fontSize: 11 / zoom, padding: `${1 / zoom}px ${4 / zoom}px` }}
     >
       {text}

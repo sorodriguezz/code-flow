@@ -67,7 +67,16 @@ let recolorTimer = 0;
  */
 function recolor(apply: () => void): void {
   const root = document.documentElement;
-  root.classList.add("cf-recolor");
+  // With Settings open over an opaque window, only the dialog crosses over; the window behind its
+  // scrim takes the new colours at once. Crossing the whole window there meant transitions on
+  // every element of every view, under a 20px backdrop blur recomputed on each of their frames —
+  // the switch dragged (user, 2026-12-07: "no es fluido"). Behind the blur an instant change reads
+  // as the same soft change anyway. A see-through window keeps the whole-window crossing: there the
+  // window *is* what is seen.
+  const scoped = !root.hasAttribute("data-glass") && document.querySelector('[aria-modal="true"]') !== null;
+  const recolorClass = scoped ? "cf-recolor-modal" : "cf-recolor";
+  root.classList.remove("cf-recolor", "cf-recolor-modal");
+  root.classList.add(recolorClass);
   let finish = () => {};
   const crossing = new Promise<void>((resolve) => {
     finish = resolve;
@@ -76,7 +85,7 @@ function recolor(apply: () => void): void {
   apply();
   window.clearTimeout(recolorTimer);
   recolorTimer = window.setTimeout(() => {
-    root.classList.remove("cf-recolor");
+    root.classList.remove(recolorClass);
     if (playing === crossing) playing = null;
     finish();
   }, RECOLOR_MS + 80);

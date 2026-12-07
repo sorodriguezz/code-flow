@@ -194,6 +194,13 @@ export function ContextMenu({
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
+    // Measured at the window's top-left corner, not where it stands. A fixed box with no width of
+    // its own is only as wide as the room to its right: left at a trigger near the right edge, it
+    // measured narrow (wrapping its rows), was placed by that width, then widened once moved and ran
+    // past its button to the window's edge — the microphone menu, end-aligned to a chevron in the
+    // composer, ended against the rim instead of under the chevron (user report, 2026-12-07).
+    el.style.left = "0px";
+    el.style.top = "0px";
     const rect = el.getBoundingClientRect();
 
     // The horizontal edge the menu grows from. `end` hangs it off the trigger's right edge, which is
@@ -215,10 +222,15 @@ export function ContextMenu({
       wantTop = y;
     }
 
-    setPos({
+    const next = {
       left: Math.max(4, Math.min(wantLeft, window.innerWidth - rect.width - 4)),
       top: Math.max(4, Math.min(wantTop, window.innerHeight - rect.height - 4)),
-    });
+    };
+    // Written straight back too: when `next` equals the current state React skips the render, and
+    // the measuring position above would be left standing.
+    el.style.left = `${next.left}px`;
+    el.style.top = `${next.top}px`;
+    setPos(next);
   }, [
     x,
     y,

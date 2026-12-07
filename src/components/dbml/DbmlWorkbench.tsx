@@ -61,6 +61,7 @@ import {
 import { ContextMenu, type MenuItem } from "../common/ContextMenu";
 import { EmptyState } from "../common/EmptyState";
 import { ResizeHandle } from "../common/ResizeHandle";
+import { CollapsedPanelBar } from "../common/CollapsedPanelBar";
 import { ViewSkeleton } from "../common/ViewSkeleton";
 import { ActivePill } from "../common/ActivePill";
 import { buttonClass, iconButtonClass } from "../common/Button";
@@ -2062,6 +2063,12 @@ export const DbmlWorkbench = memo(function DbmlWorkbench({
         </div>
         )}
 
+        {/* Folded, the text pane is the same bar the Diagramas sidebar folds to — one click brings
+            it back. Not in zen: that view is the canvas alone, and its edge tabs do the unfolding. */}
+        {!editorOpen && !zen && (
+          <CollapsedPanelBar label="DBML" title={t("dbml.expandEditor")} onExpand={toggleEditorPane} />
+        )}
+
         {editorOpen && (
           <ResizeHandle
             axis="x"
@@ -2071,6 +2078,9 @@ export const DbmlWorkbench = memo(function DbmlWorkbench({
             gripOffset={tabLift}
             onChange={(value) => setSize("dbmlEditorWidth", value)}
             onCommit={(value) => commitSize("dbmlEditorWidth", value)}
+            // Dragged well past its minimum, the pane folds to its bar.
+            collapseBeyond={80}
+            onCollapse={toggleEditorPane}
           />
         )}
 
@@ -2084,6 +2094,7 @@ export const DbmlWorkbench = memo(function DbmlWorkbench({
               the inspector while working large used to mean leaving zen, doing the edit at normal
               size and going back in. The tabs are the same control in both states, in the same
               place, so there is nothing new to learn. */}
+          {(editorOpen || zen) && (
           <EdgeTab
             side="left"
             open={editorOpen}
@@ -2098,6 +2109,7 @@ export const DbmlWorkbench = memo(function DbmlWorkbench({
             title={t(editorOpen ? "dbml.collapseEditor" : "dbml.expandEditor")}
             onClick={toggleEditorPane}
           />
+          )}
           {surface === "diagram" &&
             (!parser ? (
               <ViewSkeleton />
@@ -2406,12 +2418,15 @@ export const DbmlWorkbench = memo(function DbmlWorkbench({
                   )}
 
                   {/* Its counterpart on the other edge — see the note on the left one. */}
-                  <EdgeTab
-                    side="right"
-                    open={inspector}
-                    title={t(inspector ? "dbml.collapseInspector" : "dbml.expandInspector")}
-                    onClick={toggleInspectorPane}
-                  />
+                  {/* Folded outside zen, the bar beside the canvas unfolds it instead. */}
+                  {(inspector || zen) && (
+                    <EdgeTab
+                      side="right"
+                      open={inspector}
+                      title={t(inspector ? "dbml.collapseInspector" : "dbml.expandInspector")}
+                      onClick={toggleInspectorPane}
+                    />
+                  )}
                   </div>
 
                   {/* What the picture contains, in the strip along the bottom — the same place and
@@ -2471,6 +2486,17 @@ export const DbmlWorkbench = memo(function DbmlWorkbench({
                     gripOffset={tabLift}
                     onChange={(value) => setSize("dbmlInspectorWidth", value)}
                     onCommit={(value) => commitSize("dbmlInspectorWidth", value)}
+                    collapseBeyond={80}
+                    onCollapse={toggleInspectorPane}
+                  />
+                )}
+
+                {!inspector && !zen && (
+                  <CollapsedPanelBar
+                    side="right"
+                    label={t("dbml.inspector.title")}
+                    title={t("dbml.expandInspector")}
+                    onExpand={toggleInspectorPane}
                   />
                 )}
 

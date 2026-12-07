@@ -24,10 +24,9 @@ import { notebookKey } from "../../../lib/notebook/host";
 import { languageForPath } from "../../../lib/monacoLanguage";
 import { modelPathFor } from "../../../lib/editorModel";
 import { VSCODE_ANSI } from "../../../lib/terminalTheme";
-import { findTheme } from "../../../lib/codeThemes";
 import { openExternalUrl, writeFileBytes } from "../../../lib/tauri/commands";
 import { notebookActions, useNotebookStore } from "../../../state/notebookStore";
-import { useThemeStore } from "../../../state/themeStore";
+import { useActiveScheme, useThemeStore } from "../../../state/themeStore";
 import { chooseAction } from "../../../state/confirmStore";
 import { pushErrorToast, pushSuccessToast } from "../../../state/toastStore";
 import { useT } from "../../../state/languageStore";
@@ -83,8 +82,7 @@ function monacoLanguageFor(language: string, extension: string | null): string {
 
 function usePalette(): { palette: OutputPalette; ansi: Record<string, string> } {
   const resolved = useThemeStore((s) => s.resolved);
-  const darkThemeId = useThemeStore((s) => s.darkThemeId);
-  const lightThemeId = useThemeStore((s) => s.lightThemeId);
+  const scheme = useActiveScheme();
   return useMemo(() => {
     const css = getComputedStyle(document.documentElement);
     const read = (name: string, fallback: string) => css.getPropertyValue(name).trim() || fallback;
@@ -98,14 +96,13 @@ function usePalette(): { palette: OutputPalette; ansi: Record<string, string> } 
       hover: `color-mix(in srgb, ${text} 8%, transparent)`,
       accent: read("--cf-accent", "#3b82f6"),
     };
-    const scheme = findTheme(resolved === "dark" ? darkThemeId : lightThemeId, resolved);
     const colors = scheme.ansi ?? VSCODE_ANSI[scheme.mode];
     const ansi: Record<string, string> = {};
     colors.forEach((color, index) => {
       ansi[`--nb-ansi-${index}`] = color;
     });
     return { palette, ansi };
-  }, [resolved, darkThemeId, lightThemeId]);
+  }, [resolved, scheme]);
 }
 
 /** The sixteen ANSI classes `ansiToHtml` writes, mapped onto the scheme's terminal palette. */

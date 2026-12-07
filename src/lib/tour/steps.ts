@@ -245,6 +245,18 @@ const MAIN_TOUR: TourStep[] = [
     radius: 16,
     stage: { settings: "appearance", settingsTab: "rail" },
   },
+  // Still in Apariencia, on how the app *looks* rather than what it shows: the scheme, its syntax
+  // apart from it, and the faces — the three choices added in 3.0.4 (2026-12-07).
+  {
+    id: "appearance",
+    chapterKey: "tour.chapter.settings",
+    titleKey: "tour.appearance.title",
+    bodyKey: "tour.appearance.body",
+    anchors: ['[data-tour="settings-panel"]'],
+    placement: "inside",
+    radius: 16,
+    stage: { settings: "appearance", settingsTab: "themes" },
+  },
   {
     id: "settingsAi",
     chapterKey: "tour.chapter.settings",

@@ -1,5 +1,5 @@
 import type { CodeTheme } from "./codeThemes";
-import { tokenRulesFor } from "./codeThemes";
+import { syntaxColour, tokenRulesFor } from "./codeThemes";
 import { reportError } from "./diagnostics";
 
 type Monaco = typeof import("monaco-editor");
@@ -115,7 +115,9 @@ function colourResolver(theme: CodeTheme): (tokenType: string) => string | undef
     if (hit !== undefined || cache.has(tokenType)) return hit;
     // `""` is the fallback rule and matches everything, which is why it sorts last.
     const rule = rules.find((r) => r.token === "" || tokenType.startsWith(r.token));
-    const colour = rule?.foreground;
+    // A reference to the scheme in force, so a theme switch recolours the block without tokenizing
+    // it again — see `syntaxColour`.
+    const colour = rule ? syntaxColour(rule) : undefined;
     cache.set(tokenType, colour);
     return colour;
   };

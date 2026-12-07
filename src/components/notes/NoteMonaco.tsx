@@ -11,6 +11,7 @@ import { applyTool, type MarkdownTool } from "../../lib/notes/markdownTools";
 import { findNoteLinks } from "../../lib/notes/noteLinks";
 import { suggestNoteLinks, useNotesStore } from "../../state/notesStore";
 import { useThemeStore } from "../../state/themeStore";
+import { useUiFontStack } from "../../state/fontStore";
 import { translate } from "../../state/languageStore";
 
 /**
@@ -260,11 +261,15 @@ export function NoteMonaco({
     }
   }, [noteId]);
 
-  // The one varying option, merged in behind a memo so the reference is still stable while
-  // `readOnly` holds — which is always, in practice.
+  // Prose in the app's interface face (Apariencia › Fuentes), so a note reads like the rest of the
+  // window rather than in a system stack of its own.
+  const uiFontStack = useUiFontStack();
+
+  // The varying options, merged in behind a memo so the reference is still stable while `readOnly`
+  // and the face hold — which is always, in practice.
   const options = useMemo(
-    () => ({ ...BASE_OPTIONS, readOnly: readOnly ?? false }),
-    [readOnly],
+    () => ({ ...BASE_OPTIONS, fontFamily: uiFontStack, readOnly: readOnly ?? false }),
+    [readOnly, uiFontStack],
   );
 
   /**

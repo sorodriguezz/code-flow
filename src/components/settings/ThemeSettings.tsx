@@ -3,7 +3,7 @@ import { Check, ChevronDown, ChevronRight, Laptop, Moon, Sun } from "lucide-reac
 import { useThemeStore } from "../../state/themeStore";
 import { useGlassStore } from "../../state/glassStore";
 import { useMotionStore, type MotionLevel } from "../../state/motionStore";
-import { findTheme, themesFor, type CodeThemeUi } from "../../lib/codeThemes";
+import { findTheme, themesFor, OWN_SYNTAX, type CodeTheme, type CodeThemeUi } from "../../lib/codeThemes";
 import { usePlatform } from "../../lib/platform";
 import { ACCENT_OPTIONS, useAccentStore } from "../../state/accentStore";
 import { buttonClass } from "../common/Button";
@@ -16,6 +16,7 @@ import type { TranslationKey } from "../../lib/i18n/translations";
 import { PaneBlock, RailSection } from "./settingsNav";
 import { RailSettings } from "./RailSettings";
 import { ThinkingDesignSettings } from "./ThinkingDesignSettings";
+import { FontSettings } from "./FontSettings";
 
 const OPTIONS: { id: ThemePreference; labelKey: TranslationKey; icon: typeof Sun }[] = [
   { id: "light", labelKey: "settings.themeLight", icon: Sun },
@@ -267,27 +268,38 @@ function TransparencyControl() {
 /** The selected scheme, shown in a collapsed header: its name next to a chip painted in its own
  * background and border, so the palette is recognizable before opening anything. */
 function ThemeSummary({ mode }: { mode: "light" | "dark" }) {
+  const t = useT();
   const id = useThemeStore((s) => (mode === "dark" ? s.darkThemeId : s.lightThemeId));
+  const syntaxId = useThemeStore((s) => (mode === "dark" ? s.darkSyntaxId : s.lightSyntaxId));
   const theme = findTheme(id, mode);
+  // Named only when it is not the scheme's own, so an untouched setting reads exactly as before.
+  const syntax = syntaxId && syntaxId !== theme.id ? findTheme(syntaxId, mode) : null;
   return (
     <>
       <span
         className="h-3.5 w-3.5 shrink-0 rounded-full border"
         style={{ background: theme.ui.bg, borderColor: theme.ui.border }}
       />
-      <span className="truncate text-[12px] text-[var(--cf-text-muted)]">{theme.name}</span>
+      <span className="truncate text-[12px] text-[var(--cf-text-muted)]">
+        {theme.name}
+        {syntax && ` · ${t("settings.syntaxOf", { name: syntax.name })}`}
+      </span>
     </>
   );
 }
 
-/** The schemes available for one mode, each previewed with its own colors — a name like
- * "Gruvbox" means nothing until you see it, so every card paints itself in the palette it's
- * offering (background, a comment, a keyword, a string). */
+/** The schemes available for one mode: each card is the scheme's ground with its name in its text
+ * colour — the frame the app will wear. No code on these: what code looks like is the syntax grid
+ * below, drawn on the ground picked here, so the two choices read apart (user, 2026-12-07). */
 function ThemeGrid({ mode }: { mode: "light" | "dark" }) {
+  const t = useT();
   const selectedId = useThemeStore((s) => (mode === "dark" ? s.darkThemeId : s.lightThemeId));
   const setThemeId = useThemeStore((s) => s.setThemeId);
 
   return (
+    <div>
+    <div className="mb-1 text-[12.5px] font-semibold text-[var(--cf-text)]">{t("settings.themeFrame")}</div>
+    <p className="mb-2.5 text-[12px] text-[var(--cf-text-muted)]">{t("settings.themeFrameHint")}</p>
     <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
       {themesFor(mode).map((theme) => {
         const selected = theme.id === selectedId;
@@ -300,25 +312,90 @@ function ThemeGrid({ mode }: { mode: "light" | "dark" }) {
             // Idle, each card wears its own scheme's hairline; picked, the same 2px accent ring as
             // the mode tiles above, so "selected" reads one way across this section.
             style={{ background: theme.ui.bg, boxShadow: selected ? undefined : `inset 0 0 0 1px ${theme.ui.border}` }}
-            className={`overflow-hidden rounded-lg px-2.5 py-2 text-left ${
+            className={`flex h-10 items-center gap-1 overflow-hidden rounded-lg px-2.5 text-left ${
               selected ? "shadow-[0_0_0_2px_var(--cf-accent)]" : ""
             }`}
           >
-            <span className="flex items-center gap-1" style={{ color: theme.ui.text }}>
-              <span className="truncate text-[12px] font-medium">{theme.name}</span>
-              {selected && <Check size={12} className="ml-auto shrink-0 text-[var(--cf-accent)]" />}
+            <span className="min-w-0 flex-1 truncate text-[12px] font-medium" style={{ color: theme.ui.text }}>
+              {theme.name}
             </span>
-            <span className="mt-1 block font-mono text-[10.5px] leading-[1.4]">
-              <span style={{ color: theme.tokens.comment }}>// preview</span>
-              <br />
-              <span style={{ color: theme.tokens.keyword }}>const </span>
-              <span style={{ color: theme.tokens.variable }}>name</span>
-              <span style={{ color: theme.tokens.operator }}> = </span>
-              <span style={{ color: theme.tokens.string }}>"{theme.id.split("-")[0]}"</span>
-            </span>
+            {selected && <Check size={12} className="shrink-0 text-[var(--cf-accent)]" />}
           </button>
         );
       })}
+    </div>
+    </div>
+  );
+}
+
+/** The four lines every preview card draws: a comment, then `const name = "…"` in the palette. */
+function CodeSample({ tokens, word }: { tokens: CodeTheme["tokens"]; word: string }) {
+  return (
+    <span className="mt-1 block font-mono text-[10.5px] leading-[1.4]">
+      <span style={{ color: tokens.comment }}>// preview</span>
+      <br />
+      <span style={{ color: tokens.keyword }}>const </span>
+      <span style={{ color: tokens.variable }}>name</span>
+      <span style={{ color: tokens.operator }}> = </span>
+      <span style={{ color: tokens.string }}>"{word}"</span>
+    </span>
+  );
+}
+
+/**
+ * Whose code colours a mode uses, picked apart from its scheme (user, 2026-12-07). Every card is
+ * painted on the *chosen scheme's* ground with the candidate's syntax, so what the card shows is the
+ * combination you would get — including the pairings where a comment colour sinks into the
+ * background, which is the one way this can go wrong.
+ *
+ * The cards stay in the order the theme grid uses, whatever scheme is picked: only the marks move.
+ * The picked scheme's own syntax is its own card, tagged «Del tema», and picking it stores
+ * `OWN_SYNTAX` — it used to be a separate first card, which reshuffled the grid on every theme
+ * change (user, 2026-12-07).
+ */
+function SyntaxGrid({ mode }: { mode: "light" | "dark" }) {
+  const t = useT();
+  const themeId = useThemeStore((s) => (mode === "dark" ? s.darkThemeId : s.lightThemeId));
+  const syntaxId = useThemeStore((s) => (mode === "dark" ? s.darkSyntaxId : s.lightSyntaxId));
+  const setSyntaxId = useThemeStore((s) => s.setSyntaxId);
+  const ground = findTheme(themeId, mode);
+  // The scheme whose syntax is in force — the ground's own when nothing else is picked.
+  const picked = syntaxId || ground.id;
+
+  return (
+    <div className="mt-5">
+      <div className="mb-1 text-[12.5px] font-semibold text-[var(--cf-text)]">{t("settings.syntax")}</div>
+      <p className="mb-2.5 text-[12px] text-[var(--cf-text-muted)]">{t("settings.syntaxHint")}</p>
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+        {themesFor(mode).map((theme) => {
+          const selected = theme.id === picked;
+          const own = theme.id === ground.id;
+          return (
+            <button
+              key={theme.id}
+              type="button"
+              onClick={() => void setSyntaxId(mode, own ? OWN_SYNTAX : theme.id)}
+              aria-pressed={selected}
+              style={{ background: ground.ui.bg, boxShadow: selected ? undefined : `inset 0 0 0 1px ${ground.ui.border}` }}
+              className={`overflow-hidden rounded-lg px-2.5 py-2 text-left ${selected ? "shadow-[0_0_0_2px_var(--cf-accent)]" : ""}`}
+            >
+              <span className="flex items-center gap-1.5" style={{ color: ground.ui.text }}>
+                <span className="truncate text-[12px] font-medium">{theme.name}</span>
+                {own && (
+                  <span
+                    className="shrink-0 rounded px-1 text-[10px] font-medium leading-[15px]"
+                    style={{ color: ground.ui.textMuted, boxShadow: `inset 0 0 0 1px ${ground.ui.border}` }}
+                  >
+                    {t("settings.syntaxOwn")}
+                  </span>
+                )}
+                {selected && <Check size={12} className="ml-auto shrink-0 text-[var(--cf-accent)]" />}
+              </span>
+              <CodeSample tokens={theme.tokens} word={theme.id.split("-")[0]} />
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -348,7 +425,12 @@ function ModeThemes({ mode, defaultOpen }: { mode: "light" | "dark"; defaultOpen
           <ThemeSummary mode={mode} />
         </span>
       </button>
-      {open && <ThemeGrid mode={mode} />}
+      {open && (
+        <>
+          <ThemeGrid mode={mode} />
+          <SyntaxGrid mode={mode} />
+        </>
+      )}
     </div>
   );
 }
@@ -390,6 +472,8 @@ export function ThemeSettings() {
               </PaneBlock>
             </>
           )}
+
+          {tab === "fonts" && <FontSettings />}
 
           {tab === "rail" && <RailSettings />}
 

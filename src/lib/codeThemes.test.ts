@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ALL_THEMES, DARK_THEMES, LIGHT_THEMES, findTheme, themesFor } from "./codeThemes";
+import { ALL_THEMES, DARK_THEMES, LIGHT_THEMES, OWN_SYNTAX, composeScheme, findTheme, monacoThemeName, themesFor } from "./codeThemes";
 
 describe("the shipped schemes", () => {
   // `monacoSetup` appends an alpha of its own to `border` and `surfaceRaised` (`${border}cc`), so a
@@ -32,6 +32,36 @@ describe("the shipped schemes", () => {
     for (const theme of ALL_THEMES) {
       expect(themesFor(theme.mode), theme.id).toContain(theme);
       expect(findTheme(theme.id, theme.mode), theme.id).toBe(theme);
+    }
+  });
+});
+
+describe("a scheme with another's syntax", () => {
+  it("is the scheme itself when the syntax is its own, unknown, or of the other mode", () => {
+    const black = findTheme("black", "dark");
+    expect(composeScheme("black", OWN_SYNTAX, "dark")).toBe(black);
+    expect(composeScheme("black", "black", "dark")).toBe(black);
+    expect(composeScheme("black", "no-such-scheme", "dark")).toBe(black);
+    expect(composeScheme("black", LIGHT_THEMES[0].id, "dark")).toBe(black);
+  });
+
+  it("keeps the surfaces and takes the code and terminal colours", () => {
+    const black = findTheme("black", "dark");
+    const dracula = findTheme("dracula", "dark");
+    const mixed = composeScheme("black", "dracula", "dark");
+    expect(mixed.ui).toBe(black.ui);
+    expect(mixed.tokens).toBe(dracula.tokens);
+    expect(mixed.ansi).toBe(dracula.ansi);
+    expect(mixed.mode).toBe("dark");
+    // The same pick hands back the same object, so a store selector can return it.
+    expect(composeScheme("black", "dracula", "dark")).toBe(mixed);
+  });
+
+  it("gets a Monaco theme name Monaco accepts", () => {
+    for (const ground of DARK_THEMES) {
+      for (const syntax of DARK_THEMES) {
+        expect(monacoThemeName(composeScheme(ground.id, syntax.id, "dark").id, true)).toMatch(/^[a-z0-9-]+$/i);
+      }
     }
   });
 });

@@ -9,11 +9,14 @@ import { audioPlay } from "./tauri/speechCommands";
 
 export type NotificationSoundId =
   | "double-ping" | "ping" | "mellow-chime" | "soft-bell" | "activity-beacon"
-  | "signal-arrival" | "short-beep" | "high-chime" | "popup" | "prism";
+  | "signal-arrival" | "short-beep" | "high-chime" | "popup" | "prism"
+  | "pixel" | "checkpoint" | "stardust" | "music-box" | "orbit" | "silk-strings";
 
 export const DEFAULT_NOTIFICATION_SOUND: NotificationSoundId = "double-ping";
 export const DEFAULT_NOTIFICATION_VOLUME = 70;
 const MIN_GAP_MS = 900;
+const CLIP_FADE_IN = 0.008;
+const CLIP_FADE_OUT = 0.12;
 
 export interface ScoreNote {
   at: number;
@@ -24,12 +27,19 @@ export interface ScoreNote {
   attack?: number;
 }
 
+interface RecordingClip {
+  offset: number;
+  duration: number;
+  rate: number;
+}
+
 export interface NotificationSoundDef {
   id: NotificationSoundId;
   labelKey: TranslationKey;
   hintKey: TranslationKey;
   score: readonly ScoreNote[];
   file?: string;
+  clip?: RecordingClip;
   waveform?: readonly number[];
   level: number;
   length: number;
@@ -39,32 +49,47 @@ function recording(
   id: keyof typeof NOTIFICATION_SOUND_ASSETS,
   labelKey: TranslationKey,
   hintKey: TranslationKey,
+  variant?: { id: NotificationSoundId; clip: RecordingClip; gain?: number },
 ): NotificationSoundDef {
-  return {
+  const asset = NOTIFICATION_SOUND_ASSETS[id];
+  const source: NotificationSoundDef = {
     id, labelKey, hintKey, score: [],
     file: `${import.meta.env.BASE_URL}sounds/typeui/${id}.mp3`,
-    ...NOTIFICATION_SOUND_ASSETS[id],
+    ...asset,
   };
+  if (!variant) return source;
+
+  const { offset, duration, rate } = variant.clip;
+  const length = duration / rate;
+  const bins = asset.waveform.length;
+  const waveform = Array.from({ length: bins }, (_, index) => {
+    const fraction = (index + 0.5) / bins;
+    const sourceBin = Math.floor((offset + fraction * duration) * bins / asset.length);
+    const fade = Math.min(1, (1 - fraction) * length / CLIP_FADE_OUT);
+    return asset.waveform[sourceBin] * fade;
+  });
+  return { ...source, id: variant.id, clip: variant.clip, level: source.level * (variant.gain ?? 1), waveform, length };
 }
 
-// TypeUI cues match its live previews; Prisma is an original CodeFlow melody.
+function prismPlucks(pitches: readonly number[]): ScoreNote[] {
+  return pitches.flatMap((hz, index): ScoreNote[] => {
+    const at = index * 0.1;
+    const dur = index === 2 ? 0.46 : 0.28;
+    return [
+      { at, hz, dur, attack: 0.009, peak: 0.026 - index * 0.003, voice: "sine" },
+      { at, hz: hz * 2, dur: dur * 0.55, attack: 0.008, peak: 0.0035, voice: "sine" },
+      { at: at + 0.12, hz, dur: dur * 0.85, attack: 0.016, peak: 0.004, voice: "sine" },
+    ];
+  });
+}
+
 export const NOTIFICATION_SOUNDS: readonly NotificationSoundDef[] = [
-  {
-    id: "double-ping", labelKey: "notifications.soundDoublePing", hintKey: "notifications.soundDoublePingHint",
-    score: [
-      { at: 0, hz: 784, dur: 0.22, peak: 0.05, voice: "sine" },
-      { at: 0.11, hz: 1046.5, dur: 0.28, peak: 0.045, voice: "sine" },
-    ],
-    level: 1, length: 0.42,
-  },
-  {
-    id: "ping", labelKey: "notifications.soundPing", hintKey: "notifications.soundPingHint",
-    score: [
-      { at: 0, hz: 1320, dur: 0.35, attack: 0.002, peak: 0.045, voice: "sine" },
-      { at: 0, hz: 2640, dur: 0.2, peak: 0.01, voice: "sine" },
-    ],
-    level: 1, length: 0.38,
-  },
+  recording("popup", "notifications.soundDoublePing", "notifications.soundDoublePingHint", {
+    id: "double-ping", clip: { offset: 0.127, duration: 0.44, rate: 1.12 },
+  }),
+  recording("activity-beacon", "notifications.soundPing", "notifications.soundPingHint", {
+    id: "ping", clip: { offset: 0.291, duration: 0.41, rate: 1.08 },
+  }),
   recording("mellow-chime", "notifications.soundMellowChime", "notifications.soundMellowChimeHint"),
   {
     id: "soft-bell", labelKey: "notifications.soundSoftBell", hintKey: "notifications.soundSoftBellHint",
@@ -85,20 +110,36 @@ export const NOTIFICATION_SOUNDS: readonly NotificationSoundDef[] = [
     // Rounded attacks and a faint octave add a modern, glassy pluck without a sharp click.
     id: "prism", labelKey: "notifications.soundPrism", hintKey: "notifications.soundPrismHint",
     score: [
-      ...[659.25, 880, 1174.66].flatMap((hz, index): ScoreNote[] => {
-        const at = index * 0.1;
-        const dur = index === 2 ? 0.46 : 0.28;
-        return [
-          { at, hz, dur, attack: 0.009, peak: 0.026 - index * 0.003, voice: "sine" },
-          { at, hz: hz * 2, dur: dur * 0.55, attack: 0.008, peak: 0.0035, voice: "sine" },
-          { at: at + 0.12, hz, dur: dur * 0.85, attack: 0.016, peak: 0.004, voice: "sine" },
-        ];
-      }),
+      ...prismPlucks([659.25, 880, 1174.66]),
       { at: 0.2, hz: 587.33, dur: 0.38, attack: 0.025, peak: 0.009, voice: "triangle" },
       { at: 0.2, hz: 440, dur: 0.32, attack: 0.03, peak: 0.006, voice: "sine" },
     ],
     level: 1, length: 0.741,
   },
+  recording("short-beep", "notifications.soundPixel", "notifications.soundPixelHint", {
+    id: "pixel", clip: { offset: 0.083, duration: 0.32, rate: 1.19 }, gain: 0.6,
+  }),
+  recording("popup", "notifications.soundCheckpoint", "notifications.soundCheckpointHint", {
+    id: "checkpoint", clip: { offset: 0.125, duration: 1.1, rate: 0.86 },
+  }),
+  {
+    id: "stardust", labelKey: "notifications.soundStardust", hintKey: "notifications.soundStardustHint",
+    score: [
+      ...prismPlucks([587.33, 783.99, 987.77]),
+      { at: 0.2, hz: 392, dur: 0.38, attack: 0.025, peak: 0.01, voice: "triangle" },
+      { at: 0.2, hz: 493.88, dur: 0.32, attack: 0.03, peak: 0.006, voice: "sine" },
+    ],
+    level: 1, length: 0.741,
+  },
+  recording("high-chime", "notifications.soundMusicBox", "notifications.soundMusicBoxHint", {
+    id: "music-box", clip: { offset: 0.02, duration: 1.03, rate: 1.12 }, gain: 0.43,
+  }),
+  recording("signal-arrival", "notifications.soundOrbit", "notifications.soundOrbitHint", {
+    id: "orbit", clip: { offset: 0.018, duration: 1.32, rate: 0.81 }, gain: 0.91,
+  }),
+  recording("mellow-chime", "notifications.soundSilkStrings", "notifications.soundSilkStringsHint", {
+    id: "silk-strings", clip: { offset: 0.02, duration: 0.84, rate: 0.88 },
+  }),
 ];
 
 /** Retired selections and unrecognised settings use the new default. */
@@ -181,10 +222,21 @@ export async function renderNotificationSound(
     const source = ctx.createBufferSource();
     const gain = ctx.createGain();
     source.buffer = buffer;
-    gain.gain.value = sound.level;
     source.connect(gain).connect(input);
-    source.start(at);
-    source.stop(at + buffer.duration);
+    if (sound.clip) {
+      const end = at + sound.length;
+      source.playbackRate.setValueAtTime(sound.clip.rate, at);
+      gain.gain.setValueAtTime(0, at);
+      gain.gain.linearRampToValueAtTime(sound.level, at + CLIP_FADE_IN);
+      gain.gain.setValueAtTime(sound.level, end - CLIP_FADE_OUT);
+      gain.gain.linearRampToValueAtTime(0, end);
+      source.start(at, sound.clip.offset);
+      source.stop(end);
+    } else {
+      gain.gain.value = sound.level;
+      source.start(at);
+      source.stop(at + buffer.duration);
+    }
   } else {
     for (const note of sound.score) {
       const oscillator = ctx.createOscillator();

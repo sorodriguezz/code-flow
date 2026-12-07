@@ -573,7 +573,7 @@ function RoundButton({ label, title, onClick, on, danger, disabled, children }: 
       onClick={onClick}
       className={`grid h-11 w-11 shrink-0 place-items-center rounded-full outline-none transition-[background-color,color,transform] duration-100 focus-visible:shadow-[0_0_0_3px_var(--cf-accent-line)] active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 ${
         danger ? "bg-[var(--cf-danger)] text-white hover:brightness-110"
-          : on ? "bg-[var(--cf-accent)] text-white hover:brightness-110"
+          : on ? "bg-[var(--cf-accent-fill)] text-[var(--cf-on-accent)] hover:brightness-110"
           : "bg-[var(--cf-sunken)] text-[var(--cf-text)] hover:bg-[color-mix(in_oklab,var(--cf-text)_12%,var(--cf-sunken))]"
       }`}
     >

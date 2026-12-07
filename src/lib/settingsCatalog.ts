@@ -189,6 +189,8 @@ export const SETTINGS_SECTIONS: SettingsSectionDef[] = [
     // how something looks, and its voice is in «Voz y sonido».
     tabs: [
       { id: "look", labelKey: "settings.tabModeColor", icon: SunMoon, searchKey: "settings.searchTermsModeColor" },
+      // The interface and code faces (user, 2026-12-07) — see `lib/fonts.ts`.
+      { id: "fonts", labelKey: "settings.tabFonts", icon: Type, searchKey: "settings.searchTermsFonts" },
       // «Tu espacio»: which rail apps show, in what order, and the work profiles that set both.
       { id: "rail", labelKey: "settings.tabRail", icon: PanelRight, searchKey: "settings.searchTermsRail" },
       { id: "themes", labelKey: "settings.editorThemes", icon: Palette, searchKey: "settings.searchTermsThemes" },

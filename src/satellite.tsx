@@ -21,16 +21,20 @@ import { startWindowClose } from "./lib/windowClose";
 // Uncaught errors and unhandled rejections into `codeflow.log` — until this they reached the
 // console and nowhere a user could send. See `lib/diagnostics.ts`.
 import { installErrorReporting } from "./lib/diagnostics";
-// The app's two faces, from the bundle rather than a CDN: Instrument Sans for the interface and
-// JetBrains Mono for code, hashes and paths. `@font-face` only — each subset (~30–40 KB) is read the
-// first time a glyph in its range is drawn, and never from the network. See `--font-sans` in
-// `index.css`.
+// The app's two default faces, from the bundle rather than a CDN: Instrument Sans for the interface
+// and JetBrains Mono for code, hashes and paths. `@font-face` only — each subset (~30–40 KB) is read
+// the first time a glyph in its range is drawn, and never from the network. See `--font-sans` in
+// `index.css`. The other faces in Apariencia › Fuentes load on demand — see `lib/fonts.ts`.
 import "@fontsource-variable/instrument-sans/wght.css";
 import "@fontsource-variable/instrument-sans/wght-italic.css";
 import "@fontsource-variable/jetbrains-mono/wght.css";
 import "@fontsource-variable/jetbrains-mono/wght-italic.css";
 import "./index.css";
+import { startFonts } from "./state/fontStore";
 
+// Before the first render, so the window paints in the chosen face from its first frame; and it
+// follows the main window's pick through `settings:changed` (see `fontStore`).
+startFonts();
 startScrollFeedback();
 startExternalLinks();
 startMenuChords();

@@ -33,7 +33,9 @@ class FakeNode {
 class FakeSource extends FakeNode {
   started: number | null = null;
   stopped: number | null = null;
-  start(at = 0) { this.started = at; }
+  offset = 0;
+  readonly playbackRate = new FakeParam();
+  start(at = 0, offset = 0) { this.started = at; this.offset = offset; }
   stop(at = 0) { this.stopped = at; }
 }
 
@@ -76,13 +78,15 @@ beforeEach(() => { vi.stubGlobal("fetch", vi.fn(async () => audioResponse())); }
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("the notification catalogue", () => {
-  it("offers all nine TypeUI cues and the original Prisma melody", () => {
+  it("offers the bundled and generated cues in catalogue order", () => {
     expect(NOTIFICATION_SOUNDS.map((sound) => sound.id)).toEqual([
       "double-ping", "ping", "mellow-chime", "soft-bell", "activity-beacon",
       "signal-arrival", "short-beep", "high-chime", "popup", "prism",
+      "pixel", "checkpoint", "stardust", "music-box", "orbit", "silk-strings",
     ]);
     expect(DEFAULT_NOTIFICATION_SOUND).toBe("double-ping");
-    expect(NOTIFICATION_SOUNDS.filter((sound) => sound.file)).toHaveLength(6);
+    const files = NOTIFICATION_SOUNDS.flatMap((sound) => sound.file ? [sound.file] : []);
+    expect(new Set(files).size).toBe(6);
   });
 
   it("has a name and description in both languages", () => {
@@ -124,7 +128,7 @@ describe("the notification catalogue", () => {
   });
 
   it("scales the final output with the existing volume curve", async () => {
-    for (const id of ["ping", "mellow-chime"]) {
+    for (const id of ["ping", "prism"]) {
       for (const volume of [0, 35, 70, 100]) {
         const { ctx } = fakeContext();
         const master = await renderNotificationSound(ctx, id, volume);
@@ -138,7 +142,10 @@ describe("the notification catalogue", () => {
       expect(soundById(id).id).toBe(DEFAULT_NOTIFICATION_SOUND);
       expect(isNotificationSoundId(id)).toBe(false);
     }
-    expect(isNotificationSoundId("soft-bell")).toBe(true);
+    for (const sound of NOTIFICATION_SOUNDS) {
+      expect(isNotificationSoundId(sound.id)).toBe(true);
+      expect(soundById(sound.id)).toBe(sound);
+    }
   });
 });
 
@@ -149,6 +156,20 @@ describe("recorded playback", () => {
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(decode).toHaveBeenCalledTimes(1);
     expect(sources).toHaveLength(2);
+  });
+
+  it("plays a clip at its own rate and duration while sharing the original recording", async () => {
+    const { ctx, decode, sources } = fakeContext();
+    await renderNotificationSound(ctx, "popup", 70);
+    await renderNotificationSound(ctx, "checkpoint", 70);
+    const [original, variant] = sources;
+    const sound = soundById("checkpoint");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(decode).toHaveBeenCalledTimes(1);
+    expect(original.offset).toBe(0);
+    expect(variant.offset).toBe(sound.clip!.offset);
+    expect(variant.playbackRate.value).toBe(sound.clip!.rate);
+    expect(variant.stopped! - variant.started!).toBeCloseTo(sound.length);
   });
 
   it("schedules against the current time after decoding finishes", async () => {
@@ -201,7 +222,7 @@ describe("recorded playback", () => {
     playNotificationSound("ping", 70);
     await flush();
     expect(resume).toHaveBeenCalledTimes(1);
-    expect(sources).toHaveLength(2);
+    expect(sources).toHaveLength(1);
   });
 });
 

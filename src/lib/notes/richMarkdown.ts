@@ -4,7 +4,7 @@ import DOMPurify from "dompurify";
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import { warm } from "../codeHighlight";
-import { resolveTokenRule, tokenRulesFor, type CodeTheme } from "../codeThemes";
+import { resolveTokenRule, syntaxColour, tokenRulesFor, type CodeTheme } from "../codeThemes";
 
 /**
  * The note preview's Markdown renderer: the shared one plus highlighted code and a copy button.
@@ -111,9 +111,11 @@ function highlight(code: string, language: string, theme: CodeTheme): string {
           const rule = resolveTokenRule(token.type, rules);
           // `fontStyle` is `"italic"` or absent — the palettes carry no bold rule, so there is no
           // weight branch to write here.
+          // A reference to the scheme in force rather than its hex, so the preview follows a theme
+          // switch without being rendered again — see `syntaxColour`.
           const style = rule.fontStyle
-            ? `color:${rule.foreground};font-style:${rule.fontStyle}`
-            : `color:${rule.foreground}`;
+            ? `color:${syntaxColour(rule)};font-style:${rule.fontStyle}`
+            : `color:${syntaxColour(rule)}`;
           return `<span style="${style}">${escapeHtml(text)}</span>`;
         })
         .join("");

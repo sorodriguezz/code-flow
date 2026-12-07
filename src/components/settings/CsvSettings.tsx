@@ -1,9 +1,9 @@
 import { Fragment, useMemo } from "react";
 import { Checkbox } from "../common/Checkbox";
 import { useCsvStore } from "../../state/csvStore";
-import { useThemeStore } from "../../state/themeStore";
+import { useActiveScheme } from "../../state/themeStore";
 import { useT } from "../../state/languageStore";
-import { findTheme, rainbowPalette } from "../../lib/codeThemes";
+import { rainbowPalette } from "../../lib/codeThemes";
 import {
   CSV_SEPARATORS,
   CSV_START,
@@ -29,9 +29,7 @@ const CHOICES: CsvSeparatorChoice[] = ["auto", ...CSV_SEPARATORS.map((entry) => 
 
 /** The sample, split exactly as the editor would split it, in the colours the editor would use. */
 function Preview({ separator }: { separator: CsvSeparatorChoice }) {
-  const resolved = useThemeStore((s) => s.resolved);
-  const themeId = useThemeStore((s) => (s.resolved === "dark" ? s.darkThemeId : s.lightThemeId));
-  const theme = findTheme(themeId, resolved);
+  const theme = useActiveScheme();
   const palette = useMemo(() => rainbowPalette(theme), [theme]);
   // "Automático" is shown with a comma — it is what a `.csv` with nothing unusual in it detects as.
   const sep = separatorById(separator === "auto" ? "comma" : separator).char;

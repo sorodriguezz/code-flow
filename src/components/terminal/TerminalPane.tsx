@@ -31,7 +31,8 @@ import { elementAtDropPoint } from "../../lib/useImageDrop";
 import { definitionProject, openDefinitionTarget } from "../../lib/goToDefinition";
 import { relativeInside } from "../../lib/folderPath";
 import { registerTerminalSink } from "../../state/terminalStore";
-import { DEFAULT_FONT_FAMILY, ensureTerminalPrefsLoaded, useTerminalPrefsStore, type TerminalPrefs } from "../../state/terminalPrefsStore";
+import { ensureTerminalPrefsLoaded, terminalFontFamily, useTerminalPrefsStore, type TerminalPrefs } from "../../state/terminalPrefsStore";
+import { useFontStore } from "../../state/fontStore";
 import { notify } from "../../state/notificationStore";
 import { useUiStore } from "../../state/uiStore";
 import { useWorkspaceStore } from "../../state/workspaceStore";
@@ -42,9 +43,8 @@ import { findFileRefs, quotePath, resolveRef } from "./fileLinks";
 import { useRepoSummaryStore } from "../../state/repoSummaryStore";
 import { installShellIntegration, type FinishedCommand, type ShellIntegration } from "./shellIntegration";
 import { formatDuration } from "./shellMarks";
-import { useThemeStore } from "../../state/themeStore";
+import { useActiveScheme, useThemeStore } from "../../state/themeStore";
 import { useGlassStore } from "../../state/glassStore";
-import { findTheme } from "../../lib/codeThemes";
 import { GLASS_TERMINAL_CONTRAST, terminalTheme } from "../../lib/terminalTheme";
 import { TypedLineBuffer } from "../../lib/remote/typedLines";
 import { currentPlatform, isMac } from "../../lib/platform";
@@ -190,10 +190,12 @@ function openFileRef(path: string, isDir: boolean, line?: number, column?: numbe
   );
 }
 
-/** The xterm options a preference sets — applied at construction and whenever it changes. */
-function prefOptions(prefs: TerminalPrefs) {
+/** The xterm options a preference sets — applied at construction and whenever it changes.
+ *  `codeFontId` is the app-wide code face (Apariencia › Fuentes): it leads the stack unless the
+ *  terminal has a font of its own — see `terminalFontFamily`. */
+function prefOptions(prefs: TerminalPrefs, codeFontId: string) {
   return {
-    fontFamily: prefs.fontFamily.trim() || DEFAULT_FONT_FAMILY,
+    fontFamily: terminalFontFamily(prefs.fontFamily, codeFontId),
     fontSize: prefs.fontSize,
     lineHeight: prefs.lineHeight,
     cursorStyle: prefs.cursorStyle,
@@ -418,7 +420,7 @@ export function TerminalPane({
   const t = useT();
   // The scheme on screen, so a shell wears the same colours as the editor — and, in a see-through
   // window, the same glass (`terminalTheme`).
-  const scheme = useThemeStore((s) => findTheme(s.resolved === "dark" ? s.darkThemeId : s.lightThemeId, s.resolved));
+  const scheme = useActiveScheme();
   const glass = useGlassStore((s) => s.enabled);
   const noGpu = useSaving(3);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -442,6 +444,9 @@ export function TerminalPane({
   const prefs = useTerminalPrefsStore((s) => s.prefs);
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
+  const codeFontId = useFontStore((s) => s.codeFontId);
+  const codeFontRef = useRef(codeFontId);
+  codeFontRef.current = codeFontId;
   /** Which preferences xterm is wearing, like `themedAs` for the scheme. */
   const prefsAs = useRef<string | null>(null);
   /** Whether a drag from the explorer or the desktop is over this pane, for the ring. */
@@ -637,7 +642,7 @@ export function TerminalPane({
       // Font, size, line height, cursor and scrollback are the user's — Settings › Terminal. The
       // default font stack puts Cascadia first among the Windows faces, for the reason given at
       // `DEFAULT_FONT_FAMILY`.
-      ...prefOptions(prefsRef.current),
+      ...prefOptions(prefsRef.current, codeFontRef.current),
       // An overview ruler beside the scrollbar, where the command marks show as ticks.
       overviewRuler: { width: 8 },
       theme: terminalTheme(scheme, glass),
@@ -738,7 +743,7 @@ export function TerminalPane({
     term.open(containerRef.current);
     termRef.current = term;
     fitRef.current = fitAddon;
-    prefsAs.current = JSON.stringify(prefsRef.current);
+    prefsAs.current = JSON.stringify([prefsRef.current, codeFontRef.current]);
     const textSink = textRefRef.current;
     // Only the end: the restore snapshot keeps `KEPT_LINES` of it.
     const readText = () => bufferText(term.buffer.active, KEPT_LINES);
@@ -1007,13 +1012,13 @@ export function TerminalPane({
    */
   useEffect(() => {
     const term = termRef.current;
-    const wanted = JSON.stringify(prefs);
+    const wanted = JSON.stringify([prefs, codeFontId]);
     if (!term || !visible || prefsAs.current === wanted) return;
-    Object.assign(term.options, prefOptions(prefs));
+    Object.assign(term.options, prefOptions(prefs, codeFontId));
     prefsAs.current = wanted;
     refit();
     repaint();
-  }, [prefs, visible]);
+  }, [prefs, codeFontId, visible]);
 
   /**
    * Drops onto a dock pane: files from the desktop through Tauri's own drag-drop event (the webview

@@ -156,7 +156,7 @@ function Node({
           </span>
         )}
         {member.leads && !isLead && (
-          <span title={l("Sub-líder: planifica su rama", "Sub-lead: plans its branch")} className="absolute -top-2.5 left-3 grid h-5 w-5 place-items-center rounded-full bg-[var(--cf-accent)] text-white shadow">
+          <span title={l("Sub-líder: planifica su rama", "Sub-lead: plans its branch")} className="absolute -top-2.5 left-3 grid h-5 w-5 place-items-center rounded-full bg-[var(--cf-accent-fill)] text-[var(--cf-on-accent)] shadow">
             <Star className="h-3 w-3" />
           </span>
         )}

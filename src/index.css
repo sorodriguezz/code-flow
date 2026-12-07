@@ -2909,7 +2909,12 @@ pre {
    second. */
 :root.cf-recolor *,
 :root.cf-recolor *::before,
-:root.cf-recolor *::after {
+:root.cf-recolor *::after,
+/* Only the open dialog — Settings over an opaque window; see `recolor` in `themeTransition`. */
+:root.cf-recolor-modal [aria-modal="true"],
+:root.cf-recolor-modal [aria-modal="true"] *,
+:root.cf-recolor-modal [aria-modal="true"] *::before,
+:root.cf-recolor-modal [aria-modal="true"] *::after {
   transition-property:
     color, background-color, border-color, outline-color, text-decoration-color, fill, stroke, box-shadow !important;
   transition-duration: 0.32s !important;

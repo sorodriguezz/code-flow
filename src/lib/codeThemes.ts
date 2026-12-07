@@ -1245,6 +1245,39 @@ export function findTheme(id: string, mode: "light" | "dark"): CodeTheme {
   return pool.find((t) => t.id === id) ?? pool[0];
 }
 
+/** What a mode's syntax setting holds when it follows the scheme: the scheme's own code colours. */
+export const OWN_SYNTAX = "";
+
+const composed = new Map<string, CodeTheme>();
+
+/**
+ * One scheme's surfaces with another's code colours — Ajustes › Temas del editor › Sintaxis
+ * (user, 2026-12-07: the background and the syntax picked apart).
+ *
+ * The syntax side brings everything that colours *code*: the token colours and the terminal's
+ * sixteen, which are the same palette drawn for a shell. The UI side keeps the rest — every surface,
+ * border and text colour, and so what the app's frame looks like. Only schemes of the same mode can
+ * be combined (`findTheme` is per mode): a dark scheme's syntax is drawn for a dark ground.
+ *
+ * `OWN_SYNTAX`, an unknown id, or the scheme's own id all give the scheme itself, unchanged — so
+ * nobody who never touches the setting sees anything new. A real combination gets an id of its own
+ * (`black--dracula`), which is what Monaco registers it under (`monacoThemeName`); cached, so a
+ * selector returning it hands React the same object every time.
+ */
+export function composeScheme(themeId: string, syntaxId: string, mode: "light" | "dark"): CodeTheme {
+  const base = findTheme(themeId, mode);
+  if (!syntaxId) return base;
+  const syntax = findTheme(syntaxId, mode);
+  if (syntax.id !== syntaxId || syntax.id === base.id) return base;
+  const id = `${base.id}--${syntax.id}`;
+  let theme = composed.get(id);
+  if (!theme) {
+    theme = { ...base, id, tokens: syntax.tokens, ansi: syntax.ansi };
+    composed.set(id, theme);
+  }
+  return theme;
+}
+
 /** Monaco's registered name for a scheme. Namespaced so it can't collide with the built-in
  * `vs`/`vs-dark` themes. `glass` is the same scheme with its backgrounds cleared, for a window that
  * is see-through (`lib/windowGlass`) — see `monacoSetup`, which registers both. */
@@ -1380,6 +1413,25 @@ export function tokenRulesFor(theme: CodeTheme): TokenRule[] {
   ];
 }
 
+/** The custom property a rule's colour is published under on `<html>` — `--cf-syn-keyword`,
+ *  `--cf-syn-attribute-value`, and `--cf-syn-base` for the catch-all. See `syntaxColour`. */
+export function syntaxVar(token: string): string {
+  return `--cf-syn-${token ? token.replace(/\./g, "-") : "base"}`;
+}
+
+/**
+ * A rule's colour as a reference to the scheme in force rather than as a hex: `var(--cf-syn-…, hex)`.
+ *
+ * For code coloured outside Monaco — chat answers and note previews. Painted with hexes, every one of
+ * those blocks had to be tokenized and rebuilt again on a theme or syntax switch, all of them, before
+ * the switch could paint (user, 2026-12-07: "no es fluido"). Painted with references, the switch is
+ * `applyThemeVars` rewriting a few dozen properties, and every block already on screen follows. The
+ * hex is the fallback, for markup read somewhere the properties are not set.
+ */
+export function syntaxColour(rule: TokenRule): string {
+  return `var(${syntaxVar(rule.token)}, ${rule.foreground})`;
+}
+
 /** Resolves one of Monaco's token types (`keyword.ts`, `string.quoted.double.js`) to its colour,
  * the way Monaco's own theme service does: the rule whose scope is the longest dot-delimited
  * prefix of the type wins, and `""` catches everything else. */
@@ -1412,4 +1464,6 @@ export function applyThemeVars(theme: CodeTheme) {
   root.setProperty("--cf-accent-soft", "color-mix(in oklab, var(--cf-accent) 15%, var(--cf-surface))");
   // How much thicker this scheme's see-through glass is painted; read only while it is on.
   root.setProperty("--cf-glass-boost", `${glassBoost(theme)}%`);
+  // The code colours, for the blocks painted with `syntaxColour`.
+  for (const rule of tokenRulesFor(theme)) root.setProperty(syntaxVar(rule.token), rule.foreground);
 }

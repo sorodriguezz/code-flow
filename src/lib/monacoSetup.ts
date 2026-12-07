@@ -1,6 +1,8 @@
 import * as monaco from "monaco-editor";
 import { loader } from "@monaco-editor/react";
-import { ALL_THEMES, monacoThemeName, tokenRulesFor } from "./codeThemes";
+import { useFontStore } from "../state/fontStore";
+import { ALL_THEMES, monacoThemeName, tokenRulesFor, type CodeTheme } from "./codeThemes";
+import { activeScheme, useThemeStore } from "../state/themeStore";
 import { installGoToDefinition } from "./goToDefinition";
 import { addMenuChordHandler } from "./menuChords";
 import { installSnippets } from "./monacoSnippets";
@@ -121,7 +123,11 @@ installIsolatedTsFallback(monaco);
 // Every scheme is registered up front rather than on demand: `defineTheme` is cheap (it just
 // stores a rule list), and having them all present means switching themes — or mounting an
 // editor that already has one selected — can never race a definition that hasn't happened yet.
-for (const theme of ALL_THEMES) {
+/** The ids registered so far, shipped schemes and combinations alike — see `ensureMonacoScheme`. */
+const definedSchemes = new Set<string>();
+
+function defineScheme(theme: CodeTheme) {
+  definedSchemes.add(theme.id);
   const base = theme.mode === "dark" ? "vs-dark" : "vs";
   // Same rule list the code-snapshot renderer paints from — see `tokenRulesFor`. Only the
   // catch-all needs the extra `background`, which is a Monaco-only concern.
@@ -219,6 +225,22 @@ for (const theme of ALL_THEMES) {
     },
   });
 }
+
+for (const theme of ALL_THEMES) defineScheme(theme);
+
+/**
+ * Registers a scheme Monaco does not know yet: a shipped one's surfaces with another's syntax
+ * (`composeScheme`), which exist only once somebody picks them — registering every pairing up front
+ * would be hundreds of themes nobody uses. Idempotent.
+ */
+export function ensureMonacoScheme(theme: CodeTheme) {
+  if (!definedSchemes.has(theme.id)) defineScheme(theme);
+}
+
+// The combination in force is registered the moment it is picked, in the same store write that
+// hands editors its name — listeners run inside `set`, before React renders with the new name.
+ensureMonacoScheme(activeScheme(useThemeStore.getState()));
+useThemeStore.subscribe((state) => ensureMonacoScheme(activeScheme(state)));
 
 /**
  * Decorators get a token of their own, because Monaco's TypeScript grammar has none.
@@ -390,3 +412,17 @@ if (typeof document !== "undefined" && document.fonts) {
     .then(() => monaco.editor.remeasureFonts())
     .catch(() => {});
 }
+
+/**
+ * The same, whenever a face is picked in Apariencia › Fuentes. `fontStore` only commits a face once
+ * its file has loaded, so by the time this runs the new widths are the real ones; the notes editor
+ * draws in the interface face, so a change of either one is a remeasure.
+ */
+useFontStore.subscribe((state, prev) => {
+  if (state.codeFontId === prev.codeFontId && state.uiFontId === prev.uiFontId) return;
+  try {
+    monaco.editor.remeasureFonts();
+  } catch {
+    // No editor has ever mounted: nothing is cached yet.
+  }
+});

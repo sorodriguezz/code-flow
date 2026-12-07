@@ -141,7 +141,9 @@ export function ToolboxView() {
   };
 
   let index = -1;
-  const row = (tool: ToolEntry, section: string) => {
+  /** `nested`: a row inside an unfolded category — quieter than the category's own header, so the
+   *  headers stay what the eye walks down (user, 2026-12-07: unfolded, the groups got lost). */
+  const row = (tool: ToolEntry, section: string, nested = false) => {
     const Icon = tool.icon;
     const at = ++index;
     const starred = favorites.includes(tool.id);
@@ -151,12 +153,12 @@ export function ToolboxView() {
         <button
           type="button"
           data-cursor={at}
-          className={`${rowClass(current, "h-[30px] pr-7")} ${at === cursor ? "ring-1 ring-inset ring-[var(--cf-accent)]" : ""}`}
+          className={`${rowClass(current, nested ? "h-[28px] pr-7" : "h-[30px] pr-7")} ${at === cursor ? "ring-1 ring-inset ring-[var(--cf-accent)]" : ""}`}
           aria-current={current ? "true" : undefined}
           onClick={() => open(tool.id)}
         >
-          <Icon size={14} className={`shrink-0 ${current ? "text-[var(--cf-accent)]" : "text-[var(--cf-text-muted)]"}`} />
-          <span className="min-w-0 flex-1 truncate">{t(tool.titleKey)}</span>
+          <Icon size={nested ? 13 : 14} className={`shrink-0 ${current ? "text-[var(--cf-accent)]" : nested ? "text-[var(--cf-text-faint)]" : "text-[var(--cf-text-muted)]"}`} />
+          <span className={`min-w-0 flex-1 truncate ${nested ? `text-[12.5px] ${current ? "" : "text-[var(--cf-text-muted)] group-hover:text-[var(--cf-text)]"}` : ""}`}>{t(tool.titleKey)}</span>
         </button>
         {/* The star sits over the row's right end: lit when the tool is a favourite, otherwise only
             under the pointer, so the list stays a list of names. */}
@@ -195,8 +197,11 @@ export function ToolboxView() {
           <span className="min-w-0 flex-1 truncate">{section.label}</span>
           <span className="shrink-0 pr-1 text-[11.5px] font-medium tabular-nums text-[var(--cf-text-faint)]">{section.tools.length}</span>
         </button>
-        <div id={body} hidden={folded} className="pl-2.5">
-          {folded ? null : section.tools.map((tool) => row(tool, section.key))}
+        {/* The rows hang off a guide line dropped from the header's chevron, indented past it, and
+            the open group ends with a little air — so where one category stops and the next header
+            starts reads at a glance. */}
+        <div id={body} hidden={folded} className="mb-2 ml-[12px] border-l border-[var(--cf-border)] pl-1.5">
+          {folded ? null : section.tools.map((tool) => row(tool, section.key, true))}
         </div>
       </div>
     );

@@ -1,12 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import DOMPurify from "dompurify";
 import { diagramsLoadThumbnails, diagramsLoadTree } from "../../lib/tauri/diagramsCommands";
 import { renderMarkdown } from "../../lib/markdown";
-import { findTheme } from "../../lib/codeThemes";
 import type { renderRichMarkdown } from "../../lib/notes/richMarkdown";
 import { resolveNoteLink, useNotesStore } from "../../state/notesStore";
-import { useThemeStore } from "../../state/themeStore";
+import { activeScheme, useThemeStore } from "../../state/themeStore";
 import { useT } from "../../state/languageStore";
 import { useToastStore } from "../../state/toastStore";
 
@@ -40,8 +39,6 @@ async function loadDiagramTitles(workspaceId: string): Promise<Map<string, { id:
 
 export function NotePreview({ source, className }: { source: string; className?: string }) {
   const resolved = useThemeStore((s) => s.resolved);
-  const darkThemeId = useThemeStore((s) => s.darkThemeId);
-  const lightThemeId = useThemeStore((s) => s.lightThemeId);
   const t = useT();
   const notes = useNotesStore((s) => s.notes);
   const openNote = useNotesStore((s) => s.openNote);
@@ -54,10 +51,6 @@ export function NotePreview({ source, className }: { source: string; className?:
    */
   const [html, setHtml] = useState(() => renderMarkdown(source));
 
-  const theme = useMemo(
-    () => findTheme(resolved === "dark" ? darkThemeId : lightThemeId, resolved),
-    [resolved, darkThemeId, lightThemeId],
-  );
   const copyLabel = t("notes.copyCode");
   const missingLabel = t("notes.linkMissing");
   // Resolution reads the whole workspace's titles, so a reference finds its note whether it is
@@ -81,6 +74,9 @@ export function NotePreview({ source, className }: { source: string; className?:
       let diagrams = workspaceId ? diagramTitles.get(workspaceId) : undefined;
       if (workspaceId && source.includes("![[") && !diagrams) diagrams = await loadDiagramTitles(workspaceId).catch(() => undefined);
       const resolveDiagram = (title: string) => diagrams?.get(foldTitle(title)) ?? null;
+      // The scheme as it is now, but not a dependency: the code is painted with references to the
+      // scheme in force (`syntaxColour`), so a theme switch recolours it without rendering again.
+      const theme = activeScheme(useThemeStore.getState());
       const rich = await cached(source, theme, copyLabel, resolve, missingLabel, resolveDiagram);
       // The note may have been edited or closed while the tokenizers were loading; a stale render
       // dropped in here would show text the user has already changed.
@@ -93,7 +89,7 @@ export function NotePreview({ source, className }: { source: string; className?:
     return () => {
       live = false;
     };
-  }, [source, theme, copyLabel, resolve, missingLabel, workspaceId]);
+  }, [source, copyLabel, resolve, missingLabel, workspaceId]);
 
   // What the HTML marks for drawing after it lands: Mermaid blocks, and diagrams embedded with
   // `![[Title]]`. Done on the element rather than in the HTML string, because both are fetched or

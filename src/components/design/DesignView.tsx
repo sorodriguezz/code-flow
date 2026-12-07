@@ -39,9 +39,7 @@ import {
   MousePointer2,
   Square,
   Circle,
-  PanelLeftOpen,
   PanelRightClose,
-  PanelRightOpen,
 } from "lucide-react";
 import { useDesignStore, listenForDesignChanges, type DesignMode, type DesignTool } from "../../state/designStore";
 import type { TranslationKey } from "../../lib/i18n/translations";
@@ -59,6 +57,9 @@ import { designActions } from "./designActions";
 import { Button, iconButtonClass } from "../common/Button";
 import { Segmented } from "../common/Segmented";
 import { Tooltip } from "../common/Tooltip";
+import { ResizeHandle } from "../common/ResizeHandle";
+import { CollapsedPanelBar } from "../common/CollapsedPanelBar";
+import { useLayoutStore } from "../../state/layoutStore";
 import { DesignCanvas } from "./DesignCanvas";
 import { LayersPanel } from "./LayersPanel";
 import { Inspector } from "./Inspector";
@@ -227,6 +228,9 @@ const TOOLS: Array<{ tool: DesignTool; key: TranslationKey; icon: typeof Frame; 
   { tool: "icon", key: "design.kind.icon", icon: Shapes },
 ];
 
+/** What the right panel's folded bar is labelled: the tab it will open on. */
+const SIDE_LABEL = { inspect: "design.inspect", tokens: "design.tokens", ai: "design.ai", links: "links.title" } as const;
+
 function Editor() {
   const t = useT();
   const current = useDesignStore((s) => s.current)!;
@@ -255,6 +259,10 @@ function Editor() {
   const [side, setSide] = useState<"inspect" | "tokens" | "ai" | "links">("inspect");
   const [leftOpen, setLeftOpen] = usePanelOpen("cf.design.leftPanel");
   const [rightOpen, setRightOpen] = usePanelOpen("cf.design.rightPanel");
+  const layersWidth = useLayoutStore((s) => s.sizes.designLayersWidth);
+  const sideWidth = useLayoutStore((s) => s.sizes.designSideWidth);
+  const setSize = useLayoutStore((s) => s.setSize);
+  const commitSize = useLayoutStore((s) => s.commitSize);
   const openSide = (next: "inspect" | "tokens" | "ai" | "links") => {
     setSide(next);
     setRightOpen(true);
@@ -486,43 +494,50 @@ function Editor() {
       <div className="flex min-h-0 flex-1">
         {mode === "design" &&
           (leftOpen ? (
-            <LayersPanel onCollapse={() => setLeftOpen(false)} />
+            <>
+              <LayersPanel width={layersWidth} onCollapse={() => setLeftOpen(false)} />
+              {/* Seamless: the panel already draws its own border, and a second line a pixel away
+                  reads as a doubled edge. Dragged well past the minimum, it folds like ⌘. does. */}
+              <ResizeHandle
+                axis="x"
+                seamless
+                value={layersWidth}
+                min={200}
+                max={440}
+                onChange={(v) => setSize("designLayersWidth", v)}
+                onCommit={(v) => commitSize("designLayersWidth", v)}
+                collapseBeyond={80}
+                onCollapse={() => setLeftOpen(false)}
+              />
+            </>
           ) : (
-            <div className="flex w-9 shrink-0 flex-col items-center border-r border-[var(--cf-border)] bg-[var(--cf-surface)] py-1.5">
-              <Tooltip label={`${t("design.showLayers")} (⌘.)`} side="right">
-                <button type="button" className={iconButtonClass({ size: "sm" })} onClick={() => setLeftOpen(true)} aria-label={t("design.showLayers")}>
-                  <PanelLeftOpen size={15} />
-                </button>
-              </Tooltip>
-            </div>
+            // Folded to the same bar the Diagramas sidebar folds to: the whole height one button.
+            <CollapsedPanelBar label={t("design.layers")} title={`${t("design.showLayers")} (⌘.)`} onExpand={() => setLeftOpen(true)} />
           ))}
         {mode === "design" ? <DesignCanvas /> : mode === "flow" ? <FlowMap /> : <PrototypePlayer />}
         {!rightOpen ? (
-          <div className="flex w-9 shrink-0 flex-col items-center gap-1 border-l border-[var(--cf-border)] bg-[var(--cf-surface)] py-1.5">
-            <Tooltip label={`${t("design.expandPanel")} (⌘.)`} side="left">
-              <button type="button" className={iconButtonClass({ size: "sm" })} onClick={() => setRightOpen(true)} aria-label={t("design.expandPanel")}>
-                <PanelRightOpen size={15} />
-              </button>
-            </Tooltip>
-            <span className="my-0.5 h-px w-4 bg-[var(--cf-border)]" />
-            {([
-              ["inspect", SlidersHorizontal, "design.inspect"],
-              ["tokens", Palette, "design.tokens"],
-              ["ai", Sparkles, "design.ai"],
-              ["links", Link2, "links.title"],
-            ] as const).map(([value, Icon, key]) => (
-              <Tooltip key={value} label={t(key)} side="left">
-                <button type="button" className={`relative ${iconButtonClass({ size: "sm" })}`} onClick={() => openSide(value)} aria-label={t(key)}>
-                  <Icon size={15} />
-                  {value === "ai" && pending > 0 && (
-                    <span className="absolute -right-0.5 -top-0.5 min-w-[14px] rounded-full bg-[var(--cf-accent)] px-1 text-[9.5px] leading-[14px] text-[var(--cf-on-accent)]">{pending}</span>
-                  )}
-                </button>
-              </Tooltip>
-            ))}
-          </div>
+          <CollapsedPanelBar
+            side="right"
+            label={pending ? `${t(SIDE_LABEL[side])} · ${pending}` : t(SIDE_LABEL[side])}
+            title={`${t("design.expandPanel")} (⌘.)`}
+            onExpand={() => setRightOpen(true)}
+          />
         ) : (
-        <div className="cf-fade-in flex min-h-0 w-[300px] shrink-0 flex-col border-l border-[var(--cf-border)] bg-[var(--cf-surface)]">
+        <>
+        {/* Anchored to the right edge, so dragging left (toward the canvas) widens it. */}
+        <ResizeHandle
+          axis="x"
+          seamless
+          invert
+          value={sideWidth}
+          min={260}
+          max={560}
+          onChange={(v) => setSize("designSideWidth", v)}
+          onCommit={(v) => commitSize("designSideWidth", v)}
+          collapseBeyond={80}
+          onCollapse={() => setRightOpen(false)}
+        />
+        <div style={{ width: sideWidth }} className="cf-fade-in flex min-h-0 shrink-0 flex-col border-l border-[var(--cf-border)] bg-[var(--cf-surface)]">
           <div className="flex items-center gap-1 border-b border-[var(--cf-border)] p-1.5">
             <Tooltip label={`${t("design.collapsePanel")} (⌘.)`}>
               <button type="button" className={iconButtonClass({ size: "sm" })} onClick={() => setRightOpen(false)} aria-label={t("design.collapsePanel")}>
@@ -567,6 +582,7 @@ function Editor() {
           {/* «Hilo»: the story this design draws, the note it came from, the chat that made it. */}
           {side === "links" && <RelatedPanel target={`design:${current.id}`} workspaceId={current.workspaceId} className="flex-1 pt-1" />}
         </div>
+        </>
         )}
       </div>
       {dialog === "figma" && <FigmaDialog onClose={() => setDialog(null)} />}

@@ -1,7 +1,8 @@
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import Editor, { type OnMount } from "@monaco-editor/react";
 import type { editor as MonacoEditorNS, IDisposable } from "monaco-editor";
-import { CODE_FONT_FAMILY, OVERFLOW_SAFE_OPTIONS } from "../../../lib/monacoSetup";
+import { OVERFLOW_SAFE_OPTIONS } from "../../../lib/monacoSetup";
+import { useCodeFontStack } from "../../../state/fontStore";
 
 /** Fixed rather than derived from the font size, so the placeholder a cell shows before its editor
  *  mounts is exactly as tall as the editor that replaces it — no jump when it does. */
@@ -56,6 +57,7 @@ export function CellEditor({
   onReady?: (editor: MonacoEditorNS.IStandaloneCodeEditor | null) => void;
 }) {
   const holder = useRef<HTMLDivElement>(null);
+  const codeFontStack = useCodeFontStack();
   const scrollRoot = useContext(CellScrollRoot);
   const [live, setLive] = useState(autoFocus);
   const [height, setHeight] = useState(() => cellHeight(value));
@@ -166,7 +168,7 @@ export function CellEditor({
             ...OVERFLOW_SAFE_OPTIONS,
             fontSize: 13,
             lineHeight: CELL_LINE_HEIGHT,
-            fontFamily: CODE_FONT_FAMILY,
+            fontFamily: codeFontStack,
             minimap: { enabled: false },
             lineNumbers: "off",
             glyphMargin: false,
@@ -196,12 +198,13 @@ export function CellEditor({
 }
 
 function CellPlaceholder({ text }: { text: string }) {
+  const codeFontStack = useCodeFontStack();
   return (
     <pre
       aria-hidden="true"
       // Full width and at the top: as Monaco's `loading` element it sits in a box that centres it.
       className="m-0 w-full self-start overflow-hidden whitespace-pre px-2 text-left text-[13px] text-[var(--cf-text)]"
-      style={{ fontFamily: CODE_FONT_FAMILY, lineHeight: `${CELL_LINE_HEIGHT}px`, paddingTop: CELL_PADDING, paddingBottom: CELL_PADDING }}
+      style={{ fontFamily: codeFontStack, lineHeight: `${CELL_LINE_HEIGHT}px`, paddingTop: CELL_PADDING, paddingBottom: CELL_PADDING }}
     >
       {text || " "}
     </pre>

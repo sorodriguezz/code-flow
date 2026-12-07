@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { getSetting, setSetting } from "../lib/tauri/commands";
 import { watchSettings } from "../lib/settingsSync";
+import { DEFAULT_CODE_FONT, findFont } from "../lib/fonts";
 
 /**
  * How every terminal pane looks and how much it keeps: font, size, line height, cursor, scrollback,
@@ -32,6 +33,22 @@ export interface TerminalPrefs {
  */
 export const DEFAULT_FONT_FAMILY =
   "ui-monospace, Menlo, 'Cascadia Mono', 'Cascadia Code', Consolas, 'DejaVu Sans Mono', monospace";
+
+/**
+ * The stack a terminal draws in. A font typed in Terminal › Apariencia wins; otherwise a code face
+ * picked in Apariencia › Fuentes leads (user, 2026-12-07: «que se cambie todo»), with the stack above
+ * behind it for the glyphs it lacks. The app's *default* code face does not: the terminal has drawn
+ * in the platform's own mono since before that setting existed, and someone who never opened it
+ * should not find their prompt in a new face.
+ */
+export function terminalFontFamily(custom: string, codeFontId: string): string {
+  const own = custom.trim();
+  if (own) return own;
+  if (codeFontId === DEFAULT_CODE_FONT) return DEFAULT_FONT_FAMILY;
+  const family = findFont("code", codeFontId).family;
+  if (!family) return DEFAULT_FONT_FAMILY;
+  return `"${family}", "${family.replace(/ Variable$/, "")}", ${DEFAULT_FONT_FAMILY}`;
+}
 
 export const FONT_SIZE_MIN = 8;
 export const FONT_SIZE_MAX = 32;

@@ -16,6 +16,30 @@ Cómo usarlo:
   y el workflow deja un aviso.
 -->
 
+## 3.0.4
+
+### ✨ Nuevo
+
+- **Seis tonos de notificación nuevos.** En Configuración › Notificaciones › Sonido puedes probar Pulso breve, Aviso cálido, Destello, Campanilla clara, Órbita y Resonancia suave. La selección incluye variaciones de los avisos existentes, con diferencias de tono y duración. Cada opción suena al seleccionarla.
+- **Tres colores de acento neón.** En Configuración › Apariencia › Modo y color puedes elegir morado, verde y rosado neón.
+- **Elige la fuente de la app.** En Configuración › Apariencia › Fuentes puedes cambiar la letra de toda la interfaz entre Instrument Sans, Inter, Geist, IBM Plex Sans, Manrope, Plus Jakarta Sans, DM Sans, Figtree, Onest, Mona Sans o la del sistema. También puedes cambiar la del código entre JetBrains Mono, Geist Mono, Fira Code, Cascadia Code, Source Code Pro y Roboto Mono. Cada opción se ve escrita en su propia letra, y el cambio se aplica al instante en todas las ventanas: menús, paneles, editor, terminal, tablas y notas.
+- **Combina el fondo de un tema con la sintaxis de otro.** En Configuración › Apariencia › Temas del editor, cada modo tiene ahora dos elecciones: **Tema**, que es el fondo, los paneles y el texto de la app, y **Sintaxis**, que son los colores del código. Por ejemplo, puedes usar el fondo de Black con los colores de Dracula. Cada tarjeta de sintaxis se pinta sobre el fondo que elegiste, así que ves la combinación antes de aplicarla. La sintaxis se aplica en el editor, la terminal, los notebooks y los bloques de código del chat y de las notas. Si no la cambias, todo se ve como antes.
+- **Elige íconos con un buscador en el estudio de diseño.** El campo de ícono del Inspector ya no pide escribir el nombre: abre una cuadrícula con todos los íconos y un buscador para encontrarlos por nombre.
+
+### 🚀 Mejorado
+
+- **Doble ping y Ping tienen un sonido renovado.** Doble ping marca dos pulsos rápidos y Ping suena como un pulso breve.
+- **El botón para plegar el panel de proyectos es más grande y queda alineado.** El botón de la barra inferior que pliega y despliega el panel de proyectos ahora es más grande, con el ícono del mismo tamaño que los de arriba. Queda en su propia columna, centrado bajo los botones de terminal, servicios y ajustes, igual que la campana de notificaciones en el otro extremo. El punto de color y el nombre del repositorio empiezan justo donde empieza el panel de arriba.
+- **Los paneles del estudio de diseño se pueden redimensionar.** El panel de Capas y el panel lateral de Inspector, Tokens e IA se ensanchan o se estrechan arrastrando su borde, y recuerdan el ancho. Si arrastras el borde más allá del mínimo, el panel se pliega.
+- **Los paneles plegados quedan como una barra.** En el estudio de diseño y en el editor DBML de Diagramas, un panel plegado se convierte en una barra vertical con su nombre, igual que el panel de Diagramas. Un clic en la barra lo vuelve a abrir.
+- **En Herramientas se distinguen mejor los grupos.** Al abrir un grupo, sus herramientas cuelgan de una línea guía, con más sangría y en un tono más suave, así que los títulos de grupo siguen destacando.
+- **Cambiar de tema o de sintaxis es más fluido.** Los bloques de código del chat y de las notas ya no se recalculan al cambiar de tema: cambian de color al instante. Con Configuración abierta, la animación de color se limita a la ventana de Configuración en vez de recorrer toda la app.
+
+### 🐛 Corregido
+
+- **Los menús abiertos desde un botón ya no se pegan al borde de la ventana.** El menú para elegir micrófono en la caja del chat, y cualquier otro menú abierto desde un botón cerca del borde derecho, se estiraba hasta tocar la orilla de la ventana y partía en varias líneas los nombres largos, como los de los dispositivos. Ahora se abre alineado bajo su botón y con cada opción en una sola línea.
+- **Los botones del color de acento vuelven a leerse.** El botón Iniciar de Contenedores, la medida de los elementos en el estudio de diseño y algunos botones de Crew y Bases de datos tenían el texto blanco fijo, que con los acentos claros, como el verde neón, casi no se veía. Ahora usan el mismo color de texto que los botones principales.
+
 ## 3.0.3
 
 ### 🐛 Corregido

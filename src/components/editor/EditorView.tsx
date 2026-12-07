@@ -132,9 +132,8 @@ import { editorShape, recallEditor, rememberEditor, type RememberedEditor } from
 import { onRepoFsChanged } from "../../lib/tauri/events";
 import { isDiagramPath, openFileInDiagrams } from "../../lib/dbmlBridge";
 import { sendToNotes } from "../../lib/notesBridge";
-import { findTheme } from "../../lib/codeThemes";
 import { useWorkspaceStore } from "../../state/workspaceStore";
-import { useThemeStore } from "../../state/themeStore";
+import { useActiveScheme, useThemeStore } from "../../state/themeStore";
 import { useLayoutStore } from "../../state/layoutStore";
 import { useRepoStore } from "../../state/repoStore";
 import { useUiStore } from "../../state/uiStore";
@@ -380,14 +379,9 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
   }, [status]);
   const resolved = useThemeStore((s) => s.resolved);
   const monacoTheme = useThemeStore((s) => s.monacoTheme);
-  const darkThemeId = useThemeStore((s) => s.darkThemeId);
-  const lightThemeId = useThemeStore((s) => s.lightThemeId);
   // The scheme Monaco is painting with, as data rather than as its registered name — the code
   // snapshot renders tokens itself and needs the palette, not the id.
-  const activeCodeTheme = useMemo(
-    () => findTheme(resolved === "dark" ? darkThemeId : lightThemeId, resolved),
-    [resolved, darkThemeId, lightThemeId],
-  );
+  const activeCodeTheme = useActiveScheme();
   const workingDiff = useRepoStore((s) => s.workingDiff);
   const stagedDiff = useRepoStore((s) => s.stagedDiff);
   const activeView = useUiStore((s) => s.activeView);

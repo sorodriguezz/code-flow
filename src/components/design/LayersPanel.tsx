@@ -18,7 +18,7 @@ const TAB_KEY = "cf.design.leftTab";
 
 const KIND_ICON = { frame: Frame, text: Type, image: ImageIcon, icon: Shapes, input: TextCursorInput, instance: Diamond, vector: Shapes } as const;
 
-export function LayersPanel({ onCollapse }: { onCollapse?: () => void } = {}) {
+export function LayersPanel({ onCollapse, width = 240 }: { onCollapse?: () => void; width?: number } = {}) {
   const t = useT();
   const doc = useShownDoc();
   const activeScreen = useDesignStore((s) => s.activeScreen);
@@ -142,7 +142,7 @@ export function LayersPanel({ onCollapse }: { onCollapse?: () => void } = {}) {
 
 
   return (
-    <div className="cf-fade-in flex min-h-0 w-[240px] shrink-0 flex-col border-r border-[var(--cf-border)] bg-[var(--cf-surface)]">
+    <div style={{ width }} className="cf-fade-in flex min-h-0 shrink-0 flex-col border-r border-[var(--cf-border)] bg-[var(--cf-surface)]">
       <div className="flex h-9 shrink-0 items-center gap-0.5 border-b border-[var(--cf-border)] px-1.5" role="tablist">
         {(["layers", "components"] as const).map((k) => (
           <button

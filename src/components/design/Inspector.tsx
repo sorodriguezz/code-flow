@@ -37,6 +37,7 @@ import { Button } from "../common/Button";
 import { Select } from "../common/Select";
 import { fieldMenus, namedOption, readable, tokenChoices, tokenOf, type FieldOption } from "./inspectorOptions";
 import { ImageGenerator } from "./ImageGenerator";
+import { IconField } from "./IconField";
 
 const TAGS = ["", "button", "a", "h1", "h2", "h3", "p", "span", "label", "header", "nav", "main", "section", "footer", "form", "ul", "li"];
 
@@ -476,7 +477,7 @@ export function Inspector() {
             {!readOnly && <ImageGenerator node={node} />}
           </>
         )}
-        {node.type === "icon" && <Field wide label={t("design.icon")} value={node.props?.icon} placeholder="search, chevron-right…" onCommit={(v) => setProp("icon", v)} />}
+        {node.type === "icon" && <IconField label={t("design.icon")} value={node.props?.icon} onPick={(name) => setProp("icon", name)} />}
         {node.type === "input" && (
           <>
             <Field wide label={t("design.label")} value={node.props?.label} onCommit={(v) => setProp("label", v)} />

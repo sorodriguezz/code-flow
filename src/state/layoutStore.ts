@@ -56,7 +56,9 @@ export type LayoutKey =
   | "pipelinesGraphHeight"
   | "servicesListWidth"
   | "containersListWidth"
-  | "kubeTopologySideWidth";
+  | "kubeTopologySideWidth"
+  | "designLayersWidth"
+  | "designSideWidth";
 
 const STORAGE_KEYS: Record<LayoutKey, string> = {
   sidebarWidth: "layout_sidebar_width",
@@ -111,6 +113,8 @@ const STORAGE_KEYS: Record<LayoutKey, string> = {
   servicesListWidth: "layout_services_list_width",
   containersListWidth: "layout_containers_list_width",
   kubeTopologySideWidth: "layout_kube_topology_side_width",
+  designLayersWidth: "layout_design_layers_width",
+  designSideWidth: "layout_design_side_width",
 };
 
 export const LAYOUT_DEFAULTS: Record<LayoutKey, number> = {
@@ -221,6 +225,10 @@ export const LAYOUT_DEFAULTS: Record<LayoutKey, number> = {
   containersListWidth: 280,
   // Kubernetes topology: the problems, or the picked node, beside the canvas.
   kubeTopologySideWidth: 270,
+  // Diseño's two panels beside the canvas: the layers tree on the left, and the Inspector / Tokens /
+  // IA column on the right. The widths they had when they were fixed, so nothing moves until dragged.
+  designLayersWidth: 240,
+  designSideWidth: 300,
 };
 
 /**

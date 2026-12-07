@@ -3,6 +3,7 @@ import { ArrowDown, ArrowUp } from "lucide-react";
 import { Checkbox } from "./Checkbox";
 import { ColumnResizer, MIN_COLUMN_WIDTH, measureText, useRowSweep } from "./gridBits";
 import { useT } from "../../state/languageStore";
+import { currentCodeFontStack, currentUiFontStack } from "../../state/fontStore";
 
 /**
  * The windowed grid every remote listing is drawn with: fixed row height, a sticky header, a pinned
@@ -42,15 +43,17 @@ export const DEFAULT_COLUMN_WIDTH = 160;
 const CELL_PREVIEW_LIMIT = 300;
 
 /** The font the cells are drawn in, as a canvas font string — see `autoFitWidths`. These name the
- *  same faces as `--font-mono` / `--font-sans` in `index.css`: a width fitted in one face and drawn
- *  in another is a column that is either cut or padded. */
-const CELL_FONT = '12px "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
+ *  same faces as `--font-mono` / `--font-sans` — the ones in force, from `fontStore`, since the
+ *  faces became a setting (Apariencia › Fuentes): a width fitted in one face and drawn in another is
+ *  a column that is either cut or padded. Read at measuring time, so a face picked while a grid is
+ *  open fits its next auto-fit. */
+const cellFont = () => `12px ${currentCodeFontStack()}`;
 /** The same size in the page's own face, for a column that isn't `mono`. Measuring a proportional
  *  column against the monospace stack fits it to a width its text never uses — every glyph in the
  *  mono face is as wide as the widest one, so an `Inserted` column of dates comes out a third too
  *  wide and pushes the columns after it off the window. */
-const CELL_SANS_FONT = '12px "Instrument Sans Variable", "Instrument Sans", ui-sans-serif, system-ui, sans-serif';
-const HEADER_FONT = '600 11px "Instrument Sans Variable", "Instrument Sans", ui-sans-serif, system-ui, sans-serif';
+const cellSansFont = () => `12px ${currentUiFontStack()}`;
+const headerFont = () => `600 11px ${currentUiFontStack()}`;
 
 /** Long values are shown as one line: a newline inside a 26px row would be invisible anyway, and
  *  seeing `\n` is how you know it's there. */
@@ -110,8 +113,8 @@ const AUTO_FIT_PADDING = 22;
 export function autoFitWidth<T>(column: GridColumn<T>, rows: T[]): number {
   // The header has a sort arrow beside it whenever it is the sort key, so it is measured with room
   // for one — a column auto-fitted to its name alone starts truncating the moment you sort by it.
-  let widest = measureText(column.label, HEADER_FONT) + 14;
-  const font = column.mono ? CELL_FONT : CELL_SANS_FONT;
+  let widest = measureText(column.label, headerFont()) + 14;
+  const font = column.mono ? cellFont() : cellSansFont();
   const sample = rows.length > AUTO_FIT_SAMPLE ? rows.slice(0, AUTO_FIT_SAMPLE) : rows;
   for (const row of sample) {
     const text = column.text(row);

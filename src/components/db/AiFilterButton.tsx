@@ -163,7 +163,7 @@ export function AiFilterButton({ tab, onFilter }: { tab: DbDataTab; onFilter: (f
                 onClick={() => void generate()}
                 disabled={!request.trim()}
                 title={t("db.aiFilterGenerate")}
-                className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded bg-[var(--cf-accent-fill)] text-white disabled:opacity-40"
+                className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded bg-[var(--cf-accent-fill)] text-[var(--cf-on-accent)] disabled:opacity-40"
               >
                 <CornerDownLeft size={12} />
               </button>

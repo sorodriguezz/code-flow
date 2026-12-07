@@ -35,6 +35,9 @@ export const ACCENT_OPTIONS: AccentOption[] = [
   // some people want the chrome to stay out of the way of the code — which is also what makes this
   // the only accent that cannot clash with an editor theme, since it agrees with all of them.
   { id: "graphite", label: "Graphite", light: "#475569", dark: "#94a3b8" },
+  { id: "neon-purple", label: "Neon purple", light: "#6e0be0", dark: "#bf5cff" },
+  { id: "neon-green", label: "Neon green", light: "#297000", dark: "#53fc18" },
+  { id: "neon-pink", label: "Neon pink", light: "#ba006d", dark: "#ff46b5" },
 ];
 
 const KEY = "accent_color";

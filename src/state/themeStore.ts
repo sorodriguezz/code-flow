@@ -2,10 +2,13 @@ import { create } from "zustand";
 import { getSettings, setSetting } from "../lib/tauri/commands";
 import {
   applyThemeVars,
+  composeScheme,
   findTheme,
   monacoThemeName,
   DEFAULT_DARK_THEME,
   DEFAULT_LIGHT_THEME,
+  OWN_SYNTAX,
+  type CodeTheme,
 } from "../lib/codeThemes";
 import { withThemeTransition } from "../lib/themeTransition";
 import { watchSettings } from "../lib/settingsSync";
@@ -20,6 +23,10 @@ interface ThemeState {
    * unreadable on a light one — switching modes swaps schemes rather than recoloring one. */
   darkThemeId: string;
   lightThemeId: string;
+  /** Whose code colours each mode uses: another scheme of the same mode, or `OWN_SYNTAX` — the
+   *  scheme's own. See `composeScheme`. */
+  darkSyntaxId: string;
+  lightSyntaxId: string;
   /** The scheme in force right now, as Monaco knows it — what every editor passes as `theme`. */
   monacoTheme: string;
   init: () => Promise<void>;
@@ -27,6 +34,7 @@ interface ThemeState {
   sync: () => Promise<void>;
   setPreference: (pref: ThemePreference) => Promise<void>;
   setThemeId: (mode: "light" | "dark", id: string) => Promise<void>;
+  setSyntaxId: (mode: "light" | "dark", id: string) => Promise<void>;
   /** Re-picks the Monaco theme after the window turned see-through or opaque — the scheme is the
    *  same, but a see-through window gets its variant with the backgrounds cleared. */
   syncMonacoTheme: () => void;
@@ -35,6 +43,33 @@ interface ThemeState {
 const SETTING_KEY = "theme_preference";
 const DARK_KEY = "code_theme_dark";
 const LIGHT_KEY = "code_theme_light";
+const DARK_SYNTAX_KEY = "code_syntax_dark";
+const LIGHT_SYNTAX_KEY = "code_syntax_light";
+
+type SchemeIds = Pick<ThemeState, "resolved" | "darkThemeId" | "lightThemeId" | "darkSyntaxId" | "lightSyntaxId">;
+
+/**
+ * The scheme a mode is painted with — its surfaces, with the syntax picked for it. What everything
+ * that colours code reads (editor, terminal, notebooks, chat and note code blocks), so a syntax
+ * picked apart from the scheme reaches all of them. Cached in `composeScheme`: the same picks give
+ * the same object, so it is safe to return from a store selector.
+ */
+export function activeScheme(state: SchemeIds, mode: "light" | "dark" = state.resolved): CodeTheme {
+  return mode === "dark"
+    ? composeScheme(state.darkThemeId, state.darkSyntaxId, "dark")
+    : composeScheme(state.lightThemeId, state.lightSyntaxId, "light");
+}
+
+/** `activeScheme` for the mode on screen, as a hook. */
+export function useActiveScheme(): CodeTheme {
+  return useThemeStore((s) => activeScheme(s));
+}
+
+/** A stored syntax id, or the scheme's own when it names nothing of that mode. */
+function syntaxOf(raw: string | undefined, mode: "light" | "dark"): string {
+  if (!raw) return OWN_SYNTAX;
+  return findTheme(raw, mode).id === raw ? raw : OWN_SYNTAX;
+}
 
 function systemPrefersDark(): boolean {
   return window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
@@ -49,19 +84,23 @@ async function readStored(): Promise<{
   preference: ThemePreference;
   darkThemeId: string;
   lightThemeId: string;
+  darkSyntaxId: string;
+  lightSyntaxId: string;
 } | null> {
   // One round-trip for the three keys, not a `Promise.all` of three. The parallelism was
   // imaginary: `get_setting` takes the database mutex per key, so the Rust end served them one
   // after another — and this read is on the critical path of the very first paint, since the
   // window shows a default palette until it lands. `getSettings` omits absent keys, so unset falls
   // through to the defaults below exactly as a `null` from `getSetting` did.
-  const stored = await getSettings([SETTING_KEY, DARK_KEY, LIGHT_KEY]).catch(() => null);
+  const stored = await getSettings([SETTING_KEY, DARK_KEY, LIGHT_KEY, DARK_SYNTAX_KEY, LIGHT_SYNTAX_KEY]).catch(() => null);
   if (!stored) return null;
   const raw = stored[SETTING_KEY];
   return {
     preference: raw === "light" || raw === "dark" || raw === "system" ? raw : "system",
     darkThemeId: findTheme(stored[DARK_KEY] ?? DEFAULT_DARK_THEME, "dark").id,
     lightThemeId: findTheme(stored[LIGHT_KEY] ?? DEFAULT_LIGHT_THEME, "light").id,
+    darkSyntaxId: syntaxOf(stored[DARK_SYNTAX_KEY], "dark"),
+    lightSyntaxId: syntaxOf(stored[LIGHT_SYNTAX_KEY], "light"),
   };
 }
 
@@ -73,9 +112,10 @@ async function readStored(): Promise<{
  * The accent belongs in here rather than in the effect that used to be its only caller: an effect
  * runs a frame after the swap, which was a brief flash of the wrong accent, and — now that the swap
  * is photographed for the wipe — would be a whole frozen half-second of it. */
-function applyToDocument(resolved: "light" | "dark", themeId: string): string {
+function applyToDocument(ids: SchemeIds): string {
+  const { resolved } = ids;
   document.documentElement.dataset.theme = resolved;
-  const theme = findTheme(themeId, resolved);
+  const theme = activeScheme(ids);
   applyThemeVars(theme);
   useAccentStore.getState().apply(resolved);
   return monacoThemeName(theme.id, isGlassPainted());
@@ -86,6 +126,8 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
   resolved: resolve("system"),
   darkThemeId: DEFAULT_DARK_THEME,
   lightThemeId: DEFAULT_LIGHT_THEME,
+  darkSyntaxId: OWN_SYNTAX,
+  lightSyntaxId: OWN_SYNTAX,
   // `isGlassPainted` already, not only after `glassStore` boots: a window built see-through has its
   // `data-glass` from `glass.rs`'s first-paint script before any module runs.
   monacoTheme: monacoThemeName(
@@ -94,24 +136,25 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
   ),
 
   init: async () => {
-    const { preference, darkThemeId, lightThemeId } = (await readStored()) ?? {
+    const stored = (await readStored()) ?? {
       preference: "system" as const,
       darkThemeId: DEFAULT_DARK_THEME,
       lightThemeId: DEFAULT_LIGHT_THEME,
+      darkSyntaxId: OWN_SYNTAX,
+      lightSyntaxId: OWN_SYNTAX,
     };
-    const resolved = resolve(preference);
-    const monacoTheme = applyToDocument(resolved, resolved === "dark" ? darkThemeId : lightThemeId);
-    set({ preference, resolved, darkThemeId, lightThemeId, monacoTheme });
+    const resolved = resolve(stored.preference);
+    const monacoTheme = applyToDocument({ ...stored, resolved });
+    set({ ...stored, resolved, monacoTheme });
 
     window.matchMedia?.("(prefers-color-scheme: dark)").addEventListener("change", () => {
       if (get().preference !== "system") return;
       const next = resolve("system");
-      const { darkThemeId: dark, lightThemeId: light } = get();
       // Wiped, exactly as a deliberate switch is. The OS flipping at sunset is the one theme change
       // nobody asked for, and having it announce itself is the difference between "the app changed"
       // and "something went wrong with the app".
       withThemeTransition(() => {
-        set({ resolved: next, monacoTheme: applyToDocument(next, next === "dark" ? dark : light) });
+        set({ resolved: next, monacoTheme: applyToDocument({ ...get(), resolved: next }) });
       });
     });
   },
@@ -119,39 +162,37 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
   sync: async () => {
     const stored = await readStored();
     if (!stored) return;
-    const { preference, darkThemeId, lightThemeId } = stored;
-    const resolved = resolve(preference);
+    const resolved = resolve(stored.preference);
     const current = get();
-    const showing = current.resolved === "dark" ? current.darkThemeId : current.lightThemeId;
-    const next = resolved === "dark" ? darkThemeId : lightThemeId;
+    const showing = activeScheme(current).id;
+    const next = activeScheme({ ...stored, resolved }).id;
 
     // Nothing on screen moves — "System" picked while the OS already agrees, or a scheme chosen for
     // the mode this window is not in. Remembered without a curtain, for the reason `setPreference`
     // gives: a wipe over an identical window reads as a stutter.
     if (resolved === current.resolved && next === showing) {
-      set({ preference, darkThemeId, lightThemeId });
+      set(stored);
+      return;
+    }
+
+    // Only the syntax moved: the frame keeps its colours, so no curtain — see `setSyntaxId`.
+    const frame = (ids: SchemeIds) => (ids.resolved === "dark" ? ids.darkThemeId : ids.lightThemeId);
+    if (resolved === current.resolved && frame({ ...stored, resolved }) === frame(current)) {
+      set({ ...stored, resolved, monacoTheme: applyToDocument({ ...stored, resolved }) });
       return;
     }
 
     // Wiped, like the main window's own switch — this window is changing colour for the same reason
     // and at the same moment, and should look like it.
     withThemeTransition(() => {
-      set({
-        preference,
-        resolved,
-        darkThemeId,
-        lightThemeId,
-        monacoTheme: applyToDocument(resolved, next),
-      });
+      set({ ...stored, resolved, monacoTheme: applyToDocument({ ...stored, resolved }) });
     });
   },
 
   setPreference: async (preference) => {
     const resolved = resolve(preference);
-    const { darkThemeId, lightThemeId } = get();
-
     const paint = () => {
-      const monacoTheme = applyToDocument(resolved, resolved === "dark" ? darkThemeId : lightThemeId);
+      const monacoTheme = applyToDocument({ ...get(), resolved });
       set({ preference, resolved, monacoTheme });
     };
 
@@ -180,7 +221,7 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
     if (get().resolved === mode) {
       withThemeTransition(() => {
         remember();
-        set({ monacoTheme: applyToDocument(mode, theme.id) });
+        set({ monacoTheme: applyToDocument(get()) });
       });
     } else {
       remember();
@@ -189,13 +230,24 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
     await setSetting(mode === "dark" ? DARK_KEY : LIGHT_KEY, theme.id);
   },
 
+  setSyntaxId: async (mode, id) => {
+    const syntaxId = syntaxOf(id, mode);
+    const remember = () => set(mode === "dark" ? { darkSyntaxId: syntaxId } : { lightSyntaxId: syntaxId });
+    // Only the code changes colour — the frame keeps its surfaces — so no curtain: editors and
+    // terminals recolour in place, as they do when a token colour is edited anywhere else.
+    remember();
+    if (get().resolved === mode) set({ monacoTheme: applyToDocument(get()) });
+    await setSetting(mode === "dark" ? DARK_SYNTAX_KEY : LIGHT_SYNTAX_KEY, syntaxId);
+  },
+
   syncMonacoTheme: () => {
-    const { resolved, darkThemeId, lightThemeId, monacoTheme } = get();
-    const next = monacoThemeName(findTheme(resolved === "dark" ? darkThemeId : lightThemeId, resolved).id, isGlassPainted());
-    if (next !== monacoTheme) set({ monacoTheme: next });
+    const next = monacoThemeName(activeScheme(get()).id, isGlassPainted());
+    if (next !== get().monacoTheme) set({ monacoTheme: next });
   },
 }));
 
 // Light/dark and the two schemes are picked in Settings, which only the main window has — so a
 // detached window learns about them here or not at all. See `lib/settingsSync`.
-watchSettings([SETTING_KEY, DARK_KEY, LIGHT_KEY], () => useThemeStore.getState().sync());
+watchSettings([SETTING_KEY, DARK_KEY, LIGHT_KEY, DARK_SYNTAX_KEY, LIGHT_SYNTAX_KEY], () =>
+  useThemeStore.getState().sync(),
+);

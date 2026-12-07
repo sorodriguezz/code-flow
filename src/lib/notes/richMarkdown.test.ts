@@ -40,9 +40,10 @@ const THEME = findTheme(DEFAULT_DARK_THEME, "dark");
 const STRING = resolveTokenRule("string.json", tokenRulesFor(THEME)).foreground;
 const PLAIN = resolveTokenRule("", tokenRulesFor(THEME)).foreground;
 
-/** Every colour the render painted a token with, in document order. */
+/** Every colour the render painted a token with, in document order — the scheme's own hex, read
+ *  out of the `var(--cf-syn-…, hex)` reference the span carries (see `syntaxColour`). */
 function coloursIn(html: string): string[] {
-  return Array.from(html.matchAll(/style="color:([^;"]+)/g), (match) => match[1]);
+  return Array.from(html.matchAll(/style="color:var\(--cf-syn-[a-z0-9-]+, ([^)]+)\)/g), (match) => match[1]);
 }
 
 async function render(source: string): Promise<string> {
@@ -68,6 +69,9 @@ describe("code blocks in a note's preview", () => {
     const html = await render('```json\n{"a": 1}\n```');
     expect(fake.models).toEqual(["json"]);
     expect(coloursIn(html)).toEqual([STRING]);
+    // A reference to the scheme in force, not a bare hex: a theme switch recolours it through CSS.
+    expect(html).toContain('style="color:var(--cf-syn-string, ');
+    expect(html).not.toMatch(/style="color:#/);
   });
 
   it("creates no model for a language colorize already brought in", async () => {

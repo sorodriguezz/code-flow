@@ -8,8 +8,10 @@ import type { editor as MonacoEditorNS } from "monaco-editor";
 // the `fixedOverflowWidgets` line far below), so it is also the one that would otherwise never
 // reach `monacoSetup` — which since `main.tsx` stopped importing it is what points the loader at
 // the bundled editor, wires the language workers and defines the themes. The one name taken from it
-// is the code face, which both editors below draw in.
-import { CODE_FONT_FAMILY } from "../../lib/monacoSetup";
+// is the code face, which both editors below draw in — the bundled default; the one in force comes
+// from `fontStore` (Apariencia › Fuentes).
+import "../../lib/monacoSetup";
+import { useCodeFontStack } from "../../state/fontStore";
 import { paintOnLayout } from "../../lib/monacoPaintOnLayout";
 import { installModifierClickDefinition } from "../../lib/monacoModifierClick";
 import { followViewState } from "../../lib/monacoViewState";
@@ -1218,7 +1220,8 @@ export function EditorPane({
   const inlayHints = monacoInlayHints(useEditorDisplayStore((s) => s.inlayHints));
   const fontSize = useEditorDisplayStore((s) => s.fontSize);
   /** The rest of Settings › Editor › Visualización — the VS Code basics. */
-  const fontFamily = editorFontFamily(useEditorDisplayStore((s) => s.fontFamily), CODE_FONT_FAMILY);
+  const codeFontStack = useCodeFontStack();
+  const fontFamily = editorFontFamily(useEditorDisplayStore((s) => s.fontFamily), codeFontStack);
   const ligatures = useEditorDisplayStore((s) => s.ligatures);
   const minimapOn = useEditorDisplayStore((s) => s.minimap);
   const whitespace = useEditorDisplayStore((s) => s.whitespace);
