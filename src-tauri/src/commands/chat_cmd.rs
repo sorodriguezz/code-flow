@@ -941,6 +941,43 @@ pub fn chat_set_caveman(db: State<'_, Db>, conversation_id: String, level: Strin
     chat_queries::set_caveman_level(&conn, &conversation_id, &level).map_err(|e| e.to_string())
 }
 
+/// «Continuar sola cuando se reinicie el límite» on a paused conversation (`crate::chat_pause`):
+/// when to carry on by itself, in milliseconds since the epoch, or `0` to wait for the user. A
+/// conversation that is not paused is left as it is.
+#[tauri::command]
+pub fn chat_pause_arm(db: State<'_, Db>, conversation_id: String, resume_at: i64) -> Result<(), String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    let Some(mut pause) = chat_queries::get_conversation(&conn, &conversation_id).map_err(|e| e.to_string())?.and_then(|c| c.paused) else {
+        return Ok(());
+    };
+    pause.resume_at = resume_at.max(0);
+    chat_queries::set_paused(&conn, &conversation_id, Some(&pause)).map_err(|e| e.to_string())
+}
+
+/// Leaves a paused conversation as a stopped one: no «Continuar», no note on the next turn. Its
+/// engine session stays, as any stopped turn's does.
+#[tauri::command]
+pub fn chat_pause_clear(db: State<'_, Db>, conversation_id: String) -> Result<(), String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    chat_queries::set_paused(&conn, &conversation_id, None).map_err(|e| e.to_string())
+}
+
+/// The paused conversations whose time to carry on by itself has come, for the app's timer.
+#[tauri::command]
+pub fn chat_pauses_due(db: State<'_, Db>) -> Result<Vec<String>, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    let now = chrono::Utc::now().timestamp_millis();
+    let mut statement = conn.prepare("SELECT id, paused FROM chat_conversations WHERE paused != ''").map_err(|e| e.to_string())?;
+    let rows = statement
+        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+        .map_err(|e| e.to_string())?;
+    Ok(rows
+        .filter_map(Result::ok)
+        .filter(|(_, raw)| crate::chat_pause::Pause::parse(raw).is_some_and(|pause| pause.resume_at > 0 && pause.resume_at <= now))
+        .map(|(id, _)| id)
+        .collect())
+}
+
 /// The levels this build knows, in the order a picker should show them. Read from the backend
 /// rather than listed in the frontend for the same reason the context windows are: `chat_send`
 /// decides with this list, and a second copy would let the picker offer a level the turn refuses.
@@ -2074,6 +2111,8 @@ pub async fn chat_send(
     // How long to answer, and how to ask the user something back — `ai::chat_turn_rules`.
     if let Ok(conn) = db.0.lock() {
         engine_message.push_str(said.say("rules", &ai::chat_turn_rules(&conn)));
+        // Which of the user's accounts this turn runs as — said once per session, again if it changes.
+        engine_message.push_str(said.say("account", &crate::ai_accounts::turn_note(&conn, &config.provider, config.account_id())));
         // HDP, only where the person turned it on: what it is, its rules in order and the ids of
         // the standards (`standards::brief`), said once to a session; the detail is on demand.
         // Here and not in the code map server's instructions, which Claude Code cuts at 4096
@@ -2142,6 +2181,15 @@ pub async fn chat_send(
     // The standards: what CodeFlow found in the last turn's change, said once to the agent.
     if let Some(note) = crate::harness::evidence::turn_note(&conversation_id) {
         engine_message.push_str(&note);
+    }
+    // The turn before this one was paused (`crate::chat_pause`): said once, then the mark is gone —
+    // «Continuar» or anything else the user writes next is what carries on.
+    if let Some(pause) = conversation.paused.as_ref() {
+        let resumed = session_id.is_some() && config.engine.resumes_sessions();
+        engine_message = format!("{}\n\n{engine_message}", crate::chat_pause::continuation_note(pause, resumed));
+        if let Ok(conn) = db.0.lock() {
+            let _ = chat_queries::set_paused(&conn, &conversation_id, None);
+        }
     }
     // Who else is working in this conversation's repository right now, if it has one — the same
     // invisible note the repository chat sends (see `ai::parallel_work_note`).
@@ -2527,6 +2575,25 @@ pub async fn chat_send(
                 // A turn that failed halfway may have changed files all the same.
                 if let Some(checkpoints) = turn_checkpoints.as_deref() {
                     let _ = chat_queries::set_turn_checkpoints(&conn, &assistant_message_id, &conversation_id, checkpoints);
+                }
+                // «Pausar» (`crate::chat_pause`): what a stop drops, a pause keeps — the session the
+                // turn ran in, so «Continuar» resumes it with everything done up to the cut, and the
+                // sub-agents it left half done, for the next turn's note.
+                if cancelled && run_key.as_deref().is_some_and(ai_runs::take_paused) {
+                    let pause = crate::chat_pause::Pause {
+                        at: chrono::Utc::now().to_rfc3339(),
+                        pending: crate::chat_pause::unfinished(&trace),
+                        resume_at: 0,
+                        // The row's `engine_session_id` holds it here, below.
+                        session: None,
+                    };
+                    let _ = chat_queries::set_paused(&conn, &conversation_id, Some(&pause));
+                    if let Some(session) = crate::chat_pause::session_of(&trace).filter(|_| config.engine.resumes_sessions()) {
+                        let _ = conn.execute(
+                            "UPDATE chat_conversations SET engine_session_id = ?2 WHERE id = ?1",
+                            rusqlite::params![conversation_id, session],
+                        );
+                    }
                 }
                 let _ = chat_queries::set_message_notes(
                     &conn,

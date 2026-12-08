@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { aiQuotaStatus } from "../lib/tauri/commands";
 import type { ProviderQuota } from "../types/domain";
-import { formatResetAt, formatResetIn, missingClaudeWeekly, useQuotaStore } from "./quotaStore";
+import { RAIL_RED_PERCENT, RAIL_YELLOW_PERCENT, formatResetAt, formatResetIn, missingClaudeWeekly, railSeverityOf, useQuotaStore } from "./quotaStore";
 
 vi.mock("../lib/tauri/commands", async (importOriginal) => ({
   ...await importOriginal<typeof import("../lib/tauri/commands")>(),
@@ -174,5 +174,20 @@ describe("background quota monitoring", () => {
       vi.useRealTimers();
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe("railSeverityOf", () => {
+  it("is yellow from 75% and red from 90%, judged on the rounded-up figure shown", () => {
+    expect(RAIL_YELLOW_PERCENT).toBe(75);
+    expect(RAIL_RED_PERCENT).toBe(90);
+    expect(railSeverityOf(0)).toBe("normal");
+    expect(railSeverityOf(74)).toBe("normal");
+    expect(railSeverityOf(74.2)).toBe("yellow");
+    expect(railSeverityOf(75)).toBe("yellow");
+    expect(railSeverityOf(89)).toBe("yellow");
+    expect(railSeverityOf(89.2)).toBe("red");
+    expect(railSeverityOf(90)).toBe("red");
+    expect(railSeverityOf(100)).toBe("red");
   });
 });

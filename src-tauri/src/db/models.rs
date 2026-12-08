@@ -1906,6 +1906,9 @@ pub struct ChatConversation {
     /// The chain it was opened to carry on, `""` for none.
     #[serde(default)]
     pub focus_chain_id: String,
+    /// Its last turn was paused, to carry on with «Continuar» (`crate::chat_pause`); `None` otherwise.
+    #[serde(default)]
+    pub paused: Option<crate::chat_pause::Pause>,
 }
 
 /// What a thread started from another carries of it — see [`ChatConversation::continued_from`].

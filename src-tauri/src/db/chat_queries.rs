@@ -52,7 +52,7 @@ const CONVERSATION_COLUMNS: &str = "c.id, c.workspace_id, c.project_id, p.name, 
                                     c.pinned_at, c.archived_at, c.parent_conversation_id, \
                                     c.branched_at_turn, c.created_at, c.updated_at, c.account_id, \
                                     c.mcp_overrides, c.moved_at, c.moved_through_turn, c.context_resets, \
-                                    c.continued_from, c.workspace_scope, c.agent_id, c.focus_chain_id";
+                                    c.continued_from, c.workspace_scope, c.agent_id, c.focus_chain_id, c.paused";
 
 /// A **LEFT** join, and that is the whole point of writing it once: `project_id` is nullable and
 /// usually null, so an inner join would return an empty sidebar on a correctly working app.
@@ -126,7 +126,17 @@ fn map_conversation(row: &rusqlite::Row) -> rusqlite::Result<ChatConversation> {
         workspace_scope: row.get::<_, i64>(29)? != 0,
         agent_id: row.get(30)?,
         focus_chain_id: row.get(31)?,
+        paused: crate::chat_pause::Pause::parse(&row.get::<_, String>(32)?),
     })
+}
+
+/// Marks a conversation paused, or not (`None`) — see `crate::chat_pause`.
+pub fn set_paused(conn: &Connection, id: &str, pause: Option<&crate::chat_pause::Pause>) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE chat_conversations SET paused = ?2 WHERE id = ?1",
+        params![id, pause.map(crate::chat_pause::Pause::to_json).unwrap_or_default()],
+    )?;
+    Ok(())
 }
 
 fn map_message(row: &rusqlite::Row) -> rusqlite::Result<ChatMessageRow> {
@@ -1366,6 +1376,36 @@ mod tests {
         )
         .unwrap();
         conn
+    }
+
+    /// «Pausar» in a repository's assistant: one mark per conversation, due once its time comes.
+    #[test]
+    fn a_repository_conversation_pause_is_kept_until_cleared_and_due_on_time() {
+        let conn = seeded();
+        use crate::db::queries::{panel_pause, panel_pauses_due, set_panel_pause};
+        assert!(panel_pause(&conn, "conv-1").unwrap().is_none());
+        let pause = crate::chat_pause::Pause { at: "t".into(), pending: vec![], resume_at: 0, session: Some("s-1".into()) };
+        set_panel_pause(&conn, "p1", "conv-1", Some(&pause)).unwrap();
+        assert_eq!(panel_pause(&conn, "conv-1").unwrap(), Some(pause.clone()));
+        assert!(panel_pauses_due(&conn, 1_000).unwrap().is_empty(), "not armed: waits for the user");
+        set_panel_pause(&conn, "p1", "conv-1", Some(&crate::chat_pause::Pause { resume_at: 500, ..pause })).unwrap();
+        assert!(panel_pauses_due(&conn, 400).unwrap().is_empty(), "not yet");
+        assert_eq!(panel_pauses_due(&conn, 1_000).unwrap(), vec![("p1".to_string(), "conv-1".to_string())]);
+        set_panel_pause(&conn, "", "conv-1", None).unwrap();
+        assert!(panel_pause(&conn, "conv-1").unwrap().is_none());
+    }
+
+    /// «Pausar»: the mark is stored with the row, read back with it, and cleared to nothing.
+    #[test]
+    fn a_pause_is_kept_with_its_conversation_until_cleared() {
+        let conn = seeded();
+        let chat = create_conversation(&conn, "w1", None, "claude", None, "", "").unwrap();
+        assert!(chat.paused.is_none(), "a new chat is not paused");
+        let pause = crate::chat_pause::Pause { at: "2026-12-08T11:42:00Z".into(), pending: vec!["revisar auth".into()], resume_at: 42, session: None };
+        set_paused(&conn, &chat.id, Some(&pause)).unwrap();
+        assert_eq!(get_conversation(&conn, &chat.id).unwrap().unwrap().paused, Some(pause));
+        set_paused(&conn, &chat.id, None).unwrap();
+        assert!(get_conversation(&conn, &chat.id).unwrap().unwrap().paused.is_none());
     }
 
     /// Removing a repository leaves the workspace's chats where they were; deleting the workspace

@@ -1,7 +1,19 @@
 import { useEffect, useState, type CSSProperties } from "react";
 import { ArrowUpRight } from "lucide-react";
 import { useLanguageStore, useT } from "../../state/languageStore";
-import { formatResetAt, formatResetIn, formatUsed, missingClaudeWeekly, quotaBlocks, quotaKey, railWindows, useQuotaStore, type QuotaBlock } from "../../state/quotaStore";
+import {
+  RAIL_WARNING_COLOR,
+  formatResetAt,
+  formatResetIn,
+  formatUsed,
+  missingClaudeWeekly,
+  quotaBlocks,
+  quotaKey,
+  railSeverityOf,
+  railWindows,
+  useQuotaStore,
+  type QuotaBlock,
+} from "../../state/quotaStore";
 import { useAccountName, useAiAccountsStore } from "../../state/aiAccountsStore";
 import { useUiStore } from "../../state/uiStore";
 import { providerDisplayLabel } from "../../lib/aiProviders";
@@ -16,16 +28,15 @@ const R_OUTER = SIZE / 2 - STROKE / 2 - 0.5;
 const R_INNER = R_OUTER - STROKE - 1.25;
 const MIN_USED_PERCENT = 0;
 const MAX_USED_PERCENT = 100;
-/** Yellow from 75% used, red from 90% — and nothing in between (user, 2026-12-07). It went yellow at
- *  half, orange at three quarters and red only when nothing was left, which warned too early and
- *  then too late. Both include their own number: a ring reading "90%" is red. */
-const YELLOW_THRESHOLD_PERCENT = 75;
-const RED_THRESHOLD_PERCENT = 90;
 const WARNING_STROKE = STROKE + 0.5;
+/** No glow on the warning steps: it was a 2px coloured `drop-shadow` per segment, and the two rings
+ *  sit under a pixel apart, so the inner ring's yellow halo painted over the outer ring's red and it
+ *  read orange — not the red of its own bar (user report, 2026-12-08). The colour is the bar's, from
+ *  `RAIL_WARNING_COLOR`; the wider stroke is what marks a warning. */
 const RING_STYLE = {
-  normal: { severity: "normal", stroke: "color-mix(in oklab, var(--cf-accent) 60%, transparent)", width: STROKE, glow: undefined },
-  yellow: { severity: "yellow", stroke: "#eab308", width: WARNING_STROKE, glow: "drop-shadow(0 0 2px rgba(234,179,8,0.7))" },
-  red: { severity: "critical", stroke: "#ef4444", width: WARNING_STROKE, glow: "drop-shadow(0 0 2px rgba(239,68,68,0.75))" },
+  normal: { severity: "normal", stroke: "color-mix(in oklab, var(--cf-accent) 60%, transparent)", width: STROKE },
+  yellow: { severity: "yellow", stroke: RAIL_WARNING_COLOR.yellow, width: WARNING_STROKE },
+  red: { severity: "critical", stroke: RAIL_WARNING_COLOR.red, width: WARNING_STROKE },
 };
 const SESSION_SEGMENTS = 5;
 const WEEKLY_SEGMENTS = 10;
@@ -41,14 +52,9 @@ const SVG_NO_FILL = "none";
 const TRACK_STROKE = "var(--cf-border)";
 const SEGMENT_CLASS_NAME = "cf-quota-segment";
 
-/** Judged on the percent as it is shown (`formatUsed` rounds up), so the color never disagrees with
- *  the number beside it: 89.2% reads "90%" and is red, as the number says. It was `> 90` on the raw
- *  value, so a ring reading "90%" stayed yellow (user report, 2026-12-07). */
+/** Thresholds and rounding live in `railSeverityOf`, shared with the hover card's bars. */
 function ringStyleFor(used: number) {
-  const shown = Math.ceil(used);
-  if (shown >= RED_THRESHOLD_PERCENT) return RING_STYLE.red;
-  if (shown >= YELLOW_THRESHOLD_PERCENT) return RING_STYLE.yellow;
-  return RING_STYLE.normal;
+  return RING_STYLE[railSeverityOf(used)];
 }
 
 function clampedUsedPercent(limit: QuotaLimit | null) {
@@ -96,7 +102,7 @@ function Ring({ r, limit, segments }: { r: number; limit: QuotaLimit | null; seg
               strokeWidth={style.width}
               strokeDasharray={`${len} ${c}`}
               strokeDashoffset={-(i * step + HALF_GAP)}
-              style={{ filter: style.glow, animationDelay: `calc(var(--cf-quota-delay) + ${i * SEGMENT_DELAY_MS}ms)` }}
+              style={{ animationDelay: `calc(var(--cf-quota-delay) + ${i * SEGMENT_DELAY_MS}ms)` }}
               className={SEGMENT_CLASS_NAME}
             />
           );

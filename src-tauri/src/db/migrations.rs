@@ -2061,6 +2061,7 @@ pub fn run(conn: &Connection) -> rusqlite::Result<()> {
     add_context_resets(conn)?;
     add_continued_from_to_chat_conversations(conn)?;
     add_workspace_scope_to_chat_conversations(conn)?;
+    add_panel_pauses(conn)?;
     add_hybrid_tables(conn)?;
     add_kind_to_chain_templates(conn)?;
     add_flow_tables(conn)?;
@@ -3277,6 +3278,19 @@ fn add_continued_from_to_chat_conversations(conn: &Connection) -> rusqlite::Resu
 ///   `''` for none: its full brief is handed over once per engine session.
 ///
 /// Defaults are what every row that existed before this was: an ordinary chat-workspace thread.
+/// «Pausar» in a repository's assistant (`crate::chat_pause`): one mark per paused conversation, by
+/// the `activity_log.session_id` its turns file under. The chat workspace keeps its own on the
+/// conversation's row (`chat_conversations.paused`); a repository conversation has no row of its own.
+fn add_panel_pauses(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS panel_pauses (
+            conversation_id TEXT PRIMARY KEY,
+            project_id      TEXT NOT NULL,
+            pause           TEXT NOT NULL
+        );",
+    )
+}
+
 fn add_workspace_scope_to_chat_conversations(conn: &Connection) -> rusqlite::Result<()> {
     if !table_exists(conn, "chat_conversations")? {
         return Ok(());
@@ -3285,6 +3299,8 @@ fn add_workspace_scope_to_chat_conversations(conn: &Connection) -> rusqlite::Res
         ("workspace_scope", "ALTER TABLE chat_conversations ADD COLUMN workspace_scope INTEGER NOT NULL DEFAULT 0;"),
         ("agent_id", "ALTER TABLE chat_conversations ADD COLUMN agent_id TEXT NOT NULL DEFAULT '';"),
         ("focus_chain_id", "ALTER TABLE chat_conversations ADD COLUMN focus_chain_id TEXT NOT NULL DEFAULT '';"),
+        // «Pausar» (`crate::chat_pause::Pause`, as JSON): `''` for a conversation that is not paused.
+        ("paused", "ALTER TABLE chat_conversations ADD COLUMN paused TEXT NOT NULL DEFAULT '';"),
     ] {
         if !has_column(conn, "chat_conversations", column)? {
             conn.execute_batch(ddl)?;

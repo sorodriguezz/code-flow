@@ -29,6 +29,7 @@ mod code_bench;
 pub mod embed;
 pub mod fresh;
 pub mod index;
+pub mod overlay;
 pub mod sources;
 
 use std::collections::{HashMap, HashSet};
@@ -65,17 +66,25 @@ const COSINE_FLOOR: f32 = 0.25;
 /// code's vectors ([`index::drop_code_vectors`]); embedding a large repository takes a while.
 pub const KEY_CODE_VECTORS: &str = "knowledge_code_vectors";
 
-/// Whether code chunks get vectors ([`KEY_CODE_VECTORS`]). On where there is no app database (tests,
-/// the bench).
-pub fn code_vectors_on() -> bool {
-    crate::ai_usage::with_conn(|conn| crate::db::queries::get_setting(conn, KEY_CODE_VECTORS).ok().flatten())
-        .flatten()
-        .is_none_or(|value| code_vectors_value(&value))
-}
-
 /// A stored [`KEY_CODE_VECTORS`] value read as on or off.
 pub fn code_vectors_value(value: &str) -> bool {
     value != "0" && value != "false"
+}
+
+/// The setting that gives the reference repositories' code vectors, apart from the user's own
+/// ([`KEY_CODE_VECTORS`]): on unless `"0"`. Their prose (READMEs, ADRs, reviews) keeps its vectors
+/// either way. Off drops their code's vectors (`index::drop_unembeddable`).
+pub const KEY_REFERENCE_VECTORS: &str = "knowledge_reference_vectors";
+
+/// Whose code gets vectors, from the two settings — both on where there is no app database.
+pub fn vector_policy_of(conn: &Connection) -> index::Policy {
+    let on = |key: &str| crate::db::queries::get_setting(conn, key).ok().flatten().is_none_or(|v| code_vectors_value(&v));
+    index::Policy { code: on(KEY_CODE_VECTORS), references: on(KEY_REFERENCE_VECTORS) }
+}
+
+/// [`vector_policy_of`] the app's database.
+pub fn vector_policy() -> index::Policy {
+    crate::ai_usage::with_conn(vector_policy_of).unwrap_or(index::Policy { code: true, references: true })
 }
 
 /// The workspace switch: may cloud engines (Claude, Codex, Gemini, Grok, Cline…) search this
@@ -168,7 +177,7 @@ pub struct Pruned {
 
 /// The ids the index's collections may still point at: every project (`repo:`, `commits:`,
 /// `reviews:`), every reference repository (`repo:ref:`), every added folder (`folder:`) and every
-/// workspace (`notes:`, `meetings:`, `docs:`, `stories:`), whatever their workspace.
+/// workspace (`notes:`, `meetings:`, `docs:`, `stories:`, `api:`), whatever their workspace.
 pub fn alive_ids(main: &Connection) -> rusqlite::Result<HashSet<String>> {
     let mut alive = HashSet::new();
     let references = format!("SELECT '{}' || id FROM reference_repos", crate::refrepos::KNOWLEDGE_PREFIX);
@@ -189,7 +198,7 @@ fn orphaned(key: &str, alive: &HashSet<String>) -> bool {
     }
     match kind {
         "repo" | "folder" | "commits" | "reviews" => !alive.contains(owner),
-        "notes" | "meetings" | "docs" | "stories" => owner != sources::GLOBAL && !alive.contains(owner),
+        "notes" | "meetings" | "docs" | "stories" | "api" => owner != sources::GLOBAL && !alive.contains(owner),
         _ => false,
     }
 }
@@ -210,7 +219,12 @@ pub fn prune(index: &Connection, alive: &HashSet<String>) -> rusqlite::Result<Pr
     }
     let mut gone = Vec::new();
     for key in keys {
-        if orphaned(&key, alive) {
+        // A worktree's overlay lives as long as its folder and its project.
+        let worktree_gone = key.strip_prefix("wt:").is_some_and(|rest| {
+            let project = rest.split(':').next().unwrap_or_default();
+            !alive.contains(project) || index::meta_root(index, &key).is_none_or(|root| !Path::new(&root).is_dir())
+        });
+        if worktree_gone || orphaned(&key, alive) {
             index::remove_collection(index, &key)?;
             pruned.collections += 1;
             gone.push(key);
@@ -234,13 +248,27 @@ pub fn prune(index: &Connection, alive: &HashSet<String>) -> rusqlite::Result<Pr
 /// and only pruned when it answered (a server that is down has not deleted anything).
 pub fn prune_in_background() {
     let Some(Ok(alive)) = crate::ai_usage::with_conn(alive_ids) else { return };
+    let policy = vector_policy();
     let ollama_url = crate::ai_usage::setting(crate::hybrid::config::KEY_URL_OLLAMA).unwrap_or_else(|| "http://127.0.0.1:11434".to_string());
     std::thread::spawn(move || {
         let mut ollama_spaces = Vec::new();
         if let Ok(index) = index::global() {
+            // The vector rules of this build dropped the vectors of data and diffs when the index
+            // opened ([`index::VECTOR_RULES`]): the file gives that room back once, here, off the
+            // start-up path.
+            let mut freed = index::RULES_FREED.swap(false, std::sync::atomic::Ordering::SeqCst);
+            // The vectors no chunk may have any more: a code file read again since the last launch
+            // is told by its card, and its chunks' vectors go (`index::Role::Words`).
+            if let Ok(removed) = index::drop_unembeddable(&index, policy) {
+                if removed > 0 {
+                    crate::applog::info(&format!("knowledge: let go of {removed} vectors no passage may have any more"));
+                    freed = true;
+                }
+            }
             if let Ok(pruned) = prune(&index, &alive) {
-                if pruned.collections > 0 {
-                    let _ = index::compact(&index);
+                if pruned.collections > 0 || freed {
+                    // Copied aside and swapped in, never holding the index: searches carry on.
+                    index::compact_in_background();
                 }
             }
             ollama_spaces = index::spaces(&index).unwrap_or_default().into_iter().filter(|s| s.starts_with("ollama:")).collect();
@@ -266,7 +294,7 @@ pub fn prune_in_background() {
                             crate::applog::info(&format!("knowledge: dropped {removed} vectors of {space}, a model Ollama no longer has"));
                         }
                     }
-                    let _ = index::compact(&index);
+                    index::compact_in_background();
                 }
             })
             .await;
@@ -285,7 +313,7 @@ pub fn clear(index: &Connection, scope: &Scope, alive: &HashSet<String>) -> rusq
         index::remove_collection(index, key)?;
     }
     let pruned = prune(index, alive)?;
-    index::compact(index)?;
+    index::compact_in_background();
     crate::applog::info(&format!("knowledge: index emptied for {} collections (+{} orphaned); vectors kept for reuse", keys.len(), pruned.collections));
     Ok(keys.len() + pruned.collections)
 }
@@ -322,6 +350,11 @@ pub fn stories_key(workspace_id: &str) -> String {
     format!("stories:{workspace_id}")
 }
 
+/// The API client's requests a workspace sees.
+pub fn api_key(workspace_id: &str) -> String {
+    format!("api:{workspace_id}")
+}
+
 pub fn reviews_key(project_id: &str) -> String {
     format!("reviews:{project_id}")
 }
@@ -344,11 +377,14 @@ pub struct Sources {
     pub stories: bool,
     pub reviews: bool,
     pub commits: bool,
+    /// The API client's requests the workspace sees: what each endpoint is, never its credentials
+    /// ([`sources::api_request_text`]).
+    pub api: bool,
 }
 
 impl Default for Sources {
     fn default() -> Self {
-        Self { global_notes: true, meetings: true, docs: true, stories: true, reviews: true, commits: true }
+        Self { global_notes: true, meetings: true, docs: true, stories: true, reviews: true, commits: true, api: true }
     }
 }
 
@@ -369,11 +405,13 @@ pub struct Scope {
     /// Set when the run works in a linked worktree but searches its project's main checkout (one
     /// index per project): the checkout that was searched, said in the answer.
     pub via_main_checkout: Option<String>,
+    /// That worktree's changes, laid over the project's index ([`overlay`]).
+    pub overlay: Option<overlay::Overlay>,
 }
 
 impl Default for Scope {
     fn default() -> Self {
-        Self { workspace_id: None, repos: Vec::new(), folders: Vec::new(), notes: false, cloud: true, sources: Sources::default(), via_main_checkout: None }
+        Self { workspace_id: None, repos: Vec::new(), folders: Vec::new(), notes: false, cloud: true, sources: Sources::default(), via_main_checkout: None, overlay: None }
     }
 }
 
@@ -385,6 +423,7 @@ enum DocKind {
     Docs(String),
     Stories(String),
     Reviews(String),
+    Api(String),
 }
 
 impl Scope {
@@ -407,6 +446,9 @@ impl Scope {
             if self.sources.stories {
                 out.push((stories_key(ws), DocKind::Stories(ws.to_string())));
             }
+            if self.sources.api {
+                out.push((api_key(ws), DocKind::Api(ws.to_string())));
+            }
         }
         if self.sources.reviews {
             for (id, _, _) in self.repos.iter().filter(|(id, _, _)| !id.starts_with("path:") && !is_reference(id)) {
@@ -416,7 +458,16 @@ impl Scope {
         out
     }
 
+    /// The collections a search reads: [`Self::vector_keys`] and the worktree's overlay.
     pub fn keys(&self) -> Vec<String> {
+        let mut keys = self.vector_keys();
+        keys.extend(self.overlay.iter().map(|o| o.key.clone()));
+        keys
+    }
+
+    /// The collections a vectorizing pass embeds: everything but a worktree's overlay, which stays
+    /// words-only ([`overlay`]).
+    pub fn vector_keys(&self) -> Vec<String> {
         let mut keys: Vec<String> = self.repos.iter().map(|(id, _, _)| repo_key(id)).collect();
         keys.extend(self.folders.iter().map(|(id, _, _)| folder_key(id)));
         if self.sources.commits {
@@ -432,6 +483,7 @@ impl Scope {
         match kind {
             "repo" | "commits" | "reviews" => self.repos.iter().find(|(id, _, _)| id == owner).map(|(_, name, _)| name.clone()).unwrap_or_default(),
             "folder" => self.folders.iter().find(|(id, _, _)| id == owner).map(|(_, name, _)| name.clone()).unwrap_or_default(),
+            "wt" => self.overlay.as_ref().map(|o| format!("{} · worktree", o.name)).unwrap_or_default(),
             _ => String::new(),
         }
     }
@@ -448,7 +500,7 @@ impl Scope {
             out.push(format!("folders {}", names(&self.folders)));
         }
         let has = |prefix: &str| self.documents().iter().any(|(key, _)| key.starts_with(prefix));
-        for (prefix, words) in [("notes:", "notes"), ("meetings:", "meeting transcripts"), ("docs:", "generated docs"), ("stories:", "story drafts"), ("reviews:", "PR review findings")] {
+        for (prefix, words) in [("notes:", "notes"), ("meetings:", "meeting transcripts"), ("docs:", "generated docs"), ("stories:", "story drafts"), ("reviews:", "PR review findings"), ("api:", "API client requests")] {
             if has(prefix) {
                 out.push(words.to_string());
             }
@@ -478,6 +530,8 @@ pub fn scope_for_repo(conn: &Connection, root: &str, cloud: bool) -> Option<Scop
         .as_ref()
         .filter(|p| crate::repo_identity::canonical_path(&p.local_path) != crate::repo_identity::canonical_path(root))
         .map(|p| p.local_path.clone());
+    // What the worktree changed is read from the worktree itself, over the project's index.
+    let overlay = project.as_ref().filter(|_| via_main_checkout.is_some()).map(|p| overlay::Overlay::new(&p.id, &p.name, Path::new(&p.local_path), Path::new(root)));
     // The project's own folder even from a worktree, as `agentcli::place` keys it: one index per
     // project, not a second copy built from scratch for every checkout a task makes.
     let mut repos = match project {
@@ -490,7 +544,7 @@ pub fn scope_for_repo(conn: &Connection, root: &str, cloud: bool) -> Option<Scop
         repos.extend(crate::refrepos::scope_entries(conn, ws, cloud));
     }
     let folders = folders_of(conn, workspace_id.as_deref(), cloud);
-    Some(Scope { notes: workspace_id.is_some(), workspace_id, repos, folders, cloud, sources: Sources::default(), via_main_checkout })
+    Some(Scope { notes: workspace_id.is_some(), workspace_id, repos, folders, cloud, sources: Sources::default(), via_main_checkout, overlay })
 }
 
 /// The workspace chat's scope: every repository of `workspace_id` that is on disk, its enabled
@@ -509,7 +563,7 @@ pub fn scope_for_workspace(conn: &Connection, workspace_id: &str, cloud: bool) -
         .collect();
     repos.extend(crate::refrepos::scope_entries(conn, workspace_id, cloud));
     let folders = folders_of(conn, Some(workspace_id), cloud);
-    Some(Scope { workspace_id: Some(workspace_id.to_string()), repos, folders, notes: true, cloud, sources: Sources::default(), via_main_checkout: None })
+    Some(Scope { workspace_id: Some(workspace_id.to_string()), repos, folders, notes: true, cloud, sources: Sources::default(), via_main_checkout: None, overlay: None })
 }
 
 /// The scope of a run that works at `root`: the whole workspace from the workspace chat's own
@@ -654,6 +708,24 @@ pub fn refresh_blocking(scope: &Scope, force: bool) -> Result<Vec<(String, index
     result
 }
 
+/// Brings a watched repository's index up to date after its watcher went quiet (`fresh`'s
+/// sweeper): its own files (and a worktree's overlay) and its commit messages — not the
+/// workspace's notes or folders, which nothing here changed — then embeds what changed in the
+/// background. Nothing without the app's database (tests).
+pub(crate) fn refresh_watched(root: &Path) {
+    let Some(Some(scope)) = crate::ai_usage::with_conn(|conn| scope_for_repo(conn, &root.to_string_lossy(), false)) else { return };
+    let scope = Scope {
+        repos: scope.repos.into_iter().take(1).collect(),
+        folders: Vec::new(),
+        notes: false,
+        sources: Sources { global_notes: false, meetings: false, docs: false, stories: false, reviews: false, commits: true, api: false },
+        ..scope
+    };
+    if let Err(error) = refresh_blocking(&scope, false) {
+        crate::applog::warn(&format!("knowledge: the watched repository {} could not be brought up to date ({error})", root.display()));
+    }
+}
+
 /// Resolves the configured embedding model and starts a background pass over `scope` — nothing
 /// without a local model, or before the app's database is up.
 pub fn vectorize_after_refresh(scope: &Scope) {
@@ -705,6 +777,9 @@ pub fn refresh_with(main: &Main<'_>, scope: &Scope, force: bool) -> Result<Vec<(
         let key = repo_key(id);
         note(&key, refresh_repo(&key, root, force, now));
     }
+    if let Some(overlay) = &scope.overlay {
+        note(&overlay.key, overlay::refresh(overlay, force));
+    }
     if !errors.is_empty() {
         crate::applog::warn(&format!("knowledge refresh: {}", errors.join("; ")));
         if done.is_empty() {
@@ -726,6 +801,7 @@ fn refresh_documents(main: &Main<'_>, key: &str, kind: &DocKind, force: bool, no
             DocKind::Docs(ws) => sources::doc_stamps(conn, ws).map(|s| (s, None)),
             DocKind::Stories(ws) => sources::story_stamps(conn, ws).map(|s| (s, None)),
             DocKind::Reviews(project) => sources::review_docs(conn, project).map(|(s, b)| (s, Some(b))),
+            DocKind::Api(ws) => sources::api_stamps(conn, ws).map(|s| (s, None)),
         })
         .ok_or("the app's database is not available")?;
     let (stamps, ready) = listed.map_err(|e| e.to_string())?;
@@ -742,6 +818,7 @@ fn refresh_documents(main: &Main<'_>, key: &str, kind: &DocKind, force: bool, no
                     DocKind::Docs(_) => sources::doc_bodies(conn, &wanted),
                     DocKind::Stories(_) => sources::story_bodies(conn, &wanted),
                     DocKind::Reviews(_) => HashMap::new(),
+                    DocKind::Api(_) => sources::api_bodies(conn, &wanted),
                 })
                 .unwrap_or_default()
             }
@@ -883,9 +960,48 @@ async fn vectorize(mut scope: Scope, mut space: embed::Space) {
 /// on. Only an embedder that answers nothing at all, [`GIVE_UP_AFTER`] times in a row, ends it.
 const GIVE_UP_AFTER: usize = 3;
 
+/// Once nothing is pending, the vectors stored before 3.0.5 are checked against their text, a batch
+/// at a time ([`index::verify_vectors`]): the old store could file a vector under another text, and
+/// fixing the store did not mend what it had stored (review, 2026-12-08). Nothing is deleted
+/// wholesale — a vector that is its text's is kept, one that is not is replaced. The lowest
+/// priority there is: it stops for the user's pause, battery saving or another model, and goes on
+/// at the next pass from where it was (what is checked stays checked).
+async fn verify_old_vectors(space: &embed::Space, keys: &[String]) {
+    let (mut checked, mut replaced) = (0usize, 0usize);
+    loop {
+        let switched = NEXT.lock().ok().is_some_and(|next| next.as_ref().is_some_and(|(_, wanted)| wanted.name != space.name));
+        if switched || PAUSED.load(Ordering::SeqCst) || (crate::power::saving(2) && !ASKED.load(Ordering::SeqCst)) {
+            break;
+        }
+        let policy = vector_policy();
+        let batch = match index::global() {
+            Ok(index) => index::unchecked_vectors(&index, &space.name, keys, 32, policy).unwrap_or_default(),
+            Err(_) => break,
+        };
+        if batch.is_empty() {
+            break;
+        }
+        let texts: Vec<String> = batch.iter().map(|(_, text, _)| text.clone()).collect();
+        let fresh = match space.embed_documents(&texts).await {
+            Ok(fresh) if fresh.len() == batch.len() => fresh,
+            _ => break,
+        };
+        match index::global().and_then(|mut index| index::verify_vectors(&mut index, &space.name, &batch, &fresh).map_err(|e| e.to_string())) {
+            Ok(n) => {
+                replaced += n;
+                checked += batch.len();
+            }
+            Err(_) => break,
+        }
+    }
+    if checked > 0 {
+        crate::applog::info(&format!("knowledge: checked {checked} vectors of before 3.0.5 against their text; {replaced} were another text's and were made again"));
+    }
+}
+
 async fn vectorize_pass(scope: &Scope, space: &embed::Space) {
-    let keys = scope.keys();
-    if code_vectors_on() {
+    let keys = scope.vector_keys();
+    if vector_policy() != index::Policy::from(false) {
         // Code goes most-imported first ([`index::pending_vectors`]): the ranks, from the code map.
         let ranking = scope.clone();
         let _ = tokio::task::spawn_blocking(move || rank_code(&ranking)).await;
@@ -926,12 +1042,12 @@ async fn vectorize_pass(scope: &Scope, space: &embed::Space) {
             continue;
         }
         // Read every batch: code vectors switched off mid-pass stop being made at once.
-        let code = code_vectors_on();
+        let policy = vector_policy();
         let (pending, left) = match index::global() {
             Ok(index) => (
                 // Asked for past the ones set aside, which are still "pending" to the index.
-                index::pending_vectors(&index, &space.name, &keys, 64 + skipped.len(), code).unwrap_or_default(),
-                index::count_pending_vectors(&index, &space.name, &keys, code).unwrap_or(0),
+                index::pending_vectors(&index, &space.name, &keys, 64 + skipped.len(), policy).unwrap_or_default(),
+                index::count_pending_vectors(&index, &space.name, &keys, policy).unwrap_or(0),
             ),
             Err(error) => {
                 crate::applog::warn(&format!("knowledge: vectorizing stopped, the index could not be read ({error})"));
@@ -943,16 +1059,18 @@ async fn vectorize_pass(scope: &Scope, space: &embed::Space) {
             if !skipped.is_empty() {
                 crate::applog::warn(&format!("knowledge: vectorizing done; {} passages the embedder refused were left without a vector", skipped.len()));
             }
+            verify_old_vectors(space, &keys).await;
             return;
         }
         set_progress(Some(Vectorizing::now(scope.workspace_id.as_deref(), &space.name, done, done + left.saturating_sub(skipped.len()), started.elapsed())));
         // Text the index had a vector for before (a branch switched back to, a collection indexed
         // again) is not pending at all: vectors are kept by text (`index`'s doc).
         let texts: Vec<String> = pending.iter().map(|(_, text)| text.clone()).collect();
-        let items: Vec<(i64, Vec<f32>)> = match space.embed_documents(&texts).await {
+        // Stored by the text sent, not by the chunk id asked for: see `index::store_embedded`.
+        let items: Vec<(String, Vec<f32>)> = match space.embed_documents(&texts).await {
             Ok(vectors) => {
                 dead_batches = 0;
-                pending.iter().map(|(id, _)| *id).zip(vectors).collect()
+                texts.into_iter().zip(vectors).collect()
             }
             Err(error) => {
                 crate::applog::warn(&format!("knowledge: a batch of {} passages failed to embed ({error}); retrying one at a time", pending.len()));
@@ -962,7 +1080,7 @@ async fn vectorize_pass(scope: &Scope, space: &embed::Space) {
                     match space.embed_documents(std::slice::from_ref(text)).await {
                         Ok(mut vector) if vector.len() == 1 => {
                             failed_in_a_row = 0;
-                            one_by_one.push((*id, vector.remove(0)));
+                            one_by_one.push((text.clone(), vector.remove(0)));
                         }
                         _ => {
                             skipped.insert(*id);
@@ -991,12 +1109,13 @@ async fn vectorize_pass(scope: &Scope, space: &embed::Space) {
         if items.is_empty() {
             continue;
         }
-        let stored = index::global().and_then(|mut index| index::store_vectors(&mut index, &space.name, &items).map_err(|e| e.to_string()));
+        let (texts, vectors): (Vec<String>, Vec<Vec<f32>>) = items.into_iter().unzip();
+        let stored = index::global().and_then(|mut index| index::store_embedded(&mut index, &space.name, &texts, &vectors).map_err(|e| e.to_string()));
         if let Err(error) = stored {
             crate::applog::warn(&format!("knowledge: vectorizing stopped, vectors could not be stored ({error})"));
             return;
         }
-        done += items.len();
+        done += texts.len();
     }
 }
 
@@ -1138,6 +1257,7 @@ fn source_of(collection: &str) -> &'static str {
         "stories" => "story",
         "reviews" => "review",
         "commits" => "commit",
+        "api" => "api",
         _ => "repo",
     }
 }
@@ -1192,7 +1312,7 @@ fn lexical(scope: &Scope, question: &str, limit: usize, map: MapUse) -> Vec<Foun
         let ranked = index::search_fts_ranked(&index, &keys, question, 40, !scope.cloud).unwrap_or_default();
         let metas = metas(&index, &keys);
         drop(index);
-        lists.push(relevant(&terms, ranked).into_iter().map(|h| found_of(scope, &metas, h)).collect());
+        lists.push(overlay::mask(scope.overlay.as_ref(), relevant(&terms, ranked).into_iter().map(|h| found_of(scope, &metas, h)).collect()));
     }
     let mut symbols = Vec::new();
     let words = identifiers(question);
@@ -1221,7 +1341,29 @@ fn lexical(scope: &Scope, question: &str, limit: usize, map: MapUse) -> Vec<Foun
             }
         }
     }
-    lists.push(symbols);
+    // The worktree's own declarations of the files it changed, when its map is in memory (an agent's
+    // map server builds it) — the project's map knows them as the main checkout has them.
+    if let (Some(overlay), false) = (&scope.overlay, words.is_empty()) {
+        let masked = overlay::masked(&overlay.key);
+        if let (Some(snapshot), Some(masked)) = (crate::codemap::snapshot_if_built(&overlay.root.to_string_lossy()), masked) {
+            for word in &words {
+                for hit in snapshot.find_symbol(word, 3).into_iter().filter(|hit| masked.contains(&hit.path)) {
+                    symbols.push(Found {
+                        source: "symbol".into(),
+                        label: format!("{} · worktree", overlay.name),
+                        path: hit.path.clone(),
+                        start_line: hit.start,
+                        end_line: hit.end,
+                        heading: hit.label.clone(),
+                        snippet: hit.label.clone(),
+                        collection: overlay.key.clone(),
+                        ..Found::default()
+                    });
+                }
+            }
+        }
+    }
+    lists.push(overlay::mask(scope.overlay.as_ref(), symbols));
     fuse(lists, limit)
 }
 
@@ -1382,6 +1524,9 @@ pub struct Answer {
     pub partial: Vec<String>,
     /// The main checkout searched for a run in a worktree.
     pub via_main_checkout: Option<String>,
+    /// How many files that worktree changed were read from it instead ([`overlay`]); `None` when
+    /// its changes could not be measured.
+    pub worktree_files: Option<usize>,
     /// What the scope covers, in words.
     pub searched: Vec<String>,
 }
@@ -1426,12 +1571,88 @@ async fn search_answer_by(scope: &Scope, question: &str, limit: usize, deadline:
     };
     let _ = tokio::time::timeout(wait, refreshing).await;
     let mut answer = search_indexed_by(scope, question, limit * 2, deadline).await?;
+    // Never a passage of a file that is not on disk as it was read: those files are read again now
+    // (a few, waited for briefly) and the search run once more; what is still stale is left out.
+    let stale = stale_hits(scope, &answer.found);
+    if !stale.is_empty() {
+        let (again_scope, owed) = (scope.clone(), stale.clone());
+        let rereading = tokio::task::spawn_blocking(move || reread(&again_scope, &owed));
+        if matches!(tokio::time::timeout(STALE_REREAD_WAIT, rereading).await, Ok(Ok(true))) {
+            answer = search_indexed_by(scope, question, limit * 2, deadline).await?;
+        }
+        let still = stale_hits(scope, &answer.found);
+        if !still.is_empty() {
+            let before = answer.found.len();
+            answer.found.retain(|f| !still.iter().any(|(collection, paths)| *collection == f.collection && paths.contains(&f.path)));
+            if answer.found.len() < before {
+                for (collection, _) in &still {
+                    let label = scope.label_of(collection);
+                    if !label.is_empty() && !answer.partial.contains(&label) {
+                        answer.partial.push(label);
+                    }
+                }
+            }
+        }
+    }
     let cloud = scope.cloud;
     if let Some(kept) = crate::ai_usage::with_conn(|conn| drop_unshareable(conn, &answer.found, cloud)) {
         answer.found = kept;
     }
     answer.found.truncate(limit);
     Ok(answer)
+}
+
+/// How long a search waits for the few files it found stale to be read again before it leaves
+/// their passages out ([`stale_hits`]): the index's writer may be busy with a whole branch's walk.
+const STALE_REREAD_WAIT: Duration = Duration::from_secs(2);
+
+/// Where a file collection of `scope` lives on disk: a repository's checkout or a folder. `None` for
+/// the rest — documents are re-read by version, and a worktree's overlay reads the worktree itself.
+fn root_of(scope: &Scope, collection: &str) -> Option<PathBuf> {
+    let (kind, owner) = collection.split_once(':')?;
+    let list = match kind {
+        "repo" => &scope.repos,
+        "folder" => &scope.folders,
+        _ => return None,
+    };
+    list.iter().find(|(id, _, _)| id == owner).map(|(_, _, root)| root.clone())
+}
+
+/// The files of `found`, by collection, that are not on disk as the index read them
+/// ([`index::stale_paths`]).
+fn stale_hits(scope: &Scope, found: &[Found]) -> Vec<(String, Vec<String>)> {
+    let mut wanted: HashMap<String, Vec<String>> = HashMap::new();
+    for f in found {
+        if root_of(scope, &f.collection).is_some() && !wanted.get(&f.collection).is_some_and(|paths| paths.contains(&f.path)) {
+            wanted.entry(f.collection.clone()).or_default().push(f.path.clone());
+        }
+    }
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let Ok(reader) = index::open_reader() else { return Vec::new() };
+    let mut out = Vec::new();
+    for (collection, paths) in wanted {
+        let Some(root) = root_of(scope, &collection) else { continue };
+        if let Ok(stale) = index::stale_paths(&reader, &collection, &root, &paths) {
+            if !stale.is_empty() {
+                out.push((collection, stale));
+            }
+        }
+    }
+    out
+}
+
+/// Reads `stale` files again, as the watcher's path refresh does; `true` when all were.
+fn reread(scope: &Scope, stale: &[(String, Vec<String>)]) -> bool {
+    let mut all = true;
+    for (collection, paths) in stale {
+        let Some(root) = root_of(scope, collection) else { continue };
+        let repo = git2::Repository::open(&root).ok();
+        let keep = |rel: &str| !rel.starts_with(".git/") && repo.as_ref().is_none_or(|repo| !repo.is_path_ignored(rel).unwrap_or(false));
+        all &= index::refresh_paths(&mut index::Global, collection, &root, paths, &keep).is_ok();
+    }
+    all
 }
 
 /// The search over what the index holds now — no refresh, and no re-check of the notes against the
@@ -1449,10 +1670,10 @@ async fn search_indexed_by(scope: &Scope, question: &str, limit: usize, deadline
         (
             crate::db::queries::get_setting(conn, embed::KEY_EMBED_MODEL).ok().flatten(),
             crate::db::queries::get_setting(conn, crate::hybrid::config::KEY_URL_OLLAMA).ok().flatten(),
-            crate::db::queries::get_setting(conn, KEY_CODE_VECTORS).ok().flatten().is_none_or(|v| code_vectors_value(&v)),
+            vector_policy_of(conn),
         )
     })
-    .unwrap_or((None, None, true));
+    .unwrap_or((None, None, index::Policy::from(true)));
     let space = embed::Space::resolve(setting.as_deref(), ollama_url.as_deref().unwrap_or("http://127.0.0.1:11434")).await;
     let model_named = setting.as_deref().is_some_and(|id| !id.trim().is_empty());
     search_in(scope, question, limit, space, model_named, code, deadline).await
@@ -1466,9 +1687,10 @@ async fn search_in(
     limit: usize,
     space: Option<embed::Space>,
     model_named: bool,
-    code: bool,
+    code: impl Into<index::Policy>,
     deadline: Option<tokio::time::Instant>,
 ) -> Result<Answer, String> {
+    let code: index::Policy = code.into();
     let lexical_hits = {
         let scope = scope.clone();
         let question = question.to_string();
@@ -1513,6 +1735,7 @@ async fn search_in(
         embedding_indexing,
         partial: partial(scope),
         via_main_checkout: scope.via_main_checkout.clone(),
+        worktree_files: scope.overlay.as_ref().and_then(overlay::changed_files),
         searched: scope.searched(),
     })
 }
@@ -1523,21 +1746,22 @@ async fn search_in(
 ///
 /// `sync_embed` false (a search with a time limit): the pending prose goes to the background too —
 /// up to [`SYNC_EMBED`] passages embedded here is minutes when the embedder is slow or busy.
-async fn semantic(scope: &Scope, question: &str, space: &embed::Space, code: bool, sync_embed: bool) -> Result<(Vec<Found>, bool), EmbeddingFallback> {
+async fn semantic(scope: &Scope, question: &str, space: &embed::Space, code: index::Policy, sync_embed: bool) -> Result<(Vec<Found>, bool), EmbeddingFallback> {
     use EmbeddingFallback::{Failed, Indexing, NoVectors};
 
     let keys = scope.keys();
+    let vector_keys = scope.vector_keys();
     // A handful of prose chunks without vectors (a new folder, a small project) are embedded now,
     // before searching: a few seconds, and the question is the one that needed them — a Spanish
     // question about an English decision record finds nothing lexically. More than that goes to
     // the background, and this search stays lexical until it is done. Code never waits here: a
     // branch switch leaves hundreds of its chunks pending, and at ~0.2 s each (`code_bench`) a
     // question would wait a minute — it is always the background's.
-    let pending = index::global().and_then(|index| index::pending_vectors(&index, &space.name, &keys, SYNC_EMBED + 1, false).map_err(|e| e.to_string()));
+    let pending = index::global().and_then(|index| index::pending_vectors(&index, &space.name, &vector_keys, SYNC_EMBED + 1, false).map_err(|e| e.to_string()));
     let mut indexing_failed = pending.is_err();
     let pending = pending.unwrap_or_default();
-    let code_left = code
-        && index::global().ok().and_then(|index| index::count_pending_vectors(&index, &space.name, &keys, true).ok()).is_some_and(|left| left > pending.len());
+    let code_left = code != index::Policy::from(false)
+        && index::global().ok().and_then(|index| index::count_pending_vectors(&index, &space.name, &vector_keys, code).ok()).is_some_and(|left| left > pending.len());
     let indexing = pending.len() > SYNC_EMBED || code_left || (!sync_embed && !pending.is_empty());
     if sync_embed && !pending.is_empty() && pending.len() <= SYNC_EMBED {
         if code_left {
@@ -1545,10 +1769,7 @@ async fn semantic(scope: &Scope, question: &str, space: &embed::Space, code: boo
         }
         let texts: Vec<String> = pending.iter().map(|(_, text)| text.clone()).collect();
         indexing_failed = match space.embed_documents(&texts).await {
-            Ok(vectors) => {
-                let items: Vec<(i64, Vec<f32>)> = pending.iter().map(|(id, _)| *id).zip(vectors).collect();
-                index::global().and_then(|mut index| index::store_vectors(&mut index, &space.name, &items).map_err(|e| e.to_string())).is_err()
-            }
+            Ok(vectors) => index::global().and_then(|mut index| index::store_embedded(&mut index, &space.name, &texts, &vectors).map_err(|e| e.to_string())).is_err(),
             Err(_) => true,
         };
     } else if indexing {
@@ -1573,7 +1794,7 @@ async fn semantic(scope: &Scope, question: &str, space: &embed::Space, code: boo
         matched_by: MatchMethod::Semantic,
         ..found_of(scope, &metas, hit)
     }).collect();
-    Ok((found, indexing))
+    Ok((overlay::mask(scope.overlay.as_ref(), found), indexing))
 }
 
 /// Fills [`Found::links`] for the code results of `scope`'s repositories, from each one's code map
@@ -1658,6 +1879,7 @@ fn provenance(found: &Found) -> String {
         "story" => parts.push(labelled("story draft")),
         "review" => parts.push(labelled("PR review finding")),
         "commit" => parts.push(labelled("commit message")),
+        "api" => parts.push(labelled("API client request")),
         _ if !found.label.is_empty() => parts.push(found.label.clone()),
         _ => {}
     }
@@ -1708,10 +1930,14 @@ pub fn as_text(found: &[Found]) -> String {
 /// or the honest "nothing found", with what was searched.
 pub fn render(answer: &Answer) -> String {
     let mut notices = Vec::new();
-    if let Some(main) = &answer.via_main_checkout {
-        notices.push(format!(
+    match (&answer.via_main_checkout, answer.worktree_files) {
+        (Some(main), Some(files)) => notices.push(format!(
+            "These results come from the index of the project's main checkout ({main}), with the {files} files this worktree changed read from the worktree itself (labelled «worktree»): a passage of a file it did not change is the same in both."
+        )),
+        (Some(main), None) => notices.push(format!(
             "These results come from the index of the project's main checkout ({main}), not from this worktree: a file this worktree changed may read differently — open the file to confirm before relying on a passage."
-        ));
+        )),
+        _ => {}
     }
     if !answer.partial.is_empty() {
         notices.push(format!(
@@ -1864,7 +2090,10 @@ pub struct Candidates {
 /// The lexical passages for `question` in `scope` — the index as it is, the map only if in memory.
 /// Neither refreshes anything: [`Candidates::prompt_note`] starts the refresh.
 pub fn candidates(scope: Scope, question: &str) -> Candidates {
-    let found = lexical(&scope, question, 6, MapUse::Ready);
+    let mut found = lexical(&scope, question, 6, MapUse::Ready);
+    // No refresh waited for here: a passage of a file changed since it was read is left out.
+    let stale = stale_hits(&scope, &found);
+    found.retain(|f| !stale.iter().any(|(collection, paths)| *collection == f.collection && paths.contains(&f.path)));
     Candidates { scope, found }
 }
 
@@ -2049,7 +2278,7 @@ mod tests {
     async fn a_model_without_vectors_reports_why_the_query_stayed_lexical() {
         let model = crate::localai::embedder::find(crate::localai::embedder::DEFAULT_EMBED_MODEL_ID).unwrap();
         let space = embed::Space::bundled(model);
-        assert_eq!(semantic(&Scope::default(), "search", &space, true, true).await, Err(EmbeddingFallback::NoVectors));
+        assert_eq!(semantic(&Scope::default(), "search", &space, true.into(), true).await, Err(EmbeddingFallback::NoVectors));
     }
 
     /// Codi's fast answer cut the whole search after 8 s, and a question asked while the background
@@ -2147,7 +2376,7 @@ mod tests {
             ..Scope::default()
         };
         let rendered = render(&Answer { searched: scope.searched(), ..Answer::default() });
-        assert!(rendered.contains("searched: repositories api, folders docs, notes, meeting transcripts, generated docs, story drafts, PR review findings, recent commit messages"), "{rendered}");
+        assert!(rendered.contains("searched: repositories api, folders docs, notes, meeting transcripts, generated docs, story drafts, PR review findings, API client requests, recent commit messages"), "{rendered}");
         assert!(rendered.contains("say you did not find it rather than guessing"));
         assert!(!rendered.contains("<retrieved_content"), "nothing quoted, nothing wrapped");
     }
@@ -2395,6 +2624,92 @@ mod tests {
         crate::db::queries::set_setting(&conn, &cloud_key("w1"), "0").unwrap();
         assert!(scope_for_repo(&conn, &worktree, true).is_none(), "the workspace's switch holds for its worktrees");
         assert!(scope_for_repo(&conn, &worktree, false).is_some(), "a local model still searches");
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// The redesign's case (§9.4): a base with `a.ts`, `b.ts`, `c.ts`; worktree A changes `a.ts`,
+    /// deletes `b.ts`, adds `d.ts`; worktree B changes `c.ts`. A never gets the base's `a.ts` or
+    /// `b.ts`, nor B's change; B is untouched by A.
+    /// A branch switched under the index: until the index reads the file again, its old passage is
+    /// never handed over — the prompt's passages leave it out, and a full search reads the file
+    /// again and answers from what is on disk now (review, 2026-12-08).
+    #[tokio::test]
+    async fn a_passage_of_a_file_changed_since_it_was_read_is_never_handed_over() {
+        let base = std::env::temp_dir().join(format!("codeflow-knowledge-stale-{}", uuid::Uuid::new_v4()));
+        let root = base.join("shop");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("pay.ts"), "export const kumquat = 'old branch';\n").unwrap();
+        let id = format!("p-{}", uuid::Uuid::new_v4());
+        let scope = Scope { repos: vec![(id.clone(), "shop".into(), root.clone())], ..Scope::default() };
+        index::refresh(&mut index::global().unwrap(), &repo_key(&id), &root, &["pay.ts".to_string()]).unwrap();
+        assert_eq!(candidates(scope.clone(), "kumquat").found.len(), 1);
+
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        std::fs::write(root.join("pay.ts"), "export const kumquat = 'new branch, longer';\n").unwrap();
+        assert!(candidates(scope.clone(), "kumquat").found.is_empty(), "the old passage is not offered");
+        let answer = search_answer(&scope, "kumquat", 5).await.unwrap();
+        assert_eq!(answer.found.len(), 1, "{answer:?}");
+        assert!(answer.found[0].snippet.contains("new branch"), "read again from disk: {:?}", answer.found[0].snippet);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn two_worktrees_see_their_own_changes_over_the_projects_index() {
+        let base = std::env::temp_dir().join(format!("codeflow-knowledge-overlay-{}", uuid::Uuid::new_v4()));
+        let main = base.join("api");
+        std::fs::create_dir_all(&main).unwrap();
+        let repo = git2::Repository::init(&main).unwrap();
+        for (name, text) in [("a.ts", "export const marmalade = 'original';\n"), ("b.ts", "export const banana = 1;\n"), ("c.ts", "export const cherry = 1;\n")] {
+            std::fs::write(main.join(name), text).unwrap();
+        }
+        let mut git_index = repo.index().unwrap();
+        git_index.add_all(["*"], git2::IndexAddOption::DEFAULT, None).unwrap();
+        git_index.write().unwrap();
+        let sig = git2::Signature::now("Test", "test@example.com").unwrap();
+        let tree = repo.find_tree(git_index.write_tree().unwrap()).unwrap();
+        repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[]).unwrap();
+        let (a, b) = (base.join("task-a"), base.join("task-b"));
+        repo.worktree("task-a", &a, None).unwrap();
+        repo.worktree("task-b", &b, None).unwrap();
+        std::fs::write(a.join("a.ts"), "export const zebrafish = 'changed';\n").unwrap();
+        std::fs::remove_file(a.join("b.ts")).unwrap();
+        std::fs::write(a.join("d.ts"), "export const dolphin = 1;\n").unwrap();
+        std::fs::write(b.join("c.ts"), "export const pelican = 1;\n").unwrap();
+
+        let conn = main_db("/nowhere/api");
+        let project = format!("p-{}", uuid::Uuid::new_v4());
+        conn.execute(
+            "INSERT INTO projects (id, workspace_id, name, local_path, color, icon, sort_order, created_at) VALUES (?1, 'w1', 'api', ?2, '#222', 'folder', 2, '2026-01-01T00:00:00+00:00')",
+            params![project, main.to_string_lossy()],
+        )
+        .unwrap();
+        let scope_of = |root: &Path| {
+            let mut scope = scope_for_repo(&conn, &root.canonicalize().unwrap().to_string_lossy(), false).unwrap();
+            scope.folders.clear();
+            refresh_with(&Main::Conn(&conn), &scope, true).unwrap();
+            scope
+        };
+        let found = |scope: &Scope, word: &str| search_lexical(None, scope, word, 8).into_iter().map(|f| (f.path, f.collection)).collect::<Vec<_>>();
+
+        let in_a = scope_of(&a);
+        let overlay = in_a.overlay.clone().expect("a worktree is laid over its project");
+        assert_eq!(found(&in_a, "zebrafish"), vec![("a.ts".to_string(), overlay.key.clone())], "its own a.ts, from the worktree");
+        assert!(found(&in_a, "marmalade").is_empty(), "never the base's a.ts");
+        assert!(found(&in_a, "banana").is_empty(), "nor the b.ts it deleted");
+        assert_eq!(found(&in_a, "dolphin").len(), 1, "the file it added");
+        assert!(found(&in_a, "pelican").is_empty(), "nor the other worktree's change");
+        assert_eq!(found(&in_a, "cherry"), vec![("c.ts".to_string(), repo_key(&project))], "what it did not touch, from the project's index");
+
+        let in_b = scope_of(&b);
+        assert_ne!(in_b.overlay.as_ref().unwrap().key, overlay.key);
+        assert_eq!(found(&in_b, "banana").len(), 1);
+        assert_eq!(found(&in_b, "marmalade").len(), 1);
+        assert_eq!(found(&in_b, "pelican").len(), 1);
+        assert!(found(&in_b, "zebrafish").is_empty() && found(&in_b, "dolphin").is_empty(), "A's changes are A's");
+        assert!(found(&in_b, "cherry").is_empty(), "B changed c.ts");
+
+        let answer = Answer { via_main_checkout: in_a.via_main_checkout.clone(), worktree_files: in_a.overlay.as_ref().and_then(overlay::changed_files), ..Answer::default() };
+        assert!(render(&answer).contains("with the 2 files this worktree changed read from the worktree itself"), "{}", render(&answer));
         let _ = std::fs::remove_dir_all(base);
     }
 

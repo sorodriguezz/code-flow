@@ -16,6 +16,39 @@ Cómo usarlo:
   y el workflow deja un aviso.
 -->
 
+## 3.0.5
+
+### ✨ Nuevo
+
+- **La IA conoce tus peticiones del cliente de API.** Cuando el chat busca en el conocimiento del espacio, también encuentra las peticiones que ve tu cliente de API: método, dirección, nombres de parámetros y cabeceras, y las descripciones que escribiste en la petición, sus carpetas y su colección. Nunca lee credenciales, valores de cabeceras o parámetros, cuerpos, scripts ni ejemplos guardados. Cada resultado se cita con su colección y carpeta.
+- **Cada worktree se busca con sus propios cambios.** Cuando un agente trabaja en un worktree, la búsqueda del conocimiento ya no le muestra la versión de la rama principal de los archivos que ese worktree cambió. Lee esos archivos desde el propio worktree, oculta los que el worktree borró y avisa cuántos archivos tomó de ahí.
+- **Elige si se vectoriza el código de los repositorios de referencia.** En Configuración › IA › Conocimiento hay un interruptor aparte para el código de los repositorios de referencia. Si lo apagas, siguen siendo buscables por palabras y se libera el espacio de sus vectores.
+- **Elige el modelo de los subagentes.** En Configuración › IA › Proveedores, dentro de Claude, «Modelo de los subagentes» hace que los subagentes que lanza Claude usen Haiku, Sonnet u Opus en vez del modelo principal. Vale para los chats, los equipos y las revisiones. Cada subagente en el registro de la ejecución muestra ahora el modelo en que corrió de verdad.
+- **Limita cuántos subagentes corren a la vez.** «Máximo de subagentes en paralelo» deja elegir de 1 a 8, o sin límite. Si Claude pide uno más, se le rechaza con el motivo y espera a que termine alguno o hace esa parte él, así un turno ya no gasta el plan entero lanzando una docena de subagentes de golpe.
+- **Pausar un turno del chat y continuarlo después.** En la app Chat y en el asistente de cada repositorio, junto a Detener, hay ahora un botón Pausar para las conversaciones con Claude. Detiene el turno al momento, igual que Detener, así que no gasta más cuota, pero guarda dónde iba: la sesión de Claude y los subagentes que quedaron a medias. Al pulsar Continuar, Claude retoma esa misma sesión, revisa lo que ya está en disco y relanza solo lo que falta. También puedes marcar «Continuar sola cuando se reinicie el límite» y el chat sigue por sí solo a la hora en que se renueva tu cuota. Si la app está cerrada a esa hora, sigue al abrirla. Lo que un subagente tenía a medio pensar se pierde y lo rehace.
+- **Sabes y la IA sabe con qué cuenta responde.** En el asistente del repositorio, la línea bajo cada respuesta muestra ahora la cuenta con que se respondió, como «Personal» o «Trabajo», cuando tienes más de una cuenta de ese proveedor. Además, la IA recibe el nombre de la cuenta en la que corre, así que si le preguntas qué cuenta usa, responde con ese nombre.
+
+### 🚀 Mejorado
+
+- **La búsqueda por significado encuentra mejor el código y se pone al día mucho antes.** Cada archivo de código se vectoriza ahora como una ficha: su ruta, su documentación y sus declaraciones con la primera frase de cada una. En las pruebas acertó más preguntas que describen lo que hace el código, de 88 % a 95 % en español y de 93 % a 98 % en inglés, con unas doce veces menos vectores. Así la primera pasada sobre un repositorio tarda una fracción de lo que tardaba, y un archivo cambiado vuelve a encontrarse por significado en segundos. Los fragmentos del código se siguen encontrando por sus palabras y sus símbolos. Al actualizar, los archivos de código se releen una vez para armar su ficha, y se libera el espacio de los vectores que ya no se usan.
+- **El conocimiento se pone al día solo después de cambiar de rama.** Antes, tras un cambio de rama o una tanda de ediciones, el índice esperaba a la siguiente pregunta para releer el repositorio, y la búsqueda por significado quedaba un buen rato sin ver el código recién cambiado. Ahora, unos segundos después de que el repositorio queda quieto, se relee en segundo plano lo que cambió.
+- **La búsqueda por significado es más rápida y ocupa menos memoria.** Los vectores se guardan en memoria comprimidos, con unas cuatro veces menos espacio, y al cambiar un archivo solo se cargan los vectores nuevos en vez de volver a leerlos todos. Los resultados se mantienen prácticamente iguales.
+- **Lo que cambiaste se vectoriza primero.** El código de tus propios repositorios pasa antes que la documentación y el código de los repositorios de referencia, así que una actualización diaria de una referencia ya no retrasa lo tuyo.
+- **Menos vectores para lo que no se busca por significado.** Los archivos de bloqueo de dependencias, los minificados y los mapas de fuente ya no se indexan. Los datos, como JSON, CSV, XML o capturas de pruebas, y los diffs se siguen buscando por palabras pero ya no se vectorizan. Al actualizar, el índice libera el espacio de esos vectores una sola vez.
+- **Borrar un repositorio de referencia muestra que está borrando.** La fila muestra «Borrando…» con un indicador, y la limpieza de la copia y de su índice sigue en segundo plano.
+- **Todas las sintaxis en ambos modos.** En Temas del editor, el modo claro ofrece también las sintaxis de los temas oscuros y viceversa, en un grupo aparte bajo las del propio modo.
+- **El cursor de mano sobre los adjuntos.** El número de un adjunto en un mensaje enviado y el adjunto en la caja del chat muestran el cursor de mano, porque se pueden pulsar.
+- **La IA nunca recibe una versión vieja del código.** Antes de entregar un pasaje, el conocimiento revisa si el archivo cambió en disco desde que se leyó. Si cambió, lo relee al momento y vuelve a buscar. Si no alcanza a releerlo, lo deja fuera y avisa que ese archivo quedó pendiente.
+- **Ponerse al día ya no espera indefinidamente.** Con un repositorio que cambia sin parar, como durante una compilación o un agente editando, la relectura en segundo plano ocurre igual al minuto aunque los cambios no se detengan.
+- **Liberar espacio del índice ya no congela la app.** La compactación se hace sobre una copia en segundo plano y luego se intercambia en un instante, sin perder lo que se escribió entretanto. Si el disco no tiene espacio para la copia, no se intenta. Configuración › IA › Conocimiento muestra cuándo está compactando.
+- **Los vectores antiguos se revisan y se reparan solos.** Los vectores guardados antes de esta versión pueden venir del error del texto equivocado. Con la máquina libre y a la menor prioridad, se vuelven a calcular de a poco y se reemplaza solo el que no corresponde a su texto; nada se borra en bloque. Configuración › IA › Conocimiento muestra cuántos faltan por revisar.
+
+### 🐛 Corregido
+
+- **Al cambiar de cuenta, el asistente del repositorio ya no olvida la conversación.** Cada cuenta guarda sus propias sesiones, así que el siguiente turno empezaba sin saber nada de lo anterior y respondía como si la conversación recién empezara. Ahora la sesión nueva recibe la conversación, o su resumen si es larga, igual que al cambiar de proveedor. Si un turno en pausa se continúa con otra cuenta, la IA sabe que no tiene esa sesión y revisa lo que quedó en disco.
+- **Un vector podía quedar guardado con el texto equivocado.** Si un archivo cambiaba mientras se vectorizaba, el vector del texto anterior podía quedar asociado al texto nuevo y devolver ese pasaje en preguntas que no tenían que ver. Ahora cada vector se guarda con el texto exacto que se vectorizó.
+- **El anillo de uso tiene el mismo color que su barra.** Al 90 % el anillo de la barra lateral se veía naranja mientras la barra estaba roja, y al 75 % no coincidía el amarillo. Ahora ambos usan exactamente el mismo color.
+
 ## 3.0.4
 
 ### ✨ Nuevo

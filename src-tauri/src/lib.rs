@@ -171,6 +171,10 @@ mod shell_rules;
 mod shutdown;
 mod slow;
 mod steer;
+/// «Pausar» and «Continuar» on a chat turn.
+mod chat_pause;
+/// «Máximo de subagentes en paralelo»: the count a Claude run's `cf subagents` hook asks.
+mod subagent_gate;
 mod sourcemap;
 /// AWS request signing, shared by the API client and the Remote workspace's S3 transport.
 mod sigv4;
@@ -1399,6 +1403,9 @@ sharded_invoke_handler! {
         commands::chat_cmd::chat_continue_in_new_thread,
         commands::chat_cmd::chat_context_window,
         commands::chat_cmd::chat_set_caveman,
+        commands::chat_cmd::chat_pause_arm,
+        commands::chat_cmd::chat_pause_clear,
+        commands::chat_cmd::chat_pauses_due,
         commands::chat_cmd::chat_caveman_levels,
         commands::chat_cmd::chat_caveman_resolve,
         commands::chat_cmd::chat_uncompact,
@@ -1967,9 +1974,14 @@ sharded_invoke_handler! {
         commands::claude_cmd::repo_chat_compact,
         commands::claude_cmd::repo_chat_uncompact,
         commands::claude_cmd::repo_chat_compaction,
+        commands::claude_cmd::repo_chat_pause,
+        commands::claude_cmd::repo_chat_pause_arm,
+        commands::claude_cmd::repo_chat_pause_clear,
+        commands::claude_cmd::repo_chat_pauses_due,
         steer::chat_steer,
         steer::chat_unsteer,
         commands::claude_cmd::cancel_ai_run,
+        commands::claude_cmd::pause_ai_run,
         commands::claude_cmd::ai_read_only_engines,
         commands::claude_cmd::ai_classify_failure,
         commands::claude_cmd::user_error_classify,
@@ -2916,6 +2928,7 @@ sharded_invoke_handler! {
         commands::knowledge_cmd::knowledge_clear,
         commands::knowledge_cmd::knowledge_set_cloud,
         commands::knowledge_cmd::knowledge_set_code_vectors,
+        commands::knowledge_cmd::knowledge_set_reference_vectors,
         commands::knowledge_cmd::knowledge_set_embed_model,
         commands::knowledge_cmd::knowledge_reindex,
         commands::knowledge_cmd::knowledge_search,

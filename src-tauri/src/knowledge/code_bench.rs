@@ -64,7 +64,7 @@
 //!
 //! `CODEFLOW_TEST_EMBED=<catalogue id>` picks another downloaded embedding model.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::*;
 
@@ -292,6 +292,246 @@ fn the_questions_are_sorted_into_the_right_set() {
     for (es, en, _) in NAMED {
         assert!(!identifiers(es).is_empty() && !identifiers(en).is_empty(), "a named question names one: {en}");
     }
+}
+
+/// What one change costs the embedder: the passages a cut makes of the new text that the old text's
+/// cut did not make (their keys — heading and text — are new, so their vectors are), and how many
+/// passages the new text has.
+#[derive(Default)]
+struct Churn {
+    files: usize,
+    new_pieces: usize,
+    pieces: usize,
+    millis: f64,
+}
+
+impl Churn {
+    fn line(&self) -> String {
+        format!(
+            "{:>6} new of {:>7} passages ({:>5.1}%) over {} files · cut in {:.0} ms",
+            self.new_pieces,
+            self.pieces,
+            100.0 * self.new_pieces as f64 / self.pieces.max(1) as f64,
+            self.files,
+            self.millis
+        )
+    }
+}
+
+fn keys(path: &str, text: &str, cut: chunker::Cut) -> HashSet<String> {
+    chunker::chunk_with(path, text, cut).into_iter().map(|c| format!("{}\n{}", c.heading, c.text)).collect()
+}
+
+fn blob_text(repo: &git2::Repository, tree: &git2::Tree<'_>, path: &str) -> Option<String> {
+    let entry = tree.get_path(Path::new(path)).ok()?;
+    let blob = repo.find_blob(entry.id()).ok()?;
+    if blob.size() as u64 > index::MAX_FILE_BYTES || crate::search::looks_binary(blob.content()) {
+        return None;
+    }
+    Some(String::from_utf8_lossy(blob.content()).into_owned())
+}
+
+/// Adds the cost of moving `path` from `old` to `new` under both cuts. Only edits count — a file
+/// added is embedded whole either way — and only what gets vectors: code (prose is cut the same
+/// either way) that is worth a vector ([`chunker::vector_worthy`]).
+fn add_change(tallies: &mut [Churn; 2], path: &str, old: Option<&str>, new: &str) {
+    if chunker::kind_of(path) != chunker::Kind::Code || !chunker::vector_worthy(path) {
+        return;
+    }
+    // A new file is embedded whole by either cut: only an edit tells the cuts apart.
+    let Some(old) = old else { return };
+    let old = Some(old);
+    for (tally, cut) in tallies.iter_mut().zip([chunker::Cut::Lines, chunker::Cut::Symbols]) {
+        let started = std::time::Instant::now();
+        let before = old.map(|old| keys(path, old, cut)).unwrap_or_default();
+        let after = keys(path, new, cut);
+        tally.millis += started.elapsed().as_secs_f64() * 1000.0;
+        tally.files += 1;
+        tally.pieces += after.len();
+        tally.new_pieces += after.difference(&before).count();
+    }
+}
+
+fn changed_paths(repo: &git2::Repository, old: &git2::Tree<'_>, new: &git2::Tree<'_>) -> Vec<String> {
+    let Ok(diff) = repo.diff_tree_to_tree(Some(old), Some(new), None) else { return Vec::new() };
+    diff.deltas().filter(|d| d.status() != git2::Delta::Deleted).filter_map(|d| d.new_file().path().map(|p| p.to_string_lossy().replace('\\', "/"))).collect()
+}
+
+/// **Churn of everyday commits:** the last `CODEFLOW_TEST_CHURN_COMMITS` (100) first-parent commits
+/// of a checkout, each against its parent — what an index that follows every change embeds again,
+/// by the window cut and by the declaration cut. Reads git's objects only: no checkout is touched.
+///
+/// `CODEFLOW_TEST_CHURN_REPO=<a checkout> cargo test --lib churn_of_the_history -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn churn_of_the_history() {
+    let root = std::env::var("CODEFLOW_TEST_CHURN_REPO").expect("CODEFLOW_TEST_CHURN_REPO=<a checkout>");
+    let commits: usize = std::env::var("CODEFLOW_TEST_CHURN_COMMITS").ok().and_then(|n| n.parse().ok()).unwrap_or(100);
+    let repo = git2::Repository::open(&root).unwrap();
+    let mut commit = repo.head().unwrap().peel_to_commit().unwrap();
+    let mut tallies: [Churn; 2] = Default::default();
+    let mut walked = 0;
+    while walked < commits {
+        let Ok(parent) = commit.parent(0) else { break };
+        let (old, new) = (parent.tree().unwrap(), commit.tree().unwrap());
+        for path in changed_paths(&repo, &old, &new) {
+            let Some(text) = blob_text(&repo, &new, &path) else { continue };
+            add_change(&mut tallies, &path, blob_text(&repo, &old, &path).as_deref(), &text);
+        }
+        commit = parent;
+        walked += 1;
+    }
+    eprintln!("{walked} commits of {root}");
+    eprintln!("window cut      {}", tallies[0].line());
+    eprintln!("declaration cut {}", tallies[1].line());
+}
+
+/// **A branch switch:** every file that differs between `CODEFLOW_TEST_CHURN_FROM` and
+/// `CODEFLOW_TEST_CHURN_TO` (two revisions of the checkout — branches, tags, commits), as the index
+/// sees it when the working tree moves from one to the other — and what the whole tree at `TO` holds,
+/// so the share is of the index, not of the diff.
+///
+/// `CODEFLOW_TEST_CHURN_REPO=<checkout> CODEFLOW_TEST_CHURN_FROM=main CODEFLOW_TEST_CHURN_TO=develop cargo test --lib churn_of_a_branch_switch -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn churn_of_a_branch_switch() {
+    let root = std::env::var("CODEFLOW_TEST_CHURN_REPO").expect("CODEFLOW_TEST_CHURN_REPO=<a checkout>");
+    let from = std::env::var("CODEFLOW_TEST_CHURN_FROM").expect("CODEFLOW_TEST_CHURN_FROM=<revision>");
+    let to = std::env::var("CODEFLOW_TEST_CHURN_TO").expect("CODEFLOW_TEST_CHURN_TO=<revision>");
+    let repo = git2::Repository::open(&root).unwrap();
+    let tree_of = |rev: &str| repo.revparse_single(rev).unwrap().peel_to_tree().unwrap();
+    let (old, new) = (tree_of(&from), tree_of(&to));
+    let mut tallies: [Churn; 2] = Default::default();
+    for path in changed_paths(&repo, &old, &new) {
+        let Some(text) = blob_text(&repo, &new, &path) else { continue };
+        add_change(&mut tallies, &path, blob_text(&repo, &old, &path).as_deref(), &text);
+    }
+    // The whole tree at `to`, to say what share of the index the switch touches.
+    let mut whole = 0usize;
+    new.walk(git2::TreeWalkMode::PreOrder, |dir, entry| {
+        let path = format!("{dir}{}", entry.name().unwrap_or_default());
+        if entry.kind() == Some(git2::ObjectType::Blob) && chunker::kind_of(&path) == chunker::Kind::Code && chunker::vector_worthy(&path) {
+            if let Some(text) = blob_text(&repo, &new, &path) {
+                whole += chunker::chunk(&path, &text).len();
+            }
+        }
+        git2::TreeWalkResult::Ok
+    })
+    .unwrap();
+    eprintln!("{from} → {to} in {root}; the tree at {to} holds {whole} code passages");
+    eprintln!("window cut      {}", tallies[0].line());
+    eprintln!("declaration cut {}", tallies[1].line());
+    eprintln!("at 204 ms a passage (qwen3, code_bench): {:.1} min vs {:.1} min", tallies[0].new_pieces as f64 * 0.204 / 60.0, tallies[1].new_pieces as f64 * 0.204 / 60.0);
+}
+
+/// Files of `list` ranked by their best passage's cosine with `query`, the first 40.
+fn by_cosine(query: &[f32], units: &[(String, Vec<f32>)]) -> Vec<String> {
+    let mut scored: Vec<(f32, &str)> = units.iter().map(|(path, v)| (embed::cosine(query, v), path.as_str())).collect();
+    scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    let mut out: Vec<String> = Vec::new();
+    for (_, path) in scored {
+        if !out.iter().any(|p| p == path) {
+            out.push(path.to_string());
+        }
+        if out.len() >= 40 {
+            break;
+        }
+    }
+    out
+}
+
+/// **What to embed of the code** (2026-12-08): the same questions over the same folders, the
+/// vectors made of
+///
+/// - **lines** — the window cut the index used through 3.0.4;
+/// - **symbols** — the cut at declarations ([`chunker::Cut::Symbols`]);
+/// - **cards** — one [`chunker::file_card`] per file: its path, its doc and its declarations' first
+///   doc sentence, no body — the compact representation of the redesign (§8), a vector per file;
+///
+/// each alone and fused with the words and the map as the app fuses them (`vec k=10` for a question
+/// that names nothing, plain RRF for one that names an identifier). Reports how many vectors each
+/// takes and how long they took.
+///
+/// `CODEFLOW_TEST_KNOW_REPO=<this checkout> cargo test --lib code_cuts_and_cards -- --ignored --nocapture`
+#[tokio::test]
+#[ignore]
+async fn code_cuts_and_cards() {
+    struct StopEmbedder;
+    impl Drop for StopEmbedder {
+        fn drop(&mut self) {
+            let _ = std::thread::spawn(|| tauri::async_runtime::block_on(crate::localai::embedder::shutdown())).join();
+        }
+    }
+    let _stop = StopEmbedder;
+
+    let root = std::env::var("CODEFLOW_TEST_KNOW_REPO").expect("CODEFLOW_TEST_KNOW_REPO=<a checkout>");
+    let model = std::env::var("CODEFLOW_TEST_EMBED").ok();
+    let space = embed::Space::configured(model.as_deref(), "http://127.0.0.1:11434").expect("a downloaded embedding model");
+    eprintln!("model: {}", space.name);
+    let scope = Scope { repos: vec![(format!("path:{root}"), "repo".into(), PathBuf::from(&root))], cloud: false, ..Default::default() };
+    let scope_for_walk = scope.clone();
+    tokio::task::spawn_blocking(move || refresh_blocking(&scope_for_walk, true)).await.unwrap().unwrap();
+
+    let files: Vec<(String, String)> = crate::search::list_files(&root)
+        .unwrap()
+        .into_iter()
+        .filter(|path| FOLDERS.iter().any(|f| path.starts_with(f)) && chunker::kind_of(path) == chunker::Kind::Code)
+        .filter_map(|path| std::fs::read_to_string(Path::new(&root).join(&path)).ok().map(|text| (path, text)))
+        .collect();
+    let variants: Vec<(&str, Vec<(String, String)>)> = vec![
+        ("lines", files.iter().flat_map(|(p, t)| chunker::chunk_with(p, t, chunker::Cut::Lines).into_iter().map(move |c| (p.clone(), format!("{}\n{}", c.heading, c.text)))).collect()),
+        ("symbols", files.iter().flat_map(|(p, t)| chunker::chunk_with(p, t, chunker::Cut::Symbols).into_iter().map(move |c| (p.clone(), format!("{}\n{}", c.heading, c.text)))).collect()),
+        ("cards", files.iter().filter_map(|(p, t)| chunker::file_card(p, t).map(|card| (p.clone(), card))).collect()),
+    ];
+    let mut embedded: Vec<(&str, Vec<(String, Vec<f32>)>)> = Vec::new();
+    for (name, units) in &variants {
+        let started = std::time::Instant::now();
+        let mut out = Vec::with_capacity(units.len());
+        for batch in units.chunks(64) {
+            let texts: Vec<String> = batch.iter().map(|(_, text)| text.clone()).collect();
+            let vectors = space.embed_documents(&texts).await.unwrap();
+            out.extend(batch.iter().map(|(p, _)| p.clone()).zip(vectors));
+        }
+        eprintln!("{name:<8} {:>5} vectors for {} files, embedded in {:.0} s", out.len(), files.len(), started.elapsed().as_secs_f64());
+        embedded.push((name, out));
+    }
+
+    let mut tallies: HashMap<(&str, &str, String), Tally> = HashMap::new();
+    for (set, questions) in [("described", QUESTIONS), ("named", NAMED)] {
+        for (es, en, want) in questions {
+            for (lang, question) in [("es", *es), ("en", *en)] {
+                let scope_for_lexical = scope.clone();
+                let q = question.to_string();
+                let today = files_of(&tokio::task::spawn_blocking(move || lexical(&scope_for_lexical, &q, 40, MapUse::Build)).await.unwrap());
+                tallies.entry((set, lang, "words".into())).or_default().add(rank(&today, want));
+                let query = space.embed_query(question).await.unwrap();
+                let named = !identifiers(question).is_empty();
+                for (name, units) in &embedded {
+                    let by_vector = by_cosine(&query, units);
+                    let fused_list = if named { fused(&[&today, &by_vector]) } else { variant(&today, &by_vector, Variant::VectorK(10.0)) };
+                    tallies.entry((set, lang, format!("{name}"))).or_default().add(rank(&by_vector, want));
+                    tallies.entry((set, lang, format!("{name}+words"))).or_default().add(rank(&fused_list, want));
+                }
+            }
+        }
+    }
+    let mut methods: Vec<String> = vec!["words".into()];
+    for (name, _) in &embedded {
+        methods.push(name.to_string());
+        methods.push(format!("{name}+words"));
+    }
+    for set in ["described", "named"] {
+        for lang in ["es", "en"] {
+            for method in &methods {
+                eprintln!("{set:<9} {lang} {method:<14} {}", tallies[&(set, lang, method.clone())].line());
+            }
+        }
+    }
+}
+
+/// [`files`] under another name, for the bench above (`files` is shadowed there).
+fn files_of(found: &[Found]) -> Vec<String> {
+    files(found)
 }
 
 #[tokio::test]

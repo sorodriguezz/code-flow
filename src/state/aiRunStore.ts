@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { cancelAiRun } from "../lib/tauri/commands";
+import { cancelAiRun, pauseAiRun } from "../lib/tauri/commands";
 import { broadcast } from "../lib/windowBus";
 import {
   onAiDone,
@@ -151,6 +151,8 @@ interface AiRunState {
    */
   adopt: (runId: string, about?: AiRunAbout) => void;
   cancel: (runId: string) => Promise<void>;
+  /** «Pausar»: {@link cancel}, keeping what a chat turn needs to carry on (`chat_pause.rs`). */
+  pause: (runId: string) => Promise<void>;
   /** [`finish`] without the announcement — what the other windows call when they are told. */
   settle: (runId: string) => void;
   /** The body of [`start`], shared with [`adopt`]. Not for direct use: a run that begins here must
@@ -437,6 +439,11 @@ export const useAiRunStore = create<AiRunState>((set, get) => ({
     // The backend answering `false` just means the run finished on its own in the meantime; the
     // caller's promise is about to resolve with a real reply, so nothing to report here.
     await cancelAiRun(runId).catch(() => false);
+  },
+
+  pause: async (runId) => {
+    set((s) => ({ cancelling: { ...s.cancelling, [runId]: true } }));
+    await pauseAiRun(runId).catch(() => false);
   },
 
   clear: (runId) =>

@@ -103,7 +103,7 @@ export function AttachmentBar({
 /** The `n` of an attachment, as its `[[n]]` marker in the text says it. */
 export function AttachmentNumber({ n }: { n: number }) {
   return (
-    <span className="flex h-4 min-w-4 shrink-0 items-center justify-center rounded bg-[color-mix(in_oklab,var(--cf-accent)_18%,transparent)] px-1 font-mono text-[10px] font-semibold text-[var(--cf-accent)]">
+    <span className="flex h-4 min-w-4 shrink-0 cursor-pointer items-center justify-center rounded bg-[color-mix(in_oklab,var(--cf-accent)_18%,transparent)] px-1 font-mono text-[10px] font-semibold text-[var(--cf-accent)]">
       {n}
     </span>
   );

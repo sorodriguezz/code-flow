@@ -2198,23 +2198,37 @@ mod tests {
     use super::*;
 
     /// A folder under the system temp dir, removed when dropped.
-    struct TempDir(PathBuf);
+    /// A project one level down in a folder of its own (`outer/repo`), so what may appear *beside*
+    /// the project is a question about a directory the test owns — not the shared temp dir, where a
+    /// stray `escaped.txt` failed `paths_cannot_leave_the_root` for no fault of its own (2026-12-08).
+    struct TempDir {
+        outer: PathBuf,
+        repo: PathBuf,
+    }
 
     impl TempDir {
         fn new() -> Self {
-            let dir = std::env::temp_dir().join(format!("codeflow-local-agent-{}", uuid::Uuid::new_v4()));
-            std::fs::create_dir_all(&dir).expect("temp dir");
-            Self(dir)
+            let outer = std::env::temp_dir().join(format!("codeflow-local-agent-{}", uuid::Uuid::new_v4()));
+            let repo = outer.join("repo");
+            std::fs::create_dir_all(&repo).expect("temp dir");
+            Self { outer, repo }
         }
 
         fn path(&self) -> &Path {
-            &self.0
+            &self.repo
+        }
+
+        /// What sits beside the project, sorted.
+        fn beside(&self) -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(&self.outer).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+            names.sort();
+            names
         }
     }
 
     impl Drop for TempDir {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            let _ = std::fs::remove_dir_all(&self.outer);
         }
     }
 
@@ -2529,7 +2543,7 @@ mod tests {
             let outcome = tools.call("write_file", &json!({ "path": path, "content": "x" }), &mut None).await;
             assert!(!outcome.ok, "{path} must be refused");
         }
-        assert!(!dir.path().parent().unwrap().join("escaped.txt").exists());
+        assert_eq!(dir.beside(), ["repo"], "nothing was written beside the project");
         let outcome = tools.call("read_file", &json!({ "path": "../../etc/passwd" }), &mut None).await;
         assert!(!outcome.ok);
     }

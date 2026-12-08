@@ -45,6 +45,8 @@ import {
   chatSend,
   chatSetArchived,
   chatSetCaveman,
+  chatPauseArm,
+  chatPauseClear,
   chatSetPinned,
   chatUncompact,
   type ChatConversation,
@@ -95,6 +97,9 @@ const queueOf = (conversationId: string) => chatQueueKey("chat", conversationId)
 
 /** Conversations whose running turn was stopped to be asked again — see `retryTurn`. */
 const retryAfterStop = new Set<string>();
+
+/** Conversations whose running turn was paused rather than stopped — see `pause`. */
+const pausing = new Set<string>();
 
 /**
  * State for the `chat` workspace: the flat conversation list and the transcripts behind it.
@@ -704,6 +709,22 @@ interface ConversationState {
    */
   regenerate: (turn: number) => void;
   stop: (conversationId: string) => void;
+  /**
+   * «Pausar»: stops the running turn like {@link stop}, and the backend keeps what carrying on needs
+   * — the engine session and the sub-agents left half done (`chat_pause.rs`). The conversation's
+   * `paused` mark is what the composer offers «Continuar» from.
+   */
+  pause: (conversationId: string) => void;
+  /**
+   * «Continuar» on a paused conversation: a turn that tells the engine it was paused and to carry on
+   * where it was. The queue a pause held goes after it. Loads the conversation first when this window
+   * has not, which is how the timer carries on a chat nobody has open.
+   */
+  continuePaused: (conversationId: string) => Promise<void>;
+  /** When a paused conversation carries on by itself (ms since the epoch), or `0` for never. */
+  armPause: (conversationId: string, resumeAt: number) => Promise<void>;
+  /** Leaves a paused conversation as a stopped one. */
+  dismissPause: (conversationId: string) => Promise<void>;
   /** Uncovers the rest of a revealing answer at once. */
   skipReveal: (conversationId: string) => void;
   rename: (conversationId: string, title: string) => Promise<void>;
@@ -1709,6 +1730,8 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
           // state it already had rather than claiming a row that does not exist.
           persisted: current.persisted || !cancelled,
         }));
+        // A pause: the row now carries its mark (and the session it ran in), which the banner reads.
+        if (pausing.delete(conversationId) && cancelled) void get().loadConversations().catch(() => {});
         if (!cancelled) {
           reloadAfterTurn(conversationId);
           notifyStateChange("chat", projectId, conversationId);
@@ -1735,6 +1758,8 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       .finally(() => {
         // A retry asked for as the turn finished on its own is not a retry of the next Stop.
         retryAfterStop.delete(conversationId);
+        // Nor is a pause that came too late: the turn answered, and there is nothing to carry on.
+        pausing.delete(conversationId);
         useAiRunStore.getState().finish(runId);
       });
   },
@@ -1841,6 +1866,65 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     const runId = get().byConversation[conversationId]?.runId;
     if (!runId) return;
     void useAiRunStore.getState().cancel(runId);
+  },
+
+  pause: (conversationId) => {
+    const runId = get().byConversation[conversationId]?.runId;
+    if (!runId) return;
+    pausing.add(conversationId);
+    void useAiRunStore.getState().pause(runId);
+  },
+
+  continuePaused: async (conversationId) => {
+    if (!get().byConversation[conversationId]) {
+      if (!get().conversations.some((c) => c.id === conversationId)) {
+        await get().loadConversations(true).catch(() => {});
+      }
+      const meta = get().conversations.find((c) => c.id === conversationId);
+      const rows = meta ? await chatGetConversation(conversationId, false).catch(() => null) : null;
+      if (!meta || !rows) return;
+      set((s) =>
+        s.byConversation[conversationId]
+          ? {}
+          : {
+              byConversation: {
+                ...s.byConversation,
+                [conversationId]: {
+                  ...newSession(meta),
+                  messages: rows.map(toMessage),
+                  loaded: true,
+                  sessionId: meta.engineSessionId ?? null,
+                  persisted: true,
+                },
+              },
+            },
+      );
+    }
+    const session = get().byConversation[conversationId];
+    if (!session || session.sending) return;
+    // The backend clears the mark as the turn starts; cleared here too so the banner goes on the click.
+    set((s) => ({
+      conversations: s.conversations.map((c) => (c.id === conversationId ? { ...c, paused: null } : c)),
+    }));
+    // What was written while paused waits behind the carrying-on turn, not in front of it.
+    releaseChatQueue(queueOf(conversationId));
+    get().send(conversationId, translate("chat.pause.continueMessage"));
+  },
+
+  armPause: async (conversationId, resumeAt) => {
+    await chatPauseArm(conversationId, resumeAt);
+    set((s) => ({
+      conversations: s.conversations.map((c) =>
+        c.id === conversationId && c.paused ? { ...c, paused: { ...c.paused, resumeAt } } : c,
+      ),
+    }));
+  },
+
+  dismissPause: async (conversationId) => {
+    await chatPauseClear(conversationId);
+    set((s) => ({
+      conversations: s.conversations.map((c) => (c.id === conversationId ? { ...c, paused: null } : c)),
+    }));
   },
 
   skipReveal: (conversationId) => {

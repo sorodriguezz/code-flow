@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
-import { ArrowUp, ListPlus, Pencil, Square } from "lucide-react";
+import { ArrowUp, ListPlus, Pause, Pencil, Square } from "lucide-react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { AttachmentBar } from "../chat/AttachmentBar";
 import { shiftMarkers } from "../../lib/attachmentMarkers";
@@ -52,6 +52,8 @@ export interface ComposerOps {
   cancelEdit: () => void;
   runAppCommand: (command: ChatAppCommand, args: string) => void;
   stop: () => void;
+  /** «Pausar», beside Stop (`chat_pause.rs`). Absent where a turn cannot be carried on. */
+  pause?: () => void;
   /** The file staged, or `null` when it could not be — only a staged file gets its `[[n]]`. */
   attachPath: (path: string) => Promise<ChatAttachment | null>;
   attachBytes: (name: string, data: Uint8Array) => Promise<ChatAttachment | null>;
@@ -568,6 +570,17 @@ export function PanelComposer(props: PanelComposerProps) {
                     className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-[var(--cf-border)] text-[var(--cf-text-muted)] hover:text-[var(--cf-text)]"
                   >
                     <ListPlus size={13} />
+                  </button>
+                )}
+                {props.ops.pause && !cancelling && (
+                  <button
+                    type="button"
+                    onClick={() => ops.current.pause?.()}
+                    title={t("chat.pause.hint")}
+                    className="flex shrink-0 items-center gap-1 rounded-lg border border-[var(--cf-border)] px-2 py-0.5 text-[11px] text-[var(--cf-text-muted)] hover:text-[var(--cf-text)]"
+                  >
+                    <Pause size={9} className="fill-current" />
+                    {t("chat.pause.button")}
                   </button>
                 )}
                 <button

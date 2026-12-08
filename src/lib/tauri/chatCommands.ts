@@ -102,8 +102,20 @@ export interface ChatConversation {
   workspaceScope?: boolean;
   /** The chain a workspace chat was opened to carry on, `""` for none. */
   focusChainId?: string;
+  /** Its last turn was paused, to carry on with «Continuar» (`chat_pause.rs`); `null` otherwise. */
+  paused?: ChatPause | null;
   createdAt: string;
   updatedAt: string;
+}
+
+/** A paused conversation's mark — see `chat_pause.rs`. */
+export interface ChatPause {
+  /** When it was paused (RFC 3339). */
+  at: string;
+  /** The sub-agents that were running and did not end, by their description. */
+  pending: string[];
+  /** When to carry on by itself (ms since the epoch); `0` waits for the user. */
+  resumeAt: number;
 }
 
 /**
@@ -411,6 +423,17 @@ export const chatContextWindow = (model: string) =>
  */
 export const chatSetCaveman = (conversationId: string, level: string) =>
   invoke<void>("chat_set_caveman", { conversationId, level });
+
+/** «Continuar sola cuando se reinicie el límite»: when a paused conversation carries on by itself
+ *  (ms since the epoch), or `0` to wait for the user. */
+export const chatPauseArm = (conversationId: string, resumeAt: number) =>
+  invoke<void>("chat_pause_arm", { conversationId, resumeAt });
+
+/** Leaves a paused conversation as a stopped one: no «Continuar», no note on the next turn. */
+export const chatPauseClear = (conversationId: string) => invoke<void>("chat_pause_clear", { conversationId });
+
+/** The paused conversations whose time to carry on by itself has come. */
+export const chatPausesDue = () => invoke<string[]>("chat_pauses_due");
 
 /** The levels this build knows, in picker order. Read from the backend rather than listed here,
  *  because `chat_send` decides with the same list — a second copy would let the picker offer a

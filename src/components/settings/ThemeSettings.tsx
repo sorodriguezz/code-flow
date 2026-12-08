@@ -3,7 +3,7 @@ import { Check, ChevronDown, ChevronRight, Laptop, Moon, Sun } from "lucide-reac
 import { useThemeStore } from "../../state/themeStore";
 import { useGlassStore } from "../../state/glassStore";
 import { useMotionStore, type MotionLevel } from "../../state/motionStore";
-import { findTheme, themesFor, OWN_SYNTAX, type CodeTheme, type CodeThemeUi } from "../../lib/codeThemes";
+import { findSyntax, findTheme, themesFor, OWN_SYNTAX, type CodeTheme, type CodeThemeUi } from "../../lib/codeThemes";
 import { usePlatform } from "../../lib/platform";
 import { ACCENT_OPTIONS, useAccentStore } from "../../state/accentStore";
 import { buttonClass } from "../common/Button";
@@ -273,7 +273,7 @@ function ThemeSummary({ mode }: { mode: "light" | "dark" }) {
   const syntaxId = useThemeStore((s) => (mode === "dark" ? s.darkSyntaxId : s.lightSyntaxId));
   const theme = findTheme(id, mode);
   // Named only when it is not the scheme's own, so an untouched setting reads exactly as before.
-  const syntax = syntaxId && syntaxId !== theme.id ? findTheme(syntaxId, mode) : null;
+  const syntax = syntaxId && syntaxId !== theme.id ? findSyntax(syntaxId) : undefined;
   return (
     <>
       <span
@@ -348,10 +348,14 @@ function CodeSample({ tokens, word }: { tokens: CodeTheme["tokens"]; word: strin
  * combination you would get — including the pairings where a comment colour sinks into the
  * background, which is the one way this can go wrong.
  *
- * The cards stay in the order the theme grid uses, whatever scheme is picked: only the marks move.
- * The picked scheme's own syntax is its own card, tagged «Del tema», and picking it stores
- * `OWN_SYNTAX` — it used to be a separate first card, which reshuffled the grid on every theme
- * change (user, 2026-12-07).
+ * Every syntax is offered in both modes (user, 2026-12-08): a dark scheme's colours over a light
+ * ground and the other way round. The mode's own family comes first, in the order the theme grid
+ * uses, then the other family under a small heading — drawn on this mode's ground like the rest, so
+ * a dark syntax in the light section shows exactly the light frame it would land on.
+ *
+ * The cards stay in that order whatever scheme is picked: only the marks move. The picked scheme's
+ * own syntax is its own card, tagged «Del tema», and picking it stores `OWN_SYNTAX` — it used to be
+ * a separate first card, which reshuffled the grid on every theme change (user, 2026-12-07).
  */
 function SyntaxGrid({ mode }: { mode: "light" | "dark" }) {
   const t = useT();
@@ -361,41 +365,46 @@ function SyntaxGrid({ mode }: { mode: "light" | "dark" }) {
   const ground = findTheme(themeId, mode);
   // The scheme whose syntax is in force — the ground's own when nothing else is picked.
   const picked = syntaxId || ground.id;
+  const other = mode === "dark" ? "light" : "dark";
+
+  const card = (theme: CodeTheme) => {
+    const selected = theme.id === picked;
+    const own = theme.id === ground.id;
+    return (
+      <button
+        key={theme.id}
+        type="button"
+        onClick={() => void setSyntaxId(mode, own ? OWN_SYNTAX : theme.id)}
+        aria-pressed={selected}
+        style={{ background: ground.ui.bg, boxShadow: selected ? undefined : `inset 0 0 0 1px ${ground.ui.border}` }}
+        className={`overflow-hidden rounded-lg px-2.5 py-2 text-left ${selected ? "shadow-[0_0_0_2px_var(--cf-accent)]" : ""}`}
+      >
+        <span className="flex items-center gap-1.5" style={{ color: ground.ui.text }}>
+          <span className="truncate text-[12px] font-medium">{theme.name}</span>
+          {own && (
+            <span
+              className="shrink-0 rounded px-1 text-[10px] font-medium leading-[15px]"
+              style={{ color: ground.ui.textMuted, boxShadow: `inset 0 0 0 1px ${ground.ui.border}` }}
+            >
+              {t("settings.syntaxOwn")}
+            </span>
+          )}
+          {selected && <Check size={12} className="ml-auto shrink-0 text-[var(--cf-accent)]" />}
+        </span>
+        <CodeSample tokens={theme.tokens} word={theme.id.split("-")[0]} />
+      </button>
+    );
+  };
 
   return (
     <div className="mt-5">
       <div className="mb-1 text-[12.5px] font-semibold text-[var(--cf-text)]">{t("settings.syntax")}</div>
       <p className="mb-2.5 text-[12px] text-[var(--cf-text-muted)]">{t("settings.syntaxHint")}</p>
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-        {themesFor(mode).map((theme) => {
-          const selected = theme.id === picked;
-          const own = theme.id === ground.id;
-          return (
-            <button
-              key={theme.id}
-              type="button"
-              onClick={() => void setSyntaxId(mode, own ? OWN_SYNTAX : theme.id)}
-              aria-pressed={selected}
-              style={{ background: ground.ui.bg, boxShadow: selected ? undefined : `inset 0 0 0 1px ${ground.ui.border}` }}
-              className={`overflow-hidden rounded-lg px-2.5 py-2 text-left ${selected ? "shadow-[0_0_0_2px_var(--cf-accent)]" : ""}`}
-            >
-              <span className="flex items-center gap-1.5" style={{ color: ground.ui.text }}>
-                <span className="truncate text-[12px] font-medium">{theme.name}</span>
-                {own && (
-                  <span
-                    className="shrink-0 rounded px-1 text-[10px] font-medium leading-[15px]"
-                    style={{ color: ground.ui.textMuted, boxShadow: `inset 0 0 0 1px ${ground.ui.border}` }}
-                  >
-                    {t("settings.syntaxOwn")}
-                  </span>
-                )}
-                {selected && <Check size={12} className="ml-auto shrink-0 text-[var(--cf-accent)]" />}
-              </span>
-              <CodeSample tokens={theme.tokens} word={theme.id.split("-")[0]} />
-            </button>
-          );
-        })}
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">{themesFor(mode).map(card)}</div>
+      <div className="mb-2 mt-4 text-[11.5px] font-medium text-[var(--cf-text-muted)]">
+        {t(other === "dark" ? "settings.syntaxFromDark" : "settings.syntaxFromLight")}
       </div>
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">{themesFor(other).map(card)}</div>
     </div>
   );
 }

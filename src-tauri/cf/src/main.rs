@@ -9,6 +9,8 @@
 //!   cf hook <agent> <event>       an agent's status hook: reads its JSON on stdin, prints nothing
 //!   cf guard                      Claude Code's PreToolUse hook: holds a destructive command for
 //!                                 the user's approval (see `guard.rs`)
+//!   cf subagents                  Claude Code's PreToolUse hook on Agent|Task: refuses a sub-agent
+//!                                 past the run's limit on parallel ones (see `guard.rs`)
 //! ```
 //!
 //! Exit code `0` when the app answered yes, `1` otherwise — so `cf ask "go ahead?" && rm -rf …` is
@@ -49,6 +51,7 @@ fn main() {
     match verb.as_str() {
         "hook" => hook(&rest),
         "guard" => guard::run(),
+        "subagents" => guard::subagents(),
         // From outside the app: a script or a CI job starting a saved plan (see `outside`).
         "templates" | "run" | "status" if std::env::var("CODEFLOW_PORT").is_err() || verb != "status" => outside(&verb, &rest),
         "" => {

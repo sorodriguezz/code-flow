@@ -46,6 +46,7 @@ import { useAccountName, useAiAccountsStore } from "../../state/aiAccountsStore"
 import { useWorkspaceStore } from "../../state/workspaceStore";
 import { useRemovedProjectsStore } from "../../state/removedProjectsStore";
 import { useLanguageStore, useT } from "../../state/languageStore";
+import { ChatPauseBanner } from "../chat/ChatPauseBanner";
 
 // Lazy, as the editor it diffs in is: a static import put all of Monaco on the boot path, since
 // the panel is part of the shell.
@@ -268,6 +269,8 @@ export function PanelChat({
   /** This conversation's queue — the same strip, and the same rules, as the chat workspace's. Its
    *  names say "message" on purpose: `queued` above is the repository wait, a different thing. */
   const queueKey = chatQueueKey("panel", conversationId);
+  /** «Pausar»: this conversation's mark, when its last turn was paused (`chat_pause.rs`). */
+  const pause = useChatStore((s) => s.pauses[conversationId] ?? null);
   const queuedMessages = useChatQueue(queueKey);
   /** What the shared composer asks of this chat's store — see `ComposerOps`. */
   const composerOps: ComposerOps = {
@@ -280,6 +283,9 @@ export function PanelChat({
       const runId = useChatStore.getState().byConversation[conversationId]?.runId;
       if (runId) void useAiRunStore.getState().cancel(runId);
     },
+    // «Pausar» where carrying on resumes the engine's own session with everything done so far:
+    // Claude Code, whose session is written as the turn goes (`chat_pause.rs`).
+    ...(provider === "claude" ? { pause: () => useChatStore.getState().pause(conversationId) } : {}),
     attachPath: (path) => useChatStore.getState().attachFilePath(conversationId, path),
     attachBytes: (name, data) => useChatStore.getState().attachFileBytes(conversationId, name, data),
     removeAttachment: (id) => useChatStore.getState().removeAttachment(conversationId, id),
@@ -688,6 +694,18 @@ export function PanelChat({
             <Eraser size={11} className="shrink-0" />
             <span className="min-w-0 truncate">{t("assistant.contextCleared")}</span>
           </p>
+        )}
+        {pause && !session.sending && !removedRepo && (
+          <div className="mb-1.5">
+            <ChatPauseBanner
+              pause={pause}
+              provider={provider}
+              accountId={account ?? null}
+              onContinue={() => void useChatStore.getState().continuePaused(projectId, conversationId)}
+              onArm={(at) => useChatStore.getState().armPause(conversationId, at)}
+              onDismiss={() => useChatStore.getState().dismissPause(conversationId)}
+            />
+          </div>
         )}
         {removedRepo ? (
           <RemovedRepoNotice />

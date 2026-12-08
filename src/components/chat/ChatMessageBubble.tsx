@@ -13,6 +13,7 @@ import { canOpenRepoFile, openRepoFile } from "../../lib/openRepoFile";
 import { useRichChatBlocks } from "./richBlocks";
 import { parseClaudeError } from "../../lib/claudeError";
 import { modelDisplayLabel, providerDisplayLabel } from "../../lib/aiProviders";
+import { useAccountName, useProviderAccounts } from "../../state/aiAccountsStore";
 import { useT } from "../../state/languageStore";
 import type { AiRunLine } from "../../state/aiRunStore";
 import type { TurnUsage } from "../../types/domain";
@@ -74,6 +75,9 @@ export interface ChatBubbleMessage {
   provider?: string;
   model?: string;
   engineVersion?: string;
+  /** The account it ran as (`null` the CLI's system one), drawn after the model when the user has
+   *  added accounts for that provider; absent when the surface does not record it per turn. */
+  accountId?: string | null;
   /** What this turn spent, when the engine reported it — drawn quietly in the stamp. Absent means
    *  nothing was reported, not that it was free. */
   usage?: TurnUsage;
@@ -1215,6 +1219,8 @@ function ChatStamp({
   const t = useT();
   const locale = useLocale();
   const when = parseStamp(message.createdAt);
+  const accountNameOf = useAccountName();
+  const accountsOfProvider = useProviderAccounts(message.provider);
 
   const parts: StampPart[] = [];
   const lazy: StampPart[] = [];
@@ -1239,6 +1245,10 @@ function ChatStamp({
     // An empty provider still yields the raw model id, which is the honest answer for a turn
     // recorded before the provider was tracked.
     if (message.model) parts.push({ node: modelDisplayLabel(message.provider ?? "", message.model, t) });
+    // Which account, once there is more than the CLI's own to tell apart («Personal», «Trabajo»).
+    if (message.provider && message.accountId !== undefined && accountsOfProvider.length > 0) {
+      parts.push({ node: accountNameOf(message.provider, message.accountId) });
+    }
     if (detail === "full" && message.engineVersion) lazy.push({ node: `v${message.engineVersion}`, lazy: true });
     // ↑ the input this turn added (fresh input and what was written to the cache), ↓ what came back;
     // the cost only when the CLI put a number on it. Cache *reads* stay out of the figure and in the
@@ -1399,7 +1409,7 @@ function withAttachmentRefs(text: string, files: readonly { name: string; path: 
     const n = /^\[\[(\d+)\]\]$/.exec(part)?.[1];
     const file = n ? files[Number(n) - 1] : undefined;
     if (!file) return part;
-    const pill = "mx-px inline-flex h-4 min-w-4 items-center justify-center relative -top-px rounded bg-[color-mix(in_oklab,var(--cf-accent)_18%,transparent)] px-1 align-middle font-mono text-[10px] font-semibold text-[var(--cf-accent)]";
+    const pill = "mx-px inline-flex h-4 min-w-4 cursor-pointer items-center justify-center relative -top-px rounded bg-[color-mix(in_oklab,var(--cf-accent)_18%,transparent)] px-1 align-middle font-mono text-[10px] font-semibold text-[var(--cf-accent)]";
     return file.isImage ? (
       <ImageChipHover key={index} path={file.path} name={file.name} className={pill}>
         {n}

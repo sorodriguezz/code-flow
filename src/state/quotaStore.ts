@@ -529,6 +529,27 @@ export function severityOf(usedPercent: number): "normal" | "low" | "critical" {
   return status === "near" ? "low" : "normal";
 }
 
+/** Yellow from 75% used, red from 90% — and nothing in between (user, 2026-12-07). It went yellow at
+ *  half, orange at three quarters and red only when nothing was left, which warned too early and
+ *  then too late. Both include their own number: a ring reading "90%" is red. */
+export const RAIL_YELLOW_PERCENT = 75;
+export const RAIL_RED_PERCENT = 90;
+
+/** The one colour per warning step, for the rail's rings *and* the bars in their hover card — read
+ *  from here by both, so the ring and the bar beside it cannot drift apart again (user report,
+ *  2026-12-08: the ring looked orange where its bar was red). */
+export const RAIL_WARNING_COLOR = { yellow: "#eab308", red: "#ef4444" } as const;
+
+/** The rail's step for a window `used` percent gone. Judged on the percent as it is shown
+ *  (`formatUsed` rounds up), so the colour never disagrees with the number beside it: 89.2% reads
+ *  "90%" and is red, as the number says (user report, 2026-12-07). */
+export function railSeverityOf(used: number): "normal" | "yellow" | "red" {
+  const shown = Math.ceil(used);
+  if (shown >= RAIL_RED_PERCENT) return "red";
+  if (shown >= RAIL_YELLOW_PERCENT) return "yellow";
+  return "normal";
+}
+
 function fullestOf(limits: QuotaLimit[]): QuotaLimit | null {
   return limits.reduce<QuotaLimit | null>((best, l) => (!best || l.used_percent > best.used_percent ? l : best), null);
 }

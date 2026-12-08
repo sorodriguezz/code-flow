@@ -338,7 +338,10 @@ function RepoRow({ repo }: { repo: RefRepoView }) {
   const t = useT();
   const ask = useConfirmStore((s) => s.ask);
   const [editing, setEditing] = useState(false);
-  const busy = repo.busy !== null;
+  // Removing a large repository deletes its clone and its passages: seconds to minutes. The row
+  // stays, dimmed and saying so, until the command returns and the list drops it.
+  const [removing, setRemoving] = useState(false);
+  const busy = repo.busy !== null || removing;
   const clonePath = repo.localPath;
   const openFolder = t("refrepos.openFolder");
 
@@ -347,7 +350,9 @@ function RepoRow({ repo }: { repo: RefRepoView }) {
   };
   const patch = (changes: RefRepoPatch) => run(() => referenceRepoUpdate(repo.id, changes));
 
-  const state = repo.busy
+  const state = removing
+    ? { tone: "bad" as const, label: t("refrepos.busyRemoving") }
+    : repo.busy
     ? { tone: "accent" as const, label: t(BUSY_LABEL[repo.busy]) }
     : repo.lastError
       ? { tone: "bad" as const, label: t("refrepos.failed") }
@@ -358,7 +363,10 @@ function RepoRow({ repo }: { repo: RefRepoView }) {
           : null;
 
   return (
-    <div className="flex flex-col gap-1 border-b border-[var(--cf-border)] px-3 py-2 last:border-b-0">
+    <div
+      aria-busy={removing || undefined}
+      className={`flex flex-col gap-1 border-b border-[var(--cf-border)] px-3 py-2 transition-opacity last:border-b-0 ${removing ? "pointer-events-none opacity-60" : ""}`}
+    >
       <div className="flex min-w-0 items-center gap-2">
         <span className="min-w-0 truncate text-[12px] font-medium text-[var(--cf-text)]" title={repo.url}>
           {repo.name}
@@ -372,7 +380,7 @@ function RepoRow({ repo }: { repo: RefRepoView }) {
         {repo.localOnly && <span className={chipClass("warn")}>{t("knowledge.localOnly")}</span>}
         {state && (
           <span className={chipClass(state.tone)}>
-            {repo.busy && <Loader2 size={11} className="animate-spin" />}
+            {(repo.busy || removing) && <Loader2 size={11} className="animate-spin" />}
             {state.label}
           </span>
         )}
@@ -414,7 +422,12 @@ function RepoRow({ repo }: { repo: RefRepoView }) {
           title={t("refrepos.remove")}
           onClick={() =>
             void ask({ message: t("refrepos.removeConfirm", { name: repo.name }), confirmLabel: t("refrepos.remove"), danger: true }).then((ok) => {
-              if (ok) run(() => referenceRepoRemove(repo.id));
+              if (!ok) return;
+              setRemoving(true);
+              void referenceRepoRemove(repo.id).catch((e) => {
+                setRemoving(false);
+                pushErrorToast(String(e));
+              });
             })
           }
           className={buttonClass({ variant: "ghost", size: "sm" })}

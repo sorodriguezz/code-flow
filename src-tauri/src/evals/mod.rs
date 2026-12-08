@@ -324,7 +324,7 @@ fn retrieval_scope(fixture: fixtures::Fixture, dir: &std::path::Path, workspace:
         repos: vec![(format!("path:{}", dir.to_string_lossy()), fixture.slug().to_string(), dir.to_path_buf())],
         notes: !fixture.notes().is_empty(),
         cloud: false,
-        sources: crate::knowledge::Sources { global_notes: false, meetings: false, docs: false, stories: false, reviews: false, commits: false },
+        sources: crate::knowledge::Sources { global_notes: false, meetings: false, docs: false, stories: false, reviews: false, commits: false, api: false },
         ..Default::default()
     }
 }

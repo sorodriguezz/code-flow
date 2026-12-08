@@ -1039,6 +1039,14 @@ pub struct AiInvocation<'a> {
     /// the user's own Claude Code is untouched. Set by the chats from
     /// [`crate::claude::CHAT_PLUGINS_OFF_KEY`]; other engines ignore it.
     pub disabled_plugins: Vec<String>,
+    /// The model Claude Code's sub-agents run on (`haiku`, `sonnet`, `opus`), passed as
+    /// `CLAUDE_CODE_SUBAGENT_MODEL`; `None` leaves them on the main agent's. Set for every Claude
+    /// run by [`run_engine`] from [`crate::claude::SUBAGENT_MODEL_KEY`]; other engines ignore it.
+    pub subagent_model: Option<&'static str>,
+    /// «Máximo de subagentes en paralelo»: the gate a Claude run's `PreToolUse` hook on `Agent|Task`
+    /// asks before each sub-agent starts (`crate::subagent_gate`). Set by [`run_engine`] only when a
+    /// limit is set; `None` adds no hook.
+    pub subagent_gate: Option<crate::subagent_gate::Hook>,
     pub asks_tool_permissions: bool,
     /// The chat's «Completo» permissions: a turn that acts asks the user nothing — no guard on
     /// destructive commands, no approval for a saved credential or a destructive app action. Claude
@@ -1543,6 +1551,8 @@ impl<'a> AiInvocation<'a> {
             text_only: false,
             lean: false,
             disabled_plugins: Vec::new(),
+            subagent_model: None,
+            subagent_gate: None,
             asks_tool_permissions: false,
             full_access: false,
             steer: false,
@@ -3085,6 +3095,8 @@ async fn pump<R: tokio::io::AsyncRead + Unpin>(
     activity: ai_runs::Activity,
     // Every whole line, copied to a steered turn's driver (`claude::drive_steering`).
     lines: Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>,
+    // The run's sub-agent gate (`crate::subagent_gate`), which counts from the stream.
+    gate: Option<String>,
 ) -> Vec<u8> {
     let mut collected = Collected::default();
     let Some(mut pipe) = pipe else { return collected.finish() };
@@ -3106,7 +3118,7 @@ async fn pump<R: tokio::io::AsyncRead + Unpin>(
         collected.push(&buf[..read]);
         // Lines are cut for whoever reads them: the run's log, and a steered turn's driver — which
         // a live test runs with no log around it.
-        if ctx.is_none() && lines.is_none() {
+        if ctx.is_none() && lines.is_none() && gate.is_none() {
             continue;
         }
 
@@ -3117,6 +3129,9 @@ async fn pump<R: tokio::io::AsyncRead + Unpin>(
                 let _ = lines.send(line.clone());
             }
             track_subagent(&line, &activity);
+            if let Some(id) = &gate {
+                crate::subagent_gate::observe(id, &line);
+            }
             if let Some(ctx) = &ctx {
                 emit_pumped(ctx, stream, &line, deltas.as_ref(), delta_engine.as_deref(), &mut join);
             }
@@ -3285,6 +3300,28 @@ async fn run_engine(engine: &dyn AiEngine, binary: &str, inv: AiInvocation<'_>) 
     if engine.id() == "claude" && inv.disabled_plugins.is_empty() {
         inv.disabled_plugins = crate::claude::chat_plugins_off();
     }
+    // The sub-agents' model, for the same every-run reason: a team member or a review delegates too.
+    if engine.id() == "claude" && inv.subagent_model.is_none() {
+        inv.subagent_model = crate::claude::subagent_model();
+    }
+    // And how many sub-agents it may have going at once: a gate its hook asks, open for the run, and
+    // a line in its system prompt so it plans for the limit rather than running into it. Not for a
+    // run with no tools, which starts none. No limit: no gate, no hook, no line.
+    let subagent_gate = (engine.id() == "claude" && !inv.text_only && !inv.lean && inv.subagent_gate.is_none())
+        .then(crate::subagent_gate::open)
+        .flatten();
+    let gate_note: String;
+    let mut inv = match &subagent_gate {
+        Some((_open, hook)) => {
+            let note = crate::subagent_gate::prompt_note(hook.limit);
+            gate_note = match inv.system_prompt.filter(|own| !own.trim().is_empty()) {
+                Some(own) => format!("{own}\n\n{note}"),
+                None => note,
+            };
+            AiInvocation { system_prompt: Some(&gate_note), subagent_gate: Some(hook.clone()), ..inv }
+        }
+        None => inv,
+    };
     // Over ACP or as a `-p` process — decided before the MCP grants below, which differ: an agent
     // server takes the app's servers per session, a CLI needs agy's and Grok's written into files.
     let over_acp = crate::acp::eligible(engine, &inv);
@@ -3583,8 +3620,13 @@ async fn spawn_once(
         .filter(|_| engine.streams_partial())
         .map(|sink| DeltaPump { engine: engine.id(), sink: sink.clone() });
     let activity = ai_runs::Activity::new();
-    let stdout_task = tokio::spawn(pump(child.stdout.take(), "stdout", ctx.clone(), deltas, activity.clone(), steer_lines));
-    let stderr_task = tokio::spawn(pump(child.stderr.take(), "stderr", ctx.clone(), None, activity.clone(), None));
+    // A gated run starts each attempt with nothing going, and its stream is what frees a slot.
+    let gate = inv.subagent_gate.as_ref().map(|hook| hook.id.clone());
+    if let Some(id) = &gate {
+        crate::subagent_gate::reset(id);
+    }
+    let stdout_task = tokio::spawn(pump(child.stdout.take(), "stdout", ctx.clone(), deltas, activity.clone(), steer_lines, gate));
+    let stderr_task = tokio::spawn(pump(child.stderr.take(), "stderr", ctx.clone(), None, activity.clone(), None, None));
 
     // The watchdog's limit, read per run so a change in Settings applies to the next one — the same
     // figure the run's banner announced. See [`run_idle_limit`].

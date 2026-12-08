@@ -564,6 +564,14 @@ pub fn cancel_ai_run(run_id: String) -> bool {
     ai_runs::cancel_by_user(&run_id)
 }
 
+/// «Pausar»: stops a run like [`cancel_ai_run`], and marks it so a chat turn keeps its engine session
+/// and what it left half done, for «Continuar» (`crate::chat_pause`). `false` when it had already
+/// finished.
+#[tauri::command]
+pub fn pause_ai_run(run_id: String) -> bool {
+    ai_runs::pause_by_user(&run_id)
+}
+
 /// The providers whose read-only mode is a limit their CLI **enforces** — see
 /// `ai::AiEngine::enforces_read_only`.
 ///
@@ -1317,6 +1325,52 @@ pub async fn repo_chat_uncompact(db: State<'_, Db>, conversation_id: String) -> 
 
 /// A repository conversation's compaction, for its context meter: the summary and how many turns it
 /// stands for. `None` when it has none.
+/// A repository conversation's «Pausar» mark (`crate::chat_pause`), or `None` when it is not paused.
+#[tauri::command]
+pub fn repo_chat_pause(db: State<'_, Db>, conversation_id: String) -> Result<Option<crate::chat_pause::Pause>, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    queries::panel_pause(&conn, &conversation_id).map_err(|e| e.to_string())
+}
+
+/// «Continuar sola cuando se reinicie el límite» on a paused repository conversation: when to carry
+/// on by itself (ms since the epoch), or `0` to wait for the user. One that is not paused is left alone.
+#[tauri::command]
+pub fn repo_chat_pause_arm(db: State<'_, Db>, conversation_id: String, resume_at: i64) -> Result<(), String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    let Some(mut pause) = queries::panel_pause(&conn, &conversation_id).map_err(|e| e.to_string())? else { return Ok(()) };
+    let project: String = conn
+        .query_row("SELECT project_id FROM panel_pauses WHERE conversation_id = ?1", rusqlite::params![conversation_id], |row| row.get(0))
+        .map_err(|e| e.to_string())?;
+    pause.resume_at = resume_at.max(0);
+    queries::set_panel_pause(&conn, &project, &conversation_id, Some(&pause)).map_err(|e| e.to_string())
+}
+
+/// Leaves a paused repository conversation as a stopped one: no «Continuar», no note on the next turn.
+#[tauri::command]
+pub fn repo_chat_pause_clear(db: State<'_, Db>, conversation_id: String) -> Result<(), String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    queries::set_panel_pause(&conn, "", &conversation_id, None).map_err(|e| e.to_string())
+}
+
+/// A paused repository conversation whose time to carry on by itself has come.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuePause {
+    pub project_id: String,
+    pub conversation_id: String,
+}
+
+/// The paused repository conversations whose time to carry on by itself has come, for the app's timer.
+#[tauri::command]
+pub fn repo_chat_pauses_due(db: State<'_, Db>) -> Result<Vec<DuePause>, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    Ok(queries::panel_pauses_due(&conn, chrono::Utc::now().timestamp_millis())
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|(project_id, conversation_id)| DuePause { project_id, conversation_id })
+        .collect())
+}
+
 #[tauri::command]
 pub async fn repo_chat_compaction(db: State<'_, Db>, conversation_id: String) -> Result<Option<queries::PanelCompaction>, String> {
     let conn = db.0.lock().map_err(|e| e.to_string())?;
@@ -1463,6 +1517,12 @@ pub async fn send_chat_message(
         None => (Vec::new(), false),
     };
 
+    // «Pausar» (`crate::chat_pause`): a paused conversation carries on in the session its paused turn
+    // ran in — newer than the one the frontend holds, which is the session from before that turn.
+    let pause = conversation_id
+        .as_deref()
+        .and_then(|id| db.0.lock().ok().and_then(|conn| queries::panel_pause(&conn, id).ok().flatten()));
+    let paused_session = pause.as_ref().and_then(|pause| pause.session.clone());
     let (contexts, skills, config, session_id, analysis) = {
         let conn = db.0.lock().map_err(|e| e.to_string())?;
         // Read-only wherever the step promises to write nothing: a story's analysis pass, a hybrid
@@ -1516,7 +1576,7 @@ pub async fn send_chat_message(
             // Compacted, or its compaction undone, since its last turn: the session it had holds
             // the turns as they were, and the next one is told them as they now stand.
             Some(id) if queries::panel_compaction_pending(&conn, &project_id, id).unwrap_or(false) => None,
-            _ => session_id,
+            _ => paused_session.or(session_id),
         };
         // A hybrid review resumes the planner's own session — the one that already read the
         // repository — when it runs on the same engine and account. Read here rather than handed in,
@@ -1559,18 +1619,20 @@ pub async fn send_chat_message(
     // An engine that keeps no session of its own (Cline, CodeFlow's) hears the conversation again on
     // every turn, as the chat workspace already does for it — otherwise every question asked in the
     // panel reaches it as the first one. So does a turn with no session to resume in a conversation
-    // that has turns already — a branch («Bifurcar desde aquí») starts that way. Not a change of
-    // account: the transcript draws that line as "nothing above this is in context", and it stays
-    // true. After a `/clear` there is nothing to replay, since the transcript starts there.
-    if !config.engine.resumes_sessions() || (session_id.is_none() && !account_changed) {
+    // that has turns already — a branch («Bifurcar desde aquí») starts that way, and so does a change
+    // of account or provider: a session lives in the account that made it, and the new one used to be
+    // told nothing, so it answered "1, 2 and 3" with "what list?" (user report, 2026-12-08). The
+    // transcript still draws the line there, now saying the conversation was handed over. After a
+    // `/clear` there is nothing to replay, since the transcript starts there.
+    if !config.engine.resumes_sessions() || session_id.is_none() {
         let kind = if config.engine.resumes_sessions() { Replay::Once } else { Replay::EveryTurn };
-        // An engine told the conversation on every turn has a short budget for it, and what does
-        // not fit used to be dropped — the model was told "N turns omitted" and knew nothing of
-        // them. Past that point the conversation is compacted on the way, as the chat workspace
-        // does: a summary stands in for the turns instead of nothing. Under the same switch
-        // (`chat_auto_compact`), and never fatal — a summary that could not be written leaves the
-        // turn exactly as it was before this existed.
-        if kind == Replay::EveryTurn && step.is_none() {
+        // What does not fit the budget used to be dropped — the model was told "N turns omitted"
+        // and knew nothing of them. Past that point the conversation is compacted on the way, as the
+        // chat workspace does: a summary stands in for the turns instead of nothing. For an engine
+        // told the conversation on every turn, and for a fresh session handed it once (a new account
+        // or provider, a branch). Under the same switch (`chat_auto_compact`), and never fatal — a
+        // summary that could not be written leaves the turn exactly as it was before this existed.
+        if step.is_none() {
             if let Some(id) = conversation_id.as_deref() {
                 let overflowing = db.0.lock().ok().is_some_and(|conn| {
                     let enabled = queries::get_setting(&conn, super::chat_cmd::CHAT_AUTO_COMPACT_KEY).ok().flatten().is_none_or(|raw| raw != "false");
@@ -1640,6 +1702,17 @@ pub async fn send_chat_message(
         }
         None => message.clone(),
     };
+    // The turn before this one was paused: said once, before the user's words, then the mark is gone.
+    let engine_message = match pause.as_ref() {
+        Some(pause) => {
+            if let (Some(id), Ok(conn)) = (conversation_id.as_deref(), db.0.lock()) {
+                let _ = queries::set_panel_pause(&conn, &project_id, id, None);
+            }
+            let resumed = session_id.is_some() && config.engine.resumes_sessions();
+            format!("{}\n\n{engine_message}", crate::chat_pause::continuation_note(pause, resumed))
+        }
+        None => engine_message,
+    };
     // Who else is working in this checkout right now — told to the engine, never stored. Read once,
     // at the start: a run that starts later is told about this one instead.
     let mut engine_message = match ai::parallel_work_note(&presence.others()) {
@@ -1663,6 +1736,8 @@ pub async fn send_chat_message(
             let team_turn = conversation_id.as_deref().is_some_and(|id| crate::team::is_team_conversation(&conn, id));
             let rules = if team_turn { crate::chat_refs::artifacts::ARTIFACT_RULES.to_string() } else { ai::chat_turn_rules(&conn) };
             engine_message.push_str(said.say("rules", &rules));
+            // Which of the user's accounts this turn runs as — said once per session, again if it changes.
+            engine_message.push_str(said.say("account", &crate::ai_accounts::turn_note(&conn, &config.provider, config.account_id())));
             // HDP, only where the person turned it on: what it is, its rules in order and the ids of
             // the standards (`standards::brief`), said once to a session; the detail is on demand.
             // Here and not in the code map server's instructions, which Claude Code cuts at 4096
@@ -2024,7 +2099,22 @@ pub async fn send_chat_message(
             // marker alone (`is_error` with an answer starting `ai_runs::CANCELLED_MARKER` is a
             // cancelled bubble, not an error one).
             let cancelled = e.starts_with(ai_runs::CANCELLED_MARKER);
-            if !cancelled || turn_checkpoint.is_some() {
+            // «Pausar»: filed like a stop that changed files, whether or not it did — the question
+            // stays in the transcript, and the row and the mark keep the session to carry on in.
+            let paused = cancelled && steer_key.as_deref().is_some_and(ai_runs::take_paused);
+            let paused_in = paused.then(|| crate::chat_pause::session_of(&trace)).flatten().or_else(|| session_id.clone());
+            if paused {
+                if let Ok(conn) = db.0.lock() {
+                    let pause = crate::chat_pause::Pause {
+                        at: chrono::Utc::now().to_rfc3339(),
+                        pending: crate::chat_pause::unfinished(&trace),
+                        resume_at: 0,
+                        session: paused_in.clone().filter(|_| config.engine.resumes_sessions()),
+                    };
+                    let _ = queries::set_panel_pause(&conn, &project_id, &conversation_id, Some(&pause));
+                }
+            }
+            if !cancelled || turn_checkpoint.is_some() || paused {
                 // Record other failures. Otherwise the panel's error vanishes the moment the next
                 // message is sent, and days later there's nothing left explaining why a run died
                 // (out of credit, CLI gone).
@@ -2033,7 +2123,7 @@ pub async fn send_chat_message(
                         &conn,
                         &project_id,
                         &conversation_id,
-                        session_id.as_deref(),
+                        if paused { paused_in.as_deref() } else { session_id.as_deref() },
                         &message,
                         if cancelled { ai_runs::CANCELLED_MARKER } else { &e },
                         trace_json.as_deref(),

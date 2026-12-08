@@ -9839,3 +9839,36 @@ pub fn clear_bench_tabs(conn: &Connection, workspace_id: &str) -> rusqlite::Resu
     conn.execute("DELETE FROM workspace_bench_tabs WHERE workspace_id = ?1", params![workspace_id])?;
     Ok(())
 }
+
+/// A repository conversation's «Pausar» mark — see `crate::chat_pause`. `None` when it is not paused.
+pub fn panel_pause(conn: &Connection, conversation_id: &str) -> rusqlite::Result<Option<crate::chat_pause::Pause>> {
+    let raw: Option<String> = conn
+        .query_row("SELECT pause FROM panel_pauses WHERE conversation_id = ?1", params![conversation_id], |row| row.get(0))
+        .optional()?;
+    Ok(raw.as_deref().and_then(crate::chat_pause::Pause::parse))
+}
+
+/// Marks a repository conversation paused, or not (`None`).
+pub fn set_panel_pause(conn: &Connection, project_id: &str, conversation_id: &str, pause: Option<&crate::chat_pause::Pause>) -> rusqlite::Result<()> {
+    match pause {
+        Some(pause) => conn.execute(
+            "INSERT INTO panel_pauses (conversation_id, project_id, pause) VALUES (?1, ?2, ?3)
+             ON CONFLICT(conversation_id) DO UPDATE SET project_id = ?2, pause = ?3",
+            params![conversation_id, project_id, pause.to_json()],
+        )?,
+        None => conn.execute("DELETE FROM panel_pauses WHERE conversation_id = ?1", params![conversation_id])?,
+    };
+    Ok(())
+}
+
+/// The paused repository conversations whose time to carry on by itself has come, as
+/// `(project_id, conversation_id)`.
+pub fn panel_pauses_due(conn: &Connection, now_ms: i64) -> rusqlite::Result<Vec<(String, String)>> {
+    let mut statement = conn.prepare("SELECT project_id, conversation_id, pause FROM panel_pauses")?;
+    let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))?;
+    Ok(rows
+        .filter_map(Result::ok)
+        .filter(|(_, _, raw)| crate::chat_pause::Pause::parse(raw).is_some_and(|pause| pause.resume_at > 0 && pause.resume_at <= now_ms))
+        .map(|(project, conversation, _)| (project, conversation))
+        .collect())
+}

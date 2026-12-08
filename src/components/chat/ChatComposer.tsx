@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { ArrowUp, ListPlus, Paperclip, Pin, Puzzle, Square, X } from "lucide-react";
+import { ArrowUp, ListPlus, Pause, Paperclip, Pin, Puzzle, Square, X } from "lucide-react";
 import { ChatModelPicker } from "../ai/ChatModelPicker";
 import { PinContextDialog, PinnedChips, type PinScope } from "../ai/PinnedContext";
 import { FlowAssistantPicker } from "./FlowAssistantPicker";
@@ -83,6 +83,7 @@ export function ChatComposer({
   onDraftChange,
   onSend,
   onStop,
+  onPause,
   onRunAppCommand,
   onOpenTerminal,
   context,
@@ -147,6 +148,9 @@ export function ChatComposer({
   /** `skill` is the one picked from the `/` menu for this message, if any. */
   onSend: (message: string, skill?: SkillPick | null) => void;
   onStop: () => void;
+  /** «Pausar», beside Stop: stops the turn and keeps what carrying on needs (`chat_pause.rs`).
+   *  Absent where a turn cannot be carried on. */
+  onPause?: () => void;
   /** Runs one of the app's own commands. `args` is whatever followed the name, empty for the
    *  commands that take none — see `appCommandFor`. */
   onRunAppCommand: (command: ChatAppCommand, args: string) => void;
@@ -619,6 +623,18 @@ export function ChatComposer({
                     className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-md text-[var(--cf-text-muted)] shadow-[inset_0_0_0_1px_var(--cf-border-strong)] transition-colors hover:text-[var(--cf-text)] disabled:opacity-40"
                   >
                     <ListPlus size={14} />
+                  </button>
+                )}
+                {onPause && !stopping && (
+                  // Beside Stop and before it: the gentler of the two, and the one that keeps.
+                  <button
+                    type="button"
+                    onClick={onPause}
+                    title={t("chat.pause.hint")}
+                    className="flex h-[26px] shrink-0 items-center gap-1.5 rounded-md px-2.5 text-[12px] text-[var(--cf-text-muted)] shadow-[inset_0_0_0_1px_var(--cf-border-strong)] transition-colors hover:text-[var(--cf-text)]"
+                  >
+                    <Pause size={10} className="fill-current" />
+                    {t("chat.pause.button")}
                   </button>
                 )}
                 <button

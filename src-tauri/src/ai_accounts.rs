@@ -1338,3 +1338,47 @@ mod tests {
         assert!(with_account(&env, || current_var("claude", "CLAUDE_CONFIG_DIR")).is_none());
     }
 }
+
+/// What a turn's model is told of the account it runs as: the name the user gave it in CodeFlow
+/// («Personal», «Trabajo»), or the system account's. Without it the model could only guess from a
+/// folder in its own paths, and answered "I don't know" when asked (user report, 2026-12-08).
+/// Empty for a provider with no accounts. Only the name: the email and the plan are the CLI's, and
+/// not known here.
+pub fn turn_note(conn: &Connection, provider: &str, account_id: Option<&str>) -> String {
+    if !supports_accounts(provider) {
+        return String::new();
+    }
+    let label = match account_id.filter(|id| !id.is_empty()) {
+        Some(id) => match get(conn, id) {
+            Ok(Some(account)) => account.label,
+            _ => return String::new(),
+        },
+        None => crate::db::queries::get_setting(conn, &format!("ai_account_system_label_{provider}"))
+            .ok()
+            .flatten()
+            .map(|label| label.trim().to_string())
+            .filter(|label| !label.is_empty())
+            .unwrap_or_else(|| "Sistema (la sesión del CLI en esta máquina)".to_string()),
+    };
+    format!(
+        "\n\n---\nCuenta: este turno corre con la cuenta «{label}» de {provider}, como el usuario la llamó en CodeFlow. \
+         Si te pregunta qué cuenta usas, responde con ese nombre; el correo y el plan no los sabes."
+    )
+}
+
+#[cfg(test)]
+mod turn_note_tests {
+    use super::*;
+
+    #[test]
+    fn a_turn_is_told_its_account_by_the_name_the_user_gave_it() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::migrations::run(&conn).unwrap();
+        let personal = insert(&conn, "claude", "Personal").unwrap();
+        assert!(turn_note(&conn, "claude", Some(&personal.id)).contains("«Personal» de claude"));
+        assert!(turn_note(&conn, "claude", None).contains("«Sistema"));
+        crate::db::queries::set_setting(&conn, "ai_account_system_label_claude", "Trabajo").unwrap();
+        assert!(turn_note(&conn, "claude", None).contains("«Trabajo»"));
+        assert!(turn_note(&conn, "claude", Some("gone")).is_empty(), "an account that no longer exists says nothing");
+    }
+}

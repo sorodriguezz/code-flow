@@ -61,7 +61,13 @@ pub struct KnowledgeOverview {
     pub embedding_model: Option<String>,
     /// Whether code files get vectors too ([`knowledge::KEY_CODE_VECTORS`]).
     pub code_vectors: bool,
+    /// Whether the reference repositories' code gets vectors ([`knowledge::KEY_REFERENCE_VECTORS`]).
+    pub reference_vectors: bool,
     pub pending_vectors: usize,
+    /// Vectors of before 3.0.5 still to be checked against their text (`index::verify_vectors`).
+    pub unchecked_vectors: usize,
+    /// The index is being compacted in the background (`index::compact_in_background`).
+    pub compacting: bool,
     pub repos: Vec<RepoKnowledge>,
     pub folders: Vec<FolderKnowledge>,
     pub sources: Vec<SourceKnowledge>,
@@ -84,7 +90,7 @@ fn workspace_scope(conn: &rusqlite::Connection, workspace_id: &str) -> Result<Sc
         .map(|c| (c.id, c.name, PathBuf::from(c.path)))
         .collect();
     // The pane's view is the local one: every folder and note, the local-only ones included.
-    Ok(Scope { workspace_id: Some(workspace_id.to_string()), repos, folders, notes: true, cloud: false, sources: Default::default(), via_main_checkout: None })
+    Ok(Scope { workspace_id: Some(workspace_id.to_string()), repos, folders, notes: true, cloud: false, sources: Default::default(), via_main_checkout: None, overlay: None })
 }
 
 /// The embedding setting and the Ollama URL, read under the lock; the space is resolved after it is
@@ -121,12 +127,13 @@ pub async fn knowledge_overview(db: State<'_, Db>, workspace_id: String) -> Resu
             embed_settings(&conn),
             cloud_allowed,
             knowledge::collections(&conn, Some(&workspace_id)).map_err(|e| e.to_string())?,
-            code_vectors_setting(&conn),
+            knowledge::vector_policy_of(&conn),
         )
     };
+    let policy = code_vectors;
     let space = embed::Space::resolve(embed_setting.as_deref(), &ollama_url).await;
     let space_name = space.as_ref().map(|s| s.name.clone());
-    let (repos, folders, sources, pending_vectors) = tokio::task::spawn_blocking(move || -> Result<_, String> {
+    let (repos, folders, sources, pending_vectors, unchecked_vectors) = tokio::task::spawn_blocking(move || -> Result<_, String> {
         let mut reader = index::open_reader()?;
         let index = reader.transaction().map_err(|e| e.to_string())?;
         let status_of = |key: &str| index::status(&index, key, space_name.as_deref()).unwrap_or_else(|_| index::CollectionStatus::empty(key));
@@ -141,17 +148,21 @@ pub async fn knowledge_overview(db: State<'_, Db>, workspace_id: String) -> Resu
             .collect();
         let keys = scope.keys();
         let pending_vectors = match space_name.as_deref() {
-            Some(name) => index::count_pending_vectors(&index, name, &keys, code_vectors).map_err(|e| e.to_string())?,
+            Some(name) => index::count_pending_vectors(&index, name, &keys, policy).map_err(|e| e.to_string())?,
             None => 0,
         };
-        let sources: Vec<SourceKnowledge> = [("note", "notes:"), ("meeting", "meetings:"), ("doc", "docs:"), ("story", "stories:"), ("review", "reviews:"), ("commit", "commits:")]
+        let unchecked_vectors = match space_name.as_deref() {
+            Some(name) => index::count_unchecked_vectors(&index, name, &keys, policy).unwrap_or(0),
+            None => 0,
+        };
+        let sources: Vec<SourceKnowledge> = [("note", "notes:"), ("meeting", "meetings:"), ("doc", "docs:"), ("story", "stories:"), ("review", "reviews:"), ("commit", "commits:"), ("api", "api:")]
             .into_iter()
             .map(|(kind, prefix)| SourceKnowledge {
                 kind: kind.to_string(),
                 status: summed(kind, keys.iter().filter(|k| k.starts_with(prefix)).map(|k| status_of(k)).collect()),
             })
             .collect();
-        Ok((repos, folders, sources, pending_vectors))
+        Ok((repos, folders, sources, pending_vectors, unchecked_vectors))
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -170,37 +181,46 @@ pub async fn knowledge_overview(db: State<'_, Db>, workspace_id: String) -> Resu
         })
         .collect();
     let embedding_model = space.as_ref().map(embed::Space::model_label);
-    Ok(KnowledgeOverview { cloud_allowed, embed_models, embed_setting, space: space.map(|s| s.name), embedding_model, code_vectors, pending_vectors, repos, folders, sources })
+    Ok(KnowledgeOverview { cloud_allowed, embed_models, embed_setting, space: space.map(|s| s.name), embedding_model, code_vectors: policy.code, reference_vectors: policy.references, pending_vectors, unchecked_vectors, compacting: index::compacting(), repos, folders, sources })
 }
 
-fn code_vectors_setting(conn: &rusqlite::Connection) -> bool {
-    crate::db::queries::get_setting(conn, knowledge::KEY_CODE_VECTORS).ok().flatten().is_none_or(|v| knowledge::code_vectors_value(&v))
-}
-
-/// Turns code vectors on or off. On: the workspace's code starts embedding in the background, as a
-/// pass the user asked for. Off: every code vector is dropped (the prose keeps its own) — search
-/// finds code by its words and the map again.
-#[tauri::command]
-pub async fn knowledge_set_code_vectors(db: State<'_, Db>, enabled: bool, workspace_id: Option<String>) -> Result<(), String> {
-    {
+/// Turns code vectors on or off — the user's own repositories and folders, or (`references`) the
+/// reference repositories'. On: the workspace's code starts embedding in the background, as a pass
+/// the user asked for. Off: those vectors are dropped (the prose keeps its own, and so does the other
+/// switch's code) — search finds that code by its words and the map again.
+async fn set_vectors(db: &State<'_, Db>, key: &'static str, enabled: bool, workspace_id: Option<String>) -> Result<(), String> {
+    let policy = {
         let conn = db.0.lock().map_err(|e| e.to_string())?;
-        crate::db::queries::set_setting(&conn, knowledge::KEY_CODE_VECTORS, if enabled { "1" } else { "0" }).map_err(|e| e.to_string())?;
-    }
+        crate::db::queries::set_setting(&conn, key, if enabled { "1" } else { "0" }).map_err(|e| e.to_string())?;
+        knowledge::vector_policy_of(&conn)
+    };
     if enabled {
         if let Some(workspace_id) = workspace_id {
-            vectorize_workspace(&db, &workspace_id).await?;
+            vectorize_workspace(db, &workspace_id).await?;
         }
         return Ok(());
     }
-    tokio::task::spawn_blocking(|| -> Result<usize, String> {
+    tokio::task::spawn_blocking(move || -> Result<usize, String> {
         let index = index::global()?;
-        let removed = index::drop_code_vectors(&index).map_err(|e| e.to_string())?;
-        crate::applog::info(&format!("knowledge: code vectors switched off; {removed} code vectors dropped"));
+        let removed = index::drop_unembeddable(&index, policy).map_err(|e| e.to_string())?;
+        crate::applog::info(&format!("knowledge: {key} switched off; {removed} code vectors dropped"));
         Ok(removed)
     })
     .await
     .map_err(|e| e.to_string())??;
     Ok(())
+}
+
+/// Turns code vectors on or off for the user's own repositories and folders.
+#[tauri::command]
+pub async fn knowledge_set_code_vectors(db: State<'_, Db>, enabled: bool, workspace_id: Option<String>) -> Result<(), String> {
+    set_vectors(&db, knowledge::KEY_CODE_VECTORS, enabled, workspace_id).await
+}
+
+/// Turns code vectors on or off for the reference repositories (their prose keeps its vectors).
+#[tauri::command]
+pub async fn knowledge_set_reference_vectors(db: State<'_, Db>, enabled: bool, workspace_id: Option<String>) -> Result<(), String> {
+    set_vectors(&db, knowledge::KEY_REFERENCE_VECTORS, enabled, workspace_id).await
 }
 
 #[tauri::command]
@@ -444,7 +464,7 @@ pub async fn knowledge_delete_model(registry: State<'_, LocalAiRegistry>, model_
         let removed = index::remove_space(&index, &format!("{id}@")).map_err(|e| e.to_string())?;
         if removed > 0 {
             crate::applog::info(&format!("knowledge: model {id} deleted with its {removed} vectors"));
-            index::compact(&index).map_err(|e| e.to_string())?;
+            index::compact_in_background();
         }
         Ok(())
     })

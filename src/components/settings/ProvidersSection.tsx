@@ -19,6 +19,8 @@ import {
 import { AUTO_RESUME_QUOTA_KEY } from "../../lib/chainPause";
 import {
   CLAUDE_CHAT_PLUGINS_OFF_KEY,
+  CLAUDE_SUBAGENT_MAX_KEY,
+  CLAUDE_SUBAGENT_MODEL_KEY,
   claudeChatPlugins,
   getSetting,
   automationSetEnabled,
@@ -772,6 +774,10 @@ function ProviderRow({ provider }: { provider: AiProviderOption }) {
                 </div>
               )}
 
+              {provider.id === "claude" && <ClaudeSubagentModel />}
+
+              {provider.id === "claude" && <ClaudeSubagentMax />}
+
               {provider.id === "claude" && <ClaudeChatPlugins />}
 
               {status?.available && <SetupHelp provider={provider} />}
@@ -780,6 +786,95 @@ function ProviderRow({ provider }: { provider: AiProviderOption }) {
         </div>
       )}
     </div>
+  );
+}
+
+/** The aliases Claude Code takes for its sub-agents' model; "" is the main agent's. */
+const SUBAGENT_MODELS = ["", "haiku", "sonnet", "opus"] as const;
+
+/** The limits offered on parallel sub-agents; "" is none. */
+const SUBAGENT_LIMITS = ["", "1", "2", "3", "5", "8"] as const;
+
+/**
+ * The model Claude Code's sub-agents run on, in every CodeFlow run (chats, teams, reviews): the
+ * backend reads it at the start of each run and passes it as `CLAUDE_CODE_SUBAGENT_MODEL`
+ * (`claude.rs`). Unset is Claude Code's own default — the main agent's model. Each lane in the run
+ * view shows the model its sub-agent really ran on, so the choice can be checked there.
+ */
+function ClaudeSubagentModel() {
+  const t = useT();
+  const [value, setValue] = useState("");
+
+  useEffect(() => {
+    let live = true;
+    void getSetting(CLAUDE_SUBAGENT_MODEL_KEY)
+      .then((raw) => {
+        const stored = raw?.trim() ?? "";
+        if (live && (SUBAGENT_MODELS as readonly string[]).includes(stored)) setValue(stored);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  const save = (next: string) => {
+    const previous = value;
+    setValue(next);
+    void setSetting(CLAUDE_SUBAGENT_MODEL_KEY, next).catch(() => setValue(previous));
+  };
+
+  return (
+    <Field label={t("settings.subagentModel")} hint={t("settings.subagentModelHint")}>
+      <select value={value} onChange={(e) => save(e.target.value)} className={fieldClass({ size: "sm", className: "w-56" })}>
+        {SUBAGENT_MODELS.map((model) => (
+          <option key={model} value={model}>
+            {model ? model[0].toUpperCase() + model.slice(1) : t("settings.subagentModelSame")}
+          </option>
+        ))}
+      </select>
+    </Field>
+  );
+}
+
+/**
+ * How many sub-agents a Claude run may have going at once. Claude Code has no setting for it, so
+ * the backend adds a `PreToolUse` hook on `Agent|Task` to runs with a limit (`subagent_gate.rs`):
+ * one past it is refused with a reason the model reads. No limit adds no hook.
+ */
+function ClaudeSubagentMax() {
+  const t = useT();
+  const [value, setValue] = useState("");
+
+  useEffect(() => {
+    let live = true;
+    void getSetting(CLAUDE_SUBAGENT_MAX_KEY)
+      .then((raw) => {
+        const stored = raw?.trim() ?? "";
+        if (live && (SUBAGENT_LIMITS as readonly string[]).includes(stored)) setValue(stored);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  const save = (next: string) => {
+    const previous = value;
+    setValue(next);
+    void setSetting(CLAUDE_SUBAGENT_MAX_KEY, next).catch(() => setValue(previous));
+  };
+
+  return (
+    <Field label={t("settings.subagentMax")} hint={t("settings.subagentMaxHint")}>
+      <select value={value} onChange={(e) => save(e.target.value)} className={fieldClass({ size: "sm", className: "w-56" })}>
+        {SUBAGENT_LIMITS.map((limit) => (
+          <option key={limit} value={limit}>
+            {limit || t("settings.subagentMaxNone")}
+          </option>
+        ))}
+      </select>
+    </Field>
   );
 }
 

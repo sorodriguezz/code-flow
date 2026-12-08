@@ -1571,6 +1571,14 @@ export interface ClaudeChatPlugin {
 export const claudeChatPlugins = () => invoke<ClaudeChatPlugin[]>("claude_chat_plugins");
 export const CLAUDE_CHAT_PLUGINS_OFF_KEY = "claude_chat_plugins_off";
 
+/** The model Claude Code's sub-agents run on: `haiku`, `sonnet` or `opus`; unset is the main
+ *  agent's (`claude::SUBAGENT_MODEL_KEY`, passed as `CLAUDE_CODE_SUBAGENT_MODEL`). */
+export const CLAUDE_SUBAGENT_MODEL_KEY = "claude_subagent_model";
+
+/** How many sub-agents a Claude run may have going at once; unset is no limit
+ *  (`subagent_gate::MAX_KEY`, enforced by the `cf subagents` hook). */
+export const CLAUDE_SUBAGENT_MAX_KEY = "claude_subagent_max";
+
 export const skillSaveDraft = (workspaceId: string, name: string, files: SkillFile[]) =>
   invoke<WorkspaceSkill>("skill_save_draft", { workspaceId, name, files });
 
@@ -1667,6 +1675,8 @@ export const generateCommitMessage = (diff: string, runId?: string, workspaceId?
 
 /** Stops a run by the id it was started with. Resolves `false` when it had already finished. */
 export const cancelAiRun = (runId: string) => invoke<boolean>("cancel_ai_run", { runId });
+/** «Pausar»: stops the run like {@link cancelAiRun}, keeping what a chat turn needs to carry on. */
+export const pauseAiRun = (runId: string) => invoke<boolean>("pause_ai_run", { runId });
 
 /** The providers whose read-only mode their CLI enforces (`AiEngine::enforces_read_only`). Where a
  *  provider is missing, "text only" is a request, and the UI says so. Fixed per build. */
@@ -1959,6 +1969,18 @@ export const repoChatUncompact = (conversationId: string) => invoke<boolean>("re
 
 /** A repository conversation's compaction, or `null`. */
 export const repoChatCompaction = (conversationId: string) => invoke<RepoChatCompaction | null>("repo_chat_compaction", { conversationId });
+
+/** A repository conversation's «Pausar» mark (`chat_pause.rs`), or `null` when it is not paused. */
+export const repoChatPause = (conversationId: string) =>
+  invoke<import("./chatCommands").ChatPause | null>("repo_chat_pause", { conversationId });
+/** When a paused repository conversation carries on by itself (ms since the epoch), or `0`. */
+export const repoChatPauseArm = (conversationId: string, resumeAt: number) =>
+  invoke<void>("repo_chat_pause_arm", { conversationId, resumeAt });
+/** Leaves a paused repository conversation as a stopped one. */
+export const repoChatPauseClear = (conversationId: string) => invoke<void>("repo_chat_pause_clear", { conversationId });
+/** The paused repository conversations whose time to carry on by itself has come. */
+export const repoChatPausesDue = () =>
+  invoke<{ projectId: string; conversationId: string }[]>("repo_chat_pauses_due");
 
 /** `stream` asks a streaming engine (Claude) to write the reply to `ai:chat-delta` as it goes, keyed
  *  by `runId`. The phone never sets it: deltas are not forwarded to it, and the reply still arrives

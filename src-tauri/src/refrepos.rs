@@ -305,16 +305,26 @@ fn record(conn: &Connection, id: &str, outcome: &Result<Checked, String>) -> rus
 }
 
 /// Removes a repository: its row, its clone and — on the next prune — its index.
-pub fn remove(conn: &Connection, id: &str) -> Result<(), String> {
+/// Forgets a repository: its rows, so nothing schedules, searches or lists it any more. Its clone
+/// and its passages are the slow part — thousands of files, a hundred thousand passages — and go
+/// after, off the caller's lock ([`discard_clone`], `commands::refrepos_cmd::reference_repo_remove`).
+pub fn forget(conn: &Connection, id: &str) -> Result<(), String> {
     conn.execute("DELETE FROM reference_repo_workspaces WHERE repo_id = ?1", params![id]).map_err(|e| e.to_string())?;
     conn.execute("DELETE FROM reference_repos WHERE id = ?1", params![id]).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// [`forget`] and [`discard_clone`] in one go, on the caller's thread.
+#[cfg(test)]
+pub fn remove(conn: &Connection, id: &str) -> Result<(), String> {
+    forget(conn, id)?;
     discard_clone(id);
     Ok(())
 }
 
 /// Deletes a clone folder — only ever one inside [`base_dir`], whatever the
 /// id says.
-fn discard_clone(id: &str) {
+pub fn discard_clone(id: &str) {
     let base = base_dir();
     let dir = dir_of(id);
     let inside = !id.is_empty() && !id.contains(['/', '\\', '.']) && dir.parent() == Some(base.as_path());
@@ -843,7 +853,7 @@ pub fn scope_of(repo: &RefRepo) -> crate::knowledge::Scope {
     crate::knowledge::Scope {
         repos: vec![(repo.knowledge_id(), repo.label(), repo.path())],
         cloud: false,
-        sources: crate::knowledge::Sources { global_notes: false, meetings: false, docs: false, stories: false, reviews: false, commits: false },
+        sources: crate::knowledge::Sources { global_notes: false, meetings: false, docs: false, stories: false, reviews: false, commits: false, api: false },
         ..Default::default()
     }
 }

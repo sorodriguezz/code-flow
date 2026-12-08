@@ -39,6 +39,7 @@ import { NotificationPopups } from "./components/layout/NotificationPopups";
 import { CliUpdateCards } from "./components/layout/CliUpdateCards";
 import { CreatedCards } from "./components/layout/CreatedCards";
 import { startCliUpdateCheck } from "./state/cliUpdatesStore";
+import { startChatPauseTimer } from "./lib/chatPauseTimer";
 import { ConfirmModal } from "./components/common/ConfirmModal";
 import { PromptModal } from "./components/common/PromptModal";
 import { ScopeShareModal } from "./components/common/ScopeShareModal";
@@ -799,6 +800,8 @@ export default function App() {
         Promise.resolve(startDepsAlerts()),
         // A new version of an AI CLI, offered top right once, a little after launch.
         Promise.resolve(startCliUpdateCheck()),
+        // «Continuar sola cuando se reinicie el límite» on a paused chat (`chatPauseTimer`).
+        Promise.resolve(startChatPauseTimer()),
         // Settings › Estadísticas: which app is in front and for how long, batched (`usageTracker`).
         Promise.resolve(startUsageTracking()),
         useLanguageOverrideStore.getState().init(),

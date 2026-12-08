@@ -1512,7 +1512,7 @@ mod tests {
     /// so the test is again mostly about what it refuses to do.
     #[test]
     fn copies_dropped_paths_in_and_never_overwrites() {
-        let repo = temp_repo();
+        let (folder, repo) = repo_in_own_folder();
         let root = repo.to_string_lossy().to_string();
         create_dir(&root, "assets").unwrap();
         create_file(&root, "taken.txt").unwrap();
@@ -1544,9 +1544,9 @@ mod tests {
         assert!(copy_into(&root, "assets/icons", &[inside]).is_err());
         // And nothing may land outside the repository.
         assert!(copy_into(&root, "..", &[dropped("icons/logo.png")]).is_err());
-        assert!(!repo.parent().unwrap().join("logo.png").exists());
+        assert_eq!(names_in(&folder), ["repo"], "nothing landed beside the repository");
 
-        std::fs::remove_dir_all(&repo).ok();
+        std::fs::remove_dir_all(&folder).ok();
         std::fs::remove_dir_all(&outside).ok();
     }
 
@@ -1585,7 +1585,7 @@ mod tests {
 
     #[test]
     fn rejects_duplicates_empty_names_and_traversal() {
-        let repo = temp_repo();
+        let (folder, repo) = repo_in_own_folder();
         let root = repo.to_string_lossy().to_string();
 
         create_file(&root, "dup.txt").unwrap();
@@ -1595,9 +1595,11 @@ mod tests {
         assert!(create_file(&root, "   ").is_err());
         assert!(create_file(&root, "../escaped.txt").is_err());
         assert!(create_dir(&root, "../escaped").is_err());
-        assert!(!repo.parent().unwrap().join("escaped.txt").exists());
+        // Beside the repository is a folder this test owns: the shared temp dir is anyone's, and a
+        // stray `escaped.txt` there failed this test for no fault of its own (2026-12-08).
+        assert_eq!(names_in(&folder), ["repo"]);
 
-        std::fs::remove_dir_all(&repo).ok();
+        std::fs::remove_dir_all(&folder).ok();
     }
 
     /// A save lands where the path says or nowhere. `..` is refused before anything is resolved: a

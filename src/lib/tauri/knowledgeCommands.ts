@@ -44,16 +44,22 @@ export interface KnowledgeOverview {
   embeddingModel: string | null;
   /** Whether code files get vectors too, beside the prose (`knowledge::KEY_CODE_VECTORS`). */
   codeVectors: boolean;
+  /** Whether the reference repositories' code gets vectors (`knowledge::KEY_REFERENCE_VECTORS`). */
+  referenceVectors: boolean;
   pendingVectors: number;
+  /** Vectors of before 3.0.5 still to be checked against their text, after the pending ones. */
+  uncheckedVectors: number;
+  /** The index is being compacted in the background; searches carry on meanwhile. */
+  compacting: boolean;
   repos: { projectId: string; name: string; status: KnowledgeStatus }[];
   folders: { collection: KnowledgeCollection; status: KnowledgeStatus }[];
   /** The workspace's own content indexed beside the repositories: notes, meetings, generated docs,
    *  story drafts, PR review findings and commit messages. */
-  sources: { kind: "note" | "meeting" | "doc" | "story" | "review" | "commit"; status: KnowledgeStatus }[];
+  sources: { kind: "note" | "meeting" | "doc" | "story" | "review" | "commit" | "api"; status: KnowledgeStatus }[];
 }
 
 export interface KnowledgeFound {
-  source: "repo" | "folder" | "note" | "symbol" | "meeting" | "doc" | "story" | "review" | "commit";
+  source: "repo" | "folder" | "note" | "symbol" | "meeting" | "doc" | "story" | "review" | "commit" | "api";
   label: string;
   path: string;
   startLine: number;
@@ -96,6 +102,9 @@ export const knowledgeSetCloud = (workspaceId: string, allowed: boolean) => invo
 /** Code vectors on (the workspace's code starts embedding) or off (every code vector is dropped). */
 export const knowledgeSetCodeVectors = (enabled: boolean, workspaceId: string | null) =>
   invoke<void>("knowledge_set_code_vectors", { enabled, workspaceId });
+/** The same for the reference repositories' code (their prose keeps its vectors either way). */
+export const knowledgeSetReferenceVectors = (enabled: boolean, workspaceId: string | null) =>
+  invoke<void>("knowledge_set_reference_vectors", { enabled, workspaceId });
 /** Chooses the embedding model; with a workspace, its vectors start at once (in the background). */
 export const knowledgeSetEmbedModel = (model: string | null, workspaceId: string | null) =>
   invoke<void>("knowledge_set_embed_model", { model, workspaceId });

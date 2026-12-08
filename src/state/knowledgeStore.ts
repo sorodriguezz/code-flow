@@ -10,6 +10,7 @@ import {
   knowledgeRemoveFolder,
   knowledgeSetCloud,
   knowledgeSetCodeVectors,
+  knowledgeSetReferenceVectors,
   knowledgeSetEmbedModel,
   knowledgeUpdateFolder,
   type KnowledgeOverview,
@@ -42,6 +43,7 @@ interface KnowledgeStore {
   setCloud: (allowed: boolean) => Promise<void>;
   /** Code files get vectors too (on) or lose theirs (off). */
   setCodeVectors: (enabled: boolean) => Promise<void>;
+  setReferenceVectors: (enabled: boolean) => Promise<void>;
   addFolder: (path: string, localOnly: boolean) => Promise<void>;
   updateFolder: (id: string, patch: { localOnly?: boolean; enabled?: boolean }) => Promise<void>;
   removeFolder: (id: string) => Promise<void>;
@@ -154,6 +156,13 @@ export const useKnowledgeStore = create<KnowledgeStore>((set, get) => {
       if (!ws) return;
       set((s) => (s.overview ? { overview: { ...s.overview, codeVectors: enabled } } : {}));
       await guard(() => knowledgeSetCodeVectors(enabled, ws));
+    },
+
+    setReferenceVectors: async (enabled) => {
+      const ws = get().workspaceId;
+      if (!ws) return;
+      set((s) => (s.overview ? { overview: { ...s.overview, referenceVectors: enabled } } : {}));
+      await guard(() => knowledgeSetReferenceVectors(enabled, ws));
     },
 
     addFolder: async (path, localOnly) => {

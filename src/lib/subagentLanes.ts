@@ -47,10 +47,15 @@ import type { AiRunLine } from "../state/aiRunStore";
  */
 
 /** What one raw line says about a lane. A line may say several things: one message can start two
- *  sub-agents at once. */
+ *  sub-agents at once.
+ *
+ * `model`, when an engine says it (only Claude Code, today): on `open` the model the call asked for
+ * (`input.model`, an alias like `haiku`) — a hint, since `CLAUDE_CODE_SUBAGENT_MODEL` overrides it;
+ * on `step` the model the step actually ran on (`message.model`), which is what the lane shows once
+ * there is one. Absent when not said, never guessed. */
 export type LaneMark =
-  | { id: string; kind: "open"; description: string; type: string }
-  | { id: string; kind: "step" }
+  | { id: string; kind: "open"; description: string; type: string; model?: string }
+  | { id: string; kind: "step"; model?: string }
   | { id: string; kind: "end"; failed: boolean };
 
 /** What reading a run's lines in order has to remember: which lanes are open, which run in the
@@ -203,7 +208,10 @@ export function laneMarksOf(reader: LaneReader, raw: string): LaneMark[] {
   const parent = str(event.parent_tool_use_id);
 
   if (event.type === "assistant") {
-    if (parent) return [{ id: parent, kind: "step" }];
+    if (parent) {
+      const model = message ? str(message.model) : "";
+      return [{ id: parent, kind: "step", ...(model ? { model } : {}) }];
+    }
     const marks: LaneMark[] = [];
     let mainAgent = false;
     for (const part of content) {
@@ -228,7 +236,8 @@ export function laneMarksOf(reader: LaneReader, raw: string): LaneMark[] {
       } else if (DELEGATES.has(name)) {
         if (input.run_in_background === true) reader.background.add(id);
         reader.open.add(id);
-        marks.push({ id, kind: "open", description: str(input.description), type: str(input.subagent_type) });
+        const model = str(input.model);
+        marks.push({ id, kind: "open", description: str(input.description), type: str(input.subagent_type), ...(model ? { model } : {}) });
       }
     }
     // Grok's sub-agent steps have no parent: while the main agent waits on one lane, they are its.
@@ -410,6 +419,9 @@ export interface SubagentLane {
   description: string;
   /** Its `subagent_type` (Explore, general-purpose…); empty when not said. */
   type: string;
+  /** The model it ran on (`claude-haiku-5-5`), or the one its call asked for (`haiku`) until a step
+   *  says; empty when neither was said. Claude Code's only, today. */
+  model: string;
   status: LaneStatus;
   /** Line indexes: where it started and, once done, where it ended. */
   start: number;
@@ -428,10 +440,12 @@ export function lanesOf(lines: readonly AiRunLine[] | undefined): { lanes: Subag
   const lanes: SubagentLane[] = [];
   if (!lines) return { lanes, total: 0 };
   const byId = new Map<string, SubagentLane>();
+  // The lanes whose model a step reported: a call's ask no longer overrides it.
+  const ranOn = new Set<string>();
   const laneFor = (id: string, at: number): SubagentLane => {
     let lane = byId.get(id);
     if (!lane) {
-      lane = { id, description: "", type: "", status: "live", start: at, end: null, steps: [] };
+      lane = { id, description: "", type: "", model: "", status: "live", start: at, end: null, steps: [] };
       byId.set(id, lane);
       lanes.push(lane);
     }
@@ -443,6 +457,7 @@ export function lanesOf(lines: readonly AiRunLine[] | undefined): { lanes: Subag
       if (mark.kind === "open") {
         lane.description = mark.description || lane.description;
         lane.type = mark.type || lane.type;
+        if (mark.model && !ranOn.has(mark.id)) lane.model = mark.model;
         // Opened again: a background sub-agent's call returns at once, and its start comes after.
         lane.status = "live";
         lane.end = null;
@@ -450,6 +465,10 @@ export function lanesOf(lines: readonly AiRunLine[] | undefined): { lanes: Subag
         lane.status = mark.failed ? "failed" : "done";
         lane.end = at;
       } else {
+        if (mark.model) {
+          lane.model = mark.model;
+          ranOn.add(mark.id);
+        }
         for (const row of line.text.split("\n")) {
           if (!row.trim()) continue;
           lane.steps.push(row.startsWith(SUB) ? row.slice(SUB.length) : row);
@@ -459,4 +478,9 @@ export function lanesOf(lines: readonly AiRunLine[] | undefined): { lanes: Subag
     }
   });
   return { lanes, total: lines.length };
+}
+
+/** A lane's model as its chip shows it: without the `claude-` every Claude id starts with. */
+export function shortModel(model: string): string {
+  return model.replace(/^claude-/, "");
 }

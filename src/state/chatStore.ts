@@ -15,6 +15,9 @@ import {
   isRepoBusy,
   notifyStateChange,
   resetChatContext,
+  repoChatPause,
+  repoChatPauseArm,
+  repoChatPauseClear,
   sendChatMessage,
   truncateChatFrom,
   REPO_BUSY_MARKER,
@@ -47,6 +50,7 @@ import {
   chatFailedTurnChanges,
   type ChatAttachment,
   questionFiles,
+  type ChatPause,
   type SkillPick,
 } from "../lib/tauri/chatCommands";
 import type { ActivityLogEntry, TurnUsage } from "../types/domain";
@@ -93,6 +97,9 @@ const queueOf = (conversationId: string) => chatQueueKey("panel", conversationId
 
 /** Conversations whose running turn was stopped to be asked again — see `retryTurn`. */
 const retryAfterStop = new Set<string>();
+
+/** Conversations whose running turn was paused rather than stopped — see `pause`. */
+const pausing = new Set<string>();
 
 /** Puts images back on a conversation's composer — a question that never ran, or a queued one
  *  taken back into the box — without doubling one that is already there. */
@@ -162,6 +169,8 @@ export interface ChatMessage {
    * account than the turn before (see `turnsToMessages`). Who answered from here on, for the line
    * the transcript draws above it. */
   accountBreak?: { provider: string; accountId: string | null };
+  /** On an answer: the account it ran as (`null` the system one), for its stamp; absent when unknown. */
+  accountId?: string | null;
   /** On a question: the first one after `/clear`, which started a fresh engine session. The `/clear`
    * is kept on disk (`reset_chat_context`), so a reopened conversation draws the line here too. */
   contextReset?: boolean;
@@ -341,10 +350,11 @@ function markAccountBreak(messages: ChatMessage[], answeredBy: ChatMessage["acco
 /**
  * A conversation's stored turns as the transcript shows them: a question and its answer each.
  *
- * Also where the engine lost the thread. This chat resumes the engine's own session rather than
+ * Also where the engine changed sessions. This chat resumes the engine's own session rather than
  * replaying the transcript into it, and a session lives in the account that made it — so a turn that
- * ran as another account than the one before it started over with nothing above it in context. Its
- * question carries `accountBreak`, and the transcript draws the line there. Worked out from the rows
+ * ran as another account than the one before it started a fresh session, which the backend hands the
+ * conversation so far (or its summary). Its question carries `accountBreak`, and the transcript draws
+ * the line there. Worked out from the rows
  * rather than kept from the live reply, so a reopened conversation still shows where it happened.
  *
  * Mirrors `session_for_engine` in `claude_cmd.rs`: a turn is compared with the last one that recorded
@@ -398,6 +408,7 @@ export function turnsToMessages(entries: ActivityLogEntry[], cleared: readonly n
         provider: e.provider ?? undefined,
         model: e.model ?? undefined,
         engineVersion: e.engine_version ?? undefined,
+        accountId: e.account_id ?? null,
         isError: stopped ? undefined : e.is_error,
         isCancelled: stopped ? true : undefined,
         trace: parseTrace(e.trace),
@@ -751,6 +762,19 @@ async function writePrefs(): Promise<void> {
 
 interface ChatState {
   byConversation: Record<string, ChatSession>;
+  /** «Pausar» marks by conversation, as the backend keeps them (`chat_pause.rs`); absent or `null`
+   *  for one that is not paused. Read on load and after a pause. */
+  pauses: Record<string, ChatPause | null>;
+  /** Re-reads one conversation's mark. */
+  loadPause: (conversationId: string) => Promise<void>;
+  /** «Pausar»: stops the running turn, keeping its session and what it left half done. */
+  pause: (conversationId: string) => void;
+  /** «Continuar»: the turn that carries on, told it was paused. The queue a pause held goes after it. */
+  continuePaused: (projectId: string, conversationId: string) => Promise<void>;
+  /** When a paused conversation carries on by itself (ms since the epoch), or `0` for never. */
+  armPause: (conversationId: string, resumeAt: number) => Promise<void>;
+  /** Leaves a paused conversation as a stopped one. */
+  dismissPause: (conversationId: string) => Promise<void>;
   /**
    * Engines pinned per conversation from the composer's chip.
    *
@@ -908,6 +932,42 @@ export function engineFor(session: ChatSession | undefined, picked: ChatEngine |
 
 export const useChatStore = create<ChatState>((set, get) => ({
   byConversation: {},
+  pauses: {},
+
+  loadPause: async (conversationId) => {
+    const pause = await repoChatPause(conversationId).catch(() => null);
+    set((s) => ({ pauses: { ...s.pauses, [conversationId]: pause } }));
+  },
+
+  pause: (conversationId) => {
+    const runId = get().byConversation[conversationId]?.runId;
+    if (!runId) return;
+    pausing.add(conversationId);
+    void useAiRunStore.getState().pause(runId);
+  },
+
+  continuePaused: async (projectId, conversationId) => {
+    await get().ensureLoaded(projectId, conversationId);
+    const session = get().byConversation[conversationId];
+    if (!session || session.sending) return;
+    // The backend clears the mark as the turn starts; cleared here too so the banner goes on the click.
+    set((s) => ({ pauses: { ...s.pauses, [conversationId]: null } }));
+    releaseChatQueue(queueOf(conversationId));
+    get().send(projectId, conversationId, translate("chat.pause.continueMessage"), null, []);
+  },
+
+  armPause: async (conversationId, resumeAt) => {
+    await repoChatPauseArm(conversationId, resumeAt);
+    set((s) => {
+      const pause = s.pauses[conversationId];
+      return pause ? { pauses: { ...s.pauses, [conversationId]: { ...pause, resumeAt } } } : {};
+    });
+  },
+
+  dismissPause: async (conversationId) => {
+    await repoChatPauseClear(conversationId);
+    set((s) => ({ pauses: { ...s.pauses, [conversationId]: null } }));
+  },
   engineByConversation: {},
   effortByConversation: {},
   planByConversation: {},
@@ -1116,6 +1176,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
               provider: reply.provider,
               model: reply.model ?? undefined,
               engineVersion: reply.engine_version ?? undefined,
+              ...(reply.account_id !== undefined ? { accountId: reply.account_id ?? null } : {}),
               trace: trace.length > 0 ? trace : undefined,
               plan: plan || undefined,
               changes: parseTurnChanges(reply.checkpoint),
@@ -1224,6 +1285,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
           return;
         }
         const cancelled = isCancellation(e);
+        // A pause: its mark (and the session to carry on in) is on disk now — the banner reads it.
+        if (pausing.delete(conversationId) && cancelled) void get().loadPause(conversationId);
         if (!cancelled) {
           const failureText = String(e);
           void scheduleQuotaResumeIfLimited(failureText, {
@@ -1322,6 +1385,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
       .finally(() => {
         // A retry asked for as the turn finished on its own is not a retry of the next Stop.
         retryAfterStop.delete(conversationId);
+        // Nor is a pause that came too late: the turn answered, and there is nothing to carry on.
+        pausing.delete(conversationId);
         runToConversation.delete(runId);
         useAiRunStore.getState().finish(runId);
       });
@@ -1491,6 +1556,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   ensureLoaded: async (projectId, conversationId) => {
     touchConversation(conversationId);
+    void get().loadPause(conversationId);
     void loadConversationPrefs();
     void restoreStagedAttachments(conversationId);
     const cached = get().byConversation[conversationId];

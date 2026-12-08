@@ -29,6 +29,7 @@ import { useWindowStore } from "../../state/windowStore";
 import { useWorkspaceStore } from "../../state/workspaceStore";
 import { pushErrorToast } from "../../state/toastStore";
 import { translate, useT } from "../../state/languageStore";
+import { ChatPauseBanner } from "./ChatPauseBanner";
 
 /** One shared empty array, so a conversation with no attachments hands the composer the *same*
  *  reference on every render. A fresh `[]` would be a new prop each time and would defeat every
@@ -626,6 +627,12 @@ export function ChatView() {
   const onStop = useCallback(() => {
     if (activeId) stopTurn(activeId);
   }, [activeId, stopTurn]);
+  const pauseTurn = useConversationStore((s) => s.pause);
+  // «Pausar» where carrying on resumes the engine's own session with everything done so far: Claude
+  // Code, whose session is written as the turn goes (`chat_pause.rs`).
+  const onPause = useCallback(() => {
+    if (activeId) pauseTurn(activeId);
+  }, [activeId, pauseTurn]);
 
   /**
    * An opener from the welcome screen: put it in the composer, then hand over the caret.
@@ -921,6 +928,18 @@ export function ChatView() {
                 </div>
               </div>
             )}
+            {activeId && conversation?.paused && !session.sending && (
+              <div className={`${READING_COLUMN} ${COLUMN_GUTTER} shrink-0`}>
+                <ChatPauseBanner
+                  pause={conversation.paused}
+                  provider={provider}
+                  accountId={session.accountId}
+                  onContinue={() => void useConversationStore.getState().continuePaused(activeId)}
+                  onArm={(at) => useConversationStore.getState().armPause(activeId, at)}
+                  onDismiss={() => useConversationStore.getState().dismissPause(activeId)}
+                />
+              </div>
+            )}
             <ChatComposer
               provider={provider}
               model={model}
@@ -950,6 +969,7 @@ export function ChatView() {
               onDraftChange={setDraft}
               onSend={onSend}
               onStop={onStop}
+              onPause={provider === "claude" ? onPause : undefined}
               canWriteFiles={writable || fileGeneration}
               onRunAppCommand={runAppCommand}
               onOpenTerminal={onOpenTerminal}

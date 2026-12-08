@@ -1,4 +1,4 @@
-import type { RefObject } from "react";
+import { useEffect, type RefObject } from "react";
 import { markerSpans } from "../../lib/attachmentMarkers";
 import { useMirrorLayer } from "./useComposerGhost";
 
@@ -28,8 +28,38 @@ export function hasMarkers(text: string, staged: number): boolean {
  */
 export function MarkerOverlay({ boxRef, text, staged }: { boxRef: RefObject<HTMLTextAreaElement | null>; text: string; staged: number }) {
   const spans = staged > 0 ? markerSpans(text, staged) : [];
-  const { layerRef, style } = useMirrorLayer(boxRef, spans.length > 0, text);
-  if (spans.length === 0) return null;
+  const active = spans.length > 0;
+  const { layerRef, style } = useMirrorLayer(boxRef, active, text);
+
+  // A marker is an attachment's handle, so the pointer turns into a hand over it, as over the chip
+  // and the sent message's number (user, 2026-12-08). The layer takes no pointer events — the
+  // textarea on top does — so the hit is tested against the marker's boxes in the layer, which
+  // sits exactly under the textarea's text, and the textarea's own cursor is switched.
+  useEffect(() => {
+    const box = boxRef.current;
+    if (!box || !active) return;
+    const onMove = (e: PointerEvent) => {
+      const markers = layerRef.current?.querySelectorAll("[data-cf-marker]") ?? [];
+      const over = Array.from(markers).some((marker) =>
+        Array.from(marker.getClientRects()).some(
+          (r) => e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom,
+        ),
+      );
+      box.style.cursor = over ? "pointer" : "";
+    };
+    const reset = () => {
+      box.style.cursor = "";
+    };
+    box.addEventListener("pointermove", onMove);
+    box.addEventListener("pointerleave", reset);
+    return () => {
+      box.removeEventListener("pointermove", onMove);
+      box.removeEventListener("pointerleave", reset);
+      reset();
+    };
+  }, [boxRef, layerRef, active]);
+
+  if (!active) return null;
   const parts: { text: string; marker: boolean }[] = [];
   let at = 0;
   for (const span of spans) {
@@ -50,6 +80,7 @@ export function MarkerOverlay({ boxRef, text, staged }: { boxRef: RefObject<HTML
           // Same weight as the text around it: a bolder glyph is wider, and the caret would drift off.
           <span
             key={index}
+            data-cf-marker=""
             className="rounded-[4px] py-[1px] text-[var(--cf-accent)]"
             style={{ background: "color-mix(in oklab, var(--cf-accent) 18%, transparent)" }}
           >

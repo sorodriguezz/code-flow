@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ALL_THEMES, DARK_THEMES, LIGHT_THEMES, OWN_SYNTAX, composeScheme, findTheme, monacoThemeName, themesFor } from "./codeThemes";
+import { ALL_THEMES, DARK_THEMES, LIGHT_THEMES, OWN_SYNTAX, composeScheme, findSyntax, findTheme, monacoThemeName, themesFor } from "./codeThemes";
 
 describe("the shipped schemes", () => {
   // `monacoSetup` appends an alpha of its own to `border` and `surfaceRaised` (`${border}cc`), so a
@@ -37,12 +37,29 @@ describe("the shipped schemes", () => {
 });
 
 describe("a scheme with another's syntax", () => {
-  it("is the scheme itself when the syntax is its own, unknown, or of the other mode", () => {
+  it("is the scheme itself when the syntax is its own or unknown", () => {
     const black = findTheme("black", "dark");
     expect(composeScheme("black", OWN_SYNTAX, "dark")).toBe(black);
     expect(composeScheme("black", "black", "dark")).toBe(black);
     expect(composeScheme("black", "no-such-scheme", "dark")).toBe(black);
-    expect(composeScheme("black", LIGHT_THEMES[0].id, "dark")).toBe(black);
+    expect(findSyntax("no-such-scheme")).toBeUndefined();
+  });
+
+  // Any syntax on any ground (user, 2026-12-08): the frame — and with it the mode Monaco and the
+  // terminal are told — stays the ground's; only the code colours cross over.
+  it("takes a syntax of the other mode, keeping the ground's mode", () => {
+    const light = findTheme("codeflow-light", "light");
+    const dracula = findTheme("dracula", "dark");
+    const darkOnLight = composeScheme(light.id, dracula.id, "light");
+    expect(darkOnLight).not.toBe(light);
+    expect(darkOnLight.ui).toBe(light.ui);
+    expect(darkOnLight.tokens).toBe(dracula.tokens);
+    expect(darkOnLight.mode).toBe("light");
+
+    const black = findTheme("black", "dark");
+    const lightOnDark = composeScheme(black.id, LIGHT_THEMES[0].id, "dark");
+    expect(lightOnDark.tokens).toBe(LIGHT_THEMES[0].tokens);
+    expect(lightOnDark.mode).toBe("dark");
   });
 
   it("keeps the surfaces and takes the code and terminal colours", () => {
@@ -58,9 +75,9 @@ describe("a scheme with another's syntax", () => {
   });
 
   it("gets a Monaco theme name Monaco accepts", () => {
-    for (const ground of DARK_THEMES) {
-      for (const syntax of DARK_THEMES) {
-        expect(monacoThemeName(composeScheme(ground.id, syntax.id, "dark").id, true)).toMatch(/^[a-z0-9-]+$/i);
+    for (const ground of ALL_THEMES) {
+      for (const syntax of ALL_THEMES) {
+        expect(monacoThemeName(composeScheme(ground.id, syntax.id, ground.mode).id, true)).toMatch(/^[a-z0-9-]+$/i);
       }
     }
   });

@@ -720,6 +720,13 @@ async fn dispatch(request: Request, app: &AppHandle) -> Reply {
         // `install <command>` answer no with the reason when the open task or the admission refuses
         // them; `stop` answers with a reminder when the agent leaves its task unverified, once.
         "hdp" => hdp(&request).await,
+        // `cf subagents`, a Claude run's `PreToolUse` hook on `Agent|Task`: whether this call fits
+        // under the run's limit on parallel sub-agents (`crate::subagent_gate`): the gate is its first
+        // argument, `text` the call's id. No is the reason the model reads.
+        "subagents" => match crate::subagent_gate::admit(request.args.first().map(|id| id.trim()).unwrap_or_default(), request.text.trim()) {
+            Ok(()) => Reply::ok(""),
+            Err(reason) => Reply::no(reason),
+        },
         "open" => work::open(&request, app),
         "logs" => work::logs(&request, app),
         "restart" => work::restart(&request, app).await,

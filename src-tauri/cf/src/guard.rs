@@ -72,6 +72,34 @@ pub fn run() -> ! {
     }
 }
 
+/// `cf subagents`: Claude Code's `PreToolUse` hook on `Agent|Task` in a run the app gave a limit on
+/// parallel sub-agents («Máximo de subagentes en paralelo»; the app's `subagent_gate`). It names the
+/// run's gate (`CODEFLOW_SUBAGENT_GATE`) and the call (`tool_use_id`); the app counts what is going
+/// and answers no, with the reason the model reads, when this one would be one too many. Anything
+/// else — no gate, no app, an app that does not know the verb — says nothing and the call goes on:
+/// the limit saves tokens, it must not stop a run.
+pub fn subagents() -> ! {
+    let mut payload = Vec::new();
+    let _ = std::io::stdin().take(4 << 20).read_to_end(&mut payload);
+    let payload = String::from_utf8_lossy(&payload);
+    let tool = json_string(&payload, "tool_name", 200).unwrap_or_default();
+    let gate = std::env::var("CODEFLOW_SUBAGENT_GATE").ok().filter(|gate| !gate.is_empty());
+    let call = json_string(&payload, "tool_use_id", 200).filter(|call| !call.is_empty());
+    let (true, Some(gate), Some(call), Some(endpoint)) = (tool == "Agent" || tool == "Task", gate, call, Endpoint::from_env()) else {
+        std::process::exit(0)
+    };
+    let body = endpoint.body("subagents", &call, &[gate], "");
+    if let Ok(reply) = crate::call_quick_reply(&endpoint.port, &body) {
+        if reply.contains("\"ok\":false") {
+            let said = crate::field(&reply, "text");
+            if !said.is_empty() && !said.starts_with("unknown verb") {
+                decide("deny", &said);
+            }
+        }
+    }
+    std::process::exit(0)
+}
+
 fn decide(decision: &str, reason: &str) -> ! {
     println!(
         "{{\"hookSpecificOutput\":{{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":{},\"permissionDecisionReason\":{}}}}}",

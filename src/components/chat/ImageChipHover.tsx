@@ -108,7 +108,8 @@ export function ImageChipHover({
     <span
       ref={ref}
       data-cf-tooltip=""
-      className={className}
+      // A click opens the picture full size, so the whole chip says it is clickable.
+      className={`cursor-pointer ${className ?? ""}`}
       onPointerEnter={(e) => {
         if (e.pointerType === "touch") return;
         hovering.current = true;

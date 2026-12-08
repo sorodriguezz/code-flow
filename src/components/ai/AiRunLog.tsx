@@ -30,7 +30,7 @@ import { canOpenRepoFile, openRepoFile } from "../../lib/openRepoFile";
 import { openInCodeFlow } from "../../lib/webPreview";
 import { PlanChecklist } from "./PlanChecklist";
 import { ScriptStep } from "./ScriptStep";
-import { lanesOf, type SubagentLane } from "../../lib/subagentLanes";
+import { lanesOf, shortModel, type SubagentLane } from "../../lib/subagentLanes";
 
 /**
  * A run, while it runs — and what it left behind afterwards.
@@ -609,6 +609,16 @@ function SubagentLanes({ lanes, running, compact }: { lanes: SubagentLane[]; run
               {lane.type && (
                 <span className="shrink-0 rounded-md bg-[var(--cf-hover)] px-1.5 font-mono text-[10px] leading-[18px] text-[var(--cf-text-muted)]">
                   {lane.type}
+                </span>
+              )}
+              {lane.model && (
+                // The model it ran on, as its steps report it (Claude Code): what the setting
+                // «Modelo de los subagentes» changes, read back where it can be checked.
+                <span
+                  title={lane.model}
+                  className="shrink-0 rounded-md bg-[var(--cf-hover)] px-1.5 font-mono text-[10px] leading-[18px] text-[var(--cf-text-muted)]"
+                >
+                  {shortModel(lane.model)}
                 </span>
               )}
               <span className="shrink-0 text-[11px] tabular-nums">

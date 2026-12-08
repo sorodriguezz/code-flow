@@ -124,16 +124,36 @@ fn started(ok: bool) -> Result<(), String> {
     if ok { Ok(()) } else { Err("Ese repositorio ya está ocupado: espera a que termine".into()) }
 }
 
-/// Removes a repository, its clone and — off this thread — its index.
+/// Removes a repository, its clone and its passages. Async, and the slow part off the app's lock and
+/// the main thread: a reference repository can be thousands of files and a hundred thousand
+/// passages, and the synchronous command froze the pane for as long as both took, with nothing on
+/// screen to say it was working (user, 2026-12-08). The pane shows «Borrando…» until this returns.
 #[tauri::command]
-pub fn reference_repo_remove(app: AppHandle, db: State<'_, Db>, id: String) -> Result<(), String> {
+pub async fn reference_repo_remove(app: AppHandle, db: State<'_, Db>, id: String) -> Result<(), String> {
     if refrepos::busy_with(&id).is_some() {
         return Err("Ese repositorio está ocupado: espera a que termine para quitarlo".into());
     }
     {
         let conn = db.0.lock().map_err(|e| e.to_string())?;
-        refrepos::remove(&conn, &id)?;
+        refrepos::forget(&conn, &id)?;
     }
+    let key = crate::knowledge::repo_key(&format!("{}{id}", refrepos::KNOWLEDGE_PREFIX));
+    let gone = id.clone();
+    tokio::task::spawn_blocking(move || {
+        refrepos::discard_clone(&gone);
+        // Its passages now, rather than at the next prune: the pane's sizes and the searches stop
+        // counting them. Their vectors wait for the same text like any orphan (`knowledge::index`).
+        if let Ok(index) = index::global() {
+            if let Err(error) = index::remove_collection(&index, &key) {
+                crate::applog::warn(&format!("refrepos: the index of {key} could not be removed ({error})"));
+            }
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    // Giving the freed pages back to the disk is minutes on a large index: in the background, on a
+    // copy, while searches carry on.
+    index::compact_in_background();
     crate::knowledge::prune_in_background();
     changed(&app, &id);
     Ok(())

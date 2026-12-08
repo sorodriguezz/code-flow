@@ -418,6 +418,29 @@ pub fn cancel_by_user(run_id: &str) -> bool {
     found
 }
 
+/// The runs stopped with «Pausar» rather than Stop (`crate::chat_pause`): the same cancel, plus this
+/// mark, which the turn reads as it settles to keep what a pause keeps.
+fn paused() -> &'static Mutex<std::collections::HashSet<String>> {
+    static PAUSED: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+    PAUSED.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+}
+
+/// [`cancel_by_user`], marked as a pause. `false` when there was no such live run.
+pub fn pause_by_user(run_id: &str) -> bool {
+    let found = cancel_by_user(run_id);
+    if found {
+        if let Ok(mut set) = paused().lock() {
+            set.insert(run_id.to_string());
+        }
+    }
+    found
+}
+
+/// Whether `run_id` was paused, taken off the record.
+pub fn take_paused(run_id: &str) -> bool {
+    paused().lock().map(|mut set| set.remove(run_id)).unwrap_or(false)
+}
+
 /// Who called [`cancel`] for `run_id`, as `file:line` (or [`BY_USER`]), taken off the record — `None` when nothing
 /// did (the run ended as a cancellation some other way, such as the app quitting).
 pub fn take_canceller(run_id: &str) -> Option<String> {

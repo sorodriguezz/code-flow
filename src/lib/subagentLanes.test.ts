@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { lanesOf, newLaneReader, readRunLine } from "./subagentLanes";
+import { lanesOf, newLaneReader, readRunLine, shortModel } from "./subagentLanes";
 import { parseRunSteps } from "./runSteps";
 import type { AiRunLine } from "../state/aiRunStore";
 
@@ -120,6 +120,59 @@ describe("sub-agent lanes", () => {
     ]);
     expect(lanesOf(lines).lanes).toEqual([]);
     expect(lines.map((line) => line.text).some((text) => /Sub-agent|Subagente/.test(text))).toBe(false);
+  });
+
+  it("say the model each sub-agent ran on: the call's ask until a step reports the real one, which wins", () => {
+    const ask = (id: string, model?: string) =>
+      JSON.stringify({
+        type: "assistant",
+        parent_tool_use_id: null,
+        message: {
+          model: "claude-opus-5-5",
+          content: [{ type: "tool_use", id, name: "Agent", input: { description: id, prompt: "…", subagent_type: "general-purpose", model } }],
+        },
+      });
+    const ranOn = (parent: string, model: string, command: string) =>
+      JSON.stringify({
+        type: "assistant",
+        parent_tool_use_id: parent,
+        message: { model, content: [{ type: "tool_use", id: `s-${command}`, name: "Bash", input: { command } }] },
+      });
+    const lines = read([
+      ask("t1", "haiku"),
+      ask("t2"),
+      ask("t3"),
+      // `CLAUDE_CODE_SUBAGENT_MODEL` overrides the call's ask: the step says what it really was.
+      ranOn("t1", "claude-sonnet-5-5", "ls"),
+      ranOn("t2", "claude-opus-5-5", "pwd"),
+      result("t1"),
+      result("t2"),
+      result("t3"),
+    ]);
+    const { lanes } = lanesOf(lines);
+    expect(lanes.map((lane) => [lane.id, lane.model])).toEqual([
+      ["t1", "claude-sonnet-5-5"],
+      ["t2", "claude-opus-5-5"],
+      // No steps and no ask: unknown, not guessed from the main agent's model.
+      ["t3", ""],
+    ]);
+    // Marks are the trace's own JSON: a reopened trace rebuilds the same lanes.
+    const reopened: AiRunLine[] = JSON.parse(JSON.stringify(lines));
+    expect(lanesOf(reopened).lanes.map((lane) => lane.model)).toEqual(lanes.map((lane) => lane.model));
+    // A lane with no steps keeps what its call asked for.
+    expect(lanesOf(read([ask("t9", "haiku"), result("t9")])).lanes[0].model).toBe("haiku");
+    // A background call reopened by its `task_started` keeps the model its step reported.
+    const background = read([
+      ask("t5", "haiku"),
+      ranOn("t5", "claude-haiku-5-5", "ls"),
+      `{"type":"system","subtype":"task_started","task_id":"b5","tool_use_id":"t5","description":"t5","subagent_type":"general-purpose"}`,
+    ]);
+    expect(lanesOf(background).lanes[0].model).toBe("claude-haiku-5-5");
+  });
+
+  it("show a model without Claude's prefix", () => {
+    expect(shortModel("claude-haiku-5-5")).toBe("haiku-5-5");
+    expect(shortModel("haiku")).toBe("haiku");
   });
 
   it("are not there for a run that never delegated", () => {

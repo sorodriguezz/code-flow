@@ -1812,6 +1812,8 @@ mod tests_support {
             text_only: false,
             lean: false,
             disabled_plugins: Vec::new(),
+            subagent_model: None,
+            subagent_gate: None,
             asks_tool_permissions: false,
             full_access: false,
             steer: false,

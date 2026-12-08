@@ -129,8 +129,19 @@ fn global_index() -> Result<&'static GlobalIndex, String> {
             legacy_path()
         }
     };
-    let writer = Mutex::new(open_at(&path)?);
+    let writer = Mutex::new(open_global(&path)?);
     Ok(INDEX.get_or_init(|| GlobalIndex { path, writer }))
+}
+
+/// The app's index, opened: a compaction's copy left by a crash or a full disk goes first
+/// ([`compact_in_place`]) — the index beside it is whole either way.
+fn open_global(path: &Path) -> Result<Connection, String> {
+    let copy = compact_copy_of(path);
+    if copy.exists() {
+        let _ = std::fs::remove_file(&copy);
+        crate::applog::info("knowledge: removed the copy of an index compaction that did not finish");
+    }
+    open_at(path)
 }
 
 /// Opens or migrates the index on first use, and serializes access to its writer.
@@ -211,6 +222,14 @@ pub fn init(conn: &Connection) -> rusqlite::Result<()> {
     // `embed_hash`: [`embed_hash`] of what the chunk is embedded as (heading, newline, text) — the key
     // its vector is found by in `embeddings`.
     add_column(conn, "chunks", "embed_hash", "TEXT NOT NULL DEFAULT ''")?;
+    // `vectors`: whether the source's passages may get vectors at all — its path's rule
+    // ([`chunker::vector_worthy`]: data, diffs and lockfiles do not), written with the source and
+    // brought up to date for every source when the rule changes ([`VECTOR_RULES`]).
+    add_column(conn, "sources", "vectors", "INTEGER NOT NULL DEFAULT 1")?;
+    // `role`: what a chunk is for ([`Role`]) — a code file with a card has its vector there and its
+    // chunks found by their words ([`chunker::card_of`]). 0, a chunk as before, for every older row.
+    add_column(conn, "chunks", "role", "INTEGER NOT NULL DEFAULT 0")?;
+    cards_out_of_words(conn)?;
     // The vectors, by the text they were made from and the model that made them (see the module's
     // doc). `code`: made of a code chunk, for [`drop_code_vectors`]. `used_at`: when a chunk last
     // pointed at it — set when the vector is stored and when the chunks pointing at it are deleted, so
@@ -225,9 +244,117 @@ pub fn init(conn: &Connection) -> rusqlite::Result<()> {
              used_at INTEGER NOT NULL,
              PRIMARY KEY (hash, space)
          );
-         CREATE INDEX IF NOT EXISTS idx_embeddings_space ON embeddings(space);",
+         CREATE INDEX IF NOT EXISTS idx_embeddings_space ON embeddings(space);
+         CREATE TABLE IF NOT EXISTS index_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
     )?;
-    migrate_vectors(conn)
+    // `checked`: the vector was made of the text it is filed under — stored by that text
+    // ([`store_embedded`]), or re-embedded and compared ([`verify_vectors`]). 0 for every vector of
+    // before 3.0.5, which stored by chunk id and could file a vector under another text.
+    add_column(conn, "embeddings", "checked", "INTEGER NOT NULL DEFAULT 0")?;
+    migrate_vectors(conn)?;
+    apply_vector_rules(conn)
+}
+
+/// The version of [`chunker::vector_worthy`]'s rule the `sources.vectors` flags were written by.
+/// Bumped whenever the rule changes, so every source is read again by the new one.
+///
+/// 1 (2026-12-08): data, diffs and lockfiles lose their vectors. 2 (2026-12-08): a code file's
+/// vector is its card — its files are read again once, so they get one ([`chunker::card_of`]).
+pub const VECTOR_RULES: i64 = 2;
+
+/// Set when [`apply_vector_rules`] let go of vectors at this launch: the pages they held are given
+/// back to the disk by the launch's prune (`super::prune_in_background`), not on the opening path.
+pub static RULES_FREED: AtomicBool = AtomicBool::new(false);
+
+/// Brings every source's `vectors` flag to the current rule, once per rule version, and lets go of
+/// the vectors no passage may have any more — 2026-12-08, the first rule: on one user's index the
+/// diffs and JSON of a reference repository were 98,000 of 154,000 passages with vectors.
+fn apply_vector_rules(conn: &Connection) -> rusqlite::Result<()> {
+    let applied: i64 = conn
+        .query_row("SELECT value FROM index_meta WHERE key = 'vector_rules'", [], |r| r.get::<_, String>(0))
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    if applied >= VECTOR_RULES {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
+    let sources: Vec<(i64, String, String)> = {
+        let mut stmt = tx.prepare("SELECT id, collection, path FROM sources")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    let mut flipped = 0usize;
+    {
+        let mut update = tx.prepare("UPDATE sources SET vectors = ?1 WHERE id = ?2 AND vectors != ?1")?;
+        for (id, collection, path) in &sources {
+            flipped += update.execute(params![worthy(collection, path), id])?;
+        }
+    }
+    let dropped = tx.execute(
+        "DELETE FROM embeddings WHERE hash IN (SELECT c.embed_hash FROM chunks c JOIN sources s ON s.id = c.source_id WHERE s.vectors = 0)
+           AND hash NOT IN (SELECT c.embed_hash FROM chunks c JOIN sources s ON s.id = c.source_id WHERE s.vectors = 1)",
+        [],
+    )?;
+    // Rule 2: every code file that may get vectors is read again by its next refresh (a stat that
+    // matches nothing, a hash that matches nothing), and written with its card.
+    let carded = if applied < 2 {
+        tx.execute(
+            "UPDATE sources SET size = -1, hash = '' WHERE kind = 'code' AND vectors = 1
+               AND (collection LIKE 'repo:%' OR collection LIKE 'folder:%' OR collection LIKE 'wt:%')",
+            [],
+        )?
+    } else {
+        0
+    };
+    tx.execute("INSERT OR REPLACE INTO index_meta (key, value) VALUES ('vector_rules', ?1)", params![VECTOR_RULES.to_string()])?;
+    tx.commit()?;
+    if dropped > 0 {
+        RULES_FREED.store(true, Ordering::SeqCst);
+    }
+    written();
+    if !cfg!(test) && (flipped > 0 || dropped > 0 || carded > 0) {
+        crate::applog::info(&format!("knowledge: vector rule {VECTOR_RULES}: {flipped} files are searched by their words only now; {dropped} of their vectors let go; {carded} code files to read again for their card"));
+    }
+    Ok(())
+}
+
+/// Whether a source of `collection` at `path` may get vectors: a file by its path's rule, a document
+/// (a note, a meeting, a story) always.
+fn worthy(collection: &str, path: &str) -> bool {
+    let file = collection.starts_with("repo:") || collection.starts_with("folder:") || collection.starts_with("wt:");
+    !file || chunker::vector_worthy(path)
+}
+
+/// What a chunk is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// Found by its words and, when its source may have them, by its vector.
+    Both = 0,
+    /// Found by its words only: its file's vector is its card.
+    Words = 1,
+    /// A code file's card ([`chunker::card_of`]): found by its vector only, never by words — the
+    /// words it holds are its file's, which the file's own chunks already answer for.
+    Card = 2,
+}
+
+/// The full-text index leaves cards out ([`Role::Card`]). The triggers of an index made before cards
+/// indexed every chunk: they are made again, once, with the condition.
+fn cards_out_of_words(conn: &Connection) -> rusqlite::Result<()> {
+    let current: String = conn.query_row("SELECT COALESCE((SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'chunks_ai'), '')", [], |r| r.get(0))?;
+    if current.contains("role") {
+        return Ok(());
+    }
+    conn.execute_batch(
+        "DROP TRIGGER IF EXISTS chunks_ai;
+         DROP TRIGGER IF EXISTS chunks_ad;
+         CREATE TRIGGER chunks_ai AFTER INSERT ON chunks WHEN new.role != 2 BEGIN
+             INSERT INTO chunks_fts(rowid, heading, text) VALUES (new.id, new.heading, new.text);
+         END;
+         CREATE TRIGGER chunks_ad AFTER DELETE ON chunks WHEN old.role != 2 BEGIN
+             INSERT INTO chunks_fts(chunks_fts, rowid, heading, text) VALUES ('delete', old.id, old.heading, old.text);
+         END;",
+    )
 }
 
 fn table_exists(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
@@ -343,6 +470,28 @@ impl Refreshed {
     }
 }
 
+/// The files among `files` (paths of `collection`, under `root`) that are not on disk as the index
+/// read them: changed since — another size or modification time — or gone. A search checks the
+/// files of what it is about to hand over, so a passage of a file the index has not caught up with
+/// yet (a branch just switched, a walk still going) is read again or left out, never answered from
+/// (review, 2026-12-08). A file marked to be read again by a rule (`size` -1, [`VECTOR_RULES`])
+/// still holds what it held: only its time is compared.
+pub fn stale_paths(conn: &Connection, collection: &str, root: &Path, files: &[String]) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare("SELECT size, mtime FROM sources WHERE collection = ?1 AND path = ?2")?;
+    let mut out = Vec::new();
+    for rel in files {
+        let mut rows = stmt.query(params![collection, rel])?;
+        let Some(row) = rows.next()? else { continue };
+        let (size, mtime): (i64, i64) = (row.get(0)?, row.get(1)?);
+        let current = std::fs::metadata(root.join(rel)).ok().filter(|m| m.is_file());
+        let same = current.is_some_and(|m| mtime_of(&m) == mtime && (size == -1 || m.len() as i64 == size));
+        if !same {
+            out.push(rel.clone());
+        }
+    }
+    Ok(out)
+}
+
 fn mtime_of(meta: &std::fs::Metadata) -> i64 {
     meta.modified()
         .ok()
@@ -381,7 +530,7 @@ enum Change {
     Remove(i64),
     /// Same content, new stat.
     Touch { id: i64, size: i64, mtime: i64 },
-    Write { existing: Option<i64>, path: String, size: i64, mtime: i64, hash: String, kind: Kind, pieces: Vec<chunker::Chunk> },
+    Write { existing: Option<i64>, path: String, size: i64, mtime: i64, hash: String, kind: Kind, pieces: Vec<chunker::Chunk>, card: Option<String> },
 }
 
 fn kind_name(kind: Kind) -> &'static str {
@@ -405,7 +554,7 @@ fn changes_for(root: &Path, rels: &[&String], stored: &HashMap<String, Stored>, 
                 out.push(Change::Remove(known.id));
             }
         };
-        if !keep(rel) {
+        if !keep(rel) || !chunker::indexable(rel) {
             gone(&mut out);
             continue;
         }
@@ -438,17 +587,17 @@ fn changes_for(root: &Path, rels: &[&String], stored: &HashMap<String, Stored>, 
         let kind = chunker::kind_of(rel);
         // A secret in a file never becomes a retrievable chunk.
         let (clean, _) = crate::secret_scan::redact(&text);
-        out.push(Change::Write { existing: known.map(|k| k.id), path: rel.to_string(), size, mtime, hash, kind, pieces: chunker::chunk(rel, &clean) });
+        out.push(Change::Write { existing: known.map(|k| k.id), path: rel.to_string(), size, mtime, hash, kind, pieces: chunker::chunk(rel, &clean), card: chunker::card_of(rel, &clean) });
     }
     out
 }
 
 /// Writes one chunk with the [`embed_hash`] of what it is embedded as — the key that finds a vector
 /// made of the same text before, whatever chunk it was made for.
-fn insert_chunk(conn: &Connection, source_id: i64, start_line: u32, end_line: u32, heading: &str, text: &str, prose: bool) -> rusqlite::Result<()> {
+fn insert_chunk(conn: &Connection, source_id: i64, start_line: u32, end_line: u32, heading: &str, text: &str, prose: bool, role: Role) -> rusqlite::Result<()> {
     conn.execute(
-        "INSERT INTO chunks (source_id, start_line, end_line, heading, text, prose, embed_hash) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![source_id, start_line, end_line, heading, text, prose, embed_hash_of(heading, text)],
+        "INSERT INTO chunks (source_id, start_line, end_line, heading, text, prose, embed_hash, role) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![source_id, start_line, end_line, heading, text, prose, embed_hash_of(heading, text), role as i64],
     )?;
     Ok(())
 }
@@ -477,14 +626,14 @@ fn apply(conn: &mut Connection, collection: &str, changes: Vec<Change>, now: i64
             Change::Touch { id, size, mtime } => {
                 tx.execute("UPDATE sources SET size = ?1, mtime = ?2 WHERE id = ?3", params![size, mtime, id])?;
             }
-            Change::Write { existing, path, size, mtime, hash, kind, pieces } => {
+            Change::Write { existing, path, size, mtime, hash, kind, pieces, card } => {
                 let source_id = match existing {
                     Some(id) => {
                         leave_vectors(&tx, id, now)?;
                         tx.execute("DELETE FROM chunks WHERE source_id = ?1", params![id])?;
                         tx.execute(
-                            "UPDATE sources SET size = ?1, mtime = ?2, hash = ?3, kind = ?4, indexed_at = ?5 WHERE id = ?6",
-                            params![size, mtime, hash, kind_name(kind), now, id],
+                            "UPDATE sources SET size = ?1, mtime = ?2, hash = ?3, kind = ?4, indexed_at = ?5, vectors = ?7 WHERE id = ?6",
+                            params![size, mtime, hash, kind_name(kind), now, id, worthy(collection, &path)],
                         )?;
                         done.updated += 1;
                         dropped = true;
@@ -492,16 +641,21 @@ fn apply(conn: &mut Connection, collection: &str, changes: Vec<Change>, now: i64
                     }
                     None => {
                         tx.execute(
-                            "INSERT INTO sources (collection, path, size, mtime, hash, kind, indexed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                            params![collection, path, size, mtime, hash, kind_name(kind), now],
+                            "INSERT INTO sources (collection, path, size, mtime, hash, kind, indexed_at, vectors) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                            params![collection, path, size, mtime, hash, kind_name(kind), now, worthy(collection, &path)],
                         )?;
                         done.added += 1;
                         tx.last_insert_rowid()
                     }
                 };
+                let role = if card.is_some() { Role::Words } else { Role::Both };
                 for piece in pieces {
-                    insert_chunk(&tx, source_id, piece.start_line, piece.end_line, &piece.heading, &piece.text, kind != Kind::Code)?;
+                    insert_chunk(&tx, source_id, piece.start_line, piece.end_line, &piece.heading, &piece.text, kind != Kind::Code, role)?;
                     done.chunks += 1;
+                }
+                if let Some(card) = card {
+                    // No lines: the card stands for the whole file, and an answer cites the file.
+                    insert_chunk(&tx, source_id, 0, 0, "", &card, false, Role::Card)?;
                 }
             }
         }
@@ -654,7 +808,7 @@ pub fn apply_docs(conn: &mut Connection, collection: &str, root: &str, stamps: &
                 (title, section) if section == title => title.to_string(),
                 (title, section) => format!("{title} › {section}"),
             };
-            insert_chunk(&tx, source_id, piece.start_line, piece.end_line, &heading, &piece.text, body.prose)?;
+            insert_chunk(&tx, source_id, piece.start_line, piece.end_line, &heading, &piece.text, body.prose, Role::Both)?;
             done.chunks += 1;
         }
     }
@@ -674,6 +828,11 @@ pub fn refreshed_at(conn: &Connection, collection: &str) -> Option<i64> {
 /// When `collection` was last refreshed and the commit it was at (`''` when not a repository).
 pub fn meta(conn: &Connection, collection: &str) -> Option<(i64, String)> {
     conn.query_row("SELECT refreshed_at, head FROM collections_meta WHERE collection = ?1", params![collection], |r| Ok((r.get(0)?, r.get(1)?))).ok()
+}
+
+/// The folder or name `collection` was last refreshed from.
+pub fn meta_root(conn: &Connection, collection: &str) -> Option<String> {
+    conn.query_row("SELECT root FROM collections_meta WHERE collection = ?1", params![collection], |r| r.get(0)).ok()
 }
 
 /// Drops `collection`'s sources and chunks. Their vectors stay, waiting for the same text to be
@@ -719,9 +878,120 @@ pub fn spaces(conn: &Connection) -> rusqlite::Result<Vec<String>> {
     Ok(spaces)
 }
 
-/// Gives the pages a large delete freed back to the disk: SQLite keeps them in the file otherwise.
+/// Gives the pages a large delete freed back to the disk, holding `conn` the whole time — for a
+/// test's own index. The app's goes through [`compact_in_background`].
+#[cfg(test)]
 pub fn compact(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")
+}
+
+/// Set while [`compact_in_background`] works, for the Knowledge pane to say so.
+static COMPACTING: AtomicBool = AtomicBool::new(false);
+
+/// Whether the index is being compacted now.
+pub fn compacting() -> bool {
+    COMPACTING.load(Ordering::SeqCst)
+}
+
+/// Less freed space than this is not worth a copy of the index: SQLite reuses free pages for what
+/// is written next anyway, so the file only stops shrinking, it does not grow.
+const COMPACT_MIN_FREE_BYTES: i64 = 64 * 1024 * 1024;
+
+/// The copy [`compact_in_place`] writes beside the index before swapping it in.
+fn compact_copy_of(path: &Path) -> PathBuf {
+    path.with_extension("sqlite.compact")
+}
+
+/// Gives the pages a large delete freed back to the disk, in the background and without stopping
+/// anyone: one at a time, the extra calls while it runs are dropped (the running one sees their
+/// deletes too, or the next launch does).
+pub fn compact_in_background() {
+    if COMPACTING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(|| {
+        let started = Instant::now();
+        match compact_in_place() {
+            Ok(Some(freed)) => crate::applog::info(&format!("knowledge: index compacted, {} MiB given back in {:.1} s", freed / (1024 * 1024), started.elapsed().as_secs_f32())),
+            Ok(None) => {}
+            Err(error) => crate::applog::warn(&format!("knowledge: the index was not compacted ({error}); it stays as it was, and is tried again at the next launch")),
+        }
+        COMPACTING.store(false, Ordering::SeqCst);
+    });
+}
+
+/// The compaction itself (review, 2026-12-08: a `VACUUM` on the writer held every search and every
+/// refresh for as long as it took to rewrite a gigabyte). Now:
+///
+/// 1. A **reader** copies the live pages to a file beside the index (`VACUUM INTO`): the writer and
+///    every search carry on meanwhile, against the index as it is.
+/// 2. Under the writer's lock, the swap — only when **nothing was written** since the copy began
+///    (`PRAGMA data_version` of the reader unchanged) and no other connection holds the file:
+///    otherwise the copy is thrown away and the index stays as it was, for the next launch.
+/// 3. The copy is renamed over the index (one atomic step) and the writer opens it.
+///
+/// What can go wrong leaves a whole index behind: a crash or a full disk while copying leaves the
+/// old one and a partial copy, which the next open deletes ([`open_global`]); a crash after the
+/// rename leaves the new one. Skipped below [`COMPACT_MIN_FREE_BYTES`] of free pages, or when the
+/// disk has no room for the copy. `Some(bytes given back)` when it swapped.
+fn compact_in_place() -> Result<Option<u64>, String> {
+    let index = global_index()?;
+    compact_file(&index.path, &index.writer, COMPACT_MIN_FREE_BYTES, || {})
+}
+
+/// [`compact_in_place`] for the index at `path` whose writer is `writer`; `meanwhile` runs between
+/// the copy and the swap (a test's write).
+fn compact_file(path: &Path, writer: &Mutex<Connection>, min_free: i64, meanwhile: impl FnOnce()) -> Result<Option<u64>, String> {
+    let reader = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e| e.to_string())?;
+    let pragma = |name: &str| reader.query_row(&format!("PRAGMA {name}"), [], |r| r.get::<_, i64>(0)).map_err(|e| e.to_string());
+    let (pages, free, page_size) = (pragma("page_count")?, pragma("freelist_count")?, pragma("page_size")?);
+    if free * page_size < min_free {
+        return Ok(None);
+    }
+    let needed = ((pages - free) * page_size) as u64;
+    if free_space(path).is_some_and(|room| room < needed + needed / 10) {
+        return Err(format!("not enough free disk for a {} MiB copy", needed / (1024 * 1024)));
+    }
+    let copy = compact_copy_of(path);
+    let _ = std::fs::remove_file(&copy);
+    let before = pragma("data_version")?;
+    if let Err(error) = reader.execute("VACUUM INTO ?1", params![copy.to_string_lossy()]) {
+        let _ = std::fs::remove_file(&copy);
+        return Err(error.to_string());
+    }
+    meanwhile();
+    let mut writer = writer.lock().map_err(|e| e.to_string())?;
+    if pragma("data_version")? != before {
+        let _ = std::fs::remove_file(&copy);
+        crate::applog::info("knowledge: the index changed while it was being compacted; it is compacted at the next launch");
+        return Ok(None);
+    }
+    drop(reader);
+    writer.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").map_err(|e| e.to_string())?;
+    // The writer lets go of the file — the last connection closing removes its WAL and shared
+    // memory. Another connection still open (a pane's reader) keeps them: then no swap.
+    let old = std::mem::replace(&mut *writer, Connection::open_in_memory().map_err(|e| e.to_string())?);
+    drop(old);
+    let side = |suffix: &str| PathBuf::from(format!("{}{suffix}", path.display()));
+    let swapped = if side("-wal").exists() || side("-shm").exists() {
+        Err("another connection holds the index".to_string())
+    } else {
+        std::fs::rename(&copy, path).map_err(|e| e.to_string())
+    };
+    if swapped.is_err() {
+        let _ = std::fs::remove_file(&copy);
+    }
+    // Opened again whatever happened — the new file, or the old one when the swap did not happen.
+    *writer = open_at(path).or_else(|_| open_at(path))?;
+    drop(writer);
+    written();
+    swapped.map(|_| Some((free * page_size) as u64))
+}
+
+/// The free space on the disk `path` is on, when the system says.
+fn free_space(path: &Path) -> Option<u64> {
+    let disks = sysinfo::Disks::new_with_refreshed_list().ok()?;
+    disks.iter().filter(|disk| path.starts_with(disk.mount_point())).max_by_key(|disk| disk.mount_point().as_os_str().len()).map(|disk| disk.available_space())
 }
 
 /// One collection's size, for the Knowledge pane.
@@ -974,27 +1244,51 @@ fn row_to_hit(r: &rusqlite::Row<'_>) -> rusqlite::Result<Hit> {
     })
 }
 
-/// Which chunks get vectors, as a `WHERE` term over `chunks c JOIN sources s`: the prose ones, and
-/// with `code` the code files' too (`super::KEY_CODE_VECTORS`). Code got none until the bench
-/// measured them (`super::code_bench`, 2026-11-17): a question that describes code without naming
-/// it found its file in the first five 22% of the time in Spanish by words and the map, 83% by
-/// vectors. Commit messages stay lexical either way — they are text, not code.
-pub fn embeddable(code: bool) -> &'static str {
-    if code {
-        "(c.prose = 1 OR s.kind = 'code')"
-    } else {
-        "c.prose = 1"
+/// Whose code gets vectors (`super::vector_policy`): the user's own repositories and folders, and
+/// the reference repositories. Prose always does, and data never does ([`chunker::vector_worthy`]).
+/// Two switches because the two cost very differently: on one user's index (2026-12-08) the
+/// references were 87% of the passages, the code being written 13%.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Policy {
+    pub code: bool,
+    pub references: bool,
+}
+
+impl From<bool> for Policy {
+    /// Every code on or off — what the single switch of 3.0.4 meant.
+    fn from(on: bool) -> Self {
+        Self { code: on, references: on }
     }
 }
 
+/// Which chunks get vectors, as a `WHERE` term over `chunks c JOIN sources s`: never a source whose
+/// path is data ([`chunker::vector_worthy`]); the prose ones; and code as `policy` says — the
+/// user's own (`super::KEY_CODE_VECTORS`) and the reference repositories' apart. Code got none until
+/// the bench measured them (`super::code_bench`, 2026-11-17): a question that describes code without
+/// naming it found its file in the first five 22% of the time in Spanish by words and the map, 83% by
+/// vectors. Commit messages stay lexical either way — they are text, not code.
+pub fn embeddable(policy: impl Into<Policy>) -> String {
+    let policy = policy.into();
+    let code = match (policy.code, policy.references) {
+        (true, true) => "1",
+        (true, false) => "s.collection NOT LIKE 'repo:ref:%'",
+        (false, true) => "s.collection LIKE 'repo:ref:%'",
+        (false, false) => "0",
+    };
+    // A chunk whose file is told by a card ([`Role::Words`]) never gets one.
+    format!("(s.vectors = 1 AND c.role != 1 AND (c.prose = 1 OR (s.kind = 'code' AND {code})))")
+}
+
 /// Chunks of `collections` with no vector in `space` yet ([`embeddable`]), the most useful first:
-/// what semantic search is for — notes, documents, folders, decision records (`.md`, `.txt`) —
-/// before code and commit messages; within code, the files most of the repository imports
-/// ([`set_ranks`]) — the ones a question about how something works most often lands on — and
-/// within each, what was indexed most recently (a file just changed) before what has sat there for
-/// weeks. It was oldest first: a backlog of thousands spent its first hour on old code while the new
-/// ADR waited (2026-11-09).
-pub fn pending_vectors(conn: &Connection, space: &str, collections: &[String], limit: usize, code: bool) -> rusqlite::Result<Vec<(i64, String)>> {
+/// what semantic search is for — notes, documents, folders (`.md`, `.txt` added by the user) — then
+/// the user's own repositories, their prose before their code, then the reference repositories',
+/// then commit messages; within each, the files most of the repository imports ([`set_ranks`]) —
+/// the ones a question about how something works most often lands on — and what was indexed most
+/// recently (a file just changed) before what has sat there for weeks. It was oldest first: a
+/// backlog of thousands spent its first hour on old code while the new ADR waited (2026-11-09). And
+/// the references came with the user's prose until 2026-12-08: a reference pulled overnight with a
+/// thousand new review files held back the code changed that morning.
+pub fn pending_vectors(conn: &Connection, space: &str, collections: &[String], limit: usize, policy: impl Into<Policy>) -> rusqlite::Result<Vec<(i64, String)>> {
     if collections.is_empty() {
         return Ok(Vec::new());
     }
@@ -1003,15 +1297,17 @@ pub fn pending_vectors(conn: &Connection, space: &str, collections: &[String], l
          WHERE {} AND s.collection IN ({})
            AND NOT EXISTS (SELECT 1 FROM embeddings e WHERE e.hash = c.embed_hash AND e.space = ?1)
          ORDER BY
-           CASE WHEN s.collection LIKE 'notes:%' OR s.collection LIKE 'docs:%' OR s.collection LIKE 'folder:%' THEN 0
+           CASE WHEN s.collection LIKE 'notes:%' OR s.collection LIKE 'docs:%' OR s.collection LIKE 'folder:%'
+                     OR s.collection LIKE 'meetings:%' OR s.collection LIKE 'stories:%' OR s.collection LIKE 'api:%' THEN 0
+                WHEN s.collection LIKE 'commits:%' THEN 5
+                WHEN s.collection LIKE 'repo:ref:%' THEN CASE WHEN s.kind IN ('markdown', 'text') THEN 3 ELSE 4 END
                 WHEN s.kind IN ('markdown', 'text') THEN 1
-                WHEN s.collection LIKE 'commits:%' THEN 3
                 ELSE 2 END,
            s.rank DESC,
            s.indexed_at DESC,
            c.id
          LIMIT {}",
-        embeddable(code),
+        embeddable(policy),
         placeholders(collections.len(), 2),
         limit
     );
@@ -1060,7 +1356,7 @@ pub fn drop_space(conn: &Connection, space: &str) -> rusqlite::Result<usize> {
 
 /// How many chunks of `collections` that get vectors ([`embeddable`]) still have none in `space` —
 /// what a vectorizing pass has left, for its progress.
-pub fn count_pending_vectors(conn: &Connection, space: &str, collections: &[String], code: bool) -> rusqlite::Result<usize> {
+pub fn count_pending_vectors(conn: &Connection, space: &str, collections: &[String], policy: impl Into<Policy>) -> rusqlite::Result<usize> {
     if collections.is_empty() {
         return Ok(0);
     }
@@ -1068,7 +1364,7 @@ pub fn count_pending_vectors(conn: &Connection, space: &str, collections: &[Stri
         "SELECT COUNT(*) FROM chunks c JOIN sources s ON s.id = c.source_id
          WHERE {} AND s.collection IN ({})
            AND NOT EXISTS (SELECT 1 FROM embeddings e WHERE e.hash = c.embed_hash AND e.space = ?1)",
-        embeddable(code),
+        embeddable(policy),
         placeholders(collections.len(), 2),
     );
     let mut values: Vec<&dyn rusqlite::ToSql> = vec![&space];
@@ -1098,6 +1394,7 @@ pub fn set_ranks(conn: &mut Connection, collection: &str, ranks: &[(String, i64)
 /// Drops the vectors of every code chunk, in every model — code vectors switched off. The chunks
 /// stay, lexical as before; switching back embeds them anew. A vector a prose chunk shares (the same
 /// text in a Markdown file) stays. Returns how many live vectors went.
+#[cfg(test)]
 pub fn drop_code_vectors(conn: &Connection) -> rusqlite::Result<usize> {
     let removed = conn.execute(
         "DELETE FROM embeddings WHERE hash IN
@@ -1110,10 +1407,146 @@ pub fn drop_code_vectors(conn: &Connection) -> rusqlite::Result<usize> {
     Ok(removed)
 }
 
+/// Drops the vectors no passage may have under `policy` any more — the references' code switched
+/// off, say — unless a passage that may have them shares the text. Returns how many went.
+pub fn drop_unembeddable(conn: &Connection, policy: Policy) -> rusqlite::Result<usize> {
+    let allowed = embeddable(policy);
+    let removed = conn.execute(
+        &format!(
+            "DELETE FROM embeddings WHERE hash IN (SELECT c.embed_hash FROM chunks c JOIN sources s ON s.id = c.source_id WHERE NOT {allowed})
+               AND hash NOT IN (SELECT c.embed_hash FROM chunks c JOIN sources s ON s.id = c.source_id WHERE {allowed})"
+        ),
+        [],
+    )?;
+    written();
+    Ok(removed)
+}
+
+/// Stores the vectors the embedder made, each under the text it was made of — `texts[i]` exactly as
+/// [`pending_vectors`] handed it over (heading, newline, text) — so every chunk with that text, now
+/// or later, has it. Keyed by what was embedded, not by the chunk it was asked for: a chunk id names
+/// another text once its file changed while the batch was in the embedder (SQLite gives a deleted
+/// chunk's id to the next one written), and storing by id filed the old text's vector under the new
+/// text — for good, since vectors are kept by text (2026-12-08). A text no chunk holds any more is
+/// not stored.
+pub fn store_embedded(conn: &mut Connection, space: &str, texts: &[String], vectors: &[Vec<f32>]) -> rusqlite::Result<usize> {
+    let now = chrono::Utc::now().timestamp_millis();
+    let tx = conn.transaction()?;
+    let mut stored = 0;
+    {
+        let mut stmt = tx.prepare(
+            "INSERT OR REPLACE INTO embeddings (hash, space, data, code, used_at, checked)
+             SELECT ?1, ?2, ?3, MAX(s.kind = 'code' AND c.prose = 0), ?4, 1 FROM chunks c JOIN sources s ON s.id = c.source_id
+             WHERE c.embed_hash = ?1 HAVING COUNT(*) > 0",
+        )?;
+        for (text, vector) in texts.iter().zip(vectors) {
+            stored += stmt.execute(params![embed_hash(text), space, to_blob(vector), now])?;
+        }
+    }
+    tx.commit()?;
+    written();
+    Ok(stored)
+}
+
+/// Vectors of `space` in use by `collections` that were never checked against their text
+/// ([`store_embedded`]'s fix): `(hash, the text it is filed under, the vector)`, at most `limit`.
+/// The ones the most useful passages use first, like [`pending_vectors`].
+pub fn unchecked_vectors(conn: &Connection, space: &str, collections: &[String], limit: usize, policy: impl Into<Policy>) -> rusqlite::Result<Vec<(String, String, Vec<f32>)>> {
+    if collections.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sql = format!(
+        "SELECT e.hash, (SELECT c2.heading || char(10) || c2.text FROM chunks c2 WHERE c2.embed_hash = e.hash LIMIT 1), e.data
+         FROM embeddings e WHERE e.space = ?1 AND e.checked = 0
+           AND e.hash IN (SELECT c.embed_hash FROM chunks c JOIN sources s ON s.id = c.source_id WHERE {} AND s.collection IN ({}))
+         LIMIT {}",
+        embeddable(policy),
+        placeholders(collections.len(), 2),
+        limit
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let mut values: Vec<&dyn rusqlite::ToSql> = vec![&space];
+    for c in collections {
+        values.push(c);
+    }
+    let rows = stmt
+        .query_map(values.as_slice(), |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Vec<u8>>(2)?)))?
+        .filter_map(|row| match row {
+            Ok((hash, Some(text), blob)) if embed_hash(&text) == hash => Some(Ok((hash, text, from_blob(&blob)))),
+            Ok(_) => None,
+            Err(error) => Some(Err(error)),
+        })
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// How many vectors [`unchecked_vectors`] has left.
+pub fn count_unchecked_vectors(conn: &Connection, space: &str, collections: &[String], policy: impl Into<Policy>) -> rusqlite::Result<usize> {
+    if collections.is_empty() {
+        return Ok(0);
+    }
+    let sql = format!(
+        "SELECT COUNT(*) FROM embeddings e WHERE e.space = ?1 AND e.checked = 0
+           AND e.hash IN (SELECT c.embed_hash FROM chunks c JOIN sources s ON s.id = c.source_id WHERE {} AND s.collection IN ({}))",
+        embeddable(policy),
+        placeholders(collections.len(), 2),
+    );
+    let mut values: Vec<&dyn rusqlite::ToSql> = vec![&space];
+    for c in collections {
+        values.push(c);
+    }
+    conn.query_row(&sql, values.as_slice(), |r| r.get::<_, i64>(0)).map(|n| n as usize)
+}
+
+/// How close a vector re-embedded from its text has to be to the stored one for the stored one to
+/// be that text's. The same model on the same text lands within rounding (above 0.999); a vector
+/// filed under another text — the old bug — lands far below. Between, two near-identical texts (one
+/// line edited): a vector that close is the right one in all but name.
+pub const SAME_TEXT_COSINE: f32 = 0.98;
+
+/// Settles a batch of [`unchecked_vectors`]: `fresh[i]` is `checked[i]`'s text embedded again. A
+/// stored vector that is not its text's ([`SAME_TEXT_COSINE`]) is replaced by the fresh one; every
+/// one is marked checked. Returns how many were replaced.
+pub fn verify_vectors(conn: &mut Connection, space: &str, checked: &[(String, String, Vec<f32>)], fresh: &[Vec<f32>]) -> rusqlite::Result<usize> {
+    let tx = conn.transaction()?;
+    let mut replaced = 0;
+    {
+        let mut settle = tx.prepare("UPDATE embeddings SET checked = 1 WHERE hash = ?1 AND space = ?2")?;
+        let mut replace = tx.prepare("UPDATE embeddings SET checked = 1, data = ?3 WHERE hash = ?1 AND space = ?2")?;
+        for ((hash, _, stored), again) in checked.iter().zip(fresh) {
+            if cosine(stored, again) >= SAME_TEXT_COSINE {
+                settle.execute(params![hash, space])?;
+            } else {
+                replaced += replace.execute(params![hash, space, to_blob(again)])?;
+            }
+        }
+    }
+    tx.commit()?;
+    if replaced > 0 {
+        written();
+    }
+    Ok(replaced)
+}
+
+fn cosine(a: &[f32], b: &[f32]) -> f32 {
+    if a.len() != b.len() || a.is_empty() {
+        return 0.0;
+    }
+    let (mut dot, mut na, mut nb) = (0f32, 0f32, 0f32);
+    for (x, y) in a.iter().zip(b) {
+        dot += x * y;
+        na += x * x;
+        nb += y * y;
+    }
+    if na == 0.0 || nb == 0.0 { 0.0 } else { dot / (na.sqrt() * nb.sqrt()) }
+}
+
 /// Stores the vectors the embedder made for `items` (chunk id, vector), under the text each chunk
 /// holds — so every chunk with that text, now or later, has it. A chunk deleted while its vector was
 /// being made stores nothing, rather than failing the pass (it used to: «FOREIGN KEY constraint
 /// failed» stopped vectorizing, 2026-11-19).
+/// Test fixtures only: production stores by text ([`store_embedded`]).
+#[cfg(test)]
 pub fn store_vectors(conn: &mut Connection, space: &str, items: &[(i64, Vec<f32>)]) -> rusqlite::Result<()> {
     let now = chrono::Utc::now().timestamp_millis();
     let tx = conn.transaction()?;
@@ -1163,31 +1596,60 @@ pub fn prune_orphan_vectors(conn: &Connection, now: i64) -> rusqlite::Result<usi
     Ok(old + over)
 }
 
-/// One stored vector, normalised, with what a search filters it by.
+/// A stored vector, normalised and quantised to one byte a dimension: `q[i] * scale ≈ v[i]`. A
+/// quarter of the f32's memory (1 KiB for 1,024 dimensions), and a ranking that agrees with the f32
+/// one — measured on a real index of 130,000 vectors (`vectors_on_a_real_index`, CHANGELOG 3.0.5).
+/// The index keeps the f32 on disk: this is only how a search holds them.
+pub(crate) struct Quant {
+    scale: f32,
+    q: Box<[i8]>,
+}
+
+impl Quant {
+    fn of(vector: &[f32]) -> Self {
+        let normal = normalised(vector.to_vec());
+        let max = normal.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        let scale = if max > 0.0 { max / 127.0 } else { 1.0 };
+        Self { scale, q: normal.iter().map(|x| (x / scale).round().clamp(-127.0, 127.0) as i8).collect() }
+    }
+
+    fn dot(&self, query: &[f32]) -> f32 {
+        self.q.iter().zip(query).map(|(q, x)| *q as f32 * x).sum::<f32>() * self.scale
+    }
+
+    fn len(&self) -> usize {
+        self.q.len()
+    }
+}
+
+/// One passage a vector search can return, with what it is filtered by and its vector.
 struct Unit {
     chunk_id: i64,
     collection: Arc<str>,
     private: bool,
-    vector: Vec<f32>,
+    vector: Arc<Quant>,
 }
 
-/// A space's vectors held in memory: a search used to read and decode every vector of the space from
-/// SQLite for each question. Kept for one space (the configured one — there is rarely another) and
-/// one index file, dropped when the index changes ([`GENERATION`]) or after [`VECTOR_IDLE`] unused.
+/// A space's vectors held in memory. A search used to read and decode every vector of the space
+/// from SQLite for each question; then (2.9) to hold them, but to read them all again after any
+/// write — every file saved, every batch the embedder stored — and not at all past 384 MiB of f32,
+/// which one user's 130,000 vectors were (509 MiB): every question re-read them (2026-12-08). Now
+/// the vectors are held by the text they were made of, which never changes them: a write re-reads
+/// only which passages point at which text (no vector data), and the vectors of texts it has not
+/// seen. Kept for one space and one index file; let go after [`VECTOR_IDLE`] unused.
 struct SpaceCache {
     path: String,
     space: String,
     generation: u64,
     units: Arc<Vec<Unit>>,
+    by_hash: HashMap<String, Arc<Quant>>,
     used: Instant,
 }
 
 static VECTOR_CACHE: Mutex<Option<SpaceCache>> = Mutex::new(None);
 static EVICTOR: AtomicBool = AtomicBool::new(false);
-/// A space larger than this is read from the database per question rather than held. It was
-/// 192 MiB while only prose had vectors; code roughly doubles a workspace's count (a 1,024-dimension
-/// vector is 4 KiB: 96k of them fit), and reading them all from SQLite for every question is
-/// seconds, not milliseconds. The copy is let go after [`VECTOR_IDLE`] unused.
+/// A space larger than this is read from the database per question rather than held. A quantised
+/// 1,024-dimension vector is 1 KiB: about 350,000 of them.
 const VECTOR_CACHE_BYTES: usize = 384 << 20;
 const VECTOR_IDLE: Duration = Duration::from_secs(10 * 60);
 
@@ -1201,21 +1663,71 @@ fn normalised(mut vector: Vec<f32>) -> Vec<f32> {
     vector
 }
 
-fn load_units(conn: &Connection, space: &str) -> rusqlite::Result<Vec<Unit>> {
+/// Which passage points at which vector, without reading a vector: `(chunk, collection, private,
+/// hash)` for every passage that may have one and has one in `space`.
+fn pointers(conn: &Connection, space: &str) -> rusqlite::Result<Vec<(i64, String, bool, String)>> {
     let mut stmt = conn.prepare(
-        "SELECT c.id, s.collection, s.private, e.data FROM chunks c JOIN embeddings e ON e.hash = c.embed_hash AND e.space = ?1
-         JOIN sources s ON s.id = c.source_id",
+        "SELECT c.id, s.collection, s.private, c.embed_hash FROM chunks c JOIN sources s ON s.id = c.source_id
+         WHERE s.vectors = 1 AND c.role != 1 AND EXISTS (SELECT 1 FROM embeddings e WHERE e.hash = c.embed_hash AND e.space = ?1)",
     )?;
+    let rows = stmt.query_map(params![space], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+    rows.collect()
+}
+
+/// The vectors of `hashes` in `space`, read in batches.
+fn vectors_of(conn: &Connection, space: &str, hashes: &[&str], into: &mut HashMap<String, Arc<Quant>>) -> rusqlite::Result<()> {
+    for batch in hashes.chunks(500) {
+        let sql = format!("SELECT hash, data FROM embeddings WHERE space = ?1 AND hash IN ({})", placeholders(batch.len(), 2));
+        let mut stmt = conn.prepare(&sql)?;
+        let mut values: Vec<&dyn rusqlite::ToSql> = vec![&space];
+        for h in batch {
+            values.push(h);
+        }
+        let rows = stmt.query_map(values.as_slice(), |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)))?;
+        for row in rows {
+            let (hash, blob) = row?;
+            into.insert(hash, Arc::new(Quant::of(&from_blob(&blob))));
+        }
+    }
+    Ok(())
+}
+
+/// Every vector of `space`, for a first load: one pass over the table rather than thousands of
+/// `IN` lookups.
+fn all_vectors(conn: &Connection, space: &str) -> rusqlite::Result<HashMap<String, Arc<Quant>>> {
+    let mut stmt = conn.prepare(
+        "SELECT e.hash, e.data FROM embeddings e WHERE e.space = ?1 AND EXISTS (SELECT 1 FROM chunks c WHERE c.embed_hash = e.hash)",
+    )?;
+    let rows = stmt.query_map(params![space], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)))?;
+    let mut out = HashMap::new();
+    for row in rows {
+        let (hash, blob) = row?;
+        out.insert(hash, Arc::new(Quant::of(&from_blob(&blob))));
+    }
+    Ok(out)
+}
+
+/// The units of `space`, reusing the vectors `known` already holds.
+fn build_units(conn: &Connection, space: &str, mut known: HashMap<String, Arc<Quant>>) -> rusqlite::Result<(Vec<Unit>, HashMap<String, Arc<Quant>>)> {
+    let pointers = pointers(conn, space)?;
+    let wanted: HashSet<&str> = pointers.iter().map(|(_, _, _, h)| h.as_str()).collect();
+    known.retain(|hash, _| wanted.contains(hash.as_str()));
+    let missing: Vec<&str> = wanted.iter().copied().filter(|h| !known.contains_key(*h)).collect();
+    if missing.len() * 2 > wanted.len() {
+        known = all_vectors(conn, space)?;
+    } else if !missing.is_empty() {
+        vectors_of(conn, space, &missing, &mut known)?;
+    }
     let mut names: HashMap<String, Arc<str>> = HashMap::new();
-    let rows = stmt
-        .query_map(params![space], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?, r.get::<_, Vec<u8>>(3)?)))?
-        .filter_map(Result::ok)
-        .map(|(chunk_id, collection, private, blob)| {
+    let units = pointers
+        .into_iter()
+        .filter_map(|(chunk_id, collection, private, hash)| {
+            let vector = known.get(&hash)?.clone();
             let collection = names.entry(collection.clone()).or_insert_with(|| Arc::from(collection.as_str())).clone();
-            Unit { chunk_id, collection, private, vector: normalised(from_blob(&blob)) }
+            Some(Unit { chunk_id, collection, private, vector })
         })
         .collect();
-    Ok(rows)
+    Ok((units, known))
 }
 
 /// The space's vectors, from memory when they are current there.
@@ -1224,19 +1736,26 @@ fn units(conn: &Connection, space: &str) -> rusqlite::Result<Arc<Vec<Unit>>> {
     let generation = GENERATION.load(Ordering::SeqCst);
     // An in-memory database (a test) has no identity to cache under.
     if path.is_empty() {
-        return Ok(Arc::new(load_units(conn, space)?));
+        return Ok(Arc::new(build_units(conn, space, HashMap::new())?.0));
     }
-    if let Ok(mut cache) = VECTOR_CACHE.lock() {
-        if let Some(entry) = cache.as_mut().filter(|c| c.path == path && c.space == space && c.generation == generation) {
-            entry.used = Instant::now();
-            return Ok(entry.units.clone());
-        }
-    }
-    let units = Arc::new(load_units(conn, space)?);
-    let bytes: usize = units.iter().map(|u| u.vector.len() * 4 + 32).sum();
+    let known = match VECTOR_CACHE.lock() {
+        Ok(mut cache) => match cache.as_mut().filter(|c| c.path == path && c.space == space) {
+            Some(entry) if entry.generation == generation => {
+                entry.used = Instant::now();
+                return Ok(entry.units.clone());
+            }
+            // Stale: keep its vectors to build on, the units are made again.
+            Some(_) => cache.take().map(|c| c.by_hash).unwrap_or_default(),
+            None => HashMap::new(),
+        },
+        Err(_) => HashMap::new(),
+    };
+    let (units, by_hash) = build_units(conn, space, known)?;
+    let units = Arc::new(units);
+    let bytes: usize = by_hash.values().map(|q| q.len() + 80).sum::<usize>() + units.len() * 48;
     if bytes <= VECTOR_CACHE_BYTES {
         if let Ok(mut cache) = VECTOR_CACHE.lock() {
-            *cache = Some(SpaceCache { path, space: space.to_string(), generation, units: units.clone(), used: Instant::now() });
+            *cache = Some(SpaceCache { path, space: space.to_string(), generation, units: units.clone(), by_hash, used: Instant::now() });
         }
         start_evictor();
     }
@@ -1261,11 +1780,11 @@ fn start_evictor() {
     });
 }
 
-/// The `limit` chunks of `collections` closest to `query` in `space`, by cosine — exhaustively over
-/// the space held in memory, which for the tens of thousands of chunks a workspace has is a few
-/// milliseconds. `include_private`: local-only sources too.
+/// The `limit` nearest passages of `collections` to `query` in `space`, by cosine, best first —
+/// private ones only with `include_private` (a local model asks). Exact: every passage of the scope
+/// is scored; only the first `limit` are sorted.
 pub fn search_vectors_scoped(conn: &Connection, space: &str, collections: &[String], query: &[f32], limit: usize, include_private: bool) -> rusqlite::Result<Vec<(Hit, f32)>> {
-    if collections.is_empty() || query.is_empty() {
+    if collections.is_empty() || query.is_empty() || limit == 0 {
         return Ok(Vec::new());
     }
     let wanted: HashSet<&str> = collections.iter().map(String::as_str).collect();
@@ -1274,10 +1793,14 @@ pub fn search_vectors_scoped(conn: &Connection, space: &str, collections: &[Stri
     let mut scored: Vec<(i64, f32)> = units
         .iter()
         .filter(|u| (include_private || !u.private) && wanted.contains(&*u.collection) && u.vector.len() == query.len())
-        .map(|u| (u.chunk_id, u.vector.iter().zip(&query).map(|(a, b)| a * b).sum::<f32>()))
+        .map(|u| (u.chunk_id, u.vector.dot(&query)))
         .collect();
-    scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-    scored.truncate(limit);
+    let by_score = |a: &(i64, f32), b: &(i64, f32)| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then(a.0.cmp(&b.0));
+    if scored.len() > limit {
+        scored.select_nth_unstable_by(limit - 1, by_score);
+        scored.truncate(limit);
+    }
+    scored.sort_by(by_score);
     if scored.is_empty() {
         return Ok(Vec::new());
     }
@@ -1346,6 +1869,118 @@ mod tests {
         let gone = refresh(&mut conn, "repo:p", &dir.0, &["docs/adr.md".to_string()]).unwrap();
         assert_eq!(gone.removed, 1);
         assert_eq!(status(&conn, "repo:p", None).unwrap().files, 1);
+    }
+
+    /// A code file's vector is its card: its chunks are words only, the card is the one passage the
+    /// embedder is handed for it, and a word search never returns the card. A file with no
+    /// declarations keeps a vector per chunk; an index of before cards reads its code again once.
+    #[test]
+    fn a_code_file_is_embedded_as_its_card_and_searched_by_its_chunks_words() {
+        let (dir, mut conn) = fixture();
+        std::fs::write(dir.0.join("site.css"), ".cart { color: red; }\n").unwrap();
+        let cols = vec!["repo:p".to_string()];
+        let mut all = files();
+        all.push("site.css".into());
+        refresh(&mut conn, "repo:p", &dir.0, &all).unwrap();
+        let pending = pending_vectors(&conn, "s1", &cols, 100, true).unwrap();
+        let ts: Vec<&String> = pending.iter().map(|(_, text)| text).filter(|t| t.contains("cartTotal")).collect();
+        assert_eq!(ts.len(), 1, "one passage for the code file: {pending:?}");
+        assert!(ts[0].starts_with("\nsrc.ts\n") && ts[0].contains("export function cartTotal"), "it is the card: {:?}", ts[0]);
+        assert!(pending.iter().any(|(_, t)| t.contains(".cart { color: red; }")), "a file with no card keeps its chunks' vectors");
+        let found = search_fts(&conn, &cols, "cartTotal", 5).unwrap();
+        assert_eq!(found.len(), 1, "the card is not found by its words: {found:?}");
+        assert!(found[0].start_line > 0, "the chunk with lines is");
+
+        // An index of before cards: its code files are read again by the rule, and get their card.
+        conn.execute_batch("DELETE FROM chunks WHERE role = 2; UPDATE chunks SET role = 0; DELETE FROM index_meta WHERE key = 'vector_rules';").unwrap();
+        apply_vector_rules(&conn).unwrap();
+        let again = refresh(&mut conn, "repo:p", &dir.0, &all).unwrap();
+        assert_eq!(again.updated, 2, "the two code files are read again, the document is not");
+        let cards: i64 = conn.query_row("SELECT COUNT(*) FROM chunks WHERE role = 2", [], |r| r.get(0)).unwrap();
+        assert_eq!(cards, 1);
+        assert_eq!(refresh(&mut conn, "repo:p", &dir.0, &all).unwrap().updated, 0, "once");
+    }
+
+    /// What a search checks before handing a passage over: a file changed or gone since the index
+    /// read it is stale; one as it was read, or only marked to be read again by a rule, is not.
+    #[test]
+    fn a_file_changed_or_gone_since_it_was_read_is_stale() {
+        let (dir, mut conn) = fixture();
+        refresh(&mut conn, "repo:p", &dir.0, &files()).unwrap();
+        let both = files();
+        assert!(stale_paths(&conn, "repo:p", &dir.0, &both).unwrap().is_empty());
+        conn.execute("UPDATE sources SET size = -1, hash = '' WHERE path = 'src.ts'", []).unwrap();
+        assert!(stale_paths(&conn, "repo:p", &dir.0, &both).unwrap().is_empty(), "a rule's re-read mark is not a change");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        std::fs::write(dir.0.join("src.ts"), "export function otherBranch() {}\n").unwrap();
+        std::fs::remove_file(dir.0.join("docs/adr.md")).unwrap();
+        assert_eq!(stale_paths(&conn, "repo:p", &dir.0, &both).unwrap(), both);
+        assert!(stale_paths(&conn, "repo:p", &dir.0, &["never/indexed.ts".to_string()]).unwrap().is_empty(), "only what the index holds");
+    }
+
+    /// A compaction swaps in a smaller copy with everything still there, and a write while it
+    /// copied keeps the index as it was — nothing that was written is lost to the copy.
+    #[test]
+    fn a_compaction_gives_space_back_and_never_loses_a_write() {
+        let (dir, conn) = fixture();
+        let path = dir.0.join("index.sqlite");
+        let fill = |conn: &Connection| {
+            conn.execute_batch("CREATE TABLE IF NOT EXISTS filler (blob BLOB); INSERT INTO filler SELECT randomblob(4096) FROM (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000) SELECT i FROM n);").unwrap();
+        };
+        fill(&conn);
+        conn.execute_batch("INSERT INTO index_meta (key, value) VALUES ('kept', 'yes'); DELETE FROM filler; PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
+        let writer = Mutex::new(conn);
+        let size = || std::fs::metadata(&path).unwrap().len();
+        let before = size();
+
+        // Written to while it copied: no swap, the write is there.
+        let done = compact_file(&path, &writer, 1, || {
+            writer.lock().unwrap().execute("INSERT INTO index_meta (key, value) VALUES ('during', 'yes')", []).unwrap();
+        })
+        .unwrap();
+        assert_eq!(done, None);
+        assert!(!compact_copy_of(&path).exists(), "the copy is thrown away");
+        let has = |key: &str| writer.lock().unwrap().query_row("SELECT COUNT(*) FROM index_meta WHERE key = ?1", params![key], |r| r.get::<_, i64>(0)).unwrap() == 1;
+        assert!(has("during"));
+
+        // Left alone: swapped, smaller, everything still there, and the writer works on the new file.
+        let freed = compact_file(&path, &writer, 1, || {}).unwrap();
+        assert!(freed.is_some_and(|bytes| bytes > 4_000_000), "{freed:?}");
+        assert!(size() < before / 2, "{} → {}", before, size());
+        assert!(has("kept") && has("during"));
+        writer.lock().unwrap().execute("INSERT INTO index_meta (key, value) VALUES ('after', 'yes')", []).unwrap();
+        assert!(has("after"));
+        assert!(!compact_copy_of(&path).exists());
+    }
+
+    /// A vector of before the fix is checked against its text once: kept when it is that text's,
+    /// replaced when it was filed under another, and never offered again either way. One stored
+    /// by the fix is never offered at all.
+    #[test]
+    fn an_old_vector_is_checked_against_its_text_and_replaced_only_when_wrong() {
+        let (dir, mut conn) = fixture();
+        let cols = vec!["repo:p".to_string()];
+        refresh(&mut conn, "repo:p", &dir.0, &files()).unwrap();
+        let pending = pending_vectors(&conn, "s1", &cols, 100, true).unwrap();
+        assert!(pending.len() >= 2);
+        // Before the fix: stored by chunk id, unchecked — the first one right, the second filed
+        // under its text but made of another.
+        let old: Vec<(i64, Vec<f32>)> = pending.iter().enumerate().map(|(i, (id, _))| (*id, if i == 1 { vec![0.0, 1.0] } else { vec![1.0, 0.0] })).collect();
+        store_vectors(&mut conn, "s1", &old).unwrap();
+        assert_eq!(count_unchecked_vectors(&conn, "s1", &cols, true).unwrap(), pending.len());
+        let batch = unchecked_vectors(&conn, "s1", &cols, 100, true).unwrap();
+        assert_eq!(batch.len(), pending.len());
+        // Embedded again: every text lands on [1, 0] — so the second one was wrong.
+        let fresh: Vec<Vec<f32>> = batch.iter().map(|_| vec![1.0, 0.001]).collect();
+        assert_eq!(verify_vectors(&mut conn, "s1", &batch, &fresh).unwrap(), 1);
+        assert_eq!(count_unchecked_vectors(&conn, "s1", &cols, true).unwrap(), 0, "each is checked once");
+        let wrong = &batch.iter().position(|(_, _, v)| v == &vec![0.0, 1.0]).map(|i| batch[i].0.clone()).unwrap();
+        let data: Vec<u8> = conn.query_row("SELECT data FROM embeddings WHERE hash = ?1", params![wrong], |r| r.get(0)).unwrap();
+        assert_eq!(from_blob(&data), vec![1.0, 0.001], "replaced by the vector of its own text");
+
+        // Stored by the fix: checked from the start.
+        assert_eq!(store_embedded(&mut conn, "s2", &[pending[0].1.clone()], &[vec![1.0, 0.0]]).unwrap(), 1);
+        assert_eq!(count_unchecked_vectors(&conn, "s2", &cols, true).unwrap(), 0);
     }
 
     #[test]
@@ -1701,6 +2336,71 @@ mod tests {
         let done = apply_docs(&mut conn, "notes:w", "notes", &opened[..1], &HashMap::new(), None).unwrap();
         assert_eq!(done.removed, 1);
         assert!(search_fts(&conn, &cols, "sueldos", 5).unwrap().is_empty());
+    }
+
+    /// **On a real index** (a copy — this rewrites it): what the vector rule lets go, what holding
+    /// the vectors costs cold and after a write, how long a question takes, and whether the
+    /// quantised ranking agrees with the f32 one.
+    ///
+    /// `CODEFLOW_TEST_INDEX=<a copy of index.sqlite> cargo test --lib vectors_on_a_real_index -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn vectors_on_a_real_index() {
+        let path = std::env::var("CODEFLOW_TEST_INDEX").expect("CODEFLOW_TEST_INDEX=<a copy of index.sqlite>");
+        let count = |conn: &Connection, sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        let raw = Connection::open(&path).unwrap();
+        let space: String = raw.query_row("SELECT space FROM embeddings GROUP BY space ORDER BY COUNT(*) DESC LIMIT 1", [], |r| r.get(0)).unwrap();
+        let before = count(&raw, "SELECT COUNT(*) FROM embeddings");
+        let pointed_before = count(&raw, "SELECT COUNT(*) FROM chunks c WHERE EXISTS (SELECT 1 FROM embeddings e WHERE e.hash = c.embed_hash)");
+        drop(raw);
+        let started = Instant::now();
+        let conn = open_at(Path::new(&path)).unwrap();
+        eprintln!("rules applied in {:.1} s", started.elapsed().as_secs_f64());
+        let after = count(&conn, "SELECT COUNT(*) FROM embeddings");
+        let unworthy = count(&conn, "SELECT COUNT(*) FROM chunks c JOIN sources s ON s.id = c.source_id WHERE s.vectors = 0");
+        eprintln!("vectors {before} → {after}; passages pointing at one {pointed_before}; passages now words-only {unworthy}");
+
+        let started = Instant::now();
+        let first = units(&conn, &space).unwrap();
+        eprintln!("cold load: {} passages in {:.2} s", first.len(), started.elapsed().as_secs_f64());
+        written();
+        let started = Instant::now();
+        let again = units(&conn, &space).unwrap();
+        eprintln!("after a write: {} passages in {:.2} s", again.len(), started.elapsed().as_secs_f64());
+
+        // Queries: stored vectors of random passages, read as f32 from the database.
+        let samples: Vec<(String, Vec<f32>)> = {
+            let mut stmt = conn.prepare("SELECT hash, data FROM embeddings WHERE space = ?1 ORDER BY random() LIMIT 200").unwrap();
+            stmt.query_map(params![space], |r| Ok((r.get::<_, String>(0)?, from_blob(&r.get::<_, Vec<u8>>(1)?)))).unwrap().filter_map(Result::ok).collect()
+        };
+        let exact: Vec<(String, Vec<f32>)> = {
+            let mut stmt = conn
+                .prepare("SELECT e.hash, e.data FROM embeddings e WHERE e.space = ?1 AND EXISTS (SELECT 1 FROM chunks c JOIN sources s ON s.id = c.source_id WHERE c.embed_hash = e.hash AND s.vectors = 1)")
+                .unwrap();
+            stmt.query_map(params![space], |r| Ok((r.get::<_, String>(0)?, normalised(from_blob(&r.get::<_, Vec<u8>>(1)?))))).unwrap().filter_map(Result::ok).collect()
+        };
+        let quant: Vec<(String, Quant)> = exact.iter().map(|(h, v)| (h.clone(), Quant::of(v))).collect();
+        let top = |scores: Vec<(&str, f32)>| -> Vec<String> {
+            let mut scores = scores;
+            scores.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+            scores.into_iter().take(10).map(|(h, _)| h.to_string()).collect()
+        };
+        let (mut overlap, mut same_first) = (0usize, 0usize);
+        for (_, q) in &samples {
+            let q = normalised(q.clone());
+            let a = top(exact.iter().map(|(h, v)| (h.as_str(), v.iter().zip(&q).map(|(x, y)| x * y).sum())).collect());
+            let b = top(quant.iter().map(|(h, v)| (h.as_str(), v.dot(&q))).collect());
+            overlap += a.iter().filter(|h| b.contains(h)).count();
+            same_first += usize::from(a.first() == b.first());
+        }
+        eprintln!("int8 vs f32 over {} queries: top-10 overlap {:.1}%, same first {:.1}%", samples.len(), 100.0 * overlap as f64 / (samples.len() * 10) as f64, 100.0 * same_first as f64 / samples.len() as f64);
+
+        let collections: Vec<String> = collection_keys(&conn).unwrap();
+        let started = Instant::now();
+        for (_, q) in samples.iter().take(50) {
+            search_vectors_scoped(&conn, &space, &collections, q, 20, true).unwrap();
+        }
+        eprintln!("a question against every collection: {:.1} ms", started.elapsed().as_secs_f64() * 1000.0 / 50.0);
     }
 
     #[test]

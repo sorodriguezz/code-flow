@@ -38,6 +38,7 @@ const KIND_LABEL: Record<string, TranslationKey> = {
   story: "knowledge.kind.story",
   review: "knowledge.kind.review",
   commit: "knowledge.kind.commit",
+  api: "knowledge.kind.api",
 };
 
 function ago(ms: number | null, t: ReturnType<typeof useT>): string {
@@ -100,7 +101,7 @@ export function AiKnowledgeSettings() {
   const t = useT();
   const ask = useConfirmStore((s) => s.ask);
   const workspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
-  const { workspaceId: loadedWorkspaceId, overview, loadFailed, reindexing, progress, load, reindex, clear, setCloud, setCodeVectors, addFolder, updateFolder, removeFolder, useModel, download, cancelDownload, removeModel } =
+  const { workspaceId: loadedWorkspaceId, overview, loadFailed, reindexing, progress, load, reindex, clear, setCloud, setCodeVectors, setReferenceVectors, addFolder, updateFolder, removeFolder, useModel, download, cancelDownload, removeModel } =
     useKnowledgeStore();
 
   useEffect(() => {
@@ -158,6 +159,13 @@ export function AiKnowledgeSettings() {
           <span>
             {t("knowledge.codeVectors")}
             <span className="block text-[11px] leading-snug text-[var(--cf-text-muted)]">{t("knowledge.codeVectorsHint")}</span>
+          </span>
+        </label>
+        <label className="flex items-start gap-2 text-[12px] text-[var(--cf-text)]">
+          <Checkbox checked={overview.referenceVectors} onChange={(value) => void setReferenceVectors(value)} className="mt-[1px]" />
+          <span>
+            {t("knowledge.referenceVectors")}
+            <span className="block text-[11px] leading-snug text-[var(--cf-text-muted)]">{t("knowledge.referenceVectorsHint")}</span>
           </span>
         </label>
         <div className="overflow-hidden rounded-lg border border-[var(--cf-border)]">
@@ -433,6 +441,13 @@ function EmbeddingStatus({ workspaceId, overview }: { workspaceId: string; overv
           said, so a miss is not a mystery (user, 2026-11-09). */}
       {embeddingModel && pendingVectors > SEMANTIC_SYNC_LIMIT && (
         <span className="text-[11px] leading-snug text-[var(--cf-warning)]">{t("knowledge.semanticPartial", { n: pendingVectors })}</span>
+      )}
+      {/* Maintenance in the background, said so a slower pass is not a mystery (review, 2026-12-08). */}
+      {embeddingModel && (overview.uncheckedVectors ?? 0) > 0 && (
+        <span className="text-[11px] leading-snug text-[var(--cf-text-muted)]">{t("knowledge.uncheckedVectors", { n: overview.uncheckedVectors })}</span>
+      )}
+      {overview.compacting && (
+        <span className="text-[11px] leading-snug text-[var(--cf-text-muted)]">{t("knowledge.compacting")}</span>
       )}
     </div>
   );

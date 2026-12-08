@@ -248,10 +248,17 @@ pub(crate) const TEXT_ONLY_SYSTEM_PROMPT: &str = "Eres un asistente integrado en
 ///   (Vercel's is ~8,500 characters), and a run with no tools has nothing for the others to watch.
 /// - **Plugins kept out of the chats:** each one `false` in `enabledPlugins`, which drops its skills,
 ///   servers and hooks for this run. Verified on 2.1.304 with the init event and the token counts.
+/// - **A limit on parallel sub-agents:** a `PreToolUse` hook on `Agent|Task` that asks the run's gate
+///   (`crate::subagent_gate`). Only when a limit is set; the deny it prints was verified on 2.1.339.
 fn run_settings(inv: &AiInvocation) -> Option<String> {
     let mut settings = serde_json::Map::new();
     if inv.text_only {
         settings.insert("disableAllHooks".to_string(), serde_json::Value::Bool(true));
+    } else if let Some(hook) = &inv.subagent_gate {
+        settings.insert(
+            "hooks".to_string(),
+            serde_json::json!({ "PreToolUse": [{ "matcher": "Agent|Task", "hooks": [{ "type": "command", "command": hook.command, "timeout": 10 }] }] }),
+        );
     }
     if !inv.disabled_plugins.is_empty() {
         let off: serde_json::Map<String, serde_json::Value> =
@@ -272,6 +279,32 @@ pub fn chat_plugins_off() -> Vec<String> {
         .flatten()
         .map(|raw| parse_plugin_ids(&raw))
         .unwrap_or_default()
+}
+
+/// Where the model of Claude Code's sub-agents is stored: `haiku`, `sonnet` or `opus`; unset (or
+/// anything else) is «the same as the main agent», which is Claude Code's own default.
+pub const SUBAGENT_MODEL_KEY: &str = "claude_subagent_model";
+
+/// The variable Claude Code reads it from. Verified on 2.1.339: with `haiku` a sub-agent ran on
+/// `claude-haiku-5-5` while the main agent stayed on Opus. Per its docs it outranks the model a
+/// `Agent` call asks for and the one an agent definition names.
+pub const SUBAGENT_MODEL_ENV: &str = "CLAUDE_CODE_SUBAGENT_MODEL";
+
+/// The sub-agents' model setting — see [`SUBAGENT_MODEL_KEY`]. `None` when unset or unreadable.
+pub fn subagent_model() -> Option<&'static str> {
+    crate::ai_usage::with_conn(|conn| crate::db::queries::get_setting(conn, SUBAGENT_MODEL_KEY).ok().flatten())
+        .flatten()
+        .and_then(|raw| parse_subagent_model(&raw))
+}
+
+/// One of the three aliases, or `None` — a stale or hand-edited value is not handed to the CLI.
+fn parse_subagent_model(raw: &str) -> Option<&'static str> {
+    match raw.trim() {
+        "haiku" => Some("haiku"),
+        "sonnet" => Some("sonnet"),
+        "opus" => Some("opus"),
+        _ => None,
+    }
 }
 
 fn parse_plugin_ids(raw: &str) -> Vec<String> {
@@ -490,6 +523,17 @@ impl AiEngine for ClaudeEngine {
             dirs.dedup();
             for dir in dirs {
                 cmd.arg(format!("--add-dir={dir}"));
+            }
+        }
+        // The sub-agents' model, in the environment: Claude Code has no flag for it. Unset means
+        // they run on the main agent's model, as they always did.
+        if let Some(model) = inv.subagent_model {
+            cmd.env(SUBAGENT_MODEL_ENV, model);
+        }
+        // The gate's hook reaches the app the way `cf` does from a terminal, naming the run's gate.
+        if let Some(hook) = inv.subagent_gate.as_ref().filter(|_| !inv.text_only) {
+            for (key, value) in &hook.env {
+                cmd.env(key, value);
             }
         }
         if let Some(dir) = inv.cwd {
@@ -1899,6 +1943,47 @@ mod tests {
 
         let plain = command_args(&ClaudeEngine.build_command("claude", &AiInvocation::new("hola", "")));
         assert!(!plain.iter().any(|a| a == "--settings"), "{plain:?}");
+    }
+
+    #[test]
+    fn a_subagent_limit_adds_its_hook_and_nothing_without_one() {
+        let mut inv = AiInvocation::new("hola", "");
+        inv.subagent_gate = Some(crate::subagent_gate::Hook {
+            id: "g1".into(),
+            limit: 2,
+            command: "'/app/cf' subagents".into(),
+            env: vec![(crate::subagent_gate::GATE_ENV.into(), "g1".into())],
+        });
+        let cmd = ClaudeEngine.build_command("claude", &inv);
+        let args = command_args(&cmd);
+        let at = args.iter().position(|a| a == "--settings").expect("run settings");
+        let settings: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&args[at + 1]).unwrap()).unwrap();
+        assert_eq!(settings["hooks"]["PreToolUse"][0]["matcher"], "Agent|Task");
+        assert_eq!(settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"], "'/app/cf' subagents");
+        assert!(cmd.as_std().get_envs().any(|(key, value)| key == crate::subagent_gate::GATE_ENV && value.is_some_and(|v| v == "g1")));
+
+        let plain = command_args(&ClaudeEngine.build_command("claude", &AiInvocation::new("hola", "")));
+        assert!(!plain.iter().any(|a| a == "--settings"), "{plain:?}");
+    }
+
+    #[test]
+    fn subagent_model_goes_in_the_environment_only_when_chosen() {
+        let env_of = |cmd: &Command| -> Option<String> {
+            cmd.as_std()
+                .get_envs()
+                .find(|(key, _)| *key == SUBAGENT_MODEL_ENV)
+                .and_then(|(_, value)| value.map(|v| v.to_string_lossy().to_string()))
+        };
+        let mut inv = AiInvocation::new("hola", "");
+        inv.subagent_model = parse_subagent_model("haiku");
+        assert_eq!(env_of(&ClaudeEngine.build_command("claude", &inv)).as_deref(), Some("haiku"));
+
+        let plain = ClaudeEngine.build_command("claude", &AiInvocation::new("hola", ""));
+        assert!(plain.as_std().get_envs().all(|(key, _)| key != SUBAGENT_MODEL_ENV));
+
+        assert_eq!(parse_subagent_model(" opus "), Some("opus"));
+        assert_eq!(parse_subagent_model(""), None);
+        assert_eq!(parse_subagent_model("claude-haiku-5-5"), None);
     }
 
     /// A plugin a chat kept out is missing from that run's report by choice: it is remembered as
