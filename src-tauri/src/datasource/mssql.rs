@@ -61,22 +61,31 @@ impl MssqlSession {
 
         // A named instance (`HOST\SQLEXPRESS`) listens on a port assigned at startup; the SQL
         // Browser service on UDP 1434 is the only way to find out which. `connect_named` asks it.
-        let tcp = if config.host.contains('\\') || tds.get_addr().contains('\\') {
-            use tiberius::SqlBrowser;
-            TcpStream::connect_named(&tds)
+        //
+        // The dial and the login run under the connection's timeout, like every other engine's. A
+        // host behind a VPN that isn't up, or a firewall that drops rather than refuses, never
+        // answers the SYN — and without a bound the explorer row spun for as long as the OS felt
+        // like retrying, with no error to read and every later expand queued behind it.
+        let handshake = async {
+            let tcp = if config.host.contains('\\') || tds.get_addr().contains('\\') {
+                use tiberius::SqlBrowser;
+                TcpStream::connect_named(&tds)
+                    .await
+                    .map_err(|e| describe_db_error(&config, &label, &e.to_string()))?
+            } else {
+                TcpStream::connect(tds.get_addr())
+                    .await
+                    .map_err(|e| describe_db_error(&config, &label, &e.to_string()))?
+            };
+            // TDS round trips are small and latency-bound; Nagle would add 40ms to every one.
+            let _ = tcp.set_nodelay(true);
+            Client::connect(tds, tcp.compat_write())
                 .await
-                .map_err(|e| describe_db_error(&config, &label, &e.to_string()))?
-        } else {
-            TcpStream::connect(tds.get_addr())
-                .await
-                .map_err(|e| describe_db_error(&config, &label, &e.to_string()))?
+                .map_err(|e| describe_db_error(&config, &label, &e.to_string()))
         };
-        // TDS round trips are small and latency-bound; Nagle would add 40ms to every one.
-        let _ = tcp.set_nodelay(true);
-
-        let client = Client::connect(tds, tcp.compat_write())
+        let client = tokio::time::timeout(config.connect_timeout(), handshake)
             .await
-            .map_err(|e| describe_db_error(&config, &label, &e.to_string()))?;
+            .map_err(|_| describe_db_error(&config, &label, "connection timed out"))??;
 
         let mut session = Self {
             client: Mutex::new(client),

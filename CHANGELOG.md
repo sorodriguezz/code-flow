@@ -16,6 +16,13 @@ Cómo usarlo:
   y el workflow deja un aviso.
 -->
 
+## 3.0.9
+
+### 🐛 Corregido
+
+- **Una conexión SQL Server que no responde ya no se queda cargando para siempre.** Si el servidor no contestaba (VPN apagada, un firewall que descarta en vez de rechazar), la conexión mostraba la ruedita en vez de la flecha, sin ningún error, y todo lo que abrías después quedaba esperando detrás. Ahora respeta el tiempo de espera de la conexión (15 segundos si no pusiste otro) y muestra el error debajo de la conexión.
+- **Las conexiones con Microsoft Entra ID (`az login`) ya no se cuelgan esperando a la CLI de Azure.** Si `az` se quedaba esperando un inicio de sesión que nadie veía, la conexión no avanzaba nunca. Ahora espera hasta 45 segundos y, si no llega el token, dice que corras `az account get-access-token` en una terminal para ver qué pasa (casi siempre, una sesión vencida que pide `az login`).
+
 ## 3.0.8
 
 ### 🚀 Mejorado

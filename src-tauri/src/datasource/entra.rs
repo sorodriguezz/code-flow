@@ -143,9 +143,23 @@ pub(crate) async fn cli_token(tenant: &str, resource: &str) -> Result<String, St
     if !tenant.is_empty() {
         cmd.args(["--tenant", tenant]);
     }
+    // Bounded: `az` can stall on a token refresh that wants a browser or MFA prompt nobody sees,
+    // and a connection waiting on it looked like a database that never answered. `kill_on_drop`
+    // so the timed-out CLI doesn't linger, and no stdin so it can't sit on a question.
+    cmd.stdin(std::process::Stdio::null()).kill_on_drop(true);
     // The CLI writes progress and warnings to stderr and the JSON to stdout, so they are read
     // separately: a warning about an upcoming CLI version must not end up parsed as a token.
-    let output = cmd.output().await.map_err(|e| {
+    let output = tokio::time::timeout(CLI_TOKEN_TIMEOUT, cmd.output())
+        .await
+        .map_err(|_| {
+            format!(
+                "The Azure CLI didn't hand over a token within {} seconds. Run `az account \
+                 get-access-token` in a terminal to see what it is waiting for — usually an \
+                 expired session that needs `az login`.",
+                CLI_TOKEN_TIMEOUT.as_secs()
+            )
+        })?
+        .map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             "The Azure CLI (`az`) isn't installed, or isn't on this app's PATH. Install it and run \
              `az login`, or switch this connection to a service principal."
@@ -183,6 +197,10 @@ pub(crate) async fn cli_token(tenant: &str, resource: &str) -> Result<String, St
     }
     Ok(parsed.access_token)
 }
+
+/// How long `az account get-access-token` gets. Generous — a cold CLI on a slow machine takes
+/// several seconds, and a refresh against the directory a few more — but finite.
+const CLI_TOKEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
 
 /// `az` on Unix; `az.cmd` on Windows, where the CLI is a batch shim that `CreateProcess` will not
 /// run under its bare name.
