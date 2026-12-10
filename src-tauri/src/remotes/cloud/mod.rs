@@ -67,6 +67,10 @@ pub fn http() -> &'static reqwest::Client {
         reqwest::Client::builder()
             .timeout(TIMEOUT)
             .pool_idle_timeout(POOL_IDLE)
+            // A storage account with public access off is reached through its private endpoint
+            // even where this machine's DNS hands out the public address for the regular name —
+            // see `crate::private_link`. The certificate is still checked against the regular name.
+            .dns_resolver(crate::private_link::resolver())
             .build()
             .expect("a client with no TLS overrides always builds")
     })
@@ -263,15 +267,55 @@ pub fn iso8601_seconds(value: &str) -> u64 {
 /// where the service says which.
 pub async fn explain(operation: &str, response: reqwest::Response) -> String {
     let status = response.status();
+    let host = response.url().host_str().unwrap_or_default().to_string();
     let body = response.text().await.unwrap_or_default();
     let detail = xml_text(&body, "Message")
         .or_else(|| xml_text(&body, "Code"))
         .or_else(|| xml_text(&body, "AuthenticationErrorDetail"))
         .unwrap_or_else(|| body.chars().take(200).collect());
-    if detail.trim().is_empty() {
+    let plain = if detail.trim().is_empty() {
         format!("Couldn't {operation}: {status}")
     } else {
         format!("Couldn't {operation}: {status} — {}", detail.trim())
+    };
+    // The JSON services (Table) put the code in `odata.error.code`; a scan finds it either way.
+    let code = xml_text(&body, "Code").unwrap_or_else(|| {
+        if body.contains("AuthorizationPermissionMismatch") {
+            "AuthorizationPermissionMismatch".into()
+        } else if body.contains("AuthorizationFailure") {
+            "AuthorizationFailure".into()
+        } else {
+            String::new()
+        }
+    });
+    match why_forbidden(status.as_u16(), &code, &host) {
+        Some(why) => format!("{plain}\n\n{why}"),
+        None => plain,
+    }
+}
+
+/// What a 403 from Azure Storage means, when its code says. The two read alike in the portal's
+/// words ("not authorized to perform this operation") and need opposite fixes: one is the network
+/// path, which no role assignment changes, the other is a missing data role.
+fn why_forbidden(status: u16, code: &str, host: &str) -> Option<String> {
+    if status != 403 {
+        return None;
+    }
+    let service = host.split('.').nth(1).unwrap_or("this service");
+    match code {
+        "AuthorizationFailure" => Some(format!(
+            "The account refused the network path, not your permissions: it only accepts traffic from \
+             allowed networks (public access off, or a firewall). From here {host} reaches its public \
+             address and no private endpoint for `{service}` could be found in DNS — the account may \
+             have private endpoints for other services only. Connect from an allowed network, or ask \
+             for a private endpoint for `{service}`."
+        )),
+        "AuthorizationPermissionMismatch" => Some(format!(
+            "The network let you through; your identity lacks a data role for `{service}` on this \
+             account (for example Storage Blob Data Reader, Storage Queue Data Reader or Storage \
+             Table Data Reader). Reader on the account is not enough to read its data."
+        )),
+        _ => None,
     }
 }
 
@@ -301,6 +345,16 @@ pub fn unescape(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_forbidden_answer_says_whether_it_was_the_network_or_the_role() {
+        let network = why_forbidden(403, "AuthorizationFailure", "acct.blob.core.windows.net").unwrap();
+        assert!(network.contains("network path") && network.contains("`blob`"), "{network}");
+        let role = why_forbidden(403, "AuthorizationPermissionMismatch", "acct.queue.core.windows.net").unwrap();
+        assert!(role.contains("data role") && role.contains("`queue`"), "{role}");
+        assert_eq!(why_forbidden(403, "AuthenticationFailed", "acct.blob.core.windows.net"), None);
+        assert_eq!(why_forbidden(404, "AuthorizationFailure", "acct.blob.core.windows.net"), None);
+    }
 
     #[test]
     fn a_browser_path_splits_into_a_container_and_a_key() {

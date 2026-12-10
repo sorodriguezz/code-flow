@@ -239,6 +239,19 @@ export function ServiceEditor({
 
   /** Everything except this service — you cannot wait for yourself. */
   const others = useMemo(() => services.filter((row) => row.id !== service?.id), [services, service?.id]);
+  /** `others` by group, for "waits for": this service's own group first — what a service waits for
+   *  is nearly always beside it — then the rest in their order, the ungrouped last. */
+  const dependencyGroups = useMemo(() => {
+    // A group_id whose group is gone still gets its own line rather than losing its services.
+    const order = [groupId, ...groups.map((g) => g.id), ...others.map((row) => row.group_id ?? ""), ""];
+    return [...new Set(order)]
+      .map((key) => ({
+        key: key || "__none__",
+        name: key ? (groups.find((g) => g.id === key)?.name ?? key) : t("services.ungrouped"),
+        members: others.filter((row) => (row.group_id ?? "") === key),
+      }))
+      .filter((entry) => entry.members.length > 0);
+  }, [others, groups, groupId, t]);
 
   const pick = (candidate: ServiceCandidate) => {
     setCommand(candidate.command);
@@ -380,7 +393,7 @@ export function ServiceEditor({
       icon={Server}
       title={service ? t("services.editTitle") : t("services.newService")}
       subtitle={service ? service.name : t("services.newServiceSubtitle")}
-      width="max-w-2xl"
+      width="max-w-2xl lg:max-w-5xl"
       busy={saving}
       dismissOnBackdrop={false}
       onClose={onClose}
@@ -403,7 +416,11 @@ export function ServiceEditor({
         </>
       }
     >
-      <div className="min-h-0 flex-1 overflow-y-auto px-5 text-[12px]">
+      {/* Two columns where the window has room for them: what the service is (where, what, advanced)
+          on the left, how it lives among the others (options, with the long "waits for" list) on the
+          right — one tall column of both meant scrolling past every other service to reach Save. */}
+      <div className="min-h-0 flex-1 overflow-y-auto px-5 text-[12px] lg:grid lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)] lg:gap-x-6">
+        <div className="min-w-0">
         {/* ── Where ─────────────────────────────────────────────────────────────── */}
         <FormSection title={t("services.section.where")}>
           <FormRow label={t("services.repository")} hint={t("services.repositoryHint")}>
@@ -554,65 +571,6 @@ export function ServiceEditor({
           </FormRow>
         </FormSection>
 
-        {/* ── Options ───────────────────────────────────────────────────────────── */}
-        {/* How it lives among the others: the group it starts with, what it waits for, what
-            happens when it falls over. */}
-        <FormSection title={t("services.section.options")}>
-          <FormRow label={t("services.group")}>
-            <Select
-              value={groupId}
-              onChange={(value) => {
-                if (value === "__new__") void newGroup();
-                else setGroupId(value);
-              }}
-              size="field"
-              ariaLabel={t("services.group")}
-              options={[
-                { value: "", label: t("services.ungrouped") },
-                ...groups.map((group) => ({ value: group.id, label: group.name })),
-                { value: "__new__", label: t("services.newGroupOption") },
-              ]}
-            />
-          </FormRow>
-          {/* Only once there is something to wait for. On the first service of a workspace the
-              row could only say that it had nothing to offer. */}
-          {others.length > 0 && (
-            <FormRow label={t("services.dependsOn")} hint={t("services.dependsOnHint")}>
-              <div className="flex flex-wrap gap-1.5 py-1">
-                {others.map((candidate) => {
-                  const on = deps.includes(candidate.id);
-                  const group = groups.find((g) => g.id === candidate.group_id);
-                  return (
-                    <button
-                      key={candidate.id}
-                      type="button"
-                      onClick={() =>
-                        setDeps((prev) => (on ? prev.filter((id) => id !== candidate.id) : [...prev, candidate.id]))
-                      }
-                      aria-pressed={on}
-                      className={`flex h-[22px] items-center gap-1.5 rounded-full border pl-1.5 pr-2 text-[11px] transition-colors duration-100 ${
-                        on
-                          ? "border-[var(--cf-accent)] bg-[var(--cf-accent-soft)] text-[var(--cf-accent)]"
-                          : "border-[var(--cf-border)] text-[var(--cf-text-muted)] hover:border-[var(--cf-accent)] hover:text-[var(--cf-text)]"
-                      }`}
-                    >
-                      <StatusGlyph status={runtime[candidate.id]?.status ?? "stopped"} size={6} />
-                      {candidate.name}
-                      {group && <span className="opacity-60">· {group.name}</span>}
-                    </button>
-                  );
-                })}
-              </div>
-            </FormRow>
-          )}
-          <FormRow label="">
-            <label className="flex min-h-[30px] w-fit cursor-pointer items-center gap-2 text-[12px] text-[var(--cf-text)]">
-              <Checkbox checked={autorestart} onChange={setAutorestart} />
-              <HintedText hint={t("services.autorestartHint")}>{t("services.autorestart")}</HintedText>
-            </label>
-          </FormRow>
-        </FormSection>
-
         {/* ── Advanced ──────────────────────────────────────────────────────────── */}
         {/* Readiness lives here. "Automatic" is right for nearly everything — it finds the port by
             itself and recognises a task that finished — and a six-way choice in the middle of the
@@ -751,6 +709,79 @@ export function ServiceEditor({
             </div>
           </FormRow>
         </FormSection>
+        </div>
+        <div className="min-w-0 border-t border-[var(--cf-border)] lg:border-l lg:border-t-0 lg:pl-6">
+        {/* ── Options ───────────────────────────────────────────────────────────── */}
+        {/* How it lives among the others: the group it starts with, what it waits for, what
+            happens when it falls over. */}
+        <FormSection title={t("services.section.options")}>
+          <FormRow label={t("services.group")}>
+            <Select
+              value={groupId}
+              onChange={(value) => {
+                if (value === "__new__") void newGroup();
+                else setGroupId(value);
+              }}
+              size="field"
+              ariaLabel={t("services.group")}
+              options={[
+                { value: "", label: t("services.ungrouped") },
+                ...groups.map((group) => ({ value: group.id, label: group.name })),
+                { value: "__new__", label: t("services.newGroupOption") },
+              ]}
+            />
+          </FormRow>
+          {/* Only once there is something to wait for. On the first service of a workspace the
+              row could only say that it had nothing to offer. */}
+          {others.length > 0 && (
+            <FormRow label={t("services.dependsOn")} hint={t("services.dependsOnHint")}>
+              {/* One line of chips per group, its name once at the head of it, rather than every
+                  chip carrying "· group": forty services were forty suffixes. */}
+              <div className="flex flex-col gap-2 py-1">
+                {dependencyGroups.map(({ key, name, members }) => (
+                  <div key={key} className="min-w-0">
+                    {dependencyGroups.length > 1 && (
+                      <div className="mb-1 text-[10.5px] font-medium uppercase tracking-[0.05em] text-[var(--cf-text-faint)]">
+                        {name}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap gap-1.5">
+                      {members.map((candidate) => {
+                        const on = deps.includes(candidate.id);
+                        return (
+                          <button
+                            key={candidate.id}
+                            type="button"
+                            onClick={() =>
+                              setDeps((prev) => (on ? prev.filter((id) => id !== candidate.id) : [...prev, candidate.id]))
+                            }
+                            aria-pressed={on}
+                            className={`flex h-[22px] items-center gap-1.5 rounded-full border pl-1.5 pr-2 text-[11px] transition-colors duration-100 ${
+                              on
+                                ? "border-[var(--cf-accent)] bg-[var(--cf-accent-soft)] text-[var(--cf-accent)]"
+                                : "border-[var(--cf-border)] text-[var(--cf-text-muted)] hover:border-[var(--cf-accent)] hover:text-[var(--cf-text)]"
+                            }`}
+                          >
+                            <StatusGlyph status={runtime[candidate.id]?.status ?? "stopped"} size={6} />
+                            {candidate.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </FormRow>
+          )}
+          <FormRow label="">
+            <label className="flex min-h-[30px] w-fit cursor-pointer items-center gap-2 text-[12px] text-[var(--cf-text)]">
+              <Checkbox checked={autorestart} onChange={setAutorestart} />
+              <HintedText hint={t("services.autorestartHint")}>{t("services.autorestart")}</HintedText>
+            </label>
+          </FormRow>
+        </FormSection>
+
+        </div>
       </div>
     </ApiModal>
   );

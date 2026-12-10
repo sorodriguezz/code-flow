@@ -225,6 +225,13 @@ function RefChip({
       }}
     >
       <Icon size={11} className="shrink-0" />
+      {/* The checked-out branch says so in words: a heavier chip alone was too quiet to tell it
+          from the branch next to it. */}
+      {isCurrent && (
+        <span className="shrink-0 rounded-[3px] px-[3px] text-[9px] font-bold uppercase leading-[13px] tracking-wide" style={{ background: hue, color: "var(--cf-surface-solid, var(--cf-surface))" }}>
+          HEAD
+        </span>
+      )}
       <span className="truncate">{commitRef.name}</span>
     </span>
   );
@@ -769,7 +776,13 @@ const CommitTable = memo(function CommitTable() {
     [commits, narrowed, headId, workingCount, stashes],
   );
   const pseudo = shaped.pseudo;
-  const layout = useMemo(() => computeGraphLayout(shaped.commits, shaped.side), [shaped]);
+  // Lane 0 — the accent — is kept for where you are: the working tree's row when it is on top of
+  // HEAD, HEAD otherwise. Not for whichever branch moved last.
+  const pinnedRow = shaped.pseudo.has(WORKING_ROW_ID) ? WORKING_ROW_ID : headId;
+  const layout = useMemo(
+    () => computeGraphLayout(shaped.commits, shaped.side, pinnedRow),
+    [shaped, pinnedRow],
+  );
 
   /**
    * Which row is open, and how much room its files take under it.
@@ -1228,18 +1241,27 @@ const CommitTable = memo(function CommitTable() {
                 stroke="var(--cf-text-faint)"
                 strokeWidth={1.5}
               />
-            ) : // HEAD as a ring filled with the sheet, so it reads as "you are here" rather than as one
-            // more commit — and it stays a ring on a selected row, where the wash shows around it.
+            ) : // HEAD as a target — a halo, a ring and a dot in it — so it reads as "you are here"
+            // rather than as one more commit. A bare ring was too close to the dashed working-tree
+            // ring and, hollow, looked like a commit missing its dot (user's report, 2026-12-10).
             r.commit.id === headCommitId ? (
-              <circle
-                key={r.commit.id}
-                cx={laneX(r.lane)}
-                cy={rowY(r.row)}
-                r={HEAD_RADIUS}
-                fill="var(--cf-surface-solid, var(--cf-surface))"
-                stroke={laneColor(r.lane)}
-                strokeWidth={2.5}
-              />
+              <g key={r.commit.id}>
+                <circle
+                  cx={laneX(r.lane)}
+                  cy={rowY(r.row)}
+                  r={HEAD_RADIUS + 3}
+                  fill={`color-mix(in oklab, ${laneColor(r.lane)} 22%, transparent)`}
+                />
+                <circle
+                  cx={laneX(r.lane)}
+                  cy={rowY(r.row)}
+                  r={HEAD_RADIUS}
+                  fill="var(--cf-surface-solid, var(--cf-surface))"
+                  stroke={laneColor(r.lane)}
+                  strokeWidth={2}
+                />
+                <circle cx={laneX(r.lane)} cy={rowY(r.row)} r={2.25} fill={laneColor(r.lane)} />
+              </g>
             ) : (
               <circle key={r.commit.id} cx={laneX(r.lane)} cy={rowY(r.row)} r={DOT_RADIUS} fill={laneColor(r.lane)} />
             ),

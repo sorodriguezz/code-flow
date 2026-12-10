@@ -16,6 +16,19 @@ Cómo usarlo:
   y el workflow deja un aviso.
 -->
 
+## 3.0.8
+
+### 🚀 Mejorado
+
+- **El editor de servicios ya no obliga a hacer tanto scroll.** En ventanas anchas se abre más ancho y en dos columnas: a la izquierda dónde se ejecuta, qué se ejecuta y las opciones avanzadas; a la derecha el grupo, de qué servicios depende y el reinicio automático. La lista «Espera a» va agrupada: el grupo del servicio primero, el nombre de cada grupo una sola vez y no repetido en cada servicio.
+
+### 🐛 Corregido
+
+- **El grafo de Git ya no le da el color de acento a una rama que no es la tuya.** Con «Todas las ramas», la primera línea (la del color de acento) era la de la rama con el commit más reciente, así que parecía que estabas en ella. Ahora la línea de acento es siempre la de la rama en la que estás, del mismo color que en la barra lateral. El commit donde estás (HEAD) se marca con un punto relleno dentro de un anillo y un halo, en vez de un anillo vacío, y la etiqueta de tu rama dice «HEAD». Además, cuando dos ramas se juntan, el grafo ya no deja abierta una línea vacía hacia abajo.
+- **Las conexiones Redis con Microsoft Entra ID (`az login`) abren más rápido y explican por qué no conectan.** La app buscaba en el llavero una contraseña que esas conexiones no usan, y eso sumaba varios segundos a cada conexión. Ahora ya no la busca. Si la conexión no responde a tiempo, el error dice a qué dirección se conectó (en un Redis con private link, el nombre normal) y cuánto esperó, en vez de un «timed out» a secas. Si lo que demora es el token de Entra ID, también lo dice.
+- **Azure Storage llega por el private endpoint aunque tu DNS no lo resuelva solo.** En muchas VPN, el nombre normal de una cuenta (`cuenta.queue.core.windows.net`) resuelve a la IP pública y solo el nombre `privatelink` resuelve a la privada. Si la cuenta tiene el acceso público desactivado, eso terminaba en un 403. Ahora, cuando un nombre solo da IPs públicas, CodeFlow prueba sus variantes `privatelink` y, si alguna da una IP privada, se conecta ahí, validando el certificado con el nombre normal. No hay cuentas ni zonas fijas: sirve para cualquier servicio (Blob, File, Queue, Table, Data Lake) y cualquier nube de Azure. Si no hay endpoint privado, todo sigue igual que antes.
+- **Un 403 de Azure Storage dice si es la red o el permiso.** «This request is not authorized to perform this operation» puede significar dos cosas con arreglos opuestos. Ahora el error explica cuál es: la red (la cuenta solo acepta redes permitidas y no hay endpoint privado para ese servicio) o el rol (te falta un rol de datos, como Storage Blob Data Reader; con Reader sobre la cuenta no alcanza).
+
 ## 3.0.7
 
 ### ✨ Nuevo

@@ -22,9 +22,12 @@ export interface GraphLayout {
 /**
  * The lane palette.
  *
- * **Lane 0 follows the accent.** It is the first-parent line of whatever sits on top of the history
- * — almost always the branch being worked on — so the line you are standing on wears the app's own
- * colour, and changes with it when the accent does. A CSS variable rather than a hex, which the SVG
+ * **Lane 0 follows the accent.** It is the first-parent line of the commit you are standing on
+ * (`pinned` in `computeGraphLayout`: HEAD, or the working tree's row on top of it), so the line you
+ * are on wears the app's own colour — the colour the sidebar gives the checked-out branch — and
+ * changes with it when the accent does. It used to be whatever sat on top of the history, which on
+ * "all branches" is whichever branch moved last: another branch wore the accent and read as the one
+ * checked out (user's report, 2026-12-10). A CSS variable rather than a hex, which the SVG
  * strokes resolve at paint time. (The ref chips no longer wear their lane: they are coloured by kind
  * — see `REF_HUE` in `GraphView`.)
  *
@@ -50,12 +53,20 @@ export const LANE_COLORS = [
  * `side` names rows that hang off the history without being part of it — the stashes. They take a
  * free lane for their own row and hold none for their parent, so the line into the commit they
  * were made on is a short branch and never a lane that runs on below it.
+ *
+ * `pinned` is the row lane 0 is kept for: nothing above it takes that lane, so it and its
+ * first-parent line run down lane 0 — the accent — wherever it sits in the history. Ignored when it
+ * is not among `commits` (a filtered history), so a lane is never held for a row that never comes.
  */
-export function computeGraphLayout(commits: CommitInfo[], side: ReadonlySet<string> = new Set()): GraphLayout {
+export function computeGraphLayout(
+  commits: CommitInfo[],
+  side: ReadonlySet<string> = new Set(),
+  pinned: string | null = null,
+): GraphLayout {
   const indexById = new Map<string, number>();
   commits.forEach((c, i) => indexById.set(c.id, i));
 
-  const activeLanes: (string | null)[] = [];
+  const activeLanes: (string | null)[] = pinned && indexById.has(pinned) ? [pinned] : [];
   const rows: GraphRow[] = new Array(commits.length);
 
   const findFreeLane = (): number => {
@@ -71,6 +82,12 @@ export function computeGraphLayout(commits: CommitInfo[], side: ReadonlySet<stri
       lane = findFreeLane();
     }
     activeLanes[lane] = null;
+    // Two lines that meet here end here. A branch that forked off a commit holds a slot waiting for
+    // it as well as the line it lies on; the extra slot, left behind, was a lane kept open down the
+    // rest of the history for a commit already drawn.
+    activeLanes.forEach((slot, i) => {
+      if (slot === commit.id) activeLanes[i] = null;
+    });
 
     if (side.has(commit.id)) {
       rows[row] = { commit, row, lane };

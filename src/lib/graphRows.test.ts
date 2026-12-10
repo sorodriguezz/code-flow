@@ -50,3 +50,38 @@ describe("pseudo rows", () => {
     expect(layout.edges.some((e) => e.fromRow === 0 && e.toRow === 1)).toBe(true);
   });
 });
+
+describe("the lane you are on", () => {
+  // Two branches off "base": "other" moved last, so it sits on top; HEAD is "mine".
+  const history = [
+    commit("other2", ["other1"]),
+    commit("other1", ["base"]),
+    commit("mine", ["base"]),
+    commit("base", ["root"]),
+    commit("root", []),
+  ];
+  const laneOf = (layout: ReturnType<typeof computeGraphLayout>, id: string) =>
+    layout.rows.find((r) => r.commit.id === id)?.lane;
+
+  it("keeps lane 0 for HEAD's line even when another branch is on top", () => {
+    const layout = computeGraphLayout(history, new Set(), "mine");
+    expect(laneOf(layout, "mine")).toBe(0);
+    expect(laneOf(layout, "base")).toBe(0);
+    expect(laneOf(layout, "root")).toBe(0);
+    expect(laneOf(layout, "other2")).toBe(1);
+    // The branch that met HEAD's line at "base" leaves no lane open below it.
+    expect(layout.laneCount).toBe(2);
+  });
+
+  it("without a pin, or with one not in the history, the top row takes lane 0", () => {
+    expect(laneOf(computeGraphLayout(history), "other2")).toBe(0);
+    expect(laneOf(computeGraphLayout(history, new Set(), "gone"), "other2")).toBe(0);
+  });
+
+  it("the working tree's row on top of HEAD carries the pin down to it", () => {
+    const { commits, side } = withPseudoRows(history, { headId: "mine", workingCount: 2, stashes: [] });
+    const layout = computeGraphLayout(commits, side, WORKING_ROW_ID);
+    expect(laneOf(layout, WORKING_ROW_ID)).toBe(0);
+    expect(laneOf(layout, "mine")).toBe(0);
+  });
+});

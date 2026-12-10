@@ -5,6 +5,7 @@
 #![cfg_attr(all(windows, test), allow(linker_messages))]
 
 mod ado;
+mod private_link;
 /// Azure DevOps, read for a chat's model (the map server's `azure_devops` tool).
 mod ado_agent;
 /// Every command of the app, for a chat's model (`app_commands` / `app_call`).

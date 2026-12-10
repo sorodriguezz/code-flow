@@ -145,7 +145,11 @@ struct CommandFlags {
 impl RedisSession {
     pub async fn open(config: &DbConnectionConfig, database: Option<&str>) -> Result<Self, String> {
         let mut config = config.clone();
-        config.resolve_password();
+        // `az login` keeps the only credential this connection uses; a keychain lookup for a
+        // password it never stored cost seconds of the connect for nothing.
+        if config.auth_method != super::DbAuthMethod::EntraCli {
+            config.resolve_password();
+        }
 
         let index = database
             .filter(|d| !d.is_empty())
@@ -165,11 +169,34 @@ impl RedisSession {
             .set_connection_timeout(Some(config.connect_timeout()));
         let entra = config.auth_method.is_entra().then(|| EntraCredentials::new(&config));
         if let Some(entra) = &entra {
+            // The token first, on its own clock, so that a slow or stuck sign-in says so instead of
+            // surfacing as the connection's bare "timed out". The provider then hands the cached
+            // token to the dial below.
+            match tokio::time::timeout(config.connect_timeout(), entra.fresh()).await {
+                Err(_) => {
+                    return Err(format!(
+                        "Connecting: getting the Microsoft Entra ID token took longer than {} s. Run                          `az account get-access-token --resource {}` in a terminal to see what the sign-in is waiting for.",
+                        config.connect_timeout().as_secs(),
+                        super::entra::REDIS_RESOURCE
+                    ))
+                }
+                Ok(Err(error)) => return Err(describe_db_error(&config, "Connecting", &entra_hint(&config, error))),
+                Ok(Ok(_)) => {}
+            }
             manager_config = manager_config.set_credentials_provider(entra.clone());
         }
+        let dialled = dial_target(&client);
         let manager = client::aio::ConnectionManager::new_with_config(client, manager_config)
             .await
-            .map_err(|e| describe_db_error(&config, "Connecting", &privatelink_hint(&config, entra_hint(&config, redis_error(&e)))))?;
+            .map_err(|e| {
+                let raw = redis_error(&e);
+                let raw = if e.is_timeout() || raw.to_ascii_lowercase().contains("timed out") {
+                    dial_timeout_message(&dialled, &config)
+                } else {
+                    raw
+                };
+                describe_db_error(&config, "Connecting", &privatelink_hint(&config, entra_hint(&config, raw)))
+            })?;
 
         let user = match &entra {
             Some(entra) => entra.signed_in_as().await.map(|oid| format!("Entra ID {oid}")).unwrap_or_else(|| "Entra ID".to_string()),
@@ -583,6 +610,25 @@ fn public_name(host: &str) -> String {
             Some(format!("{name}{}", &zone[".privatelink".len()..]))
         })
         .unwrap_or_else(|| host.to_string())
+}
+
+/// `host:port` as the client will really dial it — after [`public_name`] — for error messages.
+fn dial_target(client: &client::Client) -> String {
+    match client.get_connection_info().addr() {
+        client::ConnectionAddr::Tcp(host, port) | client::ConnectionAddr::TcpTls { host, port, .. } => format!("{host}:{port}"),
+        other => other.to_string(),
+    }
+}
+
+/// A dial that ran out of time, said with where it went and how long it waited: the bare
+/// "timed out" named neither, and a private-link cache dialled by its regular name is exactly the
+/// case where where-it-went is the question.
+fn dial_timeout_message(dialled: &str, config: &DbConnectionConfig) -> String {
+    format!(
+        "{dialled} did not answer within {} s (network or TLS). Check that the VPN is on and that this name \
+         resolves to the cache's private address from this machine.",
+        config.connect_timeout().as_secs()
+    )
 }
 
 /// A certificate refused on a host still named by its private-link address — one in a zone
@@ -2646,6 +2692,20 @@ mod tests {
         assert_eq!(public_name("127.0.0.1"), "127.0.0.1");
     }
 
+    /// A dial that runs out of time names where it went and how long it waited, and is not taken
+    /// for a certificate problem on the way out.
+    #[test]
+    fn a_dial_timeout_names_the_address_and_the_wait() {
+        let mut config = azure_config(serde_json::json!({}));
+        config.host = "amr-x.eastus.privatelink.redis.azure.net".into();
+        let client = build_client(&config, 0).unwrap();
+        let dialled = dial_target(&client);
+        assert_eq!(dialled, "amr-x.eastus.redis.azure.net:10000");
+        let message = describe_db_error(&config, "Connecting", &privatelink_hint(&config, dial_timeout_message(&dialled, &config)));
+        assert!(message.contains("amr-x.eastus.redis.azure.net:10000 did not answer within 15 s"), "{message}");
+        assert!(message.contains("VPN"), "{message}");
+    }
+
     /// A refused certificate on a private-link name says what to change; any other error, or any
     /// other host, is passed through as it came.
     #[test]
@@ -3017,5 +3077,69 @@ mod tests {
             (Value::SimpleString("alpha".into()), Value::Int(2)),
         ]);
         assert_eq!(compact_json(&value), r#"{"zeta":1,"alpha":2}"#);
+    }
+}
+
+/// Live probe against a real server, phase by phase — run by hand:
+/// `CF_REDIS_SPEC='<connection spec JSON>' cargo test datasource::redis::live -- --ignored --nocapture`.
+/// Prints timings and errors only, never the token or a password.
+#[cfg(test)]
+mod live {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[tokio::test]
+    #[ignore]
+    async fn probe_phases() {
+        let Ok(spec) = std::env::var("CF_REDIS_SPEC") else { return };
+        let _ = crate::tls_provider().install_default();
+        let config: DbConnectionConfig = serde_json::from_str(&spec).expect("spec");
+        let t = Instant::now();
+        let token = super::super::entra::access_token(&config, super::super::entra::REDIS_RESOURCE).await;
+        println!("token: {:?} in {:?}", token.as_ref().map(|_| "ok"), t.elapsed());
+        let Ok(token) = token else { return };
+        let user = entra_user(&config, &token).expect("oid");
+        let client = build_client(&config, 0).expect("client");
+        println!("dial: {:?}", client.get_connection_info().addr());
+        let t = Instant::now();
+        let conn = tokio::time::timeout(
+            Duration::from_secs(20),
+            client.get_multiplexed_async_connection_with_config(
+                &client::AsyncConnectionConfig::new().set_connection_timeout(Some(config.connect_timeout())),
+            ),
+        )
+        .await;
+        println!("connect (tcp+tls): {:?} in {:?}", conn.as_ref().map(|r| r.as_ref().map(|_| "ok").map_err(|e| e.to_string())), t.elapsed());
+        let Ok(Ok(mut conn)) = conn else { return };
+        let t = Instant::now();
+        let auth: Result<Result<String, _>, _> = tokio::time::timeout(
+            Duration::from_secs(20),
+            client::cmd("AUTH").arg(&user).arg(&token).query_async::<String>(&mut conn),
+        )
+        .await;
+        println!("auth: {:?} in {:?}", auth.as_ref().map(|r| r.as_ref().map(|s| s.clone()).map_err(|e| e.to_string())), t.elapsed());
+        let t = Instant::now();
+        let info: Result<Result<String, _>, _> =
+            tokio::time::timeout(Duration::from_secs(20), client::cmd("INFO").arg("server").query_async::<String>(&mut conn)).await;
+        println!("info: {:?} in {:?}", info.as_ref().map(|r| r.as_ref().map(|s| s.len()).map_err(|e| e.to_string())), t.elapsed());
+        for with_provider in [false, true] {
+            let t = Instant::now();
+            let mut mc = client::aio::ConnectionManagerConfig::new()
+                .set_number_of_retries(CONNECT_RETRIES)
+                .set_connection_timeout(Some(config.connect_timeout()));
+            if with_provider {
+                mc = mc.set_credentials_provider(EntraCredentials::new(&config));
+            }
+            let m = tokio::time::timeout(Duration::from_secs(40), client::aio::ConnectionManager::new_with_config(build_client(&config, 0).unwrap(), mc)).await;
+            println!("manager(provider={with_provider}): {:?} in {:?}", m.as_ref().map(|r| r.as_ref().map(|_| "ok").map_err(|e| e.to_string())), t.elapsed());
+            if let Ok(Ok(mut m)) = m {
+                let t = Instant::now();
+                let r: Result<String, _> = client::cmd("PING").query_async(&mut m).await;
+                println!("  ping: {:?} in {:?}", r.map_err(|e| e.to_string()), t.elapsed());
+            }
+        }
+        let t = Instant::now();
+        let session = tokio::time::timeout(Duration::from_secs(40), RedisSession::open(&config, None)).await;
+        println!("RedisSession::open: {:?} in {:?}", session.as_ref().map(|r| r.as_ref().map(|_| "ok").map_err(|e| e.clone())), t.elapsed());
     }
 }
