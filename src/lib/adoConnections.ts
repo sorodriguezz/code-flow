@@ -79,9 +79,15 @@ export async function saveAdoConnections(connections: AdoConnection[]): Promise<
 // client builds request paths straight from this value and rejects URLs.
 export function normalizeAdoOrg(input: string): string {
   const trimmed = input.trim().replace(/\/+$/, "");
-  const devAzureMatch = trimmed.match(/^https?:\/\/dev\.azure\.com\/([^/]+)/i);
-  if (devAzureMatch) return devAzureMatch[1];
-  const visualStudioMatch = trimmed.match(/^https?:\/\/([^./]+)\.visualstudio\.com/i);
-  if (visualStudioMatch) return visualStudioMatch[1];
+  // The scheme and a `user@` are optional: `pdr.visualstudio.com` and `dev.azure.com/pdr` are what
+  // a copy from the address bar often leaves.
+  const bare = trimmed.replace(/^https?:\/\//i, "");
+  const slash = bare.indexOf("/");
+  const authority = slash < 0 ? bare : bare.slice(0, slash);
+  const path = slash < 0 ? "" : bare.slice(slash + 1);
+  const host = authority.slice(authority.lastIndexOf("@") + 1);
+  if (host.toLowerCase() === "dev.azure.com") return path.split("/")[0] ?? "";
+  const visualStudio = host.match(/^(.+)\.visualstudio\.com$/i);
+  if (visualStudio) return visualStudio[1];
   return trimmed;
 }

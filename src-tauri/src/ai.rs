@@ -1043,6 +1043,9 @@ pub struct AiInvocation<'a> {
     /// (`crate::subagent_gate`): «Máximo de subagentes en paralelo» and the sub-agents' default
     /// model. Set by [`run_engine`] only when one of them applies; `None` adds no hook.
     pub subagent_gate: Option<crate::subagent_gate::Hook>,
+    /// The chat turn's sub-agents (`crate::subagent_gate::Plan`), set by [`run_engine`]: off, how
+    /// many at once and their model — what each engine applies in its own way when it starts.
+    pub subagents: Option<crate::subagent_gate::Plan>,
     pub asks_tool_permissions: bool,
     /// The chat's «Completo» permissions: a turn that acts asks the user nothing — no guard on
     /// destructive commands, no approval for a saved credential or a destructive app action. Claude
@@ -1548,6 +1551,7 @@ impl<'a> AiInvocation<'a> {
             lean: false,
             disabled_plugins: Vec::new(),
             subagent_gate: None,
+            subagents: None,
             asks_tool_permissions: false,
             full_access: false,
             steer: false,
@@ -3316,7 +3320,11 @@ async fn run_engine(engine: &dyn AiEngine, binary: &str, inv: AiInvocation<'_>) 
     // hook asks, open for the run; and a line in its system prompt so it plans for the limit rather
     // than running into it. A chat turn's composer may choose both (`subagent_gate::within`). Not for
     // a run with no tools, which starts none. Neither: no gate, no hook, no line.
-    let subagent_gate = (engine.id() == "claude" && !inv.text_only && !inv.lean && inv.subagent_gate.is_none())
+    if !inv.text_only && !inv.lean && inv.subagents.is_none() {
+        inv.subagents = crate::subagent_gate::plan(engine.id());
+    }
+    let off = inv.subagents.as_ref().is_some_and(|plan| plan.off);
+    let subagent_gate = (engine.id() == "claude" && !off && !inv.text_only && !inv.lean && inv.subagent_gate.is_none())
         .then(crate::subagent_gate::open)
         .flatten();
     let gate_note: String;

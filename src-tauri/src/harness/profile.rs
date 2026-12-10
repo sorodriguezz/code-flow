@@ -134,10 +134,35 @@ pub struct Status {
     pub architecture_approved: bool,
 }
 
+/// Puts back an approved profile whose file is gone — not in the repository, not in CodeFlow's data —
+/// from the text the approval keeps, into CodeFlow's data (never the repository). Profiles approved
+/// before they moved to CodeFlow's data lived in the repository as an untracked file, and a clean
+/// or a fresh clone takes that away; without this, every verification after it failed on a profile
+/// nobody changed. Only the exact text approved is written (its digest is checked), and nothing is
+/// written over a file that exists, so a changed profile still needs a person's approval. `true`
+/// when it wrote one.
+pub fn restore_approved(root: &Path, approval: &store::Approval) -> bool {
+    restore_approved_in(&crate::paths::harness_profiles_dir(), root, approval)
+}
+
+fn restore_approved_in(base: &Path, root: &Path, approval: &store::Approval) -> bool {
+    let (path, location) = files::profile_location_in(base, root);
+    if location != files::ProfileWhere::Codeflow || path.exists() || approval.body.trim().is_empty() {
+        return false;
+    }
+    if super::sha256(approval.body.as_bytes()) != approval.digest {
+        return false;
+    }
+    std::fs::create_dir_all(path.parent().unwrap_or(base)).is_ok() && std::fs::write(&path, &approval.body).is_ok()
+}
+
 pub fn status(conn: &Connection, project: &Project) -> Status {
     let root = Path::new(&project.local_path);
     let (enabled, source) = super::state_for(conn, project);
     let approval = store::approval(conn, &project.id).ok().flatten();
+    if let Some(approval) = &approval {
+        restore_approved(root, approval);
+    }
     let (path, location) = files::profile_location(root);
     let (text, digest, error, checks) = match files::read_profile(root) {
         Ok(Some((digest, text, profile))) => (text, digest, None, profile.checks),
@@ -251,6 +276,31 @@ mod tests {
             "gitlab_host": null, "sort_order": 0, "created_at": "", "bitbucket_workspace": null, "bitbucket_repo": null
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn an_approved_profile_whose_file_is_gone_is_put_back_from_the_approval() {
+        let repo = crate::harness::candidate::tests::repo(&[("package.json", "{}")]);
+        let root = repo.path();
+        let base = crate::harness::candidate::Scratch::new("hdp-restore").unwrap();
+        let body = "apiVersion: x\nchecks: []\n".to_string();
+        let approval = store::Approval { project_id: "p".into(), digest: crate::harness::sha256(body.as_bytes()), body: body.clone(), approved_by: "a".into(), approved_at: "t".into() };
+        assert!(restore_approved_in(base.path(), root, &approval));
+        let (path, at) = files::profile_location_in(base.path(), root);
+        assert_eq!(at, files::ProfileWhere::Codeflow);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+        assert!(!root.join(".harness").exists(), "never into the repository");
+
+        // A file that exists — changed or not — is never written over.
+        std::fs::write(&path, "changed").unwrap();
+        assert!(!restore_approved_in(base.path(), root, &approval));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "changed");
+
+        // An approval whose text does not match its digest writes nothing.
+        std::fs::remove_file(&path).unwrap();
+        let forged = store::Approval { body: "otro".into(), ..approval };
+        assert!(!restore_approved_in(base.path(), root, &forged));
+        assert!(!path.exists());
     }
 
     #[test]

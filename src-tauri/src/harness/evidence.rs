@@ -71,6 +71,7 @@ fn input_for(project: &Project, root: &Path, base: &str, runner: Option<verify::
             return None;
         }
         let approval = store::approval(conn, &project.id).ok().flatten()?;
+        super::profile::restore_approved(root, &approval);
         let current = files::read_profile(root).ok().flatten().map(|(digest, _, _)| digest);
         Some(RepositoryInput {
             id: super::repository_id(project),
@@ -135,6 +136,11 @@ pub async fn verify_root(project: &Project, root: &Path) -> std::result::Result<
 }
 
 /// What a report says went wrong, one line per policy that did not pass — for an agent to fix.
+/// The report stopped at the profile (`G0-PROFILE` failed or errored): nothing of the code ran.
+fn profile_unusable(report: &Report) -> bool {
+    report.results.iter().any(|result| result.policy == "G0-PROFILE" && matches!(result.status.as_str(), "failed" | "error"))
+}
+
 pub fn failures(report: &Report) -> String {
     report
         .results
@@ -328,6 +334,10 @@ pub fn after_turn(conversation: &str) {
         .ok()
         .flatten();
         let (checks, failures_text) = match report {
+            // No profile to check against — missing, or changed since it was approved — is the
+            // person's to settle in Ajustes › HDP, not the code's: the code was not checked, so the
+            // turn has no checks to report, and no alert (user, 2026-12-10: «es confuso»).
+            Some(report) if profile_unusable(&report) => ("none".to_string(), String::new()),
             Some(report) => {
                 keep(&project, &path, &report, &layout);
                 let text = failures(&report);

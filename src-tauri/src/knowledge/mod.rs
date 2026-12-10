@@ -1010,6 +1010,53 @@ static NEXT: std::sync::Mutex<Option<(Scope, embed::Space)>> = std::sync::Mutex:
 /// battery saving pauses the others and never these. Cleared when the last pass ends.
 static ASKED: AtomicBool = AtomicBool::new(false);
 
+/// How long after a pass nobody asked for the next one waits. Each pass starts the embedder (over a
+/// gigabyte), and a repository being edited asked for one every few minutes: the engine came and
+/// went all day (user report, 2026-12-10, «se enciende cada x tiempo … me vuelve todo más lento»).
+/// What changes in between waits and goes in one pass; a search embeds its own question meanwhile,
+/// and the passages it lacks a vector for are still found by their words.
+const UNASKED_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+/// When the last pass nobody asked for ended (ms), `0` before the first.
+static LAST_UNASKED_END: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The pass held back by [`UNASKED_COOLDOWN`] — the latest scope asked for wins, as in [`NEXT`] —
+/// and whether its timer is set.
+static DEFERRED: std::sync::Mutex<Option<(Scope, embed::Space)>> = std::sync::Mutex::new(None);
+static DEFERRED_ARMED: AtomicBool = AtomicBool::new(false);
+
+fn unix_millis() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// What is left of the cooldown at `now`, if any.
+fn cooldown_left(last_end: u64, now: u64) -> Option<std::time::Duration> {
+    if last_end == 0 {
+        return None;
+    }
+    let cooldown = UNASKED_COOLDOWN.as_millis() as u64;
+    let since = now.saturating_sub(last_end);
+    (since < cooldown).then(|| std::time::Duration::from_millis(cooldown - since))
+}
+
+/// Holds an unasked pass back while the cooldown runs, and sets one timer to run the latest one
+/// when it ends. `false` when it may run now.
+fn defer_unasked(scope: &Scope, space: &embed::Space) -> bool {
+    let Some(left) = cooldown_left(LAST_UNASKED_END.load(Ordering::SeqCst), unix_millis()) else { return false };
+    *DEFERRED.lock().unwrap_or_else(|e| e.into_inner()) = Some((scope.clone(), space.clone()));
+    if !DEFERRED_ARMED.swap(true, Ordering::SeqCst) {
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(left).await;
+            DEFERRED_ARMED.store(false, Ordering::SeqCst);
+            let deferred = DEFERRED.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some((scope, space)) = deferred {
+                vectorize_in_background(scope, space);
+            }
+        });
+    }
+    true
+}
+
 /// [`vectorize_in_background`] for a pass the user asked for — one battery saving does not pause.
 pub fn vectorize_asked(scope: Scope, space: embed::Space) {
     ASKED.store(true, Ordering::SeqCst);
@@ -1019,6 +1066,9 @@ pub fn vectorize_asked(scope: Scope, space: embed::Space) {
 /// Embeds the scope's chunks that have no vector yet ([`index::embeddable`]), in the background, one pass at a time.
 /// Without a local embedding model it does nothing: search stays lexical.
 pub fn vectorize_in_background(scope: Scope, space: embed::Space) {
+    if !ASKED.load(Ordering::SeqCst) && defer_unasked(&scope, &space) {
+        return;
+    }
     let mut next = NEXT.lock().unwrap_or_else(|e| e.into_inner());
     if VECTORIZING.load(Ordering::SeqCst) {
         *next = Some((scope, space));
@@ -1043,9 +1093,18 @@ async fn vectorize(mut scope: Scope, mut space: embed::Space) {
             }
             None => {
                 VECTORIZING.store(false, Ordering::SeqCst);
-                ASKED.store(false, Ordering::SeqCst);
+                let asked = ASKED.swap(false, Ordering::SeqCst);
                 drop(next);
                 set_progress(None);
+                if !asked {
+                    LAST_UNASKED_END.store(unix_millis(), Ordering::SeqCst);
+                    // Nobody is waiting on it: the embedder goes now instead of idling its 2 minutes
+                    // in memory. A search that comes after starts it again in a few seconds. Spawned,
+                    // so no lock of this loop is held across the wait.
+                    if matches!(space.provider, embed::Provider::Bundled(_)) {
+                        tauri::async_runtime::spawn(crate::localai::embedder::shutdown_if_idle());
+                    }
+                }
                 return;
             }
         }
@@ -2500,6 +2559,14 @@ pub fn wrap_untrusted(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_unasked_pass_waits_out_the_cooldown_of_the_last_one() {
+        let cooldown = UNASKED_COOLDOWN.as_millis() as u64;
+        assert_eq!(cooldown_left(0, 5_000_000), None, "the first pass runs at once");
+        assert_eq!(cooldown_left(1_000_000, 1_000_000 + 60_000), Some(std::time::Duration::from_millis(cooldown - 60_000)));
+        assert_eq!(cooldown_left(1_000_000, 1_000_000 + cooldown), None);
+    }
+
     use super::*;
 
     fn found(path: &str, start: u32, end: u32, source: &str) -> Found {

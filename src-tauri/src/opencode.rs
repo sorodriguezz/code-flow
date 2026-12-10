@@ -119,7 +119,10 @@ impl AiEngine for OpenCodeEngine {
             };
         }
         if !inv.read_only {
-            return crate::ai::AcpSession { own_modes, ..Default::default() };
+            // A server started with other variables is another server (`acp::run`), so a
+            // conversation's sub-agent choice gets its own and the rest keep the shared one.
+            let env = with_subagents(None, inv).map(|config| vec![("OPENCODE_CONFIG_CONTENT".to_string(), config)]).unwrap_or_default();
+            return crate::ai::AcpSession { env, own_modes, ..Default::default() };
         }
         match acp_read_only_config(inv) {
             Some(config) => crate::ai::AcpSession {
@@ -403,6 +406,50 @@ fn run_config(inv: &AiInvocation) -> Option<String> {
     Some(config.to_string())
 }
 
+/// `config` (or, with none, the user's own `OPENCODE_CONFIG_CONTENT`) with the chat turn's
+/// sub-agents in it — `None` when the turn chose nothing and there was no config to begin with.
+/// Checked on 2.5.1 (2026-12-10, `opencode debug agents` and an ACP session's tool list, no model):
+///
+/// - off: `permission.subagent: deny` takes the `subagent` tool (1.x's `task`) out of what the model
+///   is offered;
+/// - model: opencode has no default for all sub-agents, only each agent's `model`, so it goes on the
+///   two it ships, `general` and `explore` — merged into what the user set for them. A sub-agent of
+///   the user's own keeps its model, and a call that names one keeps it too.
+///
+/// There is no setting for how many run at once, so a limit is not offered for opencode at all.
+/// A read-only or text-only turn denies every tool already, sub-agents included.
+fn with_subagents(config: Option<String>, inv: &AiInvocation) -> Option<String> {
+    let Some(plan) = inv.subagents.as_ref().filter(|_| !inv.read_only && !inv.text_only) else { return config };
+    let base = match config.or_else(|| std::env::var("OPENCODE_CONFIG_CONTENT").ok().filter(|text| !text.trim().is_empty())) {
+        Some(text) => text,
+        None => "{}".to_string(),
+    };
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&base) else { return Some(base) };
+    if !value.is_object() {
+        return Some(base);
+    }
+    if plan.off {
+        let permission = value["permission"].take();
+        value["permission"] = match permission {
+            serde_json::Value::Object(map) => serde_json::Value::Object(map),
+            serde_json::Value::String(all) => serde_json::json!({ "*": all }),
+            _ => serde_json::json!({}),
+        };
+        value["permission"]["subagent"] = "deny".into();
+    } else if let Some(model) = &plan.model {
+        if !value["agent"].is_object() {
+            value["agent"] = serde_json::json!({});
+        }
+        for agent in ["general", "explore"] {
+            if !value["agent"][agent].is_object() {
+                value["agent"][agent] = serde_json::json!({});
+            }
+            value["agent"][agent]["model"] = model.as_str().into();
+        }
+    }
+    Some(value.to_string())
+}
+
 /// [`READ_ONLY_AGENT`]: reads, searches and fetches, and nothing else. `shell`: the run can ask its
 /// client (ACP), so the shell lines that only look are asked rather than denied.
 fn read_only_agent(shell: bool) -> serde_json::Value {
@@ -648,7 +695,7 @@ fn build_for(binary: &str, inv: &AiInvocation, major: u32) -> Command {
     // 1.18.31). In the environment, never on the command line, as `claude.rs` does with its
     // `${VAR}`s. Verified on 1.18.31: `opencode mcp list` connects to it, and a run without
     // `--dangerously-skip-permissions` calls its tools (`codeflow_map_find_symbol`) unasked.
-    if let Some(config) = run_config(inv) {
+    if let Some(config) = with_subagents(run_config(inv), inv) {
         cmd.env("OPENCODE_CONFIG_CONTENT", config);
         // **And a server of its own on 2.x.** `run` there talks to the background service by
         // default, which was started without this environment: the app's agents do not exist in
@@ -946,6 +993,24 @@ fn stale_session_hint(detail: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_turns_sub_agents_ride_in_the_config() {
+        use super::*;
+        use crate::subagent_gate::Plan;
+        let mut inv = AiInvocation::new("p", "");
+        assert_eq!(with_subagents(None, &inv), None, "nothing chosen, nothing added");
+        inv.subagents = Some(Plan { off: true, ..Plan::default() });
+        let off: serde_json::Value = serde_json::from_str(&with_subagents(Some(r#"{"permission":"allow","mcp":{}}"#.into()), &inv).unwrap()).unwrap();
+        assert_eq!(off["permission"], serde_json::json!({ "*": "allow", "subagent": "deny" }));
+        assert!(off["mcp"].is_object(), "the rest is kept");
+        inv.subagents = Some(Plan { model: Some("opencode-go/kimi-k3".into()), ..Plan::default() });
+        let model: serde_json::Value = serde_json::from_str(&with_subagents(Some(r#"{"agent":{"general":{"steps":4}}}"#.into()), &inv).unwrap()).unwrap();
+        assert_eq!(model["agent"]["general"], serde_json::json!({ "steps": 4, "model": "opencode-go/kimi-k3" }));
+        assert_eq!(model["agent"]["explore"]["model"], "opencode-go/kimi-k3");
+        inv.read_only = true;
+        assert_eq!(with_subagents(None, &inv), None, "a read-only turn denies them already");
+    }
+
 
     /// 2.x's `run`: no `--dir` (the folder is where it starts) and `--auto` for the long flag it
     /// dropped. 1.x keeps the flags it was written for.

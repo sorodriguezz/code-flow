@@ -93,6 +93,30 @@ fn finish(mut cmd: Command, inv: &AiInvocation) -> Command {
     cmd
 }
 
+/// The chat turn's sub-agents as Grok's variables, which its guide says the TUI, `grok agent stdio`
+/// and headless runs all read (2.0.15's bundled docs, `16-subagents.md` and the config reference):
+///
+/// - `GROK_SUBAGENTS=0` turns them off (documented; the variable outranks `config.toml`);
+/// - `GROK_MAX_CONCURRENT_SUBAGENTS` is `[subagents] max_concurrent`, with `queue` as what happens
+///   past it, so a sub-agent over the limit waits rather than failing. The variable names are read
+///   from the binary, not the docs, and that the daemon honours the limit was not checked live.
+///
+/// Their model is not offered: Grok takes it only per agent type in the user's `config.toml`, and
+/// `--agents` is refused by its background service (2.0.15).
+fn subagent_env(plan: Option<&crate::subagent_gate::Plan>) -> Vec<(String, String)> {
+    let Some(plan) = plan else { return Vec::new() };
+    if plan.off {
+        return vec![("GROK_SUBAGENTS".into(), "0".into())];
+    }
+    match plan.max {
+        Some(max) => vec![
+            ("GROK_MAX_CONCURRENT_SUBAGENTS".into(), max.to_string()),
+            ("GROK_SUBAGENT_LIMIT_BEHAVIOR".into(), "queue".into()),
+        ],
+        None => Vec::new(),
+    }
+}
+
 pub struct GrokEngine;
 
 impl AiEngine for GrokEngine {
@@ -101,6 +125,12 @@ impl AiEngine for GrokEngine {
     /// read-only turn stays on `-p`, whose `--tools` allow-list *enforces* it (`crate::acp::eligible`).
     fn acp_args(&self, _sandbox: bool) -> Option<Vec<String>> {
         Some(vec!["agent".into(), "--no-leader".into(), "stdio".into()])
+    }
+
+    /// The chat turn's sub-agents ([`subagent_env`]): a server started with them is another server.
+    fn acp_session(&self, inv: &AiInvocation<'_>) -> crate::ai::AcpSession {
+        let env = if inv.text_only || inv.read_only { Vec::new() } else { subagent_env(inv.subagents.as_ref()) };
+        crate::ai::AcpSession { env, ..Default::default() }
     }
 
     /// Grok reads project skills from both `.agents/skills` and `.claude/skills` (its guide's skills
@@ -194,6 +224,9 @@ impl AiEngine for GrokEngine {
             cmd.arg("--deny").arg("MCPTool");
         } else if !inv.allowed_tools.is_empty() {
             cmd.arg("--tools").arg(inv.allowed_tools.join(","));
+        }
+        if !inv.read_only {
+            cmd.envs(subagent_env(inv.subagents.as_ref()));
         }
         if let Some(dir) = inv.cwd {
             cmd.current_dir(dir);
@@ -533,6 +566,15 @@ fn interpret_output(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_turns_sub_agents_become_grok_variables() {
+        use crate::subagent_gate::Plan;
+        assert!(subagent_env(None).is_empty());
+        assert_eq!(subagent_env(Some(&Plan { off: true, max: Some(3), model: None })), [("GROK_SUBAGENTS".to_string(), "0".to_string())]);
+        let limited = subagent_env(Some(&Plan { off: false, max: Some(3), model: Some("ignored".into()) }));
+        assert!(limited.contains(&("GROK_MAX_CONCURRENT_SUBAGENTS".to_string(), "3".to_string())));
+    }
 
     /// Captured verbatim from `grok -p … --output-format json` on 0.2.117, trimmed to the fields
     /// this engine reads.

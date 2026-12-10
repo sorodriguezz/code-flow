@@ -75,6 +75,54 @@ pub struct TurnChoice {
     pub model: Option<String>,
     #[serde(default)]
     pub max: Option<usize>,
+    /// «Apagados»: the run gets no sub-agents at all, whatever `model` and `max` say.
+    #[serde(default)]
+    pub off: Option<bool>,
+    /// The provider `model` is a model of; none is Claude (what the composer saved before others
+    /// had a choice). A conversation that moves to another provider keeps its limit and drops it.
+    #[serde(default, rename = "modelProvider")]
+    pub model_provider: Option<String>,
+}
+
+impl TurnChoice {
+    /// `model`, when it is a model of `provider`.
+    fn model_for(&self, provider: &str) -> Option<&str> {
+        let owner = self.model_provider.as_deref().map(str::trim).filter(|p| !p.is_empty()).unwrap_or("claude");
+        self.model.as_deref().filter(|_| owner == provider)
+    }
+}
+
+/// What a chat turn chose for its sub-agents, for an engine that applies it itself: Codex, OpenCode
+/// and Grok read it when they start ([`AiInvocation::subagents`](crate::ai::AiInvocation)). Claude
+/// goes through the gate above instead, and reads only `off` from here. Only the turn's choice:
+/// Settings' limit and model are Claude's.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Plan {
+    pub off: bool,
+    /// Sub-agents at once, not counting the main agent.
+    pub max: Option<usize>,
+    /// A model id of the run's own provider. Checked to be one token of id characters, since it
+    /// goes into a config value.
+    pub model: Option<String>,
+}
+
+/// The current chat turn's [`Plan`] for a run of `provider`, `None` outside one or when it chose
+/// nothing.
+pub fn plan(provider: &str) -> Option<Plan> {
+    TURN.try_with(|turn| plan_of(turn, provider)).ok().flatten()
+}
+
+fn plan_of(turn: &TurnChoice, provider: &str) -> Option<Plan> {
+    let off = turn.off == Some(true);
+    let max = turn.max.filter(|n| (1..=MAX_LIMIT).contains(n));
+    let model = turn
+        .model_for(provider)
+        .map(str::trim)
+        .filter(|m| !m.is_empty() && *m != INHERIT && m.len() <= 200)
+        .filter(|m| m.chars().all(|c| c.is_ascii_alphanumeric() || "._:/@-[]".contains(c)))
+        .map(str::to_string);
+    let plan = Plan { off, max, model };
+    (plan != Plan::default()).then_some(plan)
 }
 
 /// The turn's choice for the main agent's model: no default model for its sub-agents.
@@ -99,7 +147,7 @@ fn resolve(turn: &TurnChoice, stored_limit: Option<usize>, stored_model: Option<
         Some(n) => Some(n).filter(|n| *n <= MAX_LIMIT).or(stored_limit),
         None => stored_limit,
     };
-    let model = match turn.model.as_deref().map(str::trim) {
+    let model = match turn.model_for("claude").map(str::trim) {
         Some(INHERIT) => None,
         Some(raw) => crate::claude::parse_subagent_model(raw).or(stored_model),
         None => stored_model,
@@ -409,6 +457,27 @@ pub fn admit(id: &str, call: &str, input: Option<&serde_json::Value>, agent_dirs
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_turns_plan_keeps_only_what_is_valid() {
+        let choice = |model: Option<&str>, max: Option<usize>, off: Option<bool>| TurnChoice {
+            model: model.map(str::to_string),
+            max,
+            off,
+            model_provider: Some("codex".into()),
+        };
+        assert_eq!(plan_of(&choice(None, None, None), "codex"), None);
+        assert_eq!(plan_of(&choice(Some("inherit"), Some(0), Some(false)), "codex"), None, "inherit and no limit are nothing to apply");
+        assert_eq!(plan_of(&choice(None, None, Some(true)), "codex"), Some(Plan { off: true, ..Plan::default() }));
+        assert_eq!(plan_of(&choice(Some("gpt-6.2-luna"), Some(2), None), "codex"), Some(Plan { off: false, max: Some(2), model: Some("gpt-6.2-luna".into()) }));
+        assert_eq!(plan_of(&choice(Some("x\" \n[a]"), None, None), "codex"), None, "nothing that could break out of a config value");
+        assert_eq!(plan_of(&choice(None, Some(500), None), "codex"), None);
+        // A model of another provider stays behind when the conversation moves; the limit goes on.
+        assert_eq!(plan_of(&choice(Some("gpt-6.2-luna"), Some(2), None), "opencode"), Some(Plan { off: false, max: Some(2), model: None }));
+        let legacy = TurnChoice { model: Some("haiku".into()), ..TurnChoice::default() };
+        assert_eq!(legacy.model_for("claude"), Some("haiku"), "a choice saved before others had one is Claude's");
+        assert_eq!(legacy.model_for("codex"), None);
+    }
+
     fn started(task: &str, call: &str, background: bool) -> Vec<u8> {
         format!(r#"{{"type":"system","subtype":"task_started","task_id":"{task}","tool_use_id":"{call}","subagent_type":"general-purpose","is_backgrounded":{background},"task_type":"local_agent"}}"#).into_bytes()
     }
@@ -533,7 +602,7 @@ mod tests {
 
     #[test]
     fn the_turn_choice_wins_over_the_settings_and_falls_back_to_them() {
-        let choice = |model: Option<&str>, max: Option<usize>| TurnChoice { model: model.map(str::to_string), max };
+        let choice = |model: Option<&str>, max: Option<usize>| TurnChoice { model: model.map(str::to_string), max, ..TurnChoice::default() };
         assert_eq!(resolve(&TurnChoice::default(), Some(4), Some("sonnet")), (Some(4), Some("sonnet")));
         assert_eq!(resolve(&choice(Some("haiku"), Some(2)), Some(4), Some("sonnet")), (Some(2), Some("haiku")));
         assert_eq!(resolve(&choice(Some("inherit"), Some(0)), Some(4), Some("sonnet")), (None, None), "explicitly none");

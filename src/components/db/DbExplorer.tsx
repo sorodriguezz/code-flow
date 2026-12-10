@@ -71,7 +71,6 @@ import { effectiveObjectFilter, schemaIsNarrowed } from "../../lib/db/objectFilt
 import { scopeMenuItems } from "../../lib/scopeMenu";
 import {
   byEnvironment,
-  describeConnection,
   groupConnections,
   nodeKey,
   parseSpec,
@@ -1380,11 +1379,7 @@ function ConnectionBranch({
             </span>
           ) : undefined
         }
-        // Where it points, on hover rather than on a line of its own. A connection URL is long
-        // enough to wrap the sidebar and repeat under every connection, which crowded out the names
-        // — the thing you actually read the tree for. The row's own colour dot already says whether
-        // it is open, and the connection dialog says the rest in full.
-        title={describeConnection(row)}
+        // No hover on the name (user, 2026-12-10): where it points is in the connection dialog.
         expandable
         expanded={expanded}
         loading={loading}

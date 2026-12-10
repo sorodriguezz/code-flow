@@ -19,17 +19,16 @@ pub(crate) fn auth_header(pat: &str) -> String {
 /// here means it works no matter which form ended up saved.
 pub(crate) fn normalize_org(org: &str) -> String {
     let trimmed = org.trim().trim_end_matches('/');
-    for prefix in ["https://dev.azure.com/", "http://dev.azure.com/"] {
-        if let Some(rest) = trimmed.strip_prefix(prefix) {
-            return rest.trim_end_matches('/').split('/').next().unwrap_or(rest).to_string();
-        }
+    // The scheme and a `user@` are optional: `pdr.visualstudio.com` and `dev.azure.com/pdr` are
+    // what a copy from the address bar often leaves.
+    let bare = trimmed.strip_prefix("https://").or_else(|| trimmed.strip_prefix("http://")).unwrap_or(trimmed);
+    let (authority, path) = bare.split_once('/').unwrap_or((bare, ""));
+    let host = authority.rsplit_once('@').map(|(_, h)| h).unwrap_or(authority);
+    if host.eq_ignore_ascii_case("dev.azure.com") {
+        return path.split('/').next().unwrap_or_default().to_string();
     }
-    if let Some(rest) = trimmed.strip_prefix("https://").or_else(|| trimmed.strip_prefix("http://")) {
-        if let Some(host) = rest.split('/').next() {
-            if let Some(name) = host.strip_suffix(".visualstudio.com") {
-                return name.to_string();
-            }
-        }
+    if host.to_ascii_lowercase().ends_with(".visualstudio.com") {
+        return host[..host.len() - ".visualstudio.com".len()].to_string();
     }
     trimmed.to_string()
 }
@@ -2224,6 +2223,25 @@ pub async fn list_pr_thread_states(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_organization_is_reduced_to_its_name_whatever_was_pasted() {
+        for typed in [
+            "pdr",
+            " pdr/ ",
+            "https://dev.azure.com/pdr",
+            "https://dev.azure.com/pdr/Proyecto/_git/repo",
+            "dev.azure.com/pdr",
+            "https://pdr@dev.azure.com/pdr/",
+            "https://pdr.visualstudio.com",
+            "pdr.visualstudio.com",
+            "https://pdr.visualstudio.com/Proyecto/_git/repo",
+            "https://alguien@pdr.visualstudio.com/",
+        ] {
+            assert_eq!(super::normalize_org(typed), "pdr", "{typed}");
+        }
+        assert_eq!(super::normalize_org("PDR.VisualStudio.com"), "PDR");
+    }
+
     use super::*;
 
     /// What Azure actually sends for an expired token — a whole HTML page — is said in one sentence.

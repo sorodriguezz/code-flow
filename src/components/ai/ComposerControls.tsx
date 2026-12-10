@@ -8,7 +8,7 @@ import { EffortPicker } from "../chat/EffortPicker";
 import { PermissionsPicker } from "../chat/PermissionsPicker";
 import { SubagentsPicker } from "../chat/SubagentsPicker";
 import type { ChatPermissions } from "../../lib/chatPermissions";
-import { SUBAGENTS_PROVIDER, type ChatSubagents } from "../../lib/chatSubagents";
+import type { ChatSubagents } from "../../lib/chatSubagents";
 import { useT } from "../../state/languageStore";
 import { COMPOSER_CHIP_LABEL } from "../chat/composerChip";
 
@@ -98,8 +98,8 @@ export function ComposerControls({
         </button>
         {/* Restringido (destructive things ask) or Completo (nothing asks) — `lib/chatPermissions`. */}
         <PermissionsPicker value={permissions} planMode={planMode} onPick={onPermissions} />
-        {/* Claude's sub-agents for this conversation: their default model and how many at once. */}
-        {provider === SUBAGENTS_PROVIDER && <SubagentsPicker value={subagents} onPick={onSubagents} />}
+        {/* The engine's sub-agents for this conversation, where it lets them be chosen. */}
+        <SubagentsPicker provider={provider} value={subagents} onPick={onSubagents} />
       </div>
       {contextReading && (
         <span className="flex shrink-0 items-center pl-1">

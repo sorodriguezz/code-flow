@@ -17,7 +17,7 @@ import { AnswerLengthPicker } from "./AnswerLengthPicker";
 import { PermissionsPicker } from "./PermissionsPicker";
 import { SubagentsPicker } from "./SubagentsPicker";
 import type { ChatPermissions } from "../../lib/chatPermissions";
-import { SUBAGENTS_PROVIDER, type ChatSubagents } from "../../lib/chatSubagents";
+import type { ChatSubagents } from "../../lib/chatSubagents";
 import { CavemanChip } from "./CavemanChip";
 import { McpMenu } from "./McpMenu";
 import type { ChatAttachment, SkillPick } from "../../lib/tauri/chatCommands";
@@ -104,7 +104,7 @@ export function ChatComposer({
   /** «Restringido» or «Completo» for this conversation's turns (`lib/chatPermissions`). Absent
    *  where there is no conversation to hold the choice yet, and on the ask box. */
   permissions?: { value: ChatPermissions; onPick: (next: ChatPermissions) => void };
-  /** Claude's sub-agents for this conversation (`lib/chatSubagents`); drawn only on Claude. */
+  /** The engine's sub-agents for this conversation (`lib/chatSubagents`); drawn where the engine has any. */
   subagents?: { value: ChatSubagents | undefined; onPick: (next: ChatSubagents) => void };
   provider: string;
   /** The model this conversation runs on. Its own prop rather than read from the workspace routing:
@@ -573,7 +573,7 @@ export function ChatComposer({
             )}
 
             {permissions && <PermissionsPicker value={permissions.value} planMode={false} onPick={permissions.onPick} />}
-            {subagents && provider === SUBAGENTS_PROVIDER && <SubagentsPicker value={subagents.value} onPick={subagents.onPick} />}
+            {subagents && <SubagentsPicker provider={provider} value={subagents.value} onPick={subagents.onPick} />}
 
             {/* Last of the four, and deliberately the one nearest the send button: it is the only
                 control here that describes what the *next* press will cost rather than how it will

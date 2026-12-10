@@ -44,8 +44,9 @@ export function ToolInstallRow({ tool, highlighted }: { tool: ToolStatus; highli
       className={`scroll-m-3 space-y-2 rounded-lg border bg-[var(--cf-surface)] px-3 py-2.5 ${highlighted ? "border-[var(--cf-accent)]" : "border-[var(--cf-border)]"}`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <h5 className="text-[13px] font-medium text-[var(--cf-text)]">{tool.label}</h5>
+        <div className="flex min-w-0 items-center gap-2">
+          {/* A column of one width in every row, so the status chips line up down the list. */}
+          <h5 title={tool.label} className="w-44 shrink-0 truncate text-[13px] font-medium text-[var(--cf-text)]">{tool.label}</h5>
           {running ? (
             <span className={chipClass("neutral")}><Loader2 size={11} className="animate-spin" />{t("toolSetup.installing")}</span>
           ) : tool.installed ? (

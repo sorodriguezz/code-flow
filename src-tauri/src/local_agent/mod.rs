@@ -1869,6 +1869,7 @@ mod tests_support {
             lean: false,
             disabled_plugins: Vec::new(),
             subagent_gate: None,
+            subagents: None,
             asks_tool_permissions: false,
             full_access: false,
             steer: false,

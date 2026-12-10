@@ -215,6 +215,7 @@ impl AiEngine for CodexEngine {
                 cmd.arg("-c").arg(format!("mcp_servers.{server}.enabled=false"));
             }
         }
+        cmd.args(subagent_args(inv.subagents.as_ref()));
         // Events as JSONL on stdout — the only place `codex exec` states what a turn spent. Without
         // it the run is unaccountable and Codex is simply missing from the usage screen, which is
         // what it was until this flag went in. [`interpret_output`] falls back to reading stdout as
@@ -467,6 +468,31 @@ fn mcp_server_names(config: &str) -> Vec<String> {
 }
 
 /// A TOML basic string, for a `-c key=value` whose value is a path.
+/// The chat turn's sub-agents as `-c` overrides, which `codex app-server` takes too (checked on
+/// 0.175.0, 2026-12-10, by rendering the prompt with `codex debug prompt-input`):
+///
+/// - `agents.enabled=false` takes the whole `spawn_agent` tool group and its instructions away;
+/// - `agents.max_concurrent_threads_per_session=N` leaves N sub-agents beside the main one (2 drew
+///   «3 slots, including you»); the model reads it as slots, so it plans for them;
+/// - `agents.default_subagent_model` is the model a sub-agent gets when its call names none. Codex
+///   types it as a string. Checked live on 0.175.0 (2026-12-10, `codex exec`): main agent on
+///   gpt-6.2-sol, a sub-agent spawned with no model ran on the gpt-6-luna set here (its rollout's
+///   `model`, and its `parent_thread_id` the main thread's).
+pub(crate) fn subagent_args(plan: Option<&crate::subagent_gate::Plan>) -> Vec<String> {
+    let Some(plan) = plan else { return Vec::new() };
+    if plan.off {
+        return vec!["-c".into(), "agents.enabled=false".into()];
+    }
+    let mut args = Vec::new();
+    if let Some(max) = plan.max {
+        args.extend(["-c".to_string(), format!("agents.max_concurrent_threads_per_session={max}")]);
+    }
+    if let Some(model) = &plan.model {
+        args.extend(["-c".to_string(), format!("agents.default_subagent_model={}", toml_string(model))]);
+    }
+    args
+}
+
 fn toml_string(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
@@ -804,6 +830,17 @@ fn parse_usage(reported: &serde_json::Value) -> Option<AiUsage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_turns_sub_agents_become_config_overrides() {
+        use crate::subagent_gate::Plan;
+        assert!(subagent_args(None).is_empty());
+        assert_eq!(subagent_args(Some(&Plan { off: true, max: Some(2), model: Some("m".into()) })), ["-c", "agents.enabled=false"]);
+        assert_eq!(
+            subagent_args(Some(&Plan { off: false, max: Some(2), model: Some("gpt-6.2-luna".into()) })),
+            ["-c", "agents.max_concurrent_threads_per_session=2", "-c", "agents.default_subagent_model=\"gpt-6.2-luna\""]
+        );
+    }
 
     /// A text-only turn switches Codex's own servers off by name — its sandbox does not reach the
     /// programs its config starts — and a name that is not a bare TOML key is left alone.

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Braces, Check, ChevronRight, CircleAlert, Copy, Loader2, OctagonX, X } from "lucide-react";
 import { failedCalls, highlightScript, scriptStatus, scriptTokens, type AppScript, type CodeToken, type ScriptStatus } from "../../lib/appScript";
 import { formatTokens } from "../../lib/contextWindow";
@@ -11,22 +11,14 @@ import type { TranslationKey } from "../../lib/i18n/translations";
  * One CodeFlow script (`app_run`) in a run's log: a single row that opens into what it did — every
  * call with its outcome and time, the code the model wrote, and what came back to the model.
  *
- * Closed it costs the feed one line, like any other step; it opens by itself when the script
- * failed, since that is when somebody wants to know where. See `lib/appScript.ts` for the records.
+ * It starts closed whatever its outcome, failed ones too: each costs the feed one line, and the
+ * red chip on the row already says which call failed. See `lib/appScript.ts` for the records.
  */
 export function ScriptStep({ script, live, reading }: { script: AppScript; live: boolean; reading: boolean }) {
   const t = useT();
   const status = scriptStatus(script);
-  const [open, setOpen] = useState(status === "failed");
+  const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<"steps" | "code">("steps");
-  // A script that fails while being watched opens then — once; a close after that is the reader's.
-  const opened = useRef(status === "failed");
-  useEffect(() => {
-    if (status === "failed" && !opened.current) {
-      opened.current = true;
-      setOpen(true);
-    }
-  }, [status]);
 
   const calls = script.calls.length;
   const callsLabel = calls === 1 ? t("ai.script.callOne") : t("ai.script.callsN", { n: String(calls) });

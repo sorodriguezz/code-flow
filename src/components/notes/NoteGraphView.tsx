@@ -276,6 +276,9 @@ function GraphCanvas({
     const filtered = visibleRef.current;
 
     context.setTransform(ratio, 0, 0, ratio, 0, 0);
+    // Cleared first: with a translucent appearance the background is see-through, and painting it
+    // over the last frame alone would leave every earlier frame showing as a trail.
+    context.clearRect(0, 0, width, height);
     context.fillStyle = palette.background;
     context.fillRect(0, 0, width, height);
     context.translate(width / 2, height / 2);

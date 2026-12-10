@@ -16,6 +16,31 @@ Cómo usarlo:
   y el workflow deja un aviso.
 -->
 
+## 3.0.7
+
+### ✨ Nuevo
+
+- **Subagentes también en Codex, OpenCode y Grok.** El selector «Subagentes» del chat ya no es solo de Claude. Cada proveedor muestra lo que permite controlar:
+  - **Claude:** apagarlos, su modelo y cuántos a la vez.
+  - **Codex:** apagarlos, su modelo (de la lista de modelos de Codex) y cuántos a la vez.
+  - **OpenCode:** apagarlos y su modelo. OpenCode no tiene un límite de cuántos corren a la vez, así que esa opción no aparece.
+  - **Grok:** apagarlos y cuántos a la vez. Su modelo solo se puede elegir en la configuración del propio Grok.
+  - **Gemini (agy):** no ofrece ningún control, así que no muestra el selector.
+
+  La opción nueva «Apagados» quita la herramienta de subagentes por completo en ese chat. Si cambias de proveedor en una conversación, el modelo elegido se queda con el proveedor al que pertenece; el límite y «Apagados» se mantienen.
+
+### 🐛 Corregido
+
+- **Los repositorios de referencia de Azure DevOps con dirección `<organización>.visualstudio.com` se clonan con tu PAT.** CodeFlow reconocía la cuenta conectada, pero solo entregaba el token a `dev.azure.com`. Por eso git pedía usuario y la sincronización fallaba con «el remoto pidió credenciales», aunque tuvieras el PAT guardado. Ahora el token va al host que aparece en la dirección del repositorio, y en `dev.azure.com` solo a la organización dueña del token, nunca a otra.
+- **La organización de Azure DevOps se reconoce como la escribas.** `pdr`, `pdr.visualstudio.com`, `dev.azure.com/pdr`, con o sin `https://`, o la dirección completa de un repositorio: todas quedan como `pdr`. Una conexión guardada antes como dirección también vale para clonar.
+- **Un repositorio de referencia agregado antes de conectar la cuenta ya no queda sin credenciales.** La cuenta se busca de nuevo en cada clonado y actualización. Si conectas Azure DevOps, GitHub, GitLab o Bitbucket después de agregar el repositorio, basta con pulsar actualizar.
+- **El grafo de notas ya no deja estelas al moverlo o hacer zoom.** Con la apariencia translúcida, cada cuadro se pintaba sobre el anterior sin borrarlo, y los puntos y nombres se veían repetidos y corridos. Ahora cada cuadro empieza limpio.
+- **En Ajustes › Instalaciones, los estados quedan alineados.** «Instalado» y «Falta» aparecían a distinta distancia según el largo del nombre de cada herramienta. Ahora están en la misma columna en todas las filas.
+- **Los scripts del chat que fallan ya no se abren solos.** Todas las barras de script empiezan cerradas, salgan bien o mal. El aviso rojo de la barra ya dice en qué llamada falló, y el detalle se abre con un clic.
+- **«Checks FAILED: the approved quality profile was removed» ya no aparece sin razón.** Los perfiles de calidad aprobados antes de que CodeFlow los guardara en sus propios datos vivían en el repositorio como un archivo sin versionar. Si ese archivo desaparecía (al limpiar el repositorio o clonarlo de nuevo), la verificación fallaba después de cada turno aunque nadie hubiera cambiado el perfil. Ahora CodeFlow lo repone desde lo que aprobaste, en sus propios datos y nunca en el repositorio. Si el archivo existe y cambió, sigue pidiendo que lo apruebes de nuevo, pero en Ajustes › HDP: después de un turno ya no aparece una alerta por un perfil que falta o cambió, porque eso no tiene que ver con el código que escribió la IA.
+- **El motor de embeddings ya no se enciende a cada rato.** Cada cambio en un repositorio encendía el modelo de embeddings (más de 1 GB de memoria), y quedaba 2 minutos encendido al terminar. Ahora lo que cambia se procesa en una sola pasada cada 15 minutos como máximo, y el motor se apaga apenas termina esa pasada. Las búsquedas y «Reindexar» siguen siendo inmediatos.
+- **El nombre de una conexión de base de datos ya no muestra un recuadro al pasar el mouse.** La dirección de la conexión tapaba las filas de abajo. Sigue a la vista en el diálogo de la conexión. Los recuadros del entorno, la IA y los workspaces no cambian.
+
 ## 3.0.6
 
 ### ✨ Nuevo

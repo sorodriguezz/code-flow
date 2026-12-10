@@ -506,6 +506,10 @@ impl AiEngine for ClaudeEngine {
             let rules: Vec<String> = inv.mcp_block.iter().map(|server| mcp_rule(server)).collect();
             cmd.arg("--disallowedTools").arg(rules.join(","));
         }
+        // «Apagados» in the composer: no sub-agent tool at all, rather than a gate saying no to each.
+        if inv.subagents.as_ref().is_some_and(|plan| plan.off) && !inv.text_only {
+            cmd.arg("--disallowedTools").arg("Agent,Task");
+        }
         // A plan turn's browser reads pages and nothing else (`chat_exec::browser_allows`), so the
         // tools that act are not shown to it at all.
         if inv.read_only && !inv.text_only && app_servers.iter().any(|server| server.name == crate::chat_exec::BROWSER_SERVER) {

@@ -539,8 +539,9 @@ pub fn auth_for(conn: &Connection, url: &str) -> String {
     }
     let org = if host == "dev.azure.com" { Some(first.clone()) } else { host.strip_suffix(".visualstudio.com").map(str::to_string) };
     if let Some(org) = org.filter(|o| !o.is_empty()) {
-        let mut orgs = listed("ado_connections", "org");
-        orgs.extend(setting("ado_default_org").split(',').map(|o| o.trim().to_lowercase()).filter(|o| !o.is_empty()));
+        // Normalized here too: a connection saved before the form reduced URLs to names still counts.
+        let mut orgs: Vec<String> = listed("ado_connections", "org").iter().map(|o| crate::ado::normalize_org(o).to_lowercase()).collect();
+        orgs.extend(setting("ado_default_org").split(',').map(|o| crate::ado::normalize_org(o).to_lowercase()).filter(|o| !o.is_empty()));
         if orgs.contains(&org) {
             return format!("azure:{org}");
         }
@@ -551,16 +552,29 @@ pub fn auth_for(conn: &Connection, url: &str) -> String {
 /// The environment of a network run: no prompt of any kind, ssh in batch mode, no LFS downloads,
 /// and — for a private remote — the account's credential as an `extraHeader` git reads from the
 /// environment, never from its command line or config.
-fn network_env(auth: &str) -> Result<Vec<(String, String)>, String> {
+///
+/// The header's prefix is `url`'s own host, not the one `push_credential` names: an Azure remote on
+/// `<org>.visualstudio.com` would otherwise never get it, and git would ask for a user name.
+fn network_env(auth: &str, url: &str) -> Result<Vec<(String, String)>, String> {
     let mut env: Vec<(String, String)> = crate::remote::network_env(None).into_iter().map(|(k, v)| (k.to_string(), v)).collect();
     env.push(("GIT_LFS_SKIP_SMUDGE".into(), "1".into()));
     if let Some((provider, account)) = auth.split_once(':') {
-        let (prefix, header) = crate::commands::publish_cmd::push_credential(provider, account)?;
+        let (named, header) = crate::commands::publish_cmd::push_credential(provider, account)?;
+        let prefix = header_prefix(url).unwrap_or(named);
         env.push(("GIT_CONFIG_COUNT".into(), "1".into()));
         env.push(("GIT_CONFIG_KEY_0".into(), format!("http.{prefix}.extraHeader")));
         env.push(("GIT_CONFIG_VALUE_0".into(), format!("Authorization: {header}")));
     }
     Ok(env)
+}
+
+/// The scope an http(s) remote's credential header is given for: `https://<host>/`, narrowed on
+/// `dev.azure.com` — where every organization shares the host — to `https://dev.azure.com/<org>/`,
+/// so one organization's PAT never goes to another.
+fn header_prefix(url: &str) -> Option<String> {
+    let (host, path) = https_parts(url)?;
+    let org = path.split('/').next().unwrap_or_default();
+    Some(if host == "dev.azure.com" && !org.is_empty() { format!("https://{host}/{org}/") } else { format!("https://{host}/") })
 }
 
 fn git(cwd: &Path, args: &[&str], env: &[(String, String)], timeout: Duration) -> Result<crate::git::cli::Output, String> {
@@ -618,7 +632,7 @@ pub fn remote_branches(url: &str, auth: &str) -> Result<RemoteBranches, String> 
     if url.is_empty() || url.starts_with('-') {
         return Err("Esa URL no es válida".into());
     }
-    let env = network_env(auth)?;
+    let env = network_env(auth, url)?;
     let out = git(&std::env::temp_dir(), &["ls-remote", "--symref", "--", url], &env, LIST_TIMEOUT)?;
     if !out.success {
         return Err(failed("ls-remote", &out));
@@ -653,7 +667,7 @@ fn clone_fresh(repo: &RefRepo) -> Result<Checked, String> {
     discard_clone(&repo.id);
     let base = base_dir();
     std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
-    let env = network_env(&repo.auth)?;
+    let env = network_env(&repo.auth, &repo.url)?;
     let hooks = hooks_off();
     let target = dir.to_string_lossy().to_string();
     let mut args: Vec<&str> = vec!["-c", &hooks, "clone", "--depth", "1", "--single-branch", "--no-tags"];
@@ -685,7 +699,7 @@ fn fetch_branch(repo: &RefRepo, branch: &str) -> Result<Checked, String> {
         return Err("No se sabe qué rama actualizar: elige una".into());
     }
     check_branch(&branch)?;
-    let env = network_env(&repo.auth)?;
+    let env = network_env(&repo.auth, &repo.url)?;
     let hooks = hooks_off();
     let refspec = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
     let out = git(&dir, &["-c", &hooks, "fetch", "--depth", "1", "--no-tags", "origin", &refspec], &env, FETCH_TIMEOUT)?;
@@ -791,7 +805,11 @@ pub fn start(app: &AppHandle, id: &str, op: Op) -> bool {
 
 /// Runs one operation to the end, recording what it left; the index follows on success.
 fn run(guard: &Busy, id: &str, op: &Op) {
-    let Some(Ok(Some(repo))) = crate::ai_usage::with_conn(|conn| get(conn, id)) else { return };
+    // The account is looked up again: one connected after the repository was added counts too.
+    let Some(Ok(Some(mut repo))) = crate::ai_usage::with_conn(|conn| get(conn, id)) else { return };
+    if let Some(auth) = crate::ai_usage::with_conn(|conn| auth_for(conn, &repo.url)).filter(|a| !a.is_empty()) {
+        repo.auth = auth;
+    }
     let outcome = match op {
         Op::Clone => Some(clone_fresh(&repo)),
         Op::Pull => Some(fetch_branch(&repo, &repo.branch)),
@@ -1066,6 +1084,26 @@ mod tests {
         assert_eq!(auth_for(&conn, "https://achsdev.visualstudio.com/Proj/_git/x"), "azure:achsdev");
         assert_eq!(auth_for(&conn, "git@github.com:acme/x.git"), "", "ssh goes through the user's own agent");
         assert_eq!(auth_for(&conn, "https://example.com/x.git"), "");
+        assert_eq!(auth_for(&conn, "https://dev.azure.com/otra/P/_git/x"), "", "an organization nobody connected");
+    }
+
+    #[test]
+    fn an_azure_connection_saved_as_a_url_still_counts() {
+        let conn = db();
+        let set = |k: &str, v: &str| crate::db::queries::set_setting(&conn, k, v).unwrap();
+        set("ado_connections", r#"[{"org":"https://pdr.visualstudio.com/"},{"org":"dev.azure.com/OTRA"}]"#);
+        assert_eq!(auth_for(&conn, "https://pdr.visualstudio.com/P/_git/x"), "azure:pdr");
+        assert_eq!(auth_for(&conn, "https://dev.azure.com/pdr/P/_git/x"), "azure:pdr");
+        assert_eq!(auth_for(&conn, "https://dev.azure.com/otra/P/_git/x"), "azure:otra");
+    }
+
+    #[test]
+    fn the_credential_header_is_scoped_to_the_remotes_own_host() {
+        assert_eq!(header_prefix("https://achsdev.visualstudio.com/Proj%20X/_git/x").as_deref(), Some("https://achsdev.visualstudio.com/"));
+        assert_eq!(header_prefix("https://achsdev@dev.azure.com/achsdev/Proj/_git/x").as_deref(), Some("https://dev.azure.com/achsdev/"));
+        assert_eq!(header_prefix("https://pdr.visualstudio.com/P/_git/x").as_deref(), Some("https://pdr.visualstudio.com/"));
+        assert_eq!(header_prefix("https://github.com/acme/x.git").as_deref(), Some("https://github.com/"));
+        assert_eq!(header_prefix("git@github.com:acme/x.git"), None);
     }
 
     #[test]
