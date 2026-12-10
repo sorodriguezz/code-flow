@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ResizeHandle } from "../common/ResizeHandle";
 import { AssistantInbox } from "./AssistantInbox";
 import { AnalysisDocument } from "./AnalysisDocument";
@@ -218,7 +218,15 @@ function SizedSheet({ children, anchored }: { children: ReactNode; anchored: boo
   );
 }
 
-function TabBody({
+/**
+ * One tab's body. Memoised: `AiPanel` re-renders on every repository switch (it reads the active
+ * project for the checkpoints button) and on every change to any workspace's tabs, and each of those
+ * redrew every kept-alive body — a long transcript, the Inbox — to show what was already there. Its
+ * props are the tab's key, the tab object itself (stable for as long as the tab is) and two
+ * primitives, and every body reads what it shows from its own stores, so skipping it cannot leave
+ * one stale.
+ */
+const TabBody = memo(function TabBody({
   tabKey,
   tab,
   workspaceId,
@@ -266,4 +274,4 @@ function TabBody({
         />
       );
   }
-}
+});

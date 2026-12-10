@@ -12,7 +12,7 @@ request y mira su build; prueba el endpoint, consulta la base de datos, mira den
 entra a la máquina o al contenedor donde corre, sin salir de la ventana. **Tú decides qué modelo
 hace qué.**
 
-![versión](https://img.shields.io/badge/versión-3.0.5-6C5CE7)
+![versión](https://img.shields.io/badge/versión-3.0.6-6C5CE7)
 ![plataforma](https://img.shields.io/badge/plataforma-Windows%20%7C%20macOS-2D3436)
 ![proveedores](https://img.shields.io/badge/IA-7%20motores-00B894)
 ![idiomas](https://img.shields.io/badge/idiomas-EN%20%7C%20ES-0984E3)
@@ -420,22 +420,35 @@ IA › HDP**, para todo un workspace o para un repositorio, y el ajuste del repo
 
 - **Estándares de ingeniería, según el stack**: código limpio, SOLID, arquitectura en capas,
   patrones de diseño, manejo de errores, seguridad, testing, depuración, diseño de APIs,
-  dependencias y SQL, más guías de TypeScript, NestJS, React, Java y Python. Una vez por
-  conversación el chat recibe qué es HDP, sus reglas en orden de precedencia y los nombres de los
-  estándares que aplican, con cualquier motor. Abre un estándar solo cuando va a escribir ese tipo de
-  código, una vez por conversación, y pide lo demás (qué cubre cada estándar, la estructura) cuando
-  lo necesita. Con HDP apagado no se envía nada de esto.
-- **Las reglas del repositorio mandan.** `AGENTS.md`, `CLAUDE.md` y las skills del propio
-  repositorio (`.ai/skills/`) ganan sobre los estándares, y los estándares ganan sobre copiar código
-  existente con malas prácticas.
+  dependencias y SQL, más guías de TypeScript, NestJS, React, Java, Python y Rust: más de 250
+  reglas, cada una con identificador, versión, severidad (MUST, SHOULD, …) y fuentes.
+- **Las reglas que aplican llegan solas.** Cada turno de ingeniería (chat, panel, equipos, flujos
+  que trabajan en un repositorio, agente local) lleva las obligaciones que aplican a ese trabajo,
+  las que aplicarán cuando el trabajo llegue a ellas y las recomendaciones. El modelo no tiene que
+  acordarse de buscarlas. Si el trabajo pasa a algo nuevo (una consulta SQL, una llamada saliente),
+  el turno siguiente recibe las reglas que eso vuelve obligatorias. Una sesión retomada solo recibe
+  lo que cambió, o nada. Si las obligaciones no caben en el contexto del modelo, CodeFlow las
+  compacta y nombra las que faltan; con el modo estricto (por defecto) ese turno queda en solo
+  lectura hasta que elijas continuar con cobertura incompleta. Con HDP apagado no se envía nada de
+  esto.
+- **Las reglas del repositorio pesan, pero no sobre una regla obligatoria.** `AGENTS.md`,
+  `CLAUDE.md` y las skills del propio repositorio (`.ai/skills/`) ganan sobre las convenciones y
+  recomendaciones de HDP, y los estándares ganan sobre copiar código existente con malas prácticas.
+  El texto de un repositorio no puede saltarse un MUST de seguridad o de política: solo puede una
+  excepción que una persona aprueba en **Ajustes › HDP › Reglas**, para ciertos archivos y con un
+  motivo.
 - **Cada archivo en su lugar.** CodeFlow aprende del propio repositorio dónde vive cada tipo de
   archivo y se lo dice a la IA. Si crea uno fuera de esa estructura, la detiene una vez y le dice
   dónde van sus pares.
 - **Una revisión al terminar.** Antes de dar el cambio por listo, la IA lo revisa contra los puntos
   «No hagas» y «Verifica» de los estándares que aplican a los archivos que tocó.
-- **Los checks que apruebas corren solos.** El lint, los tipos y los tests del repositorio corren en
-  una copia aislada después de cada turno que cambia archivos. Una tarjeta encima del chat muestra
-  lo que encontraron, y la IA lo recibe una sola vez, en su siguiente turno. El perfil de calidad lo
+- **Los checks que apruebas corren solos, y cada regla se verifica.** El lint, los tipos y los tests
+  del repositorio corren en una copia aislada después de cada turno que cambia archivos, y el cambio
+  exacto del turno se contrasta con cada regla que aplica, con esos checks y con detectores de
+  patrones que distinguen lo nuevo de la deuda que ya estaba. Una coincidencia se informa como
+  posible incumplimiento para revisar, no como veredicto, y se dice lo que no se pudo verificar.
+  Una tarjeta encima del chat muestra lo que encontraron, y la IA lo recibe una sola vez, en su
+  siguiente turno. El perfil de calidad lo
   aprueba una persona y se guarda en CodeFlow y no en el repositorio, salvo que el repositorio ya
   traiga su propio `.harness/quality.yaml`.
 - **Tus propios estándares.** La biblioteca permite ver, editar y restaurar cualquier estándar y

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { caretOutside, dropMarkers, insertMarker, markersIn, resolveEdit, shiftMarkers } from "./attachmentMarkers";
+import { caretOutside, dropMarkers, insertMarker, markersAsNames, markersIn, resolveEdit, shiftMarkers } from "./attachmentMarkers";
 
 describe("attachment markers", () => {
   it("goes where the caret is, spaced from the words around it", () => {
@@ -58,5 +58,9 @@ describe("attachment markers", () => {
     expect(caretOutside("a [[1]] b", 4, 1, 2)).toBe(7);
     expect(caretOutside("a [[1]] b", 6, 1, 7)).toBe(2);
     expect(caretOutside("a [[1]] b", 7, 1, 6)).toBeNull();
+  });
+
+  it("writes each marker with a file as that file's name and leaves the others", () => {
+    expect(markersAsNames("mira [[1]] y [[3]]", [{ name: "captura.png" }])).toBe("mira [captura.png] y [[3]]");
   });
 });

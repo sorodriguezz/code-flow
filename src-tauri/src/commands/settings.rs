@@ -834,7 +834,7 @@ mod tests {
     use rusqlite::Connection;
 
     fn scratch(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("cf-memory-export-{name}"));
+        let dir = std::env::temp_dir().join(format!("cf-memory-export-{name}-{}", uuid::Uuid::new_v4()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir

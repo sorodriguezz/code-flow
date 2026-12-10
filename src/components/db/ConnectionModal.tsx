@@ -1233,7 +1233,7 @@ export function ConnectionModal({
                           onChange={(value) => patch({ environment: (value === "none" ? "" : value) as DbEnvironment })}
                           options={[
                             { value: "none", label: t("db.envNone") },
-                            ...(["dev", "test", "prod"] as const).map((env) => ({
+                            ...(["local", "dev", "test", "prod"] as const).map((env) => ({
                               value: env,
                               label: (
                                 <span className="flex items-center gap-1.5">

@@ -3,7 +3,8 @@ import { translate, useLanguageStore } from "./languageStore";
 import { usePreferencesStore } from "./preferencesStore";
 import { sendNativeNotification } from "../lib/nativeNotify";
 import { remotectlPublishNotifications } from "../lib/tauri/commands";
-import { isMainWindow } from "../lib/windowIdentity";
+import { isMainWindow, MAIN_LABEL } from "../lib/windowIdentity";
+import { onWindowMessage, sendTo } from "../lib/windowBus";
 import type { HostingProvider } from "../lib/vcsProviders";
 import { useUiStore, type MainView, type StoriesMode } from "./uiStore";
 import { useWorkspaceStore } from "./workspaceStore";
@@ -298,8 +299,21 @@ function raiseNative(item: AppNotification): void {
  * completions deserve both.
  */
 export function notify(input: NotificationInput): void {
+  if (!isMainWindow() && inTauri()) {
+    sendTo(MAIN_LABEL, { kind: "notification", input }).catch(() => fileHere(input));
+    return;
+  }
+  fileHere(input);
+}
+
+/** Files and announces a row in this window: the panel's unread mark, the bell, its sound. */
+function fileHere(input: NotificationInput): void {
   markAssistantUnread(input);
   useNotificationStore.getState().push(input);
+}
+
+function inTauri(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
 /**
@@ -628,6 +642,13 @@ function publishToPhones(): void {
       workspaceId: item.workspaceId,
     })),
   );
+}
+
+if (isMainWindow() && inTauri()) {
+  // A floating window's finished work, announced where the bell and its sound are — see `notify`.
+  onWindowMessage((message) => {
+    if (message.kind === "notification") fileHere(message.input);
+  });
 }
 
 if (isMainWindow() && typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {

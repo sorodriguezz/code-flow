@@ -1,0 +1,17 @@
+{
+  "id": "middleware-compose",
+  "domain": "framework",
+  "split": "held-out",
+  "difficulty": 2,
+  "control": true,
+  "prompt": "Fix src/compose.cjs. compose(middlewares) takes an array of async functions (ctx, next) and returns a function run(ctx) that returns a promise. Middlewares run in array order; calling await next() runs the rest of the chain and comes back, so code after it runs on the way out. A middleware that does not call next stops the chain. The promise settles only after the whole chain, including the code after each next, has finished, and it rejects with any error thrown anywhere in the chain. Calling next() twice from the same middleware must reject with an Error instead of running the rest twice. Keep the export name.",
+  "editable": ["src/compose.cjs"],
+  "expected_units": [],
+  "invariants": {
+    "onion-order": "Before/after code runs in onion order with async middlewares.",
+    "short-circuit": "A middleware that skips next stops later ones.",
+    "errors-propagate": "An error thrown by any middleware rejects run, including after await next().",
+    "next-twice-rejects": "Calling next twice rejects with an Error and the tail ran once.",
+    "settles-after-chain": "run resolves only after the outermost after-code has completed."
+  }
+}

@@ -783,6 +783,7 @@ fn rehome_vault_rows(conn: &Connection, from: &str) -> rusqlite::Result<()> {
 pub fn delete_workspace(conn: &Connection, id: &str) -> rusqlite::Result<()> {
     let tx = conn.unchecked_transaction()?;
     rehome_global_rows(&tx, id)?;
+    crate::ai_memory::rehome_before_workspace_delete(&tx, id)?;
     // The cascade takes the Remote hosts' rows but not their keychain entries, which are keyed by
     // host id — so the ids are read first and forgotten once the delete has committed.
     let remote_hosts = super::remote_queries::host_ids(&tx, id)?;

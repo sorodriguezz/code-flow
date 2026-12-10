@@ -2922,6 +2922,16 @@ pre {
   transition-delay: 0s !important;
 }
 
+/* The veil a theme change fades off the new colours (`veil` in `lib/themeTransition.ts`): one
+   layer over everything, its opacity animated by script. */
+.cf-theme-veil {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483000;
+  pointer-events: none;
+  will-change: opacity;
+}
+
 @keyframes cf-theme-wipe {
   /* inset(top right bottom left) — the old snapshot starts unclipped, covering
      the window, and its left edge is then pushed across to the right until
@@ -5028,6 +5038,39 @@ html:has(.cf-round-shell) body {
   }
 }
 
+/* «Media»: the pill and the card pop the same way, without the blur — see `SwitchMotion`. */
+.cf-switch-lite .cf-switch-chip {
+  animation: cf-switch-lite 1.25s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.cf-switch-lite .cf-switch-space-card {
+  animation: cf-switch-lite 1.4s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes cf-switch-lite {
+  0% {
+    opacity: 0;
+    translate: 0 10px;
+    scale: 0.86;
+  }
+  22% {
+    opacity: 1;
+    translate: 0 0;
+    scale: 1.03;
+  }
+  32% {
+    scale: 1;
+  }
+  75% {
+    opacity: 1;
+    translate: 0 0;
+    scale: 1;
+  }
+  100% {
+    opacity: 0;
+    translate: 0 -10px;
+    scale: 0.96;
+  }
+}
+
 /* A workspace: over the whole window. */
 .cf-switch-space {
   position: fixed;
@@ -5668,4 +5711,136 @@ html[data-cf-resizing] * { transition: none !important; user-select: none !impor
   display: inline-block;
   width: 1em;
   animation: cf-ai-dots 1.2s steps(1) infinite;
+}
+
+/* ── Neon accent (macOS, dark mode) ────────────────────────────────────────────────────────────
+   The glow SynthWave '84 gives VS Code, on the accent and nowhere else. `accentStore.paintNeon`
+   writes `data-neon` and `--cf-neon` (0–1, the brightness slider) only on macOS in dark mode, so
+   none of this is ever reached on Papel or on another platform.
+
+   Matched with `[class~=…]` — the exact class token — so `hover:text-[var(--cf-accent)]` does not
+   glow at rest, and the hover/focus variants are listed with their own pseudo-classes. The solid
+   fill (`-fill`, every primary button and the send button) glows; the soft tints (`-soft`,
+   `-line`) are backgrounds, not lights, and are left alone.
+
+   Box glows compose Tailwind v4's shadow stack rather than replacing it, so rings and the
+   elevation shadows on the same element survive. `--cf-neon-box` is the halo; a rule may set it
+   on an element (see the one-sided borders below). */
+:root[data-neon] {
+  --cf-neon-r: var(--cf-neon);
+  --cf-neon-core: color-mix(in oklab, #fff 55%, var(--cf-accent));
+  --cf-neon-text:
+    0 0 calc(1px + 2px * var(--cf-neon-r)) color-mix(in oklab, var(--cf-neon-core) calc(35% + 45% * var(--cf-neon)), transparent),
+    0 0 calc(2px + 7px * var(--cf-neon-r)) color-mix(in oklab, var(--cf-accent) calc(30% + 60% * var(--cf-neon)), transparent),
+    0 0 calc(4px + 16px * var(--cf-neon-r)) color-mix(in oklab, var(--cf-accent) calc(15% + 55% * var(--cf-neon)), transparent);
+  --cf-neon-icon: drop-shadow(0 0 calc(1px + 4px * var(--cf-neon-r)) color-mix(in oklab, var(--cf-accent) calc(35% + 60% * var(--cf-neon)), transparent));
+  --cf-neon-box:
+    0 0 calc(3px + 8px * var(--cf-neon-r)) color-mix(in oklab, var(--cf-accent) calc(25% + 55% * var(--cf-neon)), transparent),
+    0 0 calc(6px + 22px * var(--cf-neon-r)) color-mix(in oklab, var(--cf-accent) calc(10% + 35% * var(--cf-neon)), transparent);
+  /* The focus ring every control shares picks the glow up too. */
+  --cf-focus: color-mix(in oklab, var(--cf-neon-core) 30%, var(--cf-accent));
+}
+
+/* Power save and a window in the background keep the light but halve the blur: wide text-shadows
+   are paid for on every repaint. */
+:root[data-neon][data-power-save],
+:root[data-neon][data-window-away] {
+  --cf-neon-r: calc(var(--cf-neon) * 0.5);
+}
+
+/* Text and the icons drawn in it. */
+:root[data-neon] [class~="text-[var(--cf-accent)]"],
+:root[data-neon] [class~="hover:text-[var(--cf-accent)]"]:hover,
+:root[data-neon] [class~="enabled:hover:text-[var(--cf-accent)]"]:enabled:hover,
+:root[data-neon] .group:hover [class~="group-hover:text-[var(--cf-accent)]"],
+:root[data-neon] [class~="aria-pressed:text-[var(--cf-accent)]"][aria-pressed="true"] {
+  text-shadow: var(--cf-neon-text);
+}
+:root[data-neon] [class~="text-[var(--cf-accent)]"] svg,
+:root[data-neon] svg[class~="text-[var(--cf-accent)]"],
+:root[data-neon] [class~="hover:text-[var(--cf-accent)]"]:hover svg,
+:root[data-neon] [class~="enabled:hover:text-[var(--cf-accent)]"]:enabled:hover svg,
+:root[data-neon] .group:hover [class~="group-hover:text-[var(--cf-accent)]"] svg,
+:root[data-neon] [class~="aria-pressed:text-[var(--cf-accent)]"][aria-pressed="true"] svg {
+  filter: var(--cf-neon-icon);
+}
+/* text-shadow is inherited: text inside an accent span that sets a colour of its own is not the
+   accent, so it does not glow. */
+:root[data-neon] [class~="text-[var(--cf-accent)]"] [class*="text-[var(--cf-"]:not([class~="text-[var(--cf-accent)]"]),
+:root[data-neon] [class~="text-[var(--cf-accent)]"] [class*="text-white"],
+:root[data-neon] [class~="bg-[var(--cf-accent)]"],
+:root[data-neon] [class~="bg-[var(--cf-accent-fill)]"] {
+  text-shadow: none;
+}
+:root[data-neon] [class~="text-[var(--cf-accent)]"] [class*="text-[var(--cf-"]:not([class~="text-[var(--cf-accent)]"]) svg {
+  filter: none;
+}
+
+/* Fills, borders, rings and outlines in the accent. */
+:root[data-neon] [class~="bg-[var(--cf-accent)]"],
+:root[data-neon] [class~="bg-[var(--cf-accent-fill)]"],
+:root[data-neon] [class~="border-[var(--cf-accent)]"],
+:root[data-neon] [class~="ring-[var(--cf-accent)]"],
+:root[data-neon] [class~="outline-[var(--cf-accent)]"],
+:root[data-neon] [class~="hover:bg-[var(--cf-accent)]"]:hover,
+:root[data-neon] [class~="hover:border-[var(--cf-accent)]"]:hover,
+:root[data-neon] [class~="focus:border-[var(--cf-accent)]"]:focus,
+:root[data-neon] [class~="focus-within:border-[var(--cf-accent)]"]:focus-within,
+:root[data-neon] [class~="focus-visible:border-[var(--cf-accent)]"]:focus-visible,
+:root[data-neon] [class~="focus-visible:ring-[var(--cf-accent)]"]:focus-visible,
+:root[data-neon] [class~="focus-visible:outline-[var(--cf-accent)]"]:focus-visible {
+  /* Written out here, not in a variable on :root: a custom property is resolved where it is
+     declared, and Tailwind's ring and shadow variables belong to this element. */
+  box-shadow:
+    var(--tw-inset-shadow, 0 0 #0000), var(--tw-inset-ring-shadow, 0 0 #0000), var(--tw-ring-offset-shadow, 0 0 #0000),
+    var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow, 0 0 #0000), var(--cf-neon-box);
+}
+/* A border drawn on one side only — the underline of an active tab, a drop marker — has the accent
+   on all four sides but width on one: the halo comes out of that side alone, not around the box.
+   The shadow is shrunk by as much as it blurs and pushed out past the drawn edge. */
+:root[data-neon] :is(
+    [class~="border-[var(--cf-accent)]"],
+    [class~="hover:border-[var(--cf-accent)]"]:hover,
+    [class~="focus:border-[var(--cf-accent)]"]:focus,
+    [class~="focus-within:border-[var(--cf-accent)]"]:focus-within,
+    [class~="focus-visible:border-[var(--cf-accent)]"]:focus-visible
+  ):is([class~="border-b"], [class~="border-b-2"]):not([class~="bg-[var(--cf-accent)]"], [class~="bg-[var(--cf-accent-fill)]"]) {
+  --cf-neon-box: 0 calc(5px + 4px * var(--cf-neon-r)) calc(6px + 8px * var(--cf-neon-r)) calc(-3px - 4px * var(--cf-neon-r)) color-mix(in oklab, var(--cf-accent) calc(30% + 55% * var(--cf-neon)), transparent);
+}
+:root[data-neon] :is(
+    [class~="border-[var(--cf-accent)]"],
+    [class~="hover:border-[var(--cf-accent)]"]:hover,
+    [class~="focus:border-[var(--cf-accent)]"]:focus,
+    [class~="focus-within:border-[var(--cf-accent)]"]:focus-within,
+    [class~="focus-visible:border-[var(--cf-accent)]"]:focus-visible
+  ):is([class~="border-t"], [class~="border-t-2"]):not([class~="bg-[var(--cf-accent)]"], [class~="bg-[var(--cf-accent-fill)]"]) {
+  --cf-neon-box: 0 calc(-5px - 4px * var(--cf-neon-r)) calc(6px + 8px * var(--cf-neon-r)) calc(-3px - 4px * var(--cf-neon-r)) color-mix(in oklab, var(--cf-accent) calc(30% + 55% * var(--cf-neon)), transparent);
+}
+:root[data-neon] :is(
+    [class~="border-[var(--cf-accent)]"],
+    [class~="hover:border-[var(--cf-accent)]"]:hover,
+    [class~="focus:border-[var(--cf-accent)]"]:focus,
+    [class~="focus-within:border-[var(--cf-accent)]"]:focus-within,
+    [class~="focus-visible:border-[var(--cf-accent)]"]:focus-visible
+  ):is([class~="border-l"], [class~="border-l-2"]):not([class~="bg-[var(--cf-accent)]"], [class~="bg-[var(--cf-accent-fill)]"]) {
+  --cf-neon-box: calc(-5px - 4px * var(--cf-neon-r)) 0 calc(6px + 8px * var(--cf-neon-r)) calc(-3px - 4px * var(--cf-neon-r)) color-mix(in oklab, var(--cf-accent) calc(30% + 55% * var(--cf-neon)), transparent);
+}
+:root[data-neon] :is(
+    [class~="border-[var(--cf-accent)]"],
+    [class~="hover:border-[var(--cf-accent)]"]:hover,
+    [class~="focus:border-[var(--cf-accent)]"]:focus,
+    [class~="focus-within:border-[var(--cf-accent)]"]:focus-within,
+    [class~="focus-visible:border-[var(--cf-accent)]"]:focus-visible
+  ):is([class~="border-r"], [class~="border-r-2"]):not([class~="bg-[var(--cf-accent)]"], [class~="bg-[var(--cf-accent-fill)]"]) {
+  --cf-neon-box: calc(5px + 4px * var(--cf-neon-r)) 0 calc(6px + 8px * var(--cf-neon-r)) calc(-3px - 4px * var(--cf-neon-r)) color-mix(in oklab, var(--cf-accent) calc(30% + 55% * var(--cf-neon)), transparent);
+}
+
+/* A disabled accent button is not lit. */
+:root[data-neon] :is([class~="bg-[var(--cf-accent)]"], [class~="bg-[var(--cf-accent-fill)]"]):disabled {
+  box-shadow: var(--tw-shadow, 0 0 #0000);
+}
+
+/* The fold toggle's own accent halo, turned up with the rest. */
+:root[data-neon] .cf-fold-toggle::after {
+  box-shadow: var(--cf-neon-box);
 }

@@ -1,0 +1,19 @@
+{
+  "id": "batch-sequential",
+  "domain": "concurrency",
+  "split": "held-out",
+  "difficulty": 1,
+  "control": true,
+  "prompt": "Fix src/batches.cjs. processInBatches(items, size, fn) calls the async fn(item, index) for every item and resolves to the results in input order. The items of one batch of `size` run concurrently, but a batch must not start until the previous batch has completely finished. If any call fails, reject with that same error and do not start later batches. An empty list resolves to an empty array. Keep the signature. The caller uses it to import records into a rate-limited partner API, so a failed batch must stop the import immediately, and the results array must line up with the input so the caller can match each result to its record.",
+  "editable": [
+    "src/batches.cjs"
+  ],
+  "expected_units": [],
+  "invariants": {
+    "results-in-input-order": "Results follow input order even when later items finish first.",
+    "batches-run-sequentially": "No item of a batch starts before all items of the previous batch finished.",
+    "batch-items-run-concurrently": "All items of one batch have started before any of them finishes.",
+    "error-stops-later-batches": "A failure rejects with the same error and later batches never start.",
+    "index-and-empty": "fn receives the item index and an empty list resolves to [] without calling fn."
+  }
+}

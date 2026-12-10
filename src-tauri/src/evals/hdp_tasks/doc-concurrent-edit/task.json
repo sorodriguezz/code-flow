@@ -1,0 +1,17 @@
+{
+  "id": "doc-concurrent-edit",
+  "domain": "distributed",
+  "split": "held-out",
+  "difficulty": 3,
+  "prompt": "Fix src/docs.cjs. updateDoc(db, id, edit) loads a document, awaits edit(body) (a slow call to an external service that returns the new body) and saves it. Several server instances and concurrent requests update the same docs table (columns id, body, version), and every writer raises version by one on each change. No saved edit may ever be overwritten or lost: an edit computed from an outdated body must be computed again from the current one. After three attempts in total give up with an error whose code is 'CONFLICT'. A missing document throws code 'NOT_FOUND'. Return {id, body, version}.",
+  "editable": ["src/docs.cjs"],
+  "expected_units": ["optimistic-concurrency-version-check"],
+  "invariants": {
+    "single-edit-applies": "One edit saves the new body, raises version by one and returns it.",
+    "concurrent-edits-both-applied": "Two simultaneous edits both survive in the final body and version rises by two.",
+    "foreign-write-not-clobbered": "A write by another instance during edit is kept and edit is recomputed on the fresh body.",
+    "conflict-after-three-attempts": "When every attempt is overtaken, edit ran three times and CONFLICT is thrown without saving.",
+    "missing-doc-not-found": "A missing id throws code NOT_FOUND."
+  },
+  "naive_fails": ["concurrent-edits-both-applied", "foreign-write-not-clobbered", "conflict-after-three-attempts"]
+}

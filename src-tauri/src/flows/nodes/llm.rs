@@ -754,8 +754,10 @@ fn with_headers(mut request: reqwest::RequestBuilder, headers: &[(String, String
 
 const PG_TABLE: &str = "codeflow_vectors";
 
-async fn pg_session(ctx: &NodeCtx) -> Result<(crate::datasource::Session, crate::datasource::DbExecContext), NodeError> {
-    use crate::datasource::{DbExecContext, DbKind, Session};
+/// The node's pgvector session — kept by the run between the node's executions (`NodeCtx::db_session`);
+/// each use hands it back with `keep` once its statements went through.
+async fn pg_session(ctx: &NodeCtx) -> Result<(super::RunSession, crate::datasource::DbExecContext), NodeError> {
+    use crate::datasource::{DbExecContext, DbKind};
     let connection = ctx.param_str("connection");
     if connection.trim().is_empty() {
         return Err(NodeError::failed("Pick the PostgreSQL connection that has pgvector"));
@@ -765,7 +767,7 @@ async fn pg_session(ctx: &NodeCtx) -> Result<(crate::datasource::Session, crate:
         return Err(NodeError::failed("pgvector needs a PostgreSQL or Supabase connection"));
     }
     let tag = format!("flow-{}-{}", ctx.run.run_id, ctx.node.id);
-    let session = Session::open_tagged(&config, None, &tag).await.map_err(NodeError::Failed)?;
+    let session = ctx.db_session(&config, None, &tag).await?;
     Ok((session, DbExecContext { database: None, schema: None, max_rows: 1_000 }))
 }
 
@@ -825,6 +827,7 @@ async fn vectors(ctx: &NodeCtx) -> Result<Ports, NodeError> {
                         pg_run(&session, &exec, &format!("DELETE FROM {PG_TABLE} WHERE collection = $1 AND (id = $2 OR id LIKE $3 ESCAPE '\\')"), &[json!(collection), json!(id), json!(format!("{}#%", escape_like(id)))]).await?;
                     }
                 }
+                session.keep();
                 ids.len()
             }
             _ => {
@@ -880,9 +883,9 @@ async fn vectors(ctx: &NodeCtx) -> Result<Ports, NodeError> {
                     let sql = format!(
                         "SELECT id, text, metadata::text AS metadata, 1 - (embedding <=> $1::vector) AS score FROM {PG_TABLE} WHERE collection = $2 ORDER BY embedding <=> $1::vector LIMIT {top}"
                     );
-                    pg_run(&session, &exec, &sql, &[json!(vector_literal(&vector)), json!(collection)])
-                        .await?
-                        .into_iter()
+                    let rows = pg_run(&session, &exec, &sql, &[json!(vector_literal(&vector)), json!(collection)]).await?;
+                    session.keep();
+                    rows.into_iter()
                         .map(|row| Hit {
                             id: row["id"].as_str().unwrap_or_default().to_string(),
                             text: row["text"].as_str().unwrap_or_default().to_string(),
@@ -990,6 +993,7 @@ async fn vectors(ctx: &NodeCtx) -> Result<Ports, NodeError> {
                 )
                 .await?;
             }
+            session.keep();
         }
         _ => {
             let (workspace, collection_name, path) = (ctx.run.workspace_id.clone(), collection.clone(), ctx.run.host.vectors_path());

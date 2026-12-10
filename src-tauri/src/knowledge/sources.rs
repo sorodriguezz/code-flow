@@ -34,19 +34,21 @@ pub const GLOBAL: &str = "global";
 /// question is about, without indexing a decade of it.
 pub const COMMITS_KEPT: usize = 200;
 
-/// The note books that are local-only: marked so, or inside one that is.
-pub fn local_only_books(conn: &Connection) -> HashSet<String> {
-    let Ok(mut stmt) = conn.prepare(
-        "WITH RECURSIVE lo(id) AS (
-             SELECT id FROM note_books WHERE local_only = 1
-             UNION
-             SELECT b.id FROM note_books b JOIN lo ON b.parent_id = lo.id
-         )
-         SELECT id FROM lo",
-    ) else {
-        return HashSet::new();
-    };
-    stmt.query_map([], |r| r.get::<_, String>(0)).map(|rows| rows.filter_map(Result::ok).collect()).unwrap_or_default()
+/// The note books that are local-only: marked so, or inside one that is. `None` when the database could not be asked: a caller that decides what a
+/// cloud engine may read must not take "could not ask" for "no book is local-only".
+pub fn local_only_books_checked(conn: &Connection) -> Option<HashSet<String>> {
+    let mut stmt = conn
+        .prepare(
+            "WITH RECURSIVE lo(id) AS (
+                 SELECT id FROM note_books WHERE local_only = 1
+                 UNION
+                 SELECT b.id FROM note_books b JOIN lo ON b.parent_id = lo.id
+             )
+             SELECT id FROM lo",
+        )
+        .ok()?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0)).ok()?;
+    rows.collect::<Result<HashSet<_>, _>>().ok()
 }
 
 /// The `WHERE` part that picks the notes `owner` holds: a workspace's own (not global) notes and
@@ -81,7 +83,8 @@ fn by_ids<T>(conn: &Connection, sql_before_in: &str, ids: &[String], mut row: im
 /// The notes `owner` (a workspace id or [`GLOBAL`]) holds, as stamps: `note:<id>`, versioned by
 /// `updated_at`, labelled by their book.
 pub fn note_stamps(conn: &Connection, owner: &str) -> rusqlite::Result<Vec<DocStamp>> {
-    let private = local_only_books(conn);
+    // Not asked for granted: an index that marked a vault's notes as shareable because the question failed.
+    let private = local_only_books_checked(conn).ok_or(rusqlite::Error::InvalidQuery)?;
     let mut stmt = conn.prepare(&format!(
         "SELECT n.id, n.updated_at, n.title, n.excerpt, COALESCE(n.book_id, ''), COALESCE(b.name, '')
          FROM notes n LEFT JOIN note_books b ON b.id = n.book_id WHERE {OWNED_NOTES}"
@@ -114,7 +117,8 @@ pub fn note_bodies(conn: &Connection, paths: &[String]) -> HashMap<String, DocBo
 /// The meetings recorded into the notes `owner` holds: `meeting:<id>`, private when their note is,
 /// versioned by every change a transcript can take (a new line, a second pass, a hand edit).
 pub fn meeting_stamps(conn: &Connection, owner: &str) -> rusqlite::Result<Vec<DocStamp>> {
-    let private = local_only_books(conn);
+    // Not asked for granted: an index that marked a vault's notes as shareable because the question failed.
+    let private = local_only_books_checked(conn).ok_or(rusqlite::Error::InvalidQuery)?;
     let mut stmt = conn.prepare(&format!(
         "SELECT m.id, m.updated_at || '#' || (SELECT COUNT(*) || '.' || COALESCE(MAX(seq), 0) || '.' || COALESCE(SUM(length(text)), 0) || '.' || COALESCE(SUM(edited), 0)
                                               FROM meeting_lines l WHERE l.meeting_id = m.id),

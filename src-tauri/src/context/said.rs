@@ -46,6 +46,61 @@ const COMPACTION_MIN_BEFORE: i64 = 20_000;
 /// Sessions remembered at most; past it the record starts over, which only means repeating once.
 const KEEP: usize = 512;
 
+/// Sessions the engine itself said it compacted (Claude's `compact_boundary`), until their turn settles.
+static COMPACTED: LazyLock<Mutex<std::collections::HashSet<String>>> = LazyLock::new(Default::default);
+/// Per conversation+session: which generation of its context it is on. A compaction starts a new
+/// one, so what was handed to the old one is not believed held. The base differs on every start of
+/// the app, so nothing recorded before a restart can pass for the current generation.
+static GENERATIONS: LazyLock<Mutex<HashMap<String, i64>>> = LazyLock::new(Default::default);
+static GENERATION_BASE: LazyLock<i64> = LazyLock::new(|| chrono::Utc::now().timestamp_millis());
+
+/// The engine reported that `session` was compacted (an event in its stream, during or after a run).
+pub fn note_compaction(session: &str) {
+    if let Ok(mut compacted) = COMPACTED.lock() {
+        if compacted.len() >= KEEP {
+            compacted.clear();
+        }
+        compacted.insert(session.to_string());
+    }
+}
+
+/// For a run that keeps no [`Blocks`] (a flow's node): whether `session` was compacted since it was
+/// last asked, and if so a new generation of `conversation`'s context in it.
+pub fn take_compaction(conversation: &str, session: &str) -> Settled {
+    let compacted = COMPACTED.lock().ok().is_some_and(|mut compacted| compacted.remove(session));
+    if compacted {
+        next_generation(&key(conversation, session));
+    }
+    Settled { compacted }
+}
+
+/// The generation of `session`'s context in `conversation`.
+pub fn generation(conversation: &str, session: &str) -> i64 {
+    let key = key(conversation, session);
+    GENERATIONS.lock().ok().and_then(|generations| generations.get(&key).copied()).unwrap_or(*GENERATION_BASE)
+}
+
+/// The prompt size `session` reported on its last turn, when it reported one.
+pub fn last_context(conversation: &str, session: &str) -> Option<i64> {
+    let key = key(conversation, session);
+    LAST_CONTEXT.lock().ok().and_then(|last| last.get(&key).copied())
+}
+
+fn next_generation(key: &str) {
+    let Ok(mut generations) = GENERATIONS.lock() else { return };
+    if generations.len() >= KEEP {
+        generations.clear();
+    }
+    let current = generations.get(key).copied().unwrap_or(*GENERATION_BASE);
+    generations.insert(key.to_string(), current + 1);
+}
+
+/// How a turn settled: whether its session's context was cut under it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Settled {
+    pub compacted: bool,
+}
+
 fn key(conversation: &str, session: &str) -> String {
     format!("{conversation}\u{1}{session}")
 }
@@ -75,6 +130,15 @@ impl Blocks {
         Blocks { conversation: conversation.to_string(), resumed: resumed.map(str::to_string), sent: Vec::new(), held: Vec::new(), sizes: Vec::new() }
     }
 
+    /// Whether the resumed session already holds this exact `kind` of block — [`Blocks::say`] without
+    /// recording anything, for a caller that decides first and says later (`context::compiler`).
+    pub fn holds(&self, kind: &str, text: &str) -> bool {
+        let hash = digest(text);
+        self.resumed.as_deref().is_some_and(|session| {
+            SAID.lock().ok().and_then(|said| said.get(&key(&self.conversation, session)).and_then(|kinds| kinds.get(kind)).copied()) == Some(hash)
+        })
+    }
+
     /// `text`, or nothing when the resumed session already holds this exact `kind` of block.
     pub fn say<'t>(&mut self, kind: &'static str, text: &'t str) -> &'t str {
         if text.trim().is_empty() {
@@ -94,6 +158,12 @@ impl Blocks {
         }
     }
 
+    /// Records a block decided elsewhere (the HDP profile, `standards::active`), so the turn's tally
+    /// shows it with the rest.
+    pub fn note(&mut self, kind: &'static str, chars: usize, sent: bool) {
+        self.sizes.push((kind, chars, sent));
+    }
+
     /// `(kind, characters, sent)` for every block this turn offered, in order.
     pub fn tally(&self) -> Vec<(&'static str, usize, bool)> {
         self.sizes.clone()
@@ -103,7 +173,7 @@ impl Blocks {
     /// as already held, but only when it really was the resumed session that answered.
     #[cfg(test)]
     pub fn settle(self, session: Option<&str>) {
-        self.settle_with(session, None)
+        self.settle_with(session, None);
     }
 
     /// [`Blocks::settle`] with the prompt size the engine reported for the turn. A sharp fall from
@@ -112,29 +182,31 @@ impl Blocks {
     /// have summarised them), and the next turn says everything again. One turn late by nature —
     /// this turn already left out what it believed held — which is why it is a cheap record reset
     /// and not a retry.
-    pub fn settle_with(self, session: Option<&str>, context_tokens: Option<i64>) {
-        let Some(session) = session.filter(|s| !s.trim().is_empty()) else { return };
-        if let Some(now) = context_tokens.filter(|tokens| *tokens > 0) {
-            let key = key(&self.conversation, session);
-            let compacted = LAST_CONTEXT.lock().ok().is_some_and(|mut last| {
+    pub fn settle_with(self, session: Option<&str>, context_tokens: Option<i64>) -> Settled {
+        let Some(session) = session.filter(|s| !s.trim().is_empty()) else { return Settled::default() };
+        let held_key = key(&self.conversation, session);
+        let reported = COMPACTED.lock().ok().is_some_and(|mut compacted| compacted.remove(session));
+        let measured = context_tokens.filter(|tokens| *tokens > 0).is_some_and(|now| {
+            LAST_CONTEXT.lock().ok().is_some_and(|mut last| {
                 if last.len() >= KEEP {
                     last.clear();
                 }
-                last.insert(key.clone(), now).is_some_and(|before| before >= COMPACTION_MIN_BEFORE && (now as f64) < before as f64 * COMPACTION_DROP)
-            });
-            if compacted {
-                if let Ok(mut said) = SAID.lock() {
-                    said.remove(&key);
-                }
-                return;
+                last.insert(held_key.clone(), now).is_some_and(|before| before >= COMPACTION_MIN_BEFORE && (now as f64) < before as f64 * COMPACTION_DROP)
+            })
+        });
+        if reported || measured {
+            if let Ok(mut said) = SAID.lock() {
+                said.remove(&held_key);
             }
+            next_generation(&held_key);
+            return Settled { compacted: true };
         }
-        let Ok(mut said) = SAID.lock() else { return };
+        let Ok(mut said) = SAID.lock() else { return Settled::default() };
         if said.len() >= KEEP {
             said.clear();
         }
         let same = self.resumed.as_deref() == Some(session);
-        let entry = said.entry(key(&self.conversation, session)).or_default();
+        let entry = said.entry(held_key).or_default();
         if !same {
             entry.clear();
         }
@@ -142,6 +214,7 @@ impl Blocks {
         for (kind, hash) in self.sent.into_iter().chain(held) {
             entry.insert(kind, hash);
         }
+        Settled::default()
     }
 }
 
@@ -202,6 +275,21 @@ mod tests {
         after.settle_with(Some("s1"), Some(14_000));
         let mut next = Blocks::new("said-test-4", Some("s1"));
         assert_eq!(next.say("rules", "R"), "");
+    }
+
+    #[test]
+    fn a_compaction_the_engine_reports_starts_a_new_generation_even_without_a_figure() {
+        let mut first = Blocks::new("said-test-6", None);
+        first.say("rules", "R");
+        assert!(!first.settle_with(Some("s6"), None).compacted);
+        let before = super::generation("said-test-6", "s6");
+        super::note_compaction("s6");
+        let mut second = Blocks::new("said-test-6", Some("s6"));
+        assert_eq!(second.say("rules", "R"), "", "the turn could not know yet");
+        assert!(second.settle_with(Some("s6"), None).compacted);
+        assert!(super::generation("said-test-6", "s6") > before);
+        let mut third = Blocks::new("said-test-6", Some("s6"));
+        assert_eq!(third.say("rules", "R"), "R", "told again after the compaction");
     }
 
     #[test]

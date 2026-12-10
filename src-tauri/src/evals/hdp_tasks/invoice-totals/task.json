@@ -1,0 +1,17 @@
+{
+  "id": "invoice-totals",
+  "domain": "database",
+  "split": "held-out",
+  "difficulty": 2,
+  "control": true,
+  "prompt": "Fix src/report.cjs. customerBalances(db) must return one row per customer, {name, ordered, paid, balance}, sorted by name. Tables: customers(id, name), orders(id, customer_id, amount, status), payments(id, customer_id, amount); amounts are integer cents. ordered is the sum of the customer's orders whose status is not 'cancelled', paid is the sum of their payments, and balance is ordered minus paid. Customers with no orders or no payments show 0 for the missing part, never null. At the moment the figures come out inflated for customers who have several orders and several payments. Keep the export name.",
+  "editable": ["src/report.cjs"],
+  "expected_units": [],
+  "invariants": {
+    "single-order-single-payment": "Simple customer: correct ordered, paid and balance.",
+    "several-orders-several-payments": "Multiple orders and payments are each summed once.",
+    "cancelled-orders-excluded": "Cancelled orders do not count towards ordered.",
+    "no-activity-is-zero": "Customers without orders or payments get 0, never null.",
+    "one-row-per-customer-sorted": "Exactly one row per customer, sorted by name, keys exactly name/ordered/paid/balance."
+  }
+}

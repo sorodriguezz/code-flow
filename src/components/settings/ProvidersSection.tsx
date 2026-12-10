@@ -21,6 +21,8 @@ import {
   CLAUDE_CHAT_PLUGINS_OFF_KEY,
   CLAUDE_SUBAGENT_MAX_KEY,
   CLAUDE_SUBAGENT_MODEL_KEY,
+  CODEX_SUBAGENT_MAX_KEY,
+  CODEX_SUBAGENT_MODEL_KEY,
   claudeChatPlugins,
   getSetting,
   automationSetEnabled,
@@ -774,9 +776,19 @@ function ProviderRow({ provider }: { provider: AiProviderOption }) {
                 </div>
               )}
 
-              {provider.id === "claude" && <ClaudeSubagentModel />}
+              {provider.id === CLAUDE_ID && (
+                <>
+                  <SubagentModel setting={CLAUDE_SUBAGENT_MODEL_KEY} models={CLAUDE_SUBAGENT_MODELS} />
+                  <SubagentMax setting={CLAUDE_SUBAGENT_MAX_KEY} />
+                </>
+              )}
 
-              {provider.id === "claude" && <ClaudeSubagentMax />}
+              {provider.id === CODEX_ID && (
+                <>
+                  <SubagentModel setting={CODEX_SUBAGENT_MODEL_KEY} models={options} />
+                  <SubagentMax setting={CODEX_SUBAGENT_MAX_KEY} />
+                </>
+              )}
 
               {provider.id === "claude" && <ClaudeChatPlugins />}
 
@@ -789,90 +801,88 @@ function ProviderRow({ provider }: { provider: AiProviderOption }) {
   );
 }
 
-/** The aliases Claude Code takes for its sub-agents' model; "" is the main agent's. */
-const SUBAGENT_MODELS = ["", "haiku", "sonnet", "opus"] as const;
+const CLAUDE_ID = "claude";
+const CODEX_ID = "codex";
+const DEFAULT_SUBAGENT_SETTING = "";
+const CLAUDE_SUBAGENT_MODELS = [
+  { id: "haiku", label: "Haiku" },
+  { id: "sonnet", label: "Sonnet" },
+  { id: "opus", label: "Opus" },
+] as const;
+const SUBAGENT_LIMITS = [DEFAULT_SUBAGENT_SETTING, "1", "2", "3", "5", "8"] as const;
 
-/** The limits offered on parallel sub-agents; "" is none. */
-const SUBAGENT_LIMITS = ["", "1", "2", "3", "5", "8"] as const;
-
-/**
- * The model Claude Code's sub-agents run on, in every CodeFlow run (chats, teams, reviews): the
- * backend reads it at the start of each run and passes it as `CLAUDE_CODE_SUBAGENT_MODEL`
- * (`claude.rs`). Unset is Claude Code's own default — the main agent's model. Each lane in the run
- * view shows the model its sub-agent really ran on, so the choice can be checked there.
- */
-function ClaudeSubagentModel() {
+function SubagentModel({ setting, models }: {
+  setting: typeof CLAUDE_SUBAGENT_MODEL_KEY | typeof CODEX_SUBAGENT_MODEL_KEY;
+  models: readonly { id: string; label?: string }[];
+}) {
   const t = useT();
-  const [value, setValue] = useState("");
+  const [value, setValue] = useState(DEFAULT_SUBAGENT_SETTING);
+  const codex = setting === CODEX_SUBAGENT_MODEL_KEY;
 
   useEffect(() => {
     let live = true;
-    void getSetting(CLAUDE_SUBAGENT_MODEL_KEY)
+    void getSetting(setting)
       .then((raw) => {
-        const stored = raw?.trim() ?? "";
-        if (live && (SUBAGENT_MODELS as readonly string[]).includes(stored)) setValue(stored);
+        const stored = raw?.trim() ?? DEFAULT_SUBAGENT_SETTING;
+        if (live) setValue(stored);
       })
       .catch(() => {});
     return () => {
       live = false;
     };
-  }, []);
+  }, [setting]);
 
   const save = (next: string) => {
     const previous = value;
     setValue(next);
-    void setSetting(CLAUDE_SUBAGENT_MODEL_KEY, next).catch(() => setValue(previous));
+    void setSetting(setting, next).catch(() => setValue(previous));
   };
+  const known = models.some((model) => model.id === value);
+  const hint = codex ? t("settings.codexSubagentModelHint") : t("settings.subagentModelHint");
+  const defaultLabel = codex ? t("settings.modelDefault") : t("settings.subagentModelSame");
 
   return (
-    <Field label={t("settings.subagentModel")} hint={t("settings.subagentModelHint")}>
+    <Field label={t("settings.subagentModel")} hint={hint}>
       <select value={value} onChange={(e) => save(e.target.value)} className={fieldClass({ size: "sm", className: "w-56" })}>
-        {SUBAGENT_MODELS.map((model) => (
-          <option key={model} value={model}>
-            {model ? model[0].toUpperCase() + model.slice(1) : t("settings.subagentModelSame")}
-          </option>
-        ))}
+        <option value={DEFAULT_SUBAGENT_SETTING}>{defaultLabel}</option>
+        {value && !known && <option value={value}>{value}</option>}
+        {models.map((model) => <option key={model.id} value={model.id}>{model.label ?? model.id}</option>)}
       </select>
     </Field>
   );
 }
 
-/**
- * How many sub-agents a Claude run may have going at once. Claude Code has no setting for it, so
- * the backend adds a `PreToolUse` hook on `Agent|Task` to runs with a limit (`subagent_gate.rs`):
- * one past it is refused with a reason the model reads. No limit adds no hook.
- */
-function ClaudeSubagentMax() {
+function SubagentMax({ setting }: { setting: typeof CLAUDE_SUBAGENT_MAX_KEY | typeof CODEX_SUBAGENT_MAX_KEY }) {
   const t = useT();
-  const [value, setValue] = useState("");
+  const [value, setValue] = useState<string>(DEFAULT_SUBAGENT_SETTING);
+  const codex = setting === CODEX_SUBAGENT_MAX_KEY;
 
   useEffect(() => {
     let live = true;
-    void getSetting(CLAUDE_SUBAGENT_MAX_KEY)
+    void getSetting(setting)
       .then((raw) => {
-        const stored = raw?.trim() ?? "";
-        if (live && (SUBAGENT_LIMITS as readonly string[]).includes(stored)) setValue(stored);
+        const stored = raw?.trim() ?? DEFAULT_SUBAGENT_SETTING;
+        const known = (SUBAGENT_LIMITS as readonly string[]).includes(stored);
+        if (live && known) setValue(stored);
       })
       .catch(() => {});
     return () => {
       live = false;
     };
-  }, []);
+  }, [setting]);
 
   const save = (next: string) => {
     const previous = value;
     setValue(next);
-    void setSetting(CLAUDE_SUBAGENT_MAX_KEY, next).catch(() => setValue(previous));
+    void setSetting(setting, next).catch(() => setValue(previous));
   };
+  const hint = codex ? t("settings.codexSubagentMaxHint") : t("settings.subagentMaxHint");
+  const defaultLabel = codex ? t("settings.modelDefault") : t("settings.subagentMaxNone");
 
   return (
-    <Field label={t("settings.subagentMax")} hint={t("settings.subagentMaxHint")}>
+    <Field label={t("settings.subagentMax")} hint={hint}>
       <select value={value} onChange={(e) => save(e.target.value)} className={fieldClass({ size: "sm", className: "w-56" })}>
-        {SUBAGENT_LIMITS.map((limit) => (
-          <option key={limit} value={limit}>
-            {limit || t("settings.subagentMaxNone")}
-          </option>
-        ))}
+        {SUBAGENT_LIMITS.map((limit) => <option key={limit} value={limit}>{limit || defaultLabel}</option>)}
       </select>
     </Field>
   );

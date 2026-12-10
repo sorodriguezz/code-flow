@@ -28,6 +28,8 @@ use super::candidate::{self, Scratch};
 use super::files::{self, Criterion, QualityCheck, QualityProfile};
 
 pub const POLICY_VERSION: &str = "1";
+pub const CANDIDATE_POLICY: &str = "G0-CANDIDATE";
+pub const STALE_STATUS: &str = "stale";
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -226,7 +228,7 @@ async fn verify_repository(repository: &RepositoryInput, input: &Input, support:
             return (results, None);
         }
     };
-    let changed = match candidate::changed_files(root, &repository.baseline_commit) {
+    let changed = match candidate::changed_between(root, &repository.baseline_commit, &digest) {
         Ok(changed) => changed,
         Err(e) => {
             results.push(PolicyResult::new("G0-CANDIDATE", "G0", repo, "error").with_findings(vec![Finding::new("G0-CANDIDATE", repo, e.message)]));
@@ -281,7 +283,7 @@ async fn verify_repository(repository: &RepositoryInput, input: &Input, support:
         }
     };
     let candidate_dir = work.path().join("candidate");
-    let files = match candidate::materialize(root, &candidate_dir) {
+    let files = match candidate::materialize_tree(root, &digest, &candidate_dir) {
         Ok(files) => files,
         Err(e) => {
             results.push(PolicyResult::new("G0-CANDIDATE", "G0", repo, "error").with_findings(vec![Finding::new("G0-CANDIDATE", repo, e.message)]));
@@ -297,7 +299,7 @@ async fn verify_repository(repository: &RepositoryInput, input: &Input, support:
         candidate::link_environment(root, &candidate_dir, &profile.environment.link);
     }
 
-    let context = Context { runner: input.runner.as_ref(), repository, profile: &profile, profile_digest: approved_digest, work: work.path(), candidate: &candidate_dir };
+    let context = Context { runner: input.runner.as_ref(), repository, profile: &profile, profile_digest: approved_digest, work: work.path(), candidate: &candidate_dir, digest: &digest };
     for check in &profile.checks {
         if files::risk_rank(&input.risk) < files::risk_rank(&check.required_from) {
             let mut result = PolicyResult::not_applicable(
@@ -311,7 +313,7 @@ async fn verify_repository(repository: &RepositoryInput, input: &Input, support:
             results.push(result);
             continue;
         }
-        let mut result = if check.is_mutation() { run_mutation(check, &context).await } else { run_command(check, &context, support).await };
+        let mut result = run_check(check, &context, support).await;
         result.mandatory = check.mandatory();
         result.provides = check.provides.clone();
         results.push(result);
@@ -319,12 +321,15 @@ async fn verify_repository(repository: &RepositoryInput, input: &Input, support:
 
     results.extend(support.architecture(repository));
 
-    // The files changed while their checks ran: what was verified is not what is there now.
+    // The checks ran on the frozen candidate, so the verdict stands for it; files edited meanwhile
+    // make it stale for what is there now, which the person and the agent are told.
     if candidate::digest(root).ok().as_deref() != Some(digest.as_str()) {
-        results.push(PolicyResult::new("G0-CANDIDATE", "G0", repo, "error").with_findings(vec![Finding {
+        let mut stale = PolicyResult::new(CANDIDATE_POLICY, "G0", repo, STALE_STATUS).with_findings(vec![Finding {
             action: Some("verify again once nothing is editing the files".into()),
-            ..Finding::new("G0-CANDIDATE", repo, "the files changed while they were being verified")
-        }]));
+            ..Finding::new(CANDIDATE_POLICY, repo, format!("the files changed after candidate {digest} was frozen: this verdict is about that candidate, not about the files now"))
+        }]);
+        stale.mandatory = false;
+        results.push(stale);
     }
     (results, Some(digest))
 }
@@ -336,6 +341,195 @@ struct Context<'a> {
     profile_digest: &'a str,
     work: &'a Path,
     candidate: &'a Path,
+    /// The frozen candidate's digest ([`candidate::digest`]): what every result here is about.
+    digest: &'a str,
+}
+
+// ───────────────────────── the evidence cache (memory only) ─────────────────────────
+
+/// The version of how a check's run is turned into a result. Raise it whenever that changes
+/// (`run_command`, `run_mutation`, the ratchet): a result kept under an older version is not reused.
+pub const CHECK_VERIFIER_VERSION: &str = "1";
+const REUSED_NOTE: &str = "reused: the same candidate, approved profile, verifier version, check configuration, dependencies and environment were verified earlier in this session";
+const MAX_CACHED_RESULTS: usize = 512;
+/// Capabilities whose checks a profile declares hermetic: given the same files, dependencies and
+/// tools they give the same answer. Anything else (`integration`, `e2e`, `contract`, no capability
+/// at all) may depend on a database, a service or the network, so it runs every time. The sandbox
+/// keeps the network out but not localhost: a check declared `unit` that talks to a local database
+/// would be reused anyway — the key trusts what the approved profile declares.
+const HERMETIC_CAPABILITIES: &[&str] = &["unit", "boundary", "lint", "typecheck", "format", "build", "architecture", "mutation"];
+
+/// Whether a check's result may stand for a later verification of the same inputs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reuse {
+    /// A function of what the key holds: reused while the key matches, in this session.
+    Pure,
+    /// Depends on something outside the key (a service, the network, a container, the clock): runs
+    /// every time. The reason is said where the decision is documented and tested.
+    Never(&'static str),
+}
+
+/// What a check declares, through the approved profile, and where it runs, decide whether its
+/// result may be reused. Conservative: one non-hermetic capability, or none declared, is enough to
+/// run it again.
+pub fn reuse_of(check: &QualityCheck, in_container: bool, sandboxed: bool) -> Reuse {
+    if in_container {
+        return Reuse::Never("runs in a container whose state CodeFlow does not fingerprint");
+    }
+    if !sandboxed {
+        return Reuse::Never("without the OS sandbox the check may reach the network or other services");
+    }
+    if check.provides.is_empty() {
+        return Reuse::Never("the profile declares nothing this check provides, so it is not declared hermetic");
+    }
+    if !check.provides.iter().all(|capability| HERMETIC_CAPABILITIES.contains(&capability.as_str())) {
+        return Reuse::Never("it provides a capability that may depend on services, data or the network (integration, e2e, …)");
+    }
+    Reuse::Pure
+}
+
+/// Everything a check's result is a function of. Two verifications with the same key ran the same
+/// command on the same files with the same tools; anything else is a miss. Exceptions are not part
+/// of it on purpose: they do not change what a check printed, only the rule verdicts built on top
+/// (`standards::verifiers`), which are computed again on every verification with the exceptions in
+/// force then.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckKey {
+    pub project_id: String,
+    pub repository_id: String,
+    /// The candidate's content ([`candidate::digest`]).
+    pub candidate: String,
+    /// The approved profile's digest.
+    pub profile: String,
+    pub verifier_version: String,
+    /// The check's own definition (command, timeout, ratchet, targets…) and the profile's
+    /// environment variables and links.
+    pub configuration: String,
+    /// The ratchet's baseline commit: a ratchet compares with it.
+    pub baseline_commit: String,
+    /// Lockfiles and manifests of the candidate, and the dependency folders linked into it.
+    pub dependencies: String,
+    /// OS, architecture, `PATH`, and the program the command starts (path, size, modification time).
+    pub environment: String,
+}
+
+impl CheckKey {
+    pub fn digest(&self) -> String {
+        super::sha256(serde_json::to_string(self).unwrap_or_default().as_bytes())
+    }
+}
+
+/// Results of hermetic checks, by key digest. Memory only: a restart verifies again.
+static CHECK_CACHE: std::sync::LazyLock<std::sync::Mutex<BTreeMap<String, PolicyResult>>> = std::sync::LazyLock::new(Default::default);
+
+fn cached_result(key: &str) -> Option<PolicyResult> {
+    CHECK_CACHE.lock().ok()?.get(key).cloned()
+}
+
+fn keep_result(key: String, result: &PolicyResult) {
+    // Only a pass is kept. An error or a timeout says nothing about the files, and a failure may be
+    // a flaky test: verifying again must run it again rather than repeat it for the whole session.
+    if result.status != "passed" {
+        return;
+    }
+    if let Ok(mut cache) = CHECK_CACHE.lock() {
+        if cache.len() >= MAX_CACHED_RESULTS {
+            cache.clear();
+        }
+        cache.insert(key, result.clone());
+    }
+}
+
+/// The runtimes a check's program usually hands the work to (`npm test` runs `node`, `cargo` is a
+/// rustup shim): each one's build is part of the key too, as found the way the check finds it.
+const RUNTIMES: &[&str] = &["node", "python3", "python", "java", "go", "dotnet", "rustc", "cargo", "deno", "bun", "ruby", "php"];
+/// What picks a runtime's version without changing its binary: rustup's default, nvm's alias.
+const VERSION_PICKERS: &[&str] = &[".rustup/settings.toml", ".nvm/alias/default", ".tool-versions"];
+
+/// The program a command line starts and what identifies its build: the first word resolved on the
+/// same search path the check runs with (`ai::search_dirs`, the install folders first — a GUI app's
+/// own `PATH` lacks them), with its size and modification time; then the same for the usual
+/// runtimes and the files that pick their version. A name alone when it cannot be found.
+fn program_fingerprint(command: &str) -> String {
+    let Some(program) = command.split_whitespace().find(|word| !word.contains('=')) else { return String::new() };
+    let mut parts = vec![binary_fingerprint(program)];
+    parts.extend(RUNTIMES.iter().map(|runtime| binary_fingerprint(runtime)));
+    if let Some(home) = dirs::home_dir() {
+        parts.extend(VERSION_PICKERS.iter().map(|file| {
+            let modified = std::fs::metadata(home.join(file)).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or_default();
+            format!("{file}:{modified}")
+        }));
+    }
+    parts.join("\n")
+}
+
+fn binary_fingerprint(program: &str) -> String {
+    let resolved = if program.contains('/') {
+        Some(PathBuf::from(program))
+    } else {
+        let names: Vec<String> = if cfg!(windows) { ["", ".exe", ".cmd", ".bat"].iter().map(|ext| format!("{program}{ext}")).collect() } else { vec![program.to_string()] };
+        crate::ai::search_dirs().into_iter().flat_map(|dir| names.iter().map(move |name| dir.join(name))).find(|candidate| candidate.is_file())
+    };
+    let Some(resolved) = resolved else { return program.to_string() };
+    let resolved = resolved.canonicalize().unwrap_or(resolved);
+    let meta = std::fs::metadata(&resolved).ok();
+    let size = meta.as_ref().map(|m| m.len()).unwrap_or_default();
+    let modified = meta.and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or_default();
+    format!("{}:{size}:{modified}", resolved.display())
+}
+
+/// A folder of the working tree linked into the candidate (`node_modules`): what is installed there
+/// is not in the candidate's digest, so its state is — the folder's and its package manager's
+/// record's modification times.
+fn linked_fingerprint(root: &Path, link: &str) -> String {
+    let stamp = |path: &Path| {
+        std::fs::metadata(path).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or_default()
+    };
+    let dir = root.join(link);
+    format!("{link}:{}:{}:{}", stamp(&dir), stamp(&dir.join(".package-lock.json")), stamp(&dir.join(".modules.yaml")))
+}
+
+fn check_key(check: &QualityCheck, context: &Context<'_>) -> CheckKey {
+    let repository = context.repository;
+    let configuration = serde_json::json!({ "check": check, "env": context.profile.environment.env, "link": context.profile.environment.link });
+    let lockfiles = crate::standards::verifiers::environment_fingerprint(&repository.root, context.digest);
+    let linked: Vec<String> = context.profile.environment.link.iter().map(|link| linked_fingerprint(&repository.root, link)).collect();
+    let command = if check.is_mutation() { check.test_command.clone() } else { check.command.clone() };
+    let environment = format!(
+        "{}\n{}\n{}\n{}",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        std::env::join_paths(crate::ai::search_dirs()).map(|path| path.to_string_lossy().into_owned()).unwrap_or_default(),
+        program_fingerprint(command.as_deref().unwrap_or_default())
+    );
+    CheckKey {
+        project_id: repository.project_id.clone(),
+        repository_id: repository.id.clone(),
+        candidate: context.digest.to_string(),
+        profile: context.profile_digest.to_string(),
+        verifier_version: format!("{POLICY_VERSION}/{CHECK_VERIFIER_VERSION}"),
+        configuration: super::sha256(configuration.to_string().as_bytes()),
+        baseline_commit: if check.ratchet.is_some() { repository.baseline_commit.clone() } else { String::new() },
+        dependencies: super::sha256(format!("{lockfiles}\n{}", linked.join("\n")).as_bytes()),
+        environment: super::sha256(environment.as_bytes()),
+    }
+}
+
+/// One check of the profile, run — or, when it is hermetic and the same key was verified earlier in
+/// this session, its result again, said to be reused.
+async fn run_check(check: &QualityCheck, context: &Context<'_>, support: &dyn Support) -> PolicyResult {
+    let reuse = reuse_of(check, context.runner.is_some(), crate::tool_gateway::sandbox_available());
+    let key = (reuse == Reuse::Pure).then(|| check_key(check, context).digest());
+    if let Some(mut hit) = key.as_deref().and_then(cached_result) {
+        hit.reason = Some(REUSED_NOTE.to_string());
+        return hit;
+    }
+    let result = if check.is_mutation() { run_mutation(check, context).await } else { run_command(check, context, support).await };
+    if let Some(key) = key {
+        keep_result(key, &result);
+    }
+    result
 }
 
 impl Context<'_> {
@@ -992,5 +1186,130 @@ mod tests {
         assert_eq!(criteria[1].status, "unverifiable");
         assert_eq!(criteria[1].missing, vec!["boundary"]);
         assert_eq!(done_result(&criteria).status, "error");
+    }
+
+    fn check_with(provides: &[&str]) -> QualityCheck {
+        let profile = files::parse_profile(PROFILE).unwrap();
+        let mut check = profile.checks[0].clone();
+        check.provides = provides.iter().map(|p| p.to_string()).collect();
+        check
+    }
+
+    #[test]
+    fn each_check_declares_whether_its_result_may_be_reused() {
+        assert_eq!(reuse_of(&check_with(&["unit"]), false, true), Reuse::Pure);
+        assert_eq!(reuse_of(&check_with(&["lint", "typecheck"]), false, true), Reuse::Pure);
+        assert!(matches!(reuse_of(&check_with(&["integration"]), false, true), Reuse::Never(_)), "a database or a service is outside the key");
+        assert!(matches!(reuse_of(&check_with(&["unit", "e2e"]), false, true), Reuse::Never(_)), "one non-hermetic capability is enough");
+        assert!(matches!(reuse_of(&check_with(&[]), false, true), Reuse::Never(_)), "nothing declared is not hermetic");
+        assert!(matches!(reuse_of(&check_with(&["unit"]), true, true), Reuse::Never(_)), "a container's state is not fingerprinted");
+        assert!(matches!(reuse_of(&check_with(&["unit"]), false, false), Reuse::Never(_)), "without the sandbox it may reach the network");
+    }
+
+    /// The key of `check` for the fixture as it is: its candidate frozen, its profile approved.
+    fn key_for(root: &Path, input: &Input, check: &QualityCheck, profile: &QualityProfile) -> CheckKey {
+        let digest = candidate::digest(root).unwrap();
+        let repository = &input.repositories[0];
+        let approved = repository.approved.as_ref().unwrap().0.clone();
+        let context = Context { runner: None, repository, profile, profile_digest: &approved, work: root, candidate: root, digest: &digest };
+        check_key(check, &context)
+    }
+
+    #[test]
+    fn the_key_changes_with_every_input_a_result_depends_on() {
+        let dir = repo(&[(".harness/quality.yaml", PROFILE), ("check.sh", "true\n"), ("src/a.txt", "ok\n"), ("package-lock.json", "{\"v\":1}"), ("tests/accept.txt", "o")]);
+        let root = dir.path();
+        let given = input(root, true, "low");
+        let profile = files::parse_profile(PROFILE).unwrap();
+        let check = profile.checks[0].clone();
+        let first = key_for(root, &given, &check, &profile);
+        assert_eq!(first.digest(), key_for(root, &given, &check, &profile).digest(), "the same inputs give the same key");
+
+        // The candidate's content.
+        std::fs::write(root.join("src/a.txt"), "changed\n").unwrap();
+        let edited = key_for(root, &given, &check, &profile);
+        assert_ne!(edited.candidate, first.candidate);
+        std::fs::write(root.join("src/a.txt"), "ok\n").unwrap();
+        assert_eq!(key_for(root, &given, &check, &profile).digest(), first.digest(), "back to the same files, back to the same key");
+
+        // The dependencies: a lockfile of the candidate, and a linked folder of the working tree.
+        std::fs::write(root.join("package-lock.json"), "{\"v\":2}").unwrap();
+        assert_ne!(key_for(root, &given, &check, &profile).dependencies, first.dependencies);
+        std::fs::write(root.join("package-lock.json"), "{\"v\":1}").unwrap();
+        let mut linked = profile.clone();
+        linked.environment.link = vec!["node_modules".into()];
+        let before_install = key_for(root, &given, &check, &linked);
+        std::fs::create_dir_all(root.join("node_modules")).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(root.join("node_modules/.package-lock.json"), "{}").unwrap();
+        assert_ne!(key_for(root, &given, &check, &linked).dependencies, before_install.dependencies, "an install the candidate does not hold");
+
+        // The configuration: the check's command, and the profile's environment.
+        let mut other = check.clone();
+        other.command = Some("sh other.sh".into());
+        assert_ne!(key_for(root, &given, &other, &profile).configuration, first.configuration);
+        let mut env = profile.clone();
+        env.environment.env.insert("NODE_ENV".into(), "test".into());
+        assert_ne!(key_for(root, &given, &check, &env).configuration, first.configuration);
+
+        // The approved profile, and the baseline a ratchet compares with.
+        let mut reapproved = input(root, true, "low");
+        reapproved.repositories[0].approved = Some(("another-approval".into(), PROFILE.into()));
+        assert_ne!(key_for(root, &reapproved, &check, &profile).profile, first.profile);
+        let ratchet = profile.checks[1].clone();
+        let mut moved = input(root, true, "low");
+        moved.repositories[0].baseline_commit = "0000000".into();
+        assert_ne!(key_for(root, &moved, &ratchet, &profile).baseline_commit, key_for(root, &given, &ratchet, &profile).baseline_commit);
+        assert_eq!(key_for(root, &moved, &check, &profile).baseline_commit, first.baseline_commit, "only a ratchet depends on its baseline");
+
+        // The environment and the verifier's version: every field enters the digest.
+        let mut environment = first.clone();
+        environment.environment = "another machine".into();
+        assert_ne!(environment.digest(), first.digest());
+        let mut version = first.clone();
+        version.verifier_version = "1/2".into();
+        assert_ne!(version.digest(), first.digest());
+        assert!(first.environment.len() == 64 && first.verifier_version.ends_with(CHECK_VERIFIER_VERSION));
+    }
+
+    #[tokio::test]
+    async fn a_hermetic_result_is_reused_for_the_same_key_and_a_non_hermetic_one_never_is() {
+        if !crate::tool_gateway::sandbox_available() {
+            return;
+        }
+        let dir = repo(&[(".harness/quality.yaml", PROFILE), ("check.sh", "true\n"), ("src/a.txt", "ok\n"), ("tests/accept.txt", "o")]);
+        let root = dir.path();
+        let given = input(root, true, "low");
+        let profile = files::parse_profile(PROFILE).unwrap();
+        let unit = profile.checks[0].clone();
+        let digest = candidate::digest(root).unwrap();
+        let repository = &given.repositories[0];
+        let approved = repository.approved.as_ref().unwrap().0.clone();
+        let context = Context { runner: None, repository, profile: &profile, profile_digest: &approved, work: root, candidate: root, digest: &digest };
+        // A result kept for this key: the run below must not happen (it would be a different result).
+        let mut kept = PolicyResult::new("unit", "G1", Some("app"), "passed");
+        kept.output = "kept earlier in this session".into();
+        keep_result(check_key(&unit, &context).digest(), &kept);
+        let reused = run_check(&unit, &context, &Memory::default()).await;
+        assert_eq!(reused.output, kept.output);
+        assert_eq!(reused.reason.as_deref(), Some(REUSED_NOTE), "a reused result says so");
+
+        // The same key for a check declared to reach services: run again, never taken from the cache.
+        let mut integration = unit.clone();
+        integration.provides = vec!["integration".into()];
+        keep_result(check_key(&integration, &context).digest(), &kept);
+        let ran = run_check(&integration, &context, &Memory::default()).await;
+        assert_ne!(ran.output, kept.output);
+        assert_ne!(ran.reason.as_deref(), Some(REUSED_NOTE));
+
+        // An error is not evidence, and is not kept.
+        let mut other = unit.clone();
+        other.command = Some("sh missing.sh".into());
+        let key = check_key(&other, &context).digest();
+        keep_result(key.clone(), &PolicyResult::new("unit", "G1", Some("app"), "error"));
+        assert!(cached_result(&key).is_none());
+        // Nor a failure: it may be a flaky test, and verifying again must run it again.
+        keep_result(key.clone(), &PolicyResult::new("unit", "G1", Some("app"), "failed"));
+        assert!(cached_result(&key).is_none());
     }
 }

@@ -219,10 +219,11 @@ pub fn database(app: &AppHandle, flow_id: &str, node_id: &str, params: &Value, v
         let interval = seconds(&params, "intervalSec", 10, 30);
         let key = format!("db:{node_id}:watermark");
         let fire_view = view.clone();
+        let held: Held = Arc::default();
         every(interval, view, cancel, move || {
-            let (app, flow_id, node_id, connection, table, column, key, view) =
-                (app.clone(), flow_id.clone(), node_id.clone(), connection.clone(), table.clone(), column.clone(), key.clone(), fire_view.clone());
-            async move { new_rows(&app, &flow_id, &node_id, &connection, &table, &column, &key, &view).await }
+            let (app, flow_id, node_id, connection, table, column, key, view, held) =
+                (app.clone(), flow_id.clone(), node_id.clone(), connection.clone(), table.clone(), column.clone(), key.clone(), fire_view.clone(), held.clone());
+            async move { new_rows(&app, &flow_id, &node_id, &connection, &table, &column, &key, &view, &held).await }
         });
         return Ok(());
     }
@@ -265,6 +266,17 @@ pub fn database(app: &AppHandle, flow_id: &str, node_id: &str, params: &Value, v
     Ok(())
 }
 
+/// The session one «A new row» watcher keeps between its looks, with the settings it was opened
+/// under. It used to open a connection on every look — one every ten to thirty seconds for as long
+/// as the flow stayed on, each a full connect (and a login) on the server.
+type Held = Arc<tokio::sync::Mutex<Option<(String, crate::datasource::Session)>>>;
+
+/// Whether the session a watcher holds can serve this look: opened under the same settings (the
+/// connection was not edited meanwhile) and not known to be dead.
+fn still_usable(held_under: &str, settings_now: &str, alive: bool) -> bool {
+    alive && held_under == settings_now
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn new_rows(
     app: &AppHandle,
@@ -275,13 +287,45 @@ async fn new_rows(
     column: &str,
     key: &str,
     view: &Arc<Mutex<TriggerView>>,
+    held: &Held,
 ) -> Result<(), String> {
-    use crate::datasource::{DbExecContext, Session};
+    use crate::datasource::Session;
     let config = db_config(app, connection)?;
     let dialect = crate::datasource::console_dialect(config.kind).ok_or("Rows that only grow are for SQL connections")?;
     let quote_path = |path: &str| path.split('.').map(|part| crate::datasource::sqlgen::quote_ident(part, dialect)).collect::<Vec<_>>().join(".");
     let (table_sql, column_sql) = (quote_path(table), crate::datasource::sqlgen::quote_ident(column, dialect));
-    let session = Session::open_tagged(&config, None, &format!("flow-trigger-{node_id}")).await?;
+    let settings = serde_json::to_string(&config).map_err(|e| e.to_string())?;
+    let mut slot = held.lock().await;
+    let reusable = slot.take().filter(|(under, session)| still_usable(under, &settings, session.is_alive()));
+    let session = match reusable {
+        Some((_, session)) => session,
+        None => Session::open_tagged(&config, None, &format!("flow-trigger-{node_id}")).await?,
+    };
+    let outcome = look_for_rows(app, flow_id, node_id, key, view, connection, table, column, &table_sql, &column_sql, dialect, &session).await;
+    // Kept only after a look that went through: one that failed may have failed *because* of the
+    // connection, and the next look opens a fresh one rather than finding out again.
+    if outcome.is_ok() {
+        *slot = Some((settings, session));
+    }
+    outcome
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn look_for_rows(
+    app: &AppHandle,
+    flow_id: &str,
+    node_id: &str,
+    key: &str,
+    view: &Arc<Mutex<TriggerView>>,
+    connection: &str,
+    table: &str,
+    column: &str,
+    table_sql: &str,
+    column_sql: &str,
+    dialect: crate::datasource::SqlDialect,
+    session: &crate::datasource::Session,
+) -> Result<(), String> {
+    use crate::datasource::DbExecContext;
     let exec = DbExecContext { database: None, schema: None, max_rows: 500 };
     let watched = json!({"connection": connection, "table": table, "column": column});
     let stored = bound_get(app, flow_id, key, &watched);
@@ -903,6 +947,15 @@ mod event_tests {
         assert_eq!(bound_value(stored, &other), None, "another address: a first look again");
         // Written before memories carried a print: trusted once, rewritten on the same look.
         assert_eq!(bound_value(json!(["1", "2"]), &feed), Some(json!(["1", "2"])));
+    }
+
+    /// A watcher looks again on the connection it already has, unless the connection was edited
+    /// since or the session is known dead — then it opens a new one.
+    #[test]
+    fn a_watcher_keeps_its_session_until_the_connection_changes_or_dies() {
+        assert!(still_usable("{\"host\":\"a\"}", "{\"host\":\"a\"}", true));
+        assert!(!still_usable("{\"host\":\"a\"}", "{\"host\":\"b\"}", true));
+        assert!(!still_usable("{\"host\":\"a\"}", "{\"host\":\"a\"}", false));
     }
 
     #[test]

@@ -55,6 +55,11 @@ export const floatResize = (edge: string) => invoke<void>("float_resize", { edge
 
 export const focusSatellite = (label: string) => invoke<void>("focus_satellite", { label });
 
+/** Turns the chat island `label` to another conversation, keeping the window. See
+ *  `retarget_chat_satellite` in `windows.rs` and `lib/chatIslands`. */
+export const retargetChatSatellite = (label: string, refId: string, title: string) =>
+  invoke<void>("retarget_chat_satellite", { label, refId, title });
+
 export const listSatellites = () => invoke<SatelliteInfo[]>("list_satellites");
 
 /**

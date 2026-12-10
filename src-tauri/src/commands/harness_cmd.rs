@@ -17,6 +17,10 @@ use crate::db::{queries, Db};
 use crate::harness::{self, evidence, profile, store};
 use crate::standards;
 
+const ON_VALUE: &str = "on";
+const OFF_VALUE: &str = "off";
+const APPROVED_BY_PERSON: &str = "person";
+
 fn conn_of<'a>(db: &'a State<'_, Db>) -> Result<crate::db::DbGuard<'a>, String> {
     db.0.lock().map_err(|e| e.to_string())
 }
@@ -259,6 +263,75 @@ pub fn harness_turn_check(conversation_id: String) -> Option<evidence::TurnCheck
 #[tauri::command]
 pub fn harness_dismiss_turn_check(conversation_id: String) {
     evidence::dismiss(&conversation_id);
+}
+
+/// How the HDP normative profile reached a conversation's last turn: complete or not, and whether
+/// strict mode held its writes.
+#[tauri::command]
+pub fn harness_profile_status(conversation_id: String) -> Option<standards::active::TurnCoverage> {
+    standards::active::last_turn(&conversation_id)
+}
+
+/// The person chooses to continue a conversation with incomplete normative coverage: its turns may
+/// write again, and nothing they do is presented as HDP-conformant.
+#[tauri::command]
+pub fn harness_accept_incomplete(app: AppHandle, db: State<'_, Db>, conversation_id: String, accepted: bool) -> Result<Vec<String>, String> {
+    let missing = standards::active::decide_incomplete(&*conn_of(&db)?, &conversation_id, accepted, APPROVED_BY_PERSON)?;
+    let _ = app.emit("harness:changed", json!({ "conversationId": conversation_id }));
+    Ok(missing)
+}
+
+/// The decisions a person took about this conversation's HDP coverage, newest first.
+#[tauri::command]
+pub fn harness_coverage_decisions(db: State<'_, Db>, conversation_id: String) -> Result<Vec<standards::store::Decision>, String> {
+    standards::store::decisions(&*conn_of(&db)?, &conversation_id).map_err(|e| e.to_string())
+}
+
+/// Strict mode for a repository: on (the default), a turn whose obligations do not all fit runs
+/// read-only; off, it writes and says its coverage is incomplete.
+#[tauri::command]
+pub fn harness_set_strict(app: AppHandle, db: State<'_, Db>, project_id: String, strict: bool) -> Result<(), String> {
+    let project = crate::commands::ado_cmd::load_project(&db, &project_id)?;
+    let value = if strict { ON_VALUE } else { OFF_VALUE };
+    queries::set_setting(&*conn_of(&db)?, &standards::active::strict_key(&project_id), value).map_err(|e| e.to_string())?;
+    changed(&app, &project.workspace_id);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn harness_get_strict(db: State<'_, Db>, project_id: String) -> Result<bool, String> {
+    let value = queries::get_setting(&*conn_of(&db)?, &standards::active::strict_key(&project_id)).map_err(|e| e.to_string())?;
+    Ok(value.as_deref() != Some(OFF_VALUE))
+}
+
+/// What HDP can promise on each engine, and how sure CodeFlow is of it.
+#[tauri::command]
+pub fn harness_capabilities() -> Vec<standards::capabilities::ProviderCapabilities> {
+    standards::capabilities::matrix()
+}
+
+#[tauri::command]
+pub fn harness_list_exceptions(db: State<'_, Db>, project_id: String) -> Result<Vec<standards::exceptions::Listed>, String> {
+    Ok(standards::exceptions::listed(&*conn_of(&db)?, &project_id))
+}
+
+/// A person approves an exception to one rule, for a scope of files and with a reason.
+#[tauri::command]
+pub fn harness_approve_exception(app: AppHandle, db: State<'_, Db>, project_id: String, rule_id: String, scope: String, reason: String, expires_at: Option<String>) -> Result<standards::exceptions::Exception, String> {
+    let project = crate::commands::ado_cmd::load_project(&db, &project_id)?;
+    let known: Vec<String> = standards::for_repository(&*conn_of(&db)?, &project).into_iter().flat_map(|standard| standard.rules.into_iter().map(|rule| rule.id)).collect();
+    let request = standards::exceptions::Request { project_id: &project_id, rule_id: &rule_id, scope: &scope, reason: &reason, approved_by: APPROVED_BY_PERSON, expires_at: expires_at.as_deref() };
+    let exception = standards::exceptions::approve(&*conn_of(&db)?, &request, &known)?;
+    changed(&app, &project.workspace_id);
+    Ok(exception)
+}
+
+#[tauri::command]
+pub fn harness_revoke_exception(app: AppHandle, db: State<'_, Db>, project_id: String, exception_id: String) -> Result<(), String> {
+    let project = crate::commands::ado_cmd::load_project(&db, &project_id)?;
+    standards::exceptions::revoke_in(&*conn_of(&db)?, &project.id, &exception_id)?;
+    changed(&app, &project.workspace_id);
+    Ok(())
 }
 
 /// Runs a repository's approved checks on its files as they are now, from the settings pane.

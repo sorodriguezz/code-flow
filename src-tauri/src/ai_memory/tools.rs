@@ -34,12 +34,15 @@ pub fn schemas(acts: bool) -> Vec<Value> {
             "name": WRITE,
             "description": "Create, edit, approve, revoke or delete a memory in CodeFlow's shared memory store (Settings > Memory), not the CLI's private files. When the user explicitly asks to save or manage memories, set user_requested=true: a create is approved immediately and edits/deletes are allowed. Otherwise only create is allowed and saves a candidate for review. Infer the content from the conversation when the user says save this; call the tool before claiming it was saved. Never store secrets (passwords, keys, tokens) nor personal or sensitive data about people, patients or organisations: such a write is refused. Scope defaults to this project, or this workspace in a workspace chat; global requires an explicit user request.",
             "inputSchema": {"type": "object", "properties": {
-                "action": {"type": "string", "enum": ["create", "edit", "approve", "revoke", "delete"]},
+                "action": {"type": "string", "enum": ["create", "edit", "approve", "revoke", "delete", "set_workspaces", "set_group", "set_workspace_group"]},
                 "user_requested": {"type": "boolean"},
                 "id": {"type": "string", "description": "Required except for create; use memory_list."},
                 "title": {"type": "string"}, "body": {"type": "string"},
                 "kind": {"type": "string", "enum": ["preference", "convention", "decision", "fact"]},
-                "scope": {"type": "string", "enum": ["project", "workspace", "global"]}
+                "scope": {"type": "string", "enum": ["project", "workspace", "global"]},
+                "workspaces": {"type": "array", "items": {"type": "string"}, "description": "With set_workspaces: the workspaces (names or ids) a global or workspace memory should hold in — one or several, not all; empty makes it global. Only when the user asks."},
+                "group": {"type": "string", "description": "With set_group: the group of workspaces (e.g. Trabajo, Personal) a global or workspace memory should hold in — every workspace in that group, later ones included. With set_workspace_group: the group to put this chat's workspace in (or the one named in workspace); empty takes it out of any. Only when the user asks."},
+                "workspace": {"type": "string", "description": "With set_workspace_group: the workspace (name or id) to put in the group; defaults to this chat's."}
             }, "required": ["action", "user_requested"]},
             "annotations": {"readOnlyHint": false, "destructiveHint": true, "idempotentHint": false, "openWorldHint": false}
         }));
@@ -47,10 +50,11 @@ pub fn schemas(acts: bool) -> Vec<Value> {
     out
 }
 
-fn visible(m: &Memory, workspace: Option<&str>, project: Option<&str>, cloud: bool) -> bool {
+fn visible(m: &Memory, workspace: Option<&str>, group: Option<&str>, project: Option<&str>, cloud: bool) -> bool {
     (!cloud || !m.local_only) && match m.scope.as_str() {
         "global" => true,
-        "workspace" => workspace.is_some() && m.workspace_id.as_deref() == workspace,
+        "workspace" => workspace.is_some() && (m.workspace_id.as_deref() == workspace || m.also_in.iter().any(|w| Some(w.as_str()) == workspace)),
+        GROUP_SCOPE => group.is_some() && m.group_name.as_deref() == group,
         "project" | "task" => project.is_some() && m.project_id.as_deref() == project,
         _ => false,
     }
@@ -59,7 +63,9 @@ fn visible(m: &Memory, workspace: Option<&str>, project: Option<&str>, cloud: bo
 fn rows(conn: &Connection, workspace: Option<&str>, project: Option<&str>, cloud: bool) -> rusqlite::Result<Vec<Memory>> {
     // Filtering precedes pagination, so other scopes and private entries cannot crowd out a page.
     let mut stmt = conn.prepare(&format!("{} WHERE (m.scope = 'global'
-        OR (m.scope = 'workspace' AND ?1 IS NOT NULL AND m.workspace_id = ?1)
+        OR (m.scope = 'workspace' AND ?1 IS NOT NULL AND (m.workspace_id = ?1
+            OR EXISTS (SELECT 1 FROM ai_memory_workspaces w WHERE w.memory_id = m.id AND w.workspace_id = ?1)))
+        OR (m.scope = 'group' AND ?1 IS NOT NULL AND m.group_name = (SELECT g.memory_group FROM workspaces g WHERE g.id = ?1))
         OR (m.scope IN ('project', 'task') AND ?2 IS NOT NULL AND m.project_id = ?2))
         AND (?3 = 0 OR m.local_only = 0) ORDER BY m.updated_at DESC, m.id", select_sql()))?;
     let found = stmt.query_map(params![workspace, project, cloud], row_to_memory)?.collect();
@@ -93,7 +99,7 @@ pub fn run(conn: &Connection, workspace: Option<&str>, project: Option<&str>, cl
         let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(50).clamp(1, 100) as usize;
         let page: Vec<_> = all.iter().skip(offset).take(limit).map(|m| json!({
             "id": m.id, "title": m.title.chars().take(200).collect::<String>(), "kind": m.kind,
-            "scope": m.scope, "status": m.status, "updatedAt": m.updated_at,
+            "scope": m.scope, "group": m.group_name, "status": m.status, "updatedAt": m.updated_at,
             "expiresAt": m.expires_at, "bodyChars": m.body.chars().count()
         })).collect();
         let next = offset.saturating_add(page.len());
@@ -140,8 +146,18 @@ pub fn run(conn: &Connection, workspace: Option<&str>, project: Option<&str>, cl
         let (m, outcome) = if requested { remember(conn, input)? } else { propose(conn, input)? };
         return Ok(json!({"id": m.id, "title": m.title.chars().take(200).collect::<String>(), "status": m.status, "outcome": outcome}).to_string());
     }
+    if name == WRITE && action == "set_workspace_group" {
+        let named = text("workspace");
+        let target = if named.is_empty() { workspace.map(str::to_string).ok_or("this run belongs to no workspace")? } else { workspace_named(conn, &named)? };
+        set_workspace_group(conn, &target, &text("group"))?;
+        return Ok(json!({"workspace": target, "group": text("group"), "saved": true}).to_string());
+    }
     let id = text("id");
-    let m = get(conn, &id).map_err(|e| e.to_string())?.filter(|m| visible(m, workspace, project, cloud)).ok_or("memory not found in this scope")?;
+    let group = match workspace {
+        Some(workspace) => group_of_workspace(conn, workspace).map_err(|e| e.to_string())?,
+        None => None,
+    };
+    let m = get(conn, &id).map_err(|e| e.to_string())?.filter(|m| visible(m, workspace, group.as_deref(), project, cloud)).ok_or("memory not found in this scope")?;
     if name == "read_memory" {
         let content = if m.body.is_empty() { &m.title } else { &m.body };
         let total = content.chars().count();
@@ -157,9 +173,33 @@ pub fn run(conn: &Connection, workspace: Option<&str>, project: Option<&str>, cl
         "approve" => approve(conn, &id, kind, By::AGENT_ON_REQUEST)?,
         "revoke" => set_status(conn, &id, "revoked", By::AGENT_ON_REQUEST)?,
         "delete" => delete(conn, &id).map_err(|e| e.to_string())?,
+        "set_workspaces" => {
+            let asked: Vec<String> = args.get("workspaces").and_then(Value::as_array).map(|list| list.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+            if asked.is_empty() {
+                set_global(conn, &id, By::AGENT_ON_REQUEST)?;
+            } else {
+                let mut ids = Vec::new();
+                for wanted in &asked {
+                    ids.push(workspace_named(conn, wanted)?);
+                }
+                set_workspaces(conn, &id, &ids, By::AGENT_ON_REQUEST)?;
+            }
+        }
+        "set_group" => {
+            set_group(conn, &id, &text("group"), By::AGENT_ON_REQUEST)?;
+        }
         _ => return Err("unknown memory action".into()),
     }
     Ok(json!({"id": id, "action": action, "saved": true}).to_string())
+}
+
+/// The id of the workspace a model named, by id or by name.
+fn workspace_named(conn: &Connection, wanted: &str) -> Result<String, String> {
+    let found: Option<String> = conn
+        .query_row("SELECT id FROM workspaces WHERE id = ?1 OR lower(name) = lower(?1) ORDER BY id = ?1 DESC LIMIT 1", params![wanted.trim()], |r| r.get(0))
+        .optional()
+        .map_err(|e| e.to_string())?;
+    found.ok_or_else(|| format!("no workspace named {wanted}"))
 }
 
 pub async fn call(root: &str, cloud: bool, acts: bool, name: &str, args: &Value) -> Result<String, String> {

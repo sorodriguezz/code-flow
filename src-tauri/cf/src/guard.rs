@@ -73,11 +73,13 @@ pub fn run() -> ! {
 }
 
 /// `cf subagents`: Claude Code's `PreToolUse` hook on `Agent|Task` in a run the app gave a limit on
-/// parallel sub-agents («Máximo de subagentes en paralelo»; the app's `subagent_gate`). It names the
-/// run's gate (`CODEFLOW_SUBAGENT_GATE`) and the call (`tool_use_id`); the app counts what is going
-/// and answers no, with the reason the model reads, when this one would be one too many. Anything
-/// else — no gate, no app, an app that does not know the verb — says nothing and the call goes on:
-/// the limit saves tokens, it must not stop a run.
+/// parallel sub-agents («Máximo de subagentes en paralelo») or a default model for them (the app's
+/// `subagent_gate`). It names the run's gate (`CODEFLOW_SUBAGENT_GATE`), the call (`tool_use_id`),
+/// the run's Claude folder (where the user's agent definitions are) and hands over the payload; the
+/// app answers no, with the reason the model reads, when this one would be one too many, and yes
+/// with the call's input when it adds the default model to it. Anything else — no gate, no app, an
+/// app that does not know the verb — says nothing and the call goes on as asked: the gate saves
+/// tokens, it must not stop a run.
 pub fn subagents() -> ! {
     let mut payload = Vec::new();
     let _ = std::io::stdin().take(4 << 20).read_to_end(&mut payload);
@@ -88,16 +90,37 @@ pub fn subagents() -> ! {
     let (true, Some(gate), Some(call), Some(endpoint)) = (tool == "Agent" || tool == "Task", gate, call, Endpoint::from_env()) else {
         std::process::exit(0)
     };
-    let body = endpoint.body("subagents", &call, &[gate], "");
+    let body = endpoint.body("subagents", &call, &[gate, claude_dir()], &payload);
     if let Ok(reply) = crate::call_quick_reply(&endpoint.port, &body) {
+        let said = crate::field(&reply, "text");
         if reply.contains("\"ok\":false") {
-            let said = crate::field(&reply, "text");
             if !said.is_empty() && !said.starts_with("unknown verb") {
                 decide("deny", &said);
             }
+        } else if said.starts_with('{') {
+            println!("{{\"hookSpecificOutput\":{{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"allow\",\"updatedInput\":{said}}}}}");
         }
     }
     std::process::exit(0)
+}
+
+/// `cf scope`: Claude Code's `PreToolUse` hook on the shell and the file tools that write, in a chat
+/// turn whose permissions CodeFlow answers. It sends every one of those calls to CodeFlow's
+/// permission prompt (`ask`), even one the user allowed beforehand in their own Claude Code
+/// settings — which otherwise ran without reaching CodeFlow, and so without its confinement to the
+/// turn's repositories, its sandbox for a plan turn or HDP. CodeFlow then answers as it always does:
+/// a turn that may act still runs everything in scope without a question. Verified on 2.1.341: an
+/// `ask` here reaches `--permission-prompt-tool` for a command in `--allowedTools`.
+pub fn scope() -> ! {
+    let mut payload = Vec::new();
+    let _ = std::io::stdin().take(4 << 20).read_to_end(&mut payload);
+    decide("ask", "CodeFlow decides where this turn may write and run")
+}
+
+/// The run's Claude folder, as Claude Code reads it: its own `CLAUDE_CONFIG_DIR` (an account of the
+/// app's), else empty for the app to take `~/.claude`.
+fn claude_dir() -> String {
+    std::env::var("CLAUDE_CONFIG_DIR").unwrap_or_default()
 }
 
 fn decide(decision: &str, reason: &str) -> ! {

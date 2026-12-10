@@ -1,0 +1,17 @@
+{
+  "id": "invoice-line-tax",
+  "domain": "architecture",
+  "split": "held-out",
+  "difficulty": 1,
+  "control": true,
+  "prompt": "Fix src/invoice.cjs. invoiceTotal(lines) takes lines shaped {unitCents, qty, taxPercent} and returns {subtotalCents, taxCents, totalCents}, all whole numbers of cents. The tax of each line is computed on that line's net amount (unitCents times qty) and rounded half up to the cent (a half cent rounds up), and the invoice tax is the sum of those per-line values, never a percentage of the grand total. Quantities are whole numbers, an empty list gives zeros, and the input lines must not be modified.",
+  "editable": ["src/invoice.cjs"],
+  "expected_units": [],
+  "invariants": {
+    "tax-rounded-per-line": "Two lines of 250 cents at 3 percent give 16 cents of tax, not 15.",
+    "half-cent-rounds-up": "A line whose tax is exactly 52.5 cents yields 53.",
+    "whole-cent-outputs": "Subtotal, tax and total are integers for fractional taxes.",
+    "zero-and-empty": "Zero tax lines add no tax and an empty list returns zeros.",
+    "input-not-modified": "The input lines are unchanged after the call."
+  }
+}

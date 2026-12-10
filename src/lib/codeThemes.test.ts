@@ -42,24 +42,18 @@ describe("a scheme with another's syntax", () => {
     expect(composeScheme("black", OWN_SYNTAX, "dark")).toBe(black);
     expect(composeScheme("black", "black", "dark")).toBe(black);
     expect(composeScheme("black", "no-such-scheme", "dark")).toBe(black);
-    expect(findSyntax("no-such-scheme")).toBeUndefined();
+    expect(findSyntax("no-such-scheme", "dark")).toBeUndefined();
   });
 
-  // Any syntax on any ground (user, 2026-12-08): the frame — and with it the mode Monaco and the
-  // terminal are told — stays the ground's; only the code colours cross over.
-  it("takes a syntax of the other mode, keeping the ground's mode", () => {
-    const light = findTheme("codeflow-light", "light");
-    const dracula = findTheme("dracula", "dark");
-    const darkOnLight = composeScheme(light.id, dracula.id, "light");
-    expect(darkOnLight).not.toBe(light);
-    expect(darkOnLight.ui).toBe(light.ui);
-    expect(darkOnLight.tokens).toBe(dracula.tokens);
-    expect(darkOnLight.mode).toBe("light");
-
-    const black = findTheme("black", "dark");
-    const lightOnDark = composeScheme(black.id, LIGHT_THEMES[0].id, "dark");
-    expect(lightOnDark.tokens).toBe(LIGHT_THEMES[0].tokens);
-    expect(lightOnDark.mode).toBe("dark");
+  it("falls back to the selected frame for a saved syntax of the other mode", () => {
+    const light = LIGHT_THEMES[0];
+    const dark = DARK_THEMES[0];
+    const lightMode = light.mode;
+    const darkMode = dark.mode;
+    const lightScheme = composeScheme(light.id, dark.id, lightMode);
+    const darkScheme = composeScheme(dark.id, light.id, darkMode);
+    expect(lightScheme).toBe(light);
+    expect(darkScheme).toBe(dark);
   });
 
   it("keeps the surfaces and takes the code and terminal colours", () => {
@@ -76,7 +70,8 @@ describe("a scheme with another's syntax", () => {
 
   it("gets a Monaco theme name Monaco accepts", () => {
     for (const ground of ALL_THEMES) {
-      for (const syntax of ALL_THEMES) {
+      const syntaxes = themesFor(ground.mode);
+      for (const syntax of syntaxes) {
         expect(monacoThemeName(composeScheme(ground.id, syntax.id, ground.mode).id, true)).toMatch(/^[a-z0-9-]+$/i);
       }
     }

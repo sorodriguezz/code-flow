@@ -2,7 +2,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { AlertTriangle, CheckCircle2, CircleDashed, XCircle } from "lucide-react";
 import {
+  hdpApproveException,
   hdpApproveProfile,
+  hdpCapabilities,
+  hdpGetStrict,
+  hdpListExceptions,
+  hdpRevokeException,
+  hdpSetStrict,
   hdpRepoStandards,
   hdpResetStandard,
   hdpRevokeProfile,
@@ -15,6 +21,8 @@ import {
   hdpStatus,
   hdpWriteProfile,
   type HdpChecksSummary,
+  type HdpListedException,
+  type HdpProviderCapabilities,
   type HdpRepositoryStatus,
   type HdpWorkspaceStatus,
   type RepoStandards,
@@ -22,6 +30,7 @@ import {
 } from "../../lib/tauri/harnessCommands";
 import { useWorkspaceStore } from "../../state/workspaceStore";
 import { useT } from "../../state/languageStore";
+import type { TranslationKey } from "../../lib/i18n/translations";
 import { pushErrorToast } from "../../state/toastStore";
 import { confirmAction } from "../../state/confirmStore";
 import { Checkbox } from "../common/Checkbox";
@@ -95,9 +104,10 @@ export function HdpSettings() {
   );
 }
 
-type RepoTab = "standards" | "structure" | "checks" | "architecture";
+type RepoTab = "standards" | "rules" | "structure" | "checks" | "architecture";
 
-const TAB_LABEL = { standards: "hdp.tabStandards", structure: "hdp.tabStructure", checks: "hdp.tabChecks", architecture: "hdp.tabArchitecture" } as const;
+const TAB_LABEL = { standards: "hdp.tabStandards", rules: "hdp.tabRules", structure: "hdp.tabStructure", checks: "hdp.tabChecks", architecture: "hdp.tabArchitecture" } as const;
+const REPO_TABS = ["standards", "rules", "structure", "checks", "architecture"] as const;
 
 function RepositoryRow({ workspaceId, repo }: { workspaceId: string; repo: HdpRepositoryStatus }) {
   const t = useT();
@@ -138,7 +148,7 @@ function RepositoryRow({ workspaceId, repo }: { workspaceId: string; repo: HdpRe
       {repo.enabled && (
         <>
           <div className="mt-2 flex gap-1">
-            {(["standards", "structure", "checks", "architecture"] as const).map((id) => (
+            {REPO_TABS.map((id) => (
               <button
                 key={id}
                 className={buttonClass({ size: "sm", variant: tab === id ? "secondary" : "ghost" })}
@@ -151,6 +161,7 @@ function RepositoryRow({ workspaceId, repo }: { workspaceId: string; repo: HdpRe
             ))}
           </div>
           {tab === "standards" || tab === "structure" ? <RepoStandardsView projectId={repo.projectId} tab={tab} /> : null}
+          {tab === "rules" && <RulesView projectId={repo.projectId} />}
           {tab === "checks" && <ChecksView repo={repo} />}
           {tab === "architecture" && <ArchRulesEditor projectId={repo.projectId} repository={repo.repository} />}
         </>
@@ -217,6 +228,179 @@ function RepoStandardsView({ projectId, tab }: { projectId: string; tab: "standa
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+const input = "w-full rounded border border-[var(--cf-border)] bg-transparent px-2 py-1 text-[12px] text-[var(--cf-text)]";
+
+function RulesView({ projectId }: { projectId: string }) {
+  const t = useT();
+  const [strict, setStrict] = useState<boolean | null>(null);
+  const [exceptions, setExceptions] = useState<HdpListedException[]>([]);
+  const [engines, setEngines] = useState<HdpProviderCapabilities[]>([]);
+  const [rule, setRule] = useState("");
+  const [scope, setScope] = useState("");
+  const [reason, setReason] = useState("");
+  const [expires, setExpires] = useState("");
+  const load = useCallback(() => {
+    void hdpGetStrict(projectId).then(setStrict).catch(fail);
+    void hdpListExceptions(projectId).then(setExceptions).catch(fail);
+  }, [projectId]);
+  useEffect(() => {
+    void hdpCapabilities().then(setEngines).catch(fail);
+  }, []);
+  useEffect(() => {
+    load();
+    const off = listen("harness:changed", load);
+    return () => {
+      void off.then((stop) => stop());
+    };
+  }, [load]);
+  const complete = rule.trim() !== "" && scope.trim() !== "" && reason.trim() !== "";
+  const approve = async () => {
+    const ok = await confirmAction(t("hdp.exceptionConfirm", { rule: rule.trim(), scope: scope.trim() }), false, t("hdp.exceptionApprove"));
+    if (!ok) return;
+    await hdpApproveException(projectId, rule.trim(), scope.trim(), reason.trim(), expires.trim() || null);
+    setRule("");
+    setScope("");
+    setReason("");
+    setExpires("");
+  };
+  return (
+    <div className="mt-2 space-y-3 text-[12px]">
+      <label className="flex items-start gap-2.5">
+        <span className="mt-[1px]">
+          <Checkbox checked={strict ?? true} onChange={(next) => void hdpSetStrict(projectId, next).catch(fail)} />
+        </span>
+        <span className="text-[var(--cf-text)]">
+          {t("hdp.strict")}
+          <span className={`mt-0.5 block ${muted}`}>{t("hdp.strictHint")}</span>
+        </span>
+      </label>
+      <div className="space-y-1.5">
+        <p className="text-[var(--cf-text)]">{t("hdp.exceptions")}</p>
+        <p className={muted}>{t("hdp.exceptionsHint")}</p>
+        {exceptions.length === 0 && <p className={muted}>{t("hdp.exceptionsNone")}</p>}
+        {exceptions.map((exception) => (
+          <div key={exception.id} className={`flex items-start gap-2 rounded bg-[var(--cf-bg-subtle)] p-2${exception.expired ? " opacity-60" : ""}`}>
+            <span className="min-w-0 flex-1">
+              <span className={`font-mono text-[var(--cf-text)]${exception.expired ? " line-through" : ""}`}>{exception.ruleId}</span>{" "}
+              <span className="font-mono">{exception.scope}</span>
+              <span className={`block ${muted}`}>{exception.reason}</span>
+              {exception.expiresAt && (
+                <span className={`block ${muted}`}>
+                  {exception.expired
+                    ? t("hdp.exceptionExpired", { date: day(exception.expiresAt) })
+                    : t("hdp.exceptionExpiresOn", { date: day(exception.expiresAt) })}
+                </span>
+              )}
+            </span>
+            <button className={buttonClass({ size: "sm", variant: "ghost" })} onClick={() => void hdpRevokeException(projectId, exception.id).catch(fail)}>
+              {t("hdp.exceptionRevoke")}
+            </button>
+          </div>
+        ))}
+        <div className="grid gap-1.5 sm:grid-cols-[140px_1fr]">
+          <input className={input} placeholder={t("hdp.exceptionRule")} value={rule} onChange={(event) => setRule(event.target.value)} />
+          <input className={input} placeholder={t("hdp.exceptionScope")} value={scope} onChange={(event) => setScope(event.target.value)} />
+        </div>
+        <input className={input} placeholder={t("hdp.exceptionReason")} value={reason} onChange={(event) => setReason(event.target.value)} />
+        <input
+          className={input}
+          type="date"
+          aria-label={t("hdp.exceptionExpires")}
+          title={t("hdp.exceptionExpires")}
+          value={expires}
+          onChange={(event) => setExpires(event.target.value)}
+        />
+        <button className={buttonClass({ size: "sm", variant: "secondary" })} disabled={!complete} onClick={() => void approve().catch(fail)}>
+          {t("hdp.exceptionApprove")}
+        </button>
+      </div>
+      <EnginesMatrix providers={engines} />
+    </div>
+  );
+}
+
+/** The day part of an RFC 3339 instant. */
+const day = (instant: string) => instant.slice(0, 10);
+
+type Evidence = HdpProviderCapabilities["capabilities"][number]["evidence"];
+
+/**
+ * How sure CodeFlow is of a capability, from strongest to weakest. Only observation with the real
+ * engine (CLI or installed app) reads as proven; code inspection is implemented and unit-tested,
+ * which is not the same, and is shown apart from it.
+ */
+const EVIDENCE: Record<Evidence, { label: TranslationKey; className: string; proven: boolean }> = {
+  "installed-app": { label: "hdp.evidence.installedApp", className: "border-green-600/60 text-green-700 dark:text-green-400", proven: true },
+  "real-cli": { label: "hdp.evidence.realCli", className: "border-green-600/60 text-green-700 dark:text-green-400", proven: true },
+  simulated: { label: "hdp.evidence.simulated", className: "border-sky-600/50 text-sky-700 dark:text-sky-400", proven: false },
+  "code-inspection": { label: "hdp.evidence.codeInspection", className: "border-dashed border-[var(--cf-border)] text-[var(--cf-text-muted)]", proven: false },
+  unchecked: { label: "hdp.evidence.unchecked", className: "border-amber-600/60 text-amber-700 dark:text-amber-400", proven: false },
+  unsupported: { label: "hdp.evidence.unsupported", className: "border-transparent text-[var(--cf-text-muted)] line-through", proven: false },
+};
+
+const CAPABILITY: Record<string, TranslationKey> = {
+  "initial-injection": "hdp.capability.initialInjection",
+  "incremental-delivery": "hdp.capability.incrementalDelivery",
+  "receipt-confirmation": "hdp.capability.receiptConfirmation",
+  steering: "hdp.capability.steering",
+  "tool-observation": "hdp.capability.toolObservation",
+  "pre-interception": "hdp.capability.preInterception",
+  "read-only-hold": "hdp.capability.readOnlyHold",
+  "post-verification": "hdp.capability.postVerification",
+  "compaction-aware": "hdp.capability.compactionAware",
+};
+
+/** «Motores»: `harness_capabilities`, engine by capability, each cell with its evidence and note. */
+export function EnginesMatrix({ providers }: { providers: HdpProviderCapabilities[] }) {
+  const t = useT();
+  if (providers.length === 0) return null;
+  const ids = [...new Set(providers.flatMap((provider) => provider.capabilities.map((capability) => capability.id)))];
+  return (
+    <div className="space-y-1.5" data-testid="hdp-engines">
+      <p className="text-[var(--cf-text)]">{t("hdp.engines")}</p>
+      <p className={muted}>{t("hdp.enginesHint")}</p>
+      <div className="overflow-x-auto">
+        <table className="w-full border-collapse text-[11px]">
+          <thead>
+            <tr>
+              <th className="p-1 text-left font-normal text-[var(--cf-text-muted)]" />
+              {providers.map((provider) => (
+                <th key={provider.provider} className="p-1 text-left font-mono font-normal text-[var(--cf-text)]">
+                  {provider.provider}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {ids.map((id) => (
+              <tr key={id} className="border-t border-[var(--cf-border)]">
+                <td className="p-1 text-[var(--cf-text)]">{CAPABILITY[id] ? t(CAPABILITY[id]) : id}</td>
+                {providers.map((provider) => {
+                  const cell = provider.capabilities.find((capability) => capability.id === id);
+                  if (!cell) return <td key={provider.provider} className="p-1" />;
+                  const evidence = EVIDENCE[cell.evidence] ?? EVIDENCE.unchecked;
+                  return (
+                    <td key={provider.provider} className="p-1 align-top">
+                      <span
+                        className={`inline-block whitespace-nowrap rounded border px-1 ${evidence.className}`}
+                        title={cell.note}
+                        data-evidence={cell.evidence}
+                        data-proven={evidence.proven ? "true" : "false"}
+                      >
+                        {t(evidence.label)}
+                      </span>
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }

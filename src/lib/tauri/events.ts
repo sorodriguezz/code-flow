@@ -351,6 +351,8 @@ export interface AiEngineEvent {
   /** Seconds of silence the watchdog allows before stopping the run; `null` when it is off. Absent
    *  from a backend older than the field. */
   idle_limit_secs?: number | null;
+  /** The added account the run uses; absent for the CLI's own account. */
+  account_id?: string;
 }
 
 /** Which engine and model a run is using, announced as it starts — so "working…" can say what is
@@ -384,6 +386,8 @@ export interface AiSteerEvent {
   status: "open" | "absorbed" | "closed";
   id?: string;
   text?: string;
+  /** With `closed`: messages handed to the engine that it never confirmed reading. */
+  uncertain?: string[];
 }
 
 export const onAiSteer = (handler: (event: AiSteerEvent) => void) =>

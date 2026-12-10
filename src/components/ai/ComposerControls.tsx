@@ -6,14 +6,18 @@ import { AnswerLengthPicker } from "../chat/AnswerLengthPicker";
 import { ContextMeter, type ContextReading } from "../chat/ContextMeter";
 import { EffortPicker } from "../chat/EffortPicker";
 import { PermissionsPicker } from "../chat/PermissionsPicker";
+import { SubagentsPicker } from "../chat/SubagentsPicker";
 import type { ChatPermissions } from "../../lib/chatPermissions";
+import { SUBAGENTS_PROVIDER, type ChatSubagents } from "../../lib/chatSubagents";
 import { useT } from "../../state/languageStore";
+import { COMPOSER_CHIP_LABEL } from "../chat/composerChip";
 
 /**
  * The row under a panel chat's box: how the turn will run — the engine, its reasoning, the answer's
- * length, plan mode and permissions — and, at the far right, what the conversation already costs.
+ * length, plan mode, permissions and sub-agents — and, at the far right, what the conversation already costs.
  * One row for the repository chat and the workspace chat, so a control added to one is in both.
- * Wraps on a narrow panel; the `@container` lets the chips drop their words before a row wraps.
+ * One line, in three groups: the engine (which truncates first), how the turn goes, and the meter.
+ * The `@container` drops every chip's word at once (`COMPOSER_CHIP_LABEL`) instead of wrapping.
  */
 export function ComposerControls({
   chat,
@@ -30,6 +34,8 @@ export function ComposerControls({
   onPlan,
   permissions,
   onPermissions,
+  subagents,
+  onSubagents,
   contextReading,
   extra,
 }: {
@@ -49,42 +55,54 @@ export function ComposerControls({
   onPlan: (on: boolean) => void;
   permissions: ChatPermissions;
   onPermissions: (next: ChatPermissions) => void;
+  subagents: ChatSubagents | undefined;
+  onSubagents: (next: ChatSubagents) => void;
   contextReading?: ContextReading;
   /** Chips only one of the chats has (the workspace chat's `/caveman` level), after the answer length. */
   extra?: ReactNode;
 }) {
   const t = useT();
   return (
-    <div className="@container mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 px-1">
-      {/* Both panel chats replay the transcript into the engine a conversation moves to, so the
-          provider is not locked once it has answered. */}
-      <ChatModelPicker liveModel={liveModel} chatActive={chatActive} allowSwitch bound={{ provider, model, account }} onPick={onPickEngine} />
-      {/* Right beside the engine: what this engine, in this mode, may do on the next turn. */}
-      <TurnAbilities chat={chat} provider={provider} planMode={planMode} permissions={permissions} />
-      {/* How hard it thinks, per conversation. */}
-      <EffortPicker compact value={effort} supported={effortSupported} onPick={onEffort} />
-      <AnswerLengthPicker compact />
-      {extra}
-      {/* Plan mode: read-only turns that answer with a plan, then «Ejecutar el plan». */}
-      <button
-        type="button"
-        onClick={() => onPlan(!planMode)}
-        aria-pressed={planMode}
-        aria-label={t("assistant.planMode")}
-        title={t("assistant.planModeHint")}
-        className={`flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] ${
-          planMode
-            ? "bg-[color-mix(in_oklab,var(--cf-accent)_14%,transparent)] text-[var(--cf-accent)]"
-            : "text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)]"
-        }`}
-      >
-        <ListChecks size={13} />
-        <span className="hidden @[26rem]:inline">{t("assistant.planMode")}</span>
-      </button>
-      {/* Restringido (destructive things ask) or Completo (nothing asks) — `lib/chatPermissions`. */}
-      <PermissionsPicker value={permissions} planMode={planMode} onPick={onPermissions} />
+    <div className="@container mt-1 flex min-w-0 items-center gap-1 px-1">
+      {/* What runs the turn: the engine — which gives way first, truncating its model name — what it
+          may do, and how hard it thinks. */}
+      <div className="flex min-w-0 flex-1 items-center gap-1">
+        <div className="flex min-w-0 shrink items-center">
+          {/* Both panel chats replay the transcript into the engine a conversation moves to, so the
+              provider is not locked once it has answered. */}
+          <ChatModelPicker liveModel={liveModel} chatActive={chatActive} allowSwitch bound={{ provider, model, account }} onPick={onPickEngine} />
+        </div>
+        <TurnAbilities chat={chat} provider={provider} planMode={planMode} permissions={permissions} />
+        <EffortPicker compact value={effort} supported={effortSupported} onPick={onEffort} />
+      </div>
+      {/* How the turn goes: the answer's length, plan mode, permissions, sub-agents. One group, one
+          rule for their words (`COMPOSER_CHIP_LABEL`), so the row stays one line. */}
+      <div className="flex shrink-0 items-center gap-0.5 border-l border-[var(--cf-border)] pl-1">
+        <AnswerLengthPicker compact />
+        {extra}
+        {/* Plan mode: read-only turns that answer with a plan, then «Ejecutar el plan». */}
+        <button
+          type="button"
+          onClick={() => onPlan(!planMode)}
+          aria-pressed={planMode}
+          aria-label={t("assistant.planMode")}
+          title={t("assistant.planModeHint")}
+          className={`flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] ${
+            planMode
+              ? "bg-[color-mix(in_oklab,var(--cf-accent)_14%,transparent)] text-[var(--cf-accent)]"
+              : "text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)]"
+          }`}
+        >
+          <ListChecks size={13} />
+          <span className={COMPOSER_CHIP_LABEL}>{t("assistant.planMode")}</span>
+        </button>
+        {/* Restringido (destructive things ask) or Completo (nothing asks) — `lib/chatPermissions`. */}
+        <PermissionsPicker value={permissions} planMode={planMode} onPick={onPermissions} />
+        {/* Claude's sub-agents for this conversation: their default model and how many at once. */}
+        {provider === SUBAGENTS_PROVIDER && <SubagentsPicker value={subagents} onPick={onSubagents} />}
+      </div>
       {contextReading && (
-        <span className="ml-auto flex shrink-0 items-center">
+        <span className="flex shrink-0 items-center pl-1">
           <ContextMeter reading={contextReading} />
         </span>
       )}

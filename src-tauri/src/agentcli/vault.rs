@@ -416,8 +416,8 @@ pub async fn dbschema(request: &Request, app: &AppHandle) -> Reply {
         Err(error) => return Reply::no(error),
     };
     config.read_only = true;
-    let tag = format!("agentcli-{}", uuid::Uuid::new_v4());
-    let session = match crate::datasource::Session::open_tagged(&config, database.as_deref(), &tag).await {
+    let registry = app.state::<crate::datasource::DbRegistry>();
+    let session = match registry.session_in(&config, database.as_deref(), crate::datasource::DbLane::Ai).await {
         Ok(session) => session,
         Err(error) => return Reply::no(error),
     };
@@ -433,6 +433,8 @@ pub async fn dbschema(request: &Request, app: &AppHandle) -> Reply {
         Ok(Err(error)) => return Reply::no(error),
         Err(_) => {
             session.cancel_running().await;
+            let key = crate::datasource::DbRegistry::session_key_in(&config.id, database.as_deref(), crate::datasource::DbLane::Ai);
+            let _ = let_go(&registry, &key, &session, config.kind, None);
             return Reply::no(format!("reading the catalog took over {} s — ask for one schema or one table", READ_LIMIT.as_secs()));
         }
     };
@@ -534,8 +536,20 @@ pub async fn db(request: &Request, app: &AppHandle) -> Reply {
         config.read_only = true;
     }
 
-    let tag = format!("agentcli-{}", uuid::Uuid::new_v4());
-    let session = match crate::datasource::Session::open_tagged(&config, None, &tag).await {
+    // A read goes to the connection's shared AI session (`DbLane::Ai`), opened read-only once and
+    // reused, instead of a connect per statement. A write keeps a session of its own, closed when
+    // it is done: each is approved one by one and rare, and a write-capable session left open and
+    // shared would outlive the approval it was opened under.
+    let registry = app.state::<crate::datasource::DbRegistry>();
+    let shared = (!writes).then(|| crate::datasource::DbRegistry::session_key_in(&config.id, None, crate::datasource::DbLane::Ai));
+    let opened = match &shared {
+        Some(_) => registry.session_in(&config, None, crate::datasource::DbLane::Ai).await,
+        None => {
+            let tag = format!("agentcli-{}", uuid::Uuid::new_v4());
+            crate::datasource::Session::open_tagged(&config, None, &tag).await.map(std::sync::Arc::new)
+        }
+    };
+    let session = match opened {
         Ok(session) => session,
         Err(error) => return Reply::no(error),
     };
@@ -543,11 +557,19 @@ pub async fn db(request: &Request, app: &AppHandle) -> Reply {
     let limit = if writes { WRITE_LIMIT } else { READ_LIMIT };
     let started = std::time::Instant::now();
     let outcome = match tokio::time::timeout(limit, session.execute(&sql, &context)).await {
-        Ok(outcome) => outcome,
+        Ok(outcome) => {
+            if let (Some(key), Ok(result)) = (&shared, &outcome) {
+                let _ = let_go(&registry, key, &session, config.kind, Some(&result.results));
+            }
+            outcome
+        }
         Err(_) => {
             // Dropping the call stops waiting; this stops the statement on the server too, where the
             // engine can (Postgres, MySQL, IRIS, Oracle, SQLite, JDBC).
             session.cancel_running().await;
+            if let Some(key) = &shared {
+                let _ = let_go(&registry, key, &session, config.kind, None);
+            }
             Err(format!(
                 "stopped after {} s: the statement ran too long and was cancelled on the server. Narrow it — a WHERE on an indexed column, a LIMIT, a COUNT instead of the rows — and try again.",
                 limit.as_secs()
@@ -580,6 +602,44 @@ pub async fn db(request: &Request, app: &AppHandle) -> Reply {
         forget_schemas(&row.id);
     }
     reply
+}
+
+/// Drops the shared AI session from the registry when it is unfit for the next question, so the
+/// next one opens afresh — `true` when it did. `results` is what the statement returned; `None` is
+/// a call abandoned on its timeout.
+///
+/// Callers already holding it keep it: [`Session::poison`](crate::datasource::Session::poison) is
+/// what tells them, on the engines whose socket an abandoned answer leaves out of step.
+fn let_go(
+    registry: &crate::datasource::DbRegistry,
+    key: &str,
+    session: &std::sync::Arc<crate::datasource::Session>,
+    kind: crate::datasource::DbKind,
+    results: Option<&[crate::datasource::DbStatementResult]>,
+) -> bool {
+    if !unfit_to_share(kind, results) {
+        return false;
+    }
+    if session.poisoned_by_cancel() && results.is_none() {
+        session.poison();
+    }
+    registry.forget_this(key, session);
+    true
+}
+
+/// [`let_go`]'s decision, free of the session and the registry.
+///
+/// Two ways a shared session is unfit. A call abandoned on its timeout: on SQL Server and MySQL the
+/// socket is left mid-answer, and elsewhere what the statement left behind (a `BEGIN` before the
+/// slow part) is unknown — a reconnect is the cheap way to be sure. And a read that left a
+/// transaction open (`BEGIN; SELECT …`): it closed with the connection when each statement had its
+/// own, and on a shared one it would hold its locks and snapshot for every later question.
+fn unfit_to_share(kind: crate::datasource::DbKind, results: Option<&[crate::datasource::DbStatementResult]>) -> bool {
+    use crate::datasource::DbTransactionState;
+    match results {
+        None => true,
+        Some(results) => crate::datasource::next_transaction_state(kind, DbTransactionState::None, results) != DbTransactionState::None,
+    }
 }
 
 /// What a model ran, in the connection's query history and marked as the AI's — where the user
@@ -961,10 +1021,11 @@ fn plan_connection(args: &Value) -> Result<NewConnection, String> {
     }
     let environment = match text("environment").to_lowercase().as_str() {
         "" => String::new(),
+        "local" | "localhost" => "local".into(),
         "dev" | "development" | "desa" | "desarrollo" => "dev".into(),
         "test" | "qa" | "staging" | "uat" => "test".into(),
         "prod" | "production" | "produccion" | "producción" => "prod".into(),
-        other => return Err(format!("environment must be dev, test or prod, not {other}")),
+        other => return Err(format!("environment must be local, dev, test or prod, not {other}")),
     };
     let ai_access = match text("ai_access").to_lowercase().as_str() {
         "" | "read" => "read",
@@ -1113,6 +1174,28 @@ pub async fn db_create(request: &Request, app: &AppHandle) -> Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn ran(statement: &str) -> crate::datasource::DbStatementResult {
+        serde_json::from_value(json!({
+            "statement": statement, "columns": [], "rows": [], "rows_affected": null,
+            "duration_ms": 0, "truncated": false, "messages": [], "error": null
+        }))
+        .unwrap()
+    }
+
+    /// The shared AI session is kept for the next question unless what just ran makes it unsafe to
+    /// hand on: a timeout, or a read that left a transaction open.
+    #[test]
+    fn a_shared_ai_session_is_let_go_only_when_it_is_unsafe_to_hand_on() {
+        use crate::datasource::DbKind;
+        assert!(!unfit_to_share(DbKind::Postgres, Some(&[ran("SELECT 1")])));
+        assert!(!unfit_to_share(DbKind::Postgres, Some(&[ran("BEGIN"), ran("SELECT 1"), ran("COMMIT")])));
+        assert!(unfit_to_share(DbKind::Postgres, Some(&[ran("BEGIN"), ran("SELECT 1")])));
+        assert!(unfit_to_share(DbKind::Sqlserver, Some(&[ran("BEGIN TRAN"), ran("SELECT 1")])));
+        assert!(!unfit_to_share(DbKind::Redis, Some(&[ran("GET k")])));
+        assert!(unfit_to_share(DbKind::Postgres, None));
+        assert!(unfit_to_share(DbKind::Redis, None));
+    }
 
     /// A connection a model makes never carries a credential: there is no field for one, and a URL is
     /// refused because it can hold one.

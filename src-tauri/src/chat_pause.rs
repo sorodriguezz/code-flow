@@ -66,15 +66,37 @@ impl Pause {
 /// The most sub-agents a note names: past this the model is told how many more there were.
 const NAMED: usize = 12;
 
-/// The engine session the turn ran in, from its own stream: the last `session_id` any line carried.
-/// The trace keeps only the newest lines, so the init event may be gone; Claude Code stamps the id on
-/// every event, which is why the last one is read rather than the first.
+const SESSION_FIELD: &str = "session_id";
+const THREAD_FIELD: &str = "thread_id";
+const CODEX_THREAD_EVENT: &str = "thread.started";
+const MAX_SESSION_ID: usize = 200;
+pub(crate) const SESSION_TRACE_STREAM: &str = "engine_session";
+
+pub(crate) fn codex_session(line: &str) -> Option<String> {
+    let mentions_start = line.contains(CODEX_THREAD_EVENT);
+    if !mentions_start {
+        return None;
+    }
+    let event = serde_json::from_str::<serde_json::Value>(line).ok()?;
+    let event_type = event.get("type")?.as_str()?;
+    let thread = event.get(THREAD_FIELD)?.as_str()?;
+    let valid = event_type == CODEX_THREAD_EVENT && !thread.is_empty() && thread.len() <= MAX_SESSION_ID;
+    valid.then(|| thread.to_string())
+}
+
 pub fn session_of(trace: &[TraceLine]) -> Option<String> {
+    let captured = trace.iter().rev().find(|line| line.stream == SESSION_TRACE_STREAM);
+    if let Some(line) = captured {
+        return Some(line.line.clone());
+    }
+    let needle = format!("\"{SESSION_FIELD}\":\"");
     trace.iter().rev().find_map(|line| {
-        let at = line.line.find("\"session_id\":\"")? + "\"session_id\":\"".len();
-        let rest = &line.line[at..];
-        let id = &rest[..rest.find('"')?];
-        (!id.is_empty() && id.len() <= 200).then(|| id.to_string())
+        if let Some((_, rest)) = line.line.split_once(&needle) {
+            let (id, _) = rest.split_once('"')?;
+            let valid = !id.is_empty() && id.len() <= MAX_SESSION_ID;
+            return valid.then(|| id.to_string());
+        }
+        codex_session(&line.line)
     })
 }
 
@@ -176,14 +198,11 @@ pub fn unfinished(trace: &[TraceLine]) -> Vec<String> {
 /// does not, and then only the disk (and the conversation handed over) holds what was done.
 pub fn continuation_note(pause: &Pause, resumed: bool) -> String {
     let mut note = String::from(if resumed {
-        "[Nota de CodeFlow] El usuario pausó el turno anterior a mitad de camino para ahorrar cuota; \
-         lo que hiciste hasta ese momento sigue en esta sesión y en disco. Antes de seguir, revisa el \
-         estado real (archivos, git, lo que ya respondiste) y continúa donde quedó, sin rehacer lo que ya está."
+        "[Nota de CodeFlow] El usuario pausó el turno anterior. Revisa el historial disponible de esta sesión \
+         y el estado real (archivos y git) antes de continuar donde quedó."
     } else {
-        "[Nota de CodeFlow] El usuario pausó el turno anterior a mitad de camino para ahorrar cuota, y \
-         ahora sigue con otra cuenta o proveedor, así que no tienes esa sesión: lo que se alcanzó a hacer \
-         está solo en disco. Antes de seguir, revisa el estado real (archivos, git) y continúa la última \
-         petición del usuario donde quedó, sin rehacer lo que ya está."
+        "[Nota de CodeFlow] El usuario pausó el turno anterior. El contexto se reconstruyó con el historial \
+         de CodeFlow. Revisa el estado real (archivos y git) y continúa la última petición desde lo que ya quedó hecho."
     });
     if !pause.pending.is_empty() {
         let shown: Vec<&str> = pause.pending.iter().take(NAMED).map(String::as_str).collect();
@@ -211,6 +230,16 @@ mod tests {
         format!(
             r#"{{"type":"assistant","parent_tool_use_id":null,"session_id":"s-9","message":{{"content":[{{"type":"tool_use","id":"{id}","name":"Agent","input":{{"description":"{description}","prompt":"…","subagent_type":"general-purpose"}}}}]}}}}"#
         )
+    }
+
+    #[test]
+    fn pause_keeps_the_codex_thread_after_its_event_scrolls_out() {
+        const ID: &str = "codex-thread-123";
+        let start = serde_json::json!({"type": CODEX_THREAD_EVENT, THREAD_FIELD: ID});
+        let event = start.to_string();
+        assert_eq!(codex_session(&event).as_deref(), Some(ID));
+        let trace = [TraceLine { stream: SESSION_TRACE_STREAM, line: ID.into() }];
+        assert_eq!(session_of(&trace).as_deref(), Some(ID));
     }
 
     #[test]
@@ -261,9 +290,9 @@ mod tests {
         assert_eq!(Pause::parse(""), None);
         assert_eq!(Pause::parse("not json"), None);
         let note = continuation_note(&pause, true);
-        assert!(note.contains("pausó") && note.contains("revisar auth") && note.contains("sigue en esta sesión"), "{note}");
+        assert!(note.contains("pausó") && note.contains("revisar auth") && note.contains("historial disponible"), "{note}");
         // Another account or provider: the session is not promised.
-        assert!(continuation_note(&pause, false).contains("no tienes esa sesión"));
+        assert!(continuation_note(&pause, false).contains("se reconstruyó"));
         let many = Pause { pending: (0..15).map(|i| format!("a{i}")).collect(), ..Pause::default() };
         assert!(continuation_note(&many, true).contains("(y 3 más)"));
         assert!(!continuation_note(&Pause::default(), true).contains("subagentes"));

@@ -204,8 +204,9 @@ pub fn system_prompt(workspace_name: &str, cwd: &str, extra_dirs_reach: bool) ->
          workspace» que acompaña a cada mensaje (el último bloque manda; los anteriores pueden estar \
          desactualizados). {reach}\n\n\
          Trabaja con esas rutas absolutas: lee, busca, edita y ejecuta comandos entrando en el repositorio \
-         que toque. Puedes editar en cualquiera de ellos; cada turno deja un punto de restauración por \
-         repositorio. Si un cambio afecta a varios repositorios, di antes en una línea qué vas a tocar y \
+         que toque. Puedes editar en cualquiera de ellos y en tu carpeta, y en nada más: un repositorio que no \
+         está en el bloque (de otro workspace, o que el usuario dejó fuera del selector) se lee pero no se \
+         cambia. Cada turno deja un punto de restauración por repositorio. Si un cambio afecta a varios repositorios, di antes en una línea qué vas a tocar y \
          dónde, y mantén los cambios coherentes entre ellos.\n\n\
          Si junto a un repositorio el bloque nombra carpetas de especificación o de harness, léelas antes \
          de cambiar lo que describen y síguelas. Si tienes la herramienta search_knowledge, úsala antes de \

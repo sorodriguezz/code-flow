@@ -15,6 +15,7 @@ import {
   useChatQueueStore,
 } from "./chatQueueStore";
 import type { ChatAttachment } from "../lib/tauri/chatCommands";
+import { cancelQuotaResume, scheduleQuotaResume } from "./quotaResumeStore";
 
 /**
  * The queue both chats share. What is pinned here is the part the two surfaces must agree on —
@@ -142,12 +143,12 @@ describe("persistence", () => {
     vi.useFakeTimers();
     const first = await freshModule(null);
     first.mod.enqueueChatMessage(PANEL, { text: "one", skill: { name: "s" } as never, attachments: [file("a.png")] });
-    first.mod.enqueueChatMessage(chatQueueKey("chat", "x"), { text: "chat app, not persisted" });
+    first.mod.enqueueChatMessage(chatQueueKey("chat", "x"), { text: "chat app, persisted too" });
     await vi.advanceTimersByTimeAsync(500);
-    expect(first.writes).toHaveLength(1);
-    expect(Object.keys(JSON.parse(first.writes[0]))).toEqual([PANEL]);
+    const written = JSON.parse(first.writes[first.writes.length - 1]);
+    expect(Object.keys(written).sort()).toEqual(["chat:x", PANEL].sort());
 
-    const second = await freshModule(first.writes[0]);
+    const second = await freshModule(first.writes[first.writes.length - 1]);
     await second.mod.restoreChatQueue(PANEL, [file("a.png")]);
     expect(second.mod.queuedMessages(PANEL).map((i) => i.text)).toEqual(["one"]);
     expect(second.mod.queuedMessages(PANEL)[0].attachments?.map((f) => f.id)).toEqual(["a.png"]);
@@ -172,9 +173,9 @@ describe("persistence", () => {
 
   it("caps messages per chat and chats overall, and ignores a corrupt blob", async () => {
     const { mod } = await freshModule(null);
-    const many = Array.from({ length: 30 }, (_, i) => ({ id: `q${i}`, text: `m${i}`, queuedAt: i }));
+    const many = Array.from({ length: mod.MAX_QUEUED_PER_CHAT + 10 }, (_, i) => ({ id: `q${i}`, text: `m${i}`, queuedAt: i }));
     const chats = Object.fromEntries(
-      Array.from({ length: 40 }, (_, i) => [`panel:c${i}`, [{ id: `q${i}`, text: "t", queuedAt: 100 + i }]]),
+      Array.from({ length: mod.MAX_QUEUED_CHATS + 10 }, (_, i) => [`panel:c${i}`, [{ id: `q${i}`, text: "t", queuedAt: 100 + i }]]),
     );
     const out = JSON.parse(mod.serializeChatQueues({ [PANEL]: many as never, ...(chats as Record<string, never>) }));
     expect(Object.keys(out)).toHaveLength(mod.MAX_QUEUED_CHATS);
@@ -186,6 +187,46 @@ describe("persistence", () => {
     expect(bad.mod.queuedMessages(PANEL)).toEqual([]);
   });
 
+  it("writes a new message at once and never clobbers another window's queue", async () => {
+    vi.useFakeTimers();
+    const disk = { value: null as string | null };
+    const windowOver = async () => {
+      vi.resetModules();
+      vi.doMock("../lib/tauri/commands", () => ({
+        getSetting: vi.fn(async () => disk.value),
+        setSetting: vi.fn(async (_k: string, v: string) => {
+          disk.value = v;
+        }),
+      }));
+      return import("./chatQueueStore");
+    };
+    const a = await windowOver();
+    const b = await windowOver();
+    await a.loadChatQueues();
+    await b.loadChatQueues();
+    a.enqueueChatMessage(PANEL, { text: "no uses Redis" });
+    // Added: on disk without waiting for the debounce.
+    await vi.advanceTimersByTimeAsync(1);
+    expect(Object.keys(JSON.parse(disk.value ?? "{}"))).toEqual([PANEL]);
+    b.enqueueChatMessage("panel:other", { text: "otra cosa" });
+    await vi.advanceTimersByTimeAsync(1);
+    const stored = JSON.parse(disk.value ?? "{}") as Record<string, { text: string }[]>;
+    expect(Object.keys(stored).sort()).toEqual([PANEL, "panel:other"].sort());
+    expect(stored[PANEL][0].text).toBe("no uses Redis");
+    // Emptying a queue in one window removes just that one from disk.
+    const item = a.queuedMessages(PANEL)[0];
+    a.takeQueuedChatMessage(PANEL, item.id);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(Object.keys(JSON.parse(disk.value ?? "{}"))).toEqual(["panel:other"]);
+  });
+
+  it("keeps an unconfirmed delivery marked across a restart", async () => {
+    const raw = JSON.stringify({ [PANEL]: [{ id: "q1", text: "usa SQLite", queuedAt: 1, delivery: "uncertain" }] });
+    const { mod } = await freshModule(raw);
+    await mod.restoreChatQueue(PANEL, []);
+    expect(mod.queuedMessages(PANEL)[0].delivery).toBe("uncertain");
+  });
+
   it("does not restore over what was queued this session", async () => {
     const raw = JSON.stringify({ [PANEL]: [{ id: "old", text: "old", queuedAt: 1 }] });
     const { mod } = await freshModule(raw);
@@ -193,5 +234,60 @@ describe("persistence", () => {
     await mod.restoreChatQueue(PANEL, []);
     expect(mod.queuedMessages(PANEL).map((i) => i.text)).toEqual(["new"]);
     expect(mod.queueHold(PANEL)).toBeNull();
+  });
+});
+
+describe("a turn that closes without confirming what it was handed", () => {
+  it("keeps the message queued, marked, and not offered to that turn again as read", async () => {
+    vi.resetModules();
+    let emit: (event: unknown) => void = () => {};
+    vi.doMock("../lib/tauri/commands", () => ({ getSetting: vi.fn(async () => null), setSetting: vi.fn(async () => {}), chatSteer: vi.fn(async () => true), chatUnsteer: vi.fn(async () => true) }));
+    vi.doMock("../lib/tauri/events", () => ({
+      onAiSteer: vi.fn(async (handler: (event: unknown) => void) => {
+        emit = handler;
+        return () => {};
+      }),
+    }));
+    const mod = await import("./chatQueueStore");
+    const key = mod.chatQueueKey("chat", "c1");
+    mod.registerSteerSurface({ keyOfRun: (run) => (run === "r1" ? key : null), onAbsorbed: () => {} });
+    mod.ensureSteerListener();
+    await vi.waitFor(() => expect(emit).not.toBe(undefined));
+    const handed = mod.enqueueChatMessage(key, { text: "usa SQLite" });
+    const never = mod.enqueueChatMessage(key, { text: "y pruebas" });
+    await mod.offerQueueToTurn(key, "r1");
+    expect(mod.queuedMessages(key).every((item) => item.steeredTo === "r1")).toBe(true);
+    emit({ run_id: "r1", status: "closed", uncertain: [handed.id] });
+    const [first, second] = mod.queuedMessages(key);
+    expect([first.id, first.delivery, first.steeredTo]).toEqual([handed.id, "uncertain", undefined]);
+    expect([second.id, second.delivery]).toEqual([never.id, undefined]);
+    vi.doUnmock("../lib/tauri/events");
+    vi.doUnmock("../lib/tauri/commands");
+  });
+});
+
+describe("a chat waiting for its plan's limit", () => {
+  const LIMIT_REOPENS_AT = 1;
+  const FAILED_QUESTION = "the one the limit refused";
+
+  afterEach(() => cancelQuotaResume(KEY));
+
+  it("keeps what is written meanwhile behind the refused message, and lets it go once it resumes", () => {
+    scheduleQuotaResume({
+      queueKey: KEY,
+      surface: "repoChat",
+      conversationId: "c-1",
+      ownerId: "p-1",
+      at: LIMIT_REOPENS_AT,
+      retry: { text: FAILED_QUESTION },
+    });
+    enqueueChatMessage(KEY, { text: "written while waiting" });
+
+    const whileWaiting = shiftChatQueue(KEY);
+    cancelQuotaResume(KEY);
+    const afterResume = shiftChatQueue(KEY);
+
+    expect(whileWaiting).toBeNull();
+    expect(afterResume?.text).toBe("written while waiting");
   });
 });

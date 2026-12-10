@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { AlignLeft, Check } from "lucide-react";
 import type { TranslationKey } from "../../lib/i18n/translations";
 import { useT } from "../../state/languageStore";
+import { ComposerMenu } from "./ComposerMenu";
+import { COMPOSER_CHIP_LABEL } from "./composerChip";
 import { ANSWER_LENGTHS, useAnswerLengthStore, type AnswerLength } from "../../state/answerLengthStore";
 
 const LABEL: Record<AnswerLength, TranslationKey> = {
@@ -28,27 +30,14 @@ export function AnswerLengthPicker({ compact = false, disabled }: { compact?: bo
   const t = useT();
   const length = useAnswerLengthStore((s) => s.length);
   const [open, setOpen] = useState(false);
-  const boxRef = useRef<HTMLDivElement>(null);
+  const anchorRef = useRef<HTMLButtonElement>(null);
+  const close = useCallback(() => setOpen(false), []);
 
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (!boxRef.current?.contains(e.target as Node)) setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    window.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
 
   return (
-    <div ref={boxRef} className="relative">
+    <div className="relative">
       <button
+        ref={anchorRef}
         type="button"
         disabled={disabled}
         onClick={() => setOpen((was) => !was)}
@@ -57,11 +46,10 @@ export function AnswerLengthPicker({ compact = false, disabled }: { compact?: bo
         className={`flex ${compact ? "h-6 px-1.5 text-[11px]" : "h-[26px] px-2 text-[12px]"} items-center gap-1 rounded-md text-[var(--cf-text-muted)] transition-colors hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)] disabled:cursor-not-allowed disabled:opacity-40`}
       >
         <AlignLeft size={13} />
-        {length !== "normal" && <span>{t(LABEL[length])}</span>}
+        {length !== "normal" && <span className={COMPOSER_CHIP_LABEL}>{t(LABEL[length])}</span>}
       </button>
 
-      {open && (
-        <div className="absolute bottom-[calc(100%+6px)] left-0 z-30 w-[250px] overflow-hidden rounded-lg border border-[var(--cf-border)] bg-[var(--cf-surface)] py-1 shadow-[var(--cf-shadow)]">
+      <ComposerMenu anchor={anchorRef} open={open} onClose={close} width={250}>
           <p className="px-2.5 pb-1 pt-1 text-[10.5px] uppercase tracking-wide text-[var(--cf-text-muted)]">{t("chat.length.title")}</p>
           {ANSWER_LENGTHS.map((option) => (
             <button
@@ -81,8 +69,7 @@ export function AnswerLengthPicker({ compact = false, disabled }: { compact?: bo
               {length === option && <Check size={12} className="shrink-0 text-[var(--cf-accent)]" />}
             </button>
           ))}
-        </div>
-      )}
+      </ComposerMenu>
     </div>
   );
 }

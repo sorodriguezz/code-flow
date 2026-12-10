@@ -1,3 +1,6 @@
+import { permissionsArg } from "../lib/chatPermissions";
+import { subagentsArg } from "../lib/chatSubagents";
+import { useChatStore } from "./chatStore";
 import { create } from "zustand";
 import { useChatPinsStore } from "./chatPinsStore";
 import { speakAnswer } from "../lib/speech/speakAnswer";
@@ -100,6 +103,8 @@ const retryAfterStop = new Set<string>();
 
 /** Conversations whose running turn was paused rather than stopped — see `pause`. */
 const pausing = new Set<string>();
+/** «Enviar ahora»: the queued message to send the moment a pause lands, by conversation. */
+const sendNowAfterPause = new Map<string, string>();
 
 /**
  * State for the `chat` workspace: the flat conversation list and the transcripts behind it.
@@ -616,6 +621,43 @@ function toMessage(row: ChatMessageRow): ConversationMessage {
   };
 }
 
+/**
+ * The re-read transcript, with every message that did not change handed back as the very object
+ * memory already had.
+ *
+ * Each turn of the transcript is memoised on its message (`ChatTranscript`'s `TranscriptTurn`), and
+ * a re-read builds every message anew from its row — so reopening a chat redrew all of its turns,
+ * a long one's hundreds of bubbles, to show exactly what was already on screen. A message is the
+ * same when the row it came from says the same: its id and every stored field. The trace is not
+ * compared — a re-read never carries one, and a turn answered in this session holds its own,
+ * which is the richer copy and the one worth keeping.
+ */
+export function keepUnchanged(previous: ConversationMessage[] | undefined, next: ConversationMessage[]): ConversationMessage[] {
+  if (!previous || previous.length === 0) return next;
+  const byId = new Map(previous.map((message) => [message.id, message]));
+  let reused = 0;
+  const merged = next.map((message) => {
+    const held = byId.get(message.id);
+    if (!held || !sameStoredMessage(held, message)) return message;
+    reused += 1;
+    return held;
+  });
+  return reused === previous.length && merged.length === previous.length ? previous : merged;
+}
+
+/** Whether `held` already says everything `fresh` — read from its row — says. */
+function sameStoredMessage(held: ConversationMessage, fresh: ConversationMessage): boolean {
+  // A trace on disk that memory can neither show nor fetch: the fresh copy is the one that can.
+  if (fresh.traceId && !held.trace && held.traceId !== fresh.traceId) return false;
+  for (const key of Object.keys(fresh) as (keyof ConversationMessage)[]) {
+    if (key === "trace" || key === "traceId") continue;
+    const a = held[key];
+    const b = fresh[key];
+    if (key === "outputs" ? (a as string[] | undefined)?.join("\n") !== (b as string[] | undefined)?.join("\n") : a !== b) return false;
+  }
+  return true;
+}
+
 interface ConversationState {
   /** The flat, global sidebar list — pinned first, then by recency. Not filtered by workspace: the
    *  workspace is stored for backup grouping and for the run stamp, but a chat list that hides
@@ -715,6 +757,13 @@ interface ConversationState {
    * `paused` mark is what the composer offers «Continuar» from.
    */
   pause: (conversationId: string) => void;
+  /**
+   * «Enviar ahora» on a queued message: pauses the running turn and, once it has stopped, sends that
+   * message as the turn that carries on, ahead of the rest of the queue. With nothing running it is
+   * just sent. A turn waiting on its sub-agents reads nothing until they finish, so this is how a
+   * message gets in front of it.
+   */
+  sendQueuedNow: (conversationId: string, itemId: string) => void;
   /**
    * «Continuar» on a paused conversation: a turn that tells the engine it was paused and to carry on
    * where it was. The queue a pause held goes after it. Loads the conversation first when this window
@@ -1387,6 +1436,13 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       await get().loadConversations(true).catch(() => {});
     }
 
+    // A transcript this window already holds is put on screen on the click, and re-read behind it.
+    // The read is a sync command — the main thread's, queued behind whatever holds the database —
+    // and waiting on it before switching left the previous chat on screen for that whole round
+    // trip, up to a second while another chat's turn was being prepared (user, 2026-12-09: "abrir
+    // chats, cerrar, etc es lento").
+    if (cached?.loaded) set({ activeId: conversationId });
+
     // Everything else is re-read, *including* transcripts this store already holds. Not an early
     // return: a second device can add a turn to the same conversation, and a cache that is only
     // refreshed on eviction means "close it and open it again" would not surface it. The read is one
@@ -1402,7 +1458,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       const meta = s.conversations.find((c) => c.id === conversationId);
       const base = live ?? (meta ? newSession(meta) : undefined);
       if (!base || !rows) return { activeId: conversationId };
-      const messages = rows.map(toMessage);
+      const messages = keepUnchanged(live?.messages, rows.map(toMessage));
       return {
         activeId: conversationId,
         byConversation: {
@@ -1537,6 +1593,11 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       true,
       staged,
       over?.skill ?? null,
+      undefined,
+      null,
+      permissionsArg(useChatStore.getState().permissionsByConversation[conversationId], false),
+      null,
+      subagentsArg(useChatStore.getState().subagentsByConversation[conversationId]),
     )
       .then((reply) => {
         // What it read mid-turn leaves the queue before anything advances it; what it did not
@@ -1642,11 +1703,26 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
         });
         // Read aloud when the user asked for answers to be (Settings › Voz y sonido).
         speakAnswer(reply.text, workspaceId ?? null);
+        const sendNowId = sendNowAfterPause.get(conversationId);
+        sendNowAfterPause.delete(conversationId);
+        const waiting = queuedMessages(queueOf(conversationId));
+        const sendNowWaiting = waiting.some((item) => item.id === sendNowId);
+        if (sendNowId && sendNowWaiting) {
+          get().sendQueuedNow(conversationId, sendNowId);
+          return;
+        }
         // Last, once the turn is settled everywhere else: the conversation is free, so whatever
         // was written while this answer was being produced goes next. Not held back for the
         // typewriter — the text is already whole and on disk, the reveal is only the screen
         // catching up, and the next question can be on its way while it does.
         //
+        // A pause can land as a normal answer rather than a cancellation (the CLI hands back what
+        // it had when its background work was stopped): the queue still waits, like after a Stop.
+        if (pausing.delete(conversationId)) {
+          holdChatQueue(queueOf(conversationId), "stopped");
+          void get().loadConversations().catch(() => {});
+          return;
+        }
         // Unless this turn crossed the user's own line (the threshold in the meter's card): then
         // the conversation is compacted first, now that the answer is in, and the queue goes on
         // the summary. `compact` drains it when it lands; a failed or stopped one still lets the
@@ -1754,10 +1830,15 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
           releaseChatQueue(queueOf(conversationId));
           get().send(conversationId, trimmed, { ...over, attachments: files });
         }
+        // «Enviar ahora»: the pause has landed, so the message that asked for it goes first.
+        const sendNowId = sendNowAfterPause.get(conversationId);
+        sendNowAfterPause.delete(conversationId);
+        if (sendNowId && cancelled) get().sendQueuedNow(conversationId, sendNowId);
       })
       .finally(() => {
         // A retry asked for as the turn finished on its own is not a retry of the next Stop.
         retryAfterStop.delete(conversationId);
+        sendNowAfterPause.delete(conversationId);
         // Nor is a pause that came too late: the turn answered, and there is nothing to carry on.
         pausing.delete(conversationId);
         useAiRunStore.getState().finish(runId);
@@ -1873,6 +1954,40 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
     if (!runId) return;
     pausing.add(conversationId);
     void useAiRunStore.getState().pause(runId);
+  },
+
+  sendQueuedNow: (conversationId, itemId) => {
+    const session = get().byConversation[conversationId];
+    if (session?.sending) {
+      const runId = session.runId;
+      if (!runId || sendNowAfterPause.has(conversationId)) return;
+      const key = queueOf(conversationId);
+      const item = queuedMessages(key).find((queued) => queued.id === itemId);
+      if (!item) return;
+      void retractQueued(item).then((retracted) => {
+        if (!retracted) {
+          pushSuccessToast(translate("chat.queueSteerTooLate"));
+          return;
+        }
+        const live = get().byConversation[conversationId];
+        if (!live?.sending) {
+          get().sendQueuedNow(conversationId, itemId);
+          return;
+        }
+        if (live.runId !== runId || sendNowAfterPause.has(conversationId)) return;
+        sendNowAfterPause.set(conversationId, itemId);
+        get().pause(conversationId);
+      });
+      return;
+    }
+    const taken = takeQueuedChatMessage(queueOf(conversationId), itemId);
+    if (!taken) return;
+    releaseChatQueue(queueOf(conversationId));
+    if (taken.command?.id === "compact") {
+      void get().compact(conversationId, taken.command.args);
+      return;
+    }
+    get().send(conversationId, taken.text, { skill: taken.skill ?? null, attachments: taken.attachments ?? [] });
   },
 
   continuePaused: async (conversationId) => {

@@ -64,6 +64,8 @@ export interface AiRunEngine {
   /** Seconds of silence the backend's watchdog allows before stopping the run (`null`: off, or a
    *  backend that does not say). What a quiet card counts down to. */
   idleLimitSecs: number | null;
+  /** The added account the run uses; `null` for the CLI's own. */
+  accountId: string | null;
 }
 
 /**
@@ -302,6 +304,7 @@ export const useAiRunStore = create<AiRunState>((set, get) => ({
             engine: event.engine,
             model: event.model,
             idleLimitSecs: event.idle_limit_secs ?? null,
+            accountId: event.account_id ?? null,
           },
         };
         // A run this window never started.

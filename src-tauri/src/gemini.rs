@@ -266,8 +266,10 @@ impl AiEngine for GeminiEngine {
             cmd.arg("--add-dir").arg(dir);
         }
         // And the run's other working copies, the same way (repeatable on agy 1.2.14).
-        for dir in inv.extra_dirs {
-            cmd.arg("--add-dir").arg(dir);
+        if !inv.text_only {
+            for dir in inv.extra_dirs {
+                cmd.arg("--add-dir").arg(dir);
+            }
         }
         cmd
     }

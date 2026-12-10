@@ -1039,13 +1039,9 @@ pub struct AiInvocation<'a> {
     /// the user's own Claude Code is untouched. Set by the chats from
     /// [`crate::claude::CHAT_PLUGINS_OFF_KEY`]; other engines ignore it.
     pub disabled_plugins: Vec<String>,
-    /// The model Claude Code's sub-agents run on (`haiku`, `sonnet`, `opus`), passed as
-    /// `CLAUDE_CODE_SUBAGENT_MODEL`; `None` leaves them on the main agent's. Set for every Claude
-    /// run by [`run_engine`] from [`crate::claude::SUBAGENT_MODEL_KEY`]; other engines ignore it.
-    pub subagent_model: Option<&'static str>,
-    /// «Máximo de subagentes en paralelo»: the gate a Claude run's `PreToolUse` hook on `Agent|Task`
-    /// asks before each sub-agent starts (`crate::subagent_gate`). Set by [`run_engine`] only when a
-    /// limit is set; `None` adds no hook.
+    /// The gate a Claude run's `PreToolUse` hook on `Agent|Task` asks before each sub-agent starts
+    /// (`crate::subagent_gate`): «Máximo de subagentes en paralelo» and the sub-agents' default
+    /// model. Set by [`run_engine`] only when one of them applies; `None` adds no hook.
     pub subagent_gate: Option<crate::subagent_gate::Hook>,
     pub asks_tool_permissions: bool,
     /// The chat's «Completo» permissions: a turn that acts asks the user nothing — no guard on
@@ -1551,7 +1547,6 @@ impl<'a> AiInvocation<'a> {
             text_only: false,
             lean: false,
             disabled_plugins: Vec::new(),
-            subagent_model: None,
             subagent_gate: None,
             asks_tool_permissions: false,
             full_access: false,
@@ -1591,6 +1586,10 @@ pub trait AiEngine: Send + Sync {
     fn id(&self) -> &'static str;
     /// Human label for footers and the chat chip, e.g. `"Claude Code"`.
     fn label(&self) -> &'static str;
+    /// The added account this engine runs as; `None` for the CLI's own (system) account.
+    fn account_id(&self) -> Option<&str> {
+        None
+    }
     /// Binary to run when the user hasn't configured a path.
     fn default_binary(&self) -> &'static str;
     /// Fast/cheap model for mechanical tasks (commit messages), regardless of the configured
@@ -2263,6 +2262,9 @@ impl AiEngine for AccountEngine {
     }
     fn commit_message_model(&self) -> &'static str {
         self.inner.commit_message_model()
+    }
+    fn account_id(&self) -> Option<&str> {
+        self.account.as_ref().and_then(|account| account.account_id.as_deref())
     }
     fn fix_tools(&self) -> Vec<String> {
         self.with(|e| e.fix_tools())
@@ -3097,6 +3099,9 @@ async fn pump<R: tokio::io::AsyncRead + Unpin>(
     lines: Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>,
     // The run's sub-agent gate (`crate::subagent_gate`), which counts from the stream.
     gate: Option<String>,
+    // The Claude account this stream belongs to (`claude::record_rate_limit`): its plan windows are
+    // filed as each `rate_limit_event` goes by, not when the turn ends.
+    rate_account: Option<String>,
 ) -> Vec<u8> {
     let mut collected = Collected::default();
     let Some(mut pipe) = pipe else { return collected.finish() };
@@ -3118,17 +3123,23 @@ async fn pump<R: tokio::io::AsyncRead + Unpin>(
         collected.push(&buf[..read]);
         // Lines are cut for whoever reads them: the run's log, and a steered turn's driver — which
         // a live test runs with no log around it.
-        if ctx.is_none() && lines.is_none() && gate.is_none() {
+        if ctx.is_none() && lines.is_none() && gate.is_none() && rate_account.is_none() {
             continue;
         }
 
         pending.extend_from_slice(&buf[..read]);
         while let Some(idx) = pending.iter().position(|b| *b == b'\n') {
             let line: Vec<u8> = pending.drain(..=idx).collect();
+            // Before the copy: the driver reads the tasks this line closed or opened.
+            track_subagent(&line, &activity);
             if let Some(lines) = &lines {
                 let _ = lines.send(line.clone());
             }
-            track_subagent(&line, &activity);
+            if let Some(key) = &rate_account {
+                if line.windows(18).any(|w| w == b"\"rate_limit_event\"") {
+                    crate::claude::record_rate_limit(key, &String::from_utf8_lossy(&line));
+                }
+            }
             if let Some(id) = &gate {
                 crate::subagent_gate::observe(id, &line);
             }
@@ -3300,26 +3311,26 @@ async fn run_engine(engine: &dyn AiEngine, binary: &str, inv: AiInvocation<'_>) 
     if engine.id() == "claude" && inv.disabled_plugins.is_empty() {
         inv.disabled_plugins = crate::claude::chat_plugins_off();
     }
-    // The sub-agents' model, for the same every-run reason: a team member or a review delegates too.
-    if engine.id() == "claude" && inv.subagent_model.is_none() {
-        inv.subagent_model = crate::claude::subagent_model();
-    }
-    // And how many sub-agents it may have going at once: a gate its hook asks, open for the run, and
-    // a line in its system prompt so it plans for the limit rather than running into it. Not for a
-    // run with no tools, which starts none. No limit: no gate, no hook, no line.
+    // The sub-agents, for the same every-run reason — a team member or a review delegates too: how
+    // many it may have going at once and the model one gets when nothing named it, through a gate its
+    // hook asks, open for the run; and a line in its system prompt so it plans for the limit rather
+    // than running into it. A chat turn's composer may choose both (`subagent_gate::within`). Not for
+    // a run with no tools, which starts none. Neither: no gate, no hook, no line.
     let subagent_gate = (engine.id() == "claude" && !inv.text_only && !inv.lean && inv.subagent_gate.is_none())
         .then(crate::subagent_gate::open)
         .flatten();
     let gate_note: String;
     let mut inv = match &subagent_gate {
-        Some((_open, hook)) => {
-            let note = crate::subagent_gate::prompt_note(hook.limit);
-            gate_note = match inv.system_prompt.filter(|own| !own.trim().is_empty()) {
-                Some(own) => format!("{own}\n\n{note}"),
-                None => note,
-            };
-            AiInvocation { system_prompt: Some(&gate_note), subagent_gate: Some(hook.clone()), ..inv }
-        }
+        Some((_open, hook)) => match hook.limit.map(crate::subagent_gate::prompt_note) {
+            Some(note) => {
+                gate_note = match inv.system_prompt.filter(|own| !own.trim().is_empty()) {
+                    Some(own) => format!("{own}\n\n{note}"),
+                    None => note,
+                };
+                AiInvocation { system_prompt: Some(&gate_note), subagent_gate: Some(hook.clone()), ..inv }
+            }
+            None => AiInvocation { subagent_gate: Some(hook.clone()), ..inv },
+        },
         None => inv,
     };
     // Over ACP or as a `-p` process — decided before the MCP grants below, which differ: an agent
@@ -3400,7 +3411,7 @@ async fn run_engine(engine: &dyn AiEngine, binary: &str, inv: AiInvocation<'_>) 
     // which is what keeps the answer honest — it is the invocation itself, not what a settings
     // screen elsewhere believes is configured.
     if let Some(ctx) = &ctx {
-        ai_runs::emit_engine(ctx, engine.id(), engine.label(), inv.model, run_idle_limit(engine));
+        ai_runs::emit_engine(ctx, engine.id(), engine.label(), inv.model, run_idle_limit(engine), engine.account_id());
     }
 
     // The engine that is part of the app: no command, no pipes, no watchdog — its requests carry their
@@ -3595,12 +3606,14 @@ async fn spawn_once(
         }
         None => (None, None),
     };
+    let activity = ai_runs::Activity::new();
+    let driver_activity = activity.clone();
     let writer = tokio::spawn(async move {
         if let Some(mut stdin) = stdin_handle.take() {
             let _ = stdin.write_all(stdin_content.as_bytes()).await;
             if let (Some(mut inbox), Some(mut lines)) = (steering, steer_lines_rx) {
                 let _ = stdin.flush().await;
-                crate::claude::drive_steering(&mut stdin, &mut inbox, &mut lines).await;
+                crate::claude::drive_steering(&mut stdin, &mut inbox, &mut lines, &driver_activity).await;
             }
             // `stdin` drops here → EOF.
         }
@@ -3619,14 +3632,15 @@ async fn spawn_once(
         .as_ref()
         .filter(|_| engine.streams_partial())
         .map(|sink| DeltaPump { engine: engine.id(), sink: sink.clone() });
-    let activity = ai_runs::Activity::new();
     // A gated run starts each attempt with nothing going, and its stream is what frees a slot.
     let gate = inv.subagent_gate.as_ref().map(|hook| hook.id.clone());
     if let Some(id) = &gate {
         crate::subagent_gate::reset(id);
     }
-    let stdout_task = tokio::spawn(pump(child.stdout.take(), "stdout", ctx.clone(), deltas, activity.clone(), steer_lines, gate));
-    let stderr_task = tokio::spawn(pump(child.stderr.take(), "stderr", ctx.clone(), None, activity.clone(), None, None));
+    let rate_account = (engine.id() == "claude")
+        .then(|| engine.account().map(|env| env.key()).unwrap_or_else(|| "claude".to_string()));
+    let stdout_task = tokio::spawn(pump(child.stdout.take(), "stdout", ctx.clone(), deltas, activity.clone(), steer_lines, gate, rate_account));
+    let stderr_task = tokio::spawn(pump(child.stderr.take(), "stderr", ctx.clone(), None, activity.clone(), None, None, None));
 
     // The watchdog's limit, read per run so a change in Settings applies to the next one — the same
     // figure the run's banner announced. See [`run_idle_limit`].
@@ -8333,11 +8347,8 @@ pub async fn chat_turn(
     inv.message_in_data = bulky;
     inv.system_prompt = system_prompt;
     inv.model = model;
-    inv.allowed_tools = turn.allowed_tools;
-    inv.cwd = Some(turn.cwd);
+    grant_chat_access(&mut inv, &turn);
     inv.resume_session_id = turn.session_id;
-    inv.auto_approve_edits = turn.auto_approve_edits && !turn.read_only;
-    inv.read_only = turn.read_only;
     inv.stream_deltas = turn.stream_deltas;
     inv.effort = turn.effort;
     inv.attachments = turn.attachments;
@@ -8345,14 +8356,24 @@ pub async fn chat_turn(
     inv.mcp_block = turn.mcp_block;
     inv.app_mcp = turn.app_mcp;
     inv.json_schema = turn.json_schema;
-    inv.extra_dirs = turn.extra_dirs;
-    inv.text_only = turn.text_only;
-    inv.asks_tool_permissions = turn.asks_tool_permissions;
-    inv.full_access = turn.full_access && !turn.read_only;
     if engine.id() == "claude" {
         inv.disabled_plugins = crate::claude::chat_plugins_off();
     }
     run(engine, binary, inv).await
+}
+
+/// What a chat turn may touch: its folder and the other working trees, the tools, and whether it
+/// may write, ask nothing or must answer from its brief alone. A read-only turn never auto-approves
+/// an edit nor skips a question, whatever the composer said.
+pub(crate) fn grant_chat_access<'a>(inv: &mut AiInvocation<'a>, turn: &ChatTurn<'a>) {
+    inv.allowed_tools = turn.allowed_tools;
+    inv.cwd = Some(turn.cwd);
+    inv.auto_approve_edits = turn.auto_approve_edits && !turn.read_only;
+    inv.read_only = turn.read_only;
+    inv.extra_dirs = turn.extra_dirs;
+    inv.text_only = turn.text_only;
+    inv.asks_tool_permissions = turn.asks_tool_permissions;
+    inv.full_access = turn.full_access && !turn.read_only;
 }
 
 /// One model call made by a node of a flow — the CLI agent node and the shortcuts built on it.
@@ -8381,6 +8402,9 @@ pub struct FlowTurn<'a> {
     /// the model's own tools and not the programs its config starts, that is only true if each of them is
     /// switched off by name, as the chats do for a text-only turn.
     pub mcp_block: Vec<String>,
+    /// The node runs without the repository: HDP held a turn on an engine whose read-only mode is
+    /// only a request ([`AiInvocation::text_only`]).
+    pub text_only: bool,
 }
 
 pub async fn flow_turn(engine: &dyn AiEngine, binary: &str, model: &str, turn: FlowTurn<'_>) -> Result<AiRun, String> {
@@ -8393,7 +8417,7 @@ pub async fn flow_turn(engine: &dyn AiEngine, binary: &str, model: &str, turn: F
         }
     }
     stdin_payload.push_str(turn.data);
-    let read_only_tools = if turn.can_edit { Vec::new() } else { engine.read_only_tools() };
+    let read_only_tools = if turn.can_edit || turn.text_only { Vec::new() } else { engine.read_only_tools() };
     let mut inv = AiInvocation::new(if bulky { BULK_ASK } else { turn.message }, &stdin_payload);
     inv.system_prompt = turn.system_prompt;
     inv.model = model;
@@ -8407,6 +8431,7 @@ pub async fn flow_turn(engine: &dyn AiEngine, binary: &str, model: &str, turn: F
     inv.json_schema = turn.json_schema;
     inv.app_mcp = turn.app_mcp;
     inv.mcp_block = turn.mcp_block;
+    inv.text_only = turn.text_only;
     run(engine, binary, inv).await
 }
 
@@ -8443,8 +8468,9 @@ pub async fn chat_with_repo(
     extra_dirs: &[String],
     effort: Option<&str>,
     full_access: bool,
+    text_only: bool,
 ) -> Result<AiRun, String> {
-    let read_only_tools = if read_only { engine.read_only_tools() } else { Vec::new() };
+    let read_only_tools = if read_only && !text_only { engine.read_only_tools() } else { Vec::new() };
     let someone_watching = stream_deltas.is_some();
     chat_turn(
         engine,
@@ -8468,7 +8494,7 @@ pub async fn chat_with_repo(
             app_mcp,
             json_schema,
             extra_dirs,
-            text_only: false,
+            text_only,
             asks_tool_permissions: someone_watching,
             full_access,
         },

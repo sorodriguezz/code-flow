@@ -1,0 +1,17 @@
+{
+  "id": "median-fix",
+  "domain": "language",
+  "split": "held-out",
+  "difficulty": 1,
+  "control": true,
+  "prompt": "Fix src/stats.cjs. median(values) must return the median of an array of numbers: the middle value of the sorted numbers, or the mean of the two middle ones when the count is even. An empty array gives null. It currently gives wrong answers for some inputs, such as lists with numbers of different lengths or negative values, and callers complain that their arrays come back reordered. Keep the exported name and do not change anything else about the module.",
+  "editable": ["src/stats.cjs"],
+  "expected_units": [],
+  "invariants": {
+    "odd-count": "Median of an odd-length list, including values of different digit counts and negatives.",
+    "even-count": "Mean of the two middle values.",
+    "empty-is-null": "median([]) is null.",
+    "input-untouched": "The caller's array keeps its order.",
+    "api-unchanged": "The module still exports exactly median."
+  }
+}

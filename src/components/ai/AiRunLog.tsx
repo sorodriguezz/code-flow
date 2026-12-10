@@ -31,6 +31,7 @@ import { openInCodeFlow } from "../../lib/webPreview";
 import { PlanChecklist } from "./PlanChecklist";
 import { ScriptStep } from "./ScriptStep";
 import { lanesOf, shortModel, type SubagentLane } from "../../lib/subagentLanes";
+import { useAccountName, useProviderAccounts } from "../../state/aiAccountsStore";
 
 /**
  * A run, while it runs — and what it left behind afterwards.
@@ -691,6 +692,7 @@ function StepRow({
   slowest?: number;
 }) {
   const t = useT();
+  const [copied, setCopied] = useState(false);
   const dot =
     step.error
       ? "bg-[var(--cf-warning)]"
@@ -712,7 +714,25 @@ function StepRow({
   }
   return (
     <li className={`cf-runstep-in flex min-w-0 gap-2 py-[3px] leading-[1.45] ${wrap ? "items-start" : "items-center"}`}>
-      <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dot} ${wrap ? "mt-[6px]" : ""}`} />
+      {/* The dot copies the line as it was printed — the command a tool ran — for pasting somewhere. */}
+      <button
+        type="button"
+        title={copied ? t("ai.stepCopied") : t("ai.stepCopy")}
+        aria-label={t("ai.stepCopy")}
+        onClick={() => {
+          const line = step.kind === "tool" ? [step.tool, step.arg].filter(Boolean).join(" ") : step.arg || step.text;
+          void navigator.clipboard?.writeText(line).then(
+            () => {
+              setCopied(true);
+              setTimeout(() => setCopied(false), 1200);
+            },
+            () => undefined,
+          );
+        }}
+        className={`flex h-3 w-3 shrink-0 cursor-copy items-center justify-center rounded-full hover:bg-[var(--cf-hover)] ${wrap ? "mt-[3px]" : ""}`}
+      >
+        <span className={`h-1.5 w-1.5 rounded-full ${copied ? "bg-[var(--cf-accent)] ring-2 ring-[var(--cf-accent)]/40" : dot}`} />
+      </button>
       {step.sub && <span className="shrink-0 font-mono text-[11px] text-[var(--cf-text-faint)]">↳</span>}
       {step.kind === "tool" ? (
         <span className="flex min-w-0 flex-1 gap-2 font-mono text-[11.5px]">
@@ -989,18 +1009,22 @@ export function RunActivityChips({
 export function RunEngineChip({ runId }: { runId?: string }) {
   const t = useT();
   const engine = useAiRunStore((s) => (runId ? (s.engineByRun[runId] ?? null) : null));
+  const accountNameOf = useAccountName();
+  const accounts = useProviderAccounts(engine?.providerId);
   if (!engine) return null;
   const { engine: name, model } = engine;
+  // Which account answers, only where there is more than the CLI's own to tell apart.
+  const account = accounts.length > 0 ? accountNameOf(engine.providerId, engine.accountId) : null;
   const short = model.includes("/") ? model.slice(model.lastIndexOf("/") + 1) : model;
   return (
     // The composer's engine chip at run size: the same pill and hairline, so "what answers" reads
     // the same before the run and during it.
     <span
-      title={model ? `${name} · ${model}` : t("ai.engineDefaultModel", { engine: name })}
+      title={[model ? `${name} · ${model}` : t("ai.engineDefaultModel", { engine: name }), account].filter(Boolean).join(" · ")}
       className="inline-flex h-5 min-w-0 shrink items-center gap-1 overflow-hidden rounded-full px-2 text-[11px] font-medium text-[var(--cf-text-muted)] shadow-[inset_0_0_0_1px_var(--cf-border-strong)]"
     >
       <Cpu size={11} className="shrink-0" />
-      <span className="truncate">{short ? `${name} · ${short}` : name}</span>
+      <span className="truncate">{[short ? `${name} · ${short}` : name, account].filter(Boolean).join(" · ")}</span>
     </span>
   );
 }

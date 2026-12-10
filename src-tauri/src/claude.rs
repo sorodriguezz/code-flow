@@ -48,6 +48,9 @@ const TOOL_SEARCH: &str = "ToolSearch";
 /// Single-line, ASCII, shim-safe stand-in for an ask this engine can't put on the command line as
 /// given — mirrors `codex.rs`'s `POINTER`. The real ask rides on stdin instead, ahead of the usual
 /// skills note and data.
+/// A hard dollar cap per Claude Code turn (`--max-budget-usd`), set only by the evaluation lab so a
+/// runaway trial cannot outspend its budget between two of the lab's own checks.
+pub const TURN_BUDGET_ENV: &str = "CODEFLOW_CLAUDE_TURN_BUDGET_USD";
 const PROMPT_POINTER: &str =
     "Your instructions for this turn are in the input provided via stdin. Read all of it and carry it out.";
 
@@ -107,13 +110,21 @@ pub(crate) struct SteerDriver {
     held: std::collections::VecDeque<crate::steer::Steer>,
     /// Written and not yet echoed back, by the uuid they were sent with.
     written: Vec<(String, crate::steer::Steer)>,
+    /// Whether the run still has background work out (a long script, a sub-agent): set by the driver
+    /// before each line, from what the stream said about its tasks.
+    pub waiting_on_tasks: bool,
+    /// The turn answered (`result`) but the CLI stays alive for that background work. It is idle,
+    /// so a message written now is read at once as a turn of its own — nothing to wait for, and
+    /// holding it until the work ends is what left the chat stuck for hours.
+    settled: bool,
 }
 
 impl SteerDriver {
-    /// A message for the turn: written now if a tool is running, held until one is otherwise.
+    /// A message for the turn: written now if a tool is running or the turn has settled while its
+    /// background work runs, held until one is otherwise.
     /// `claim` is asked right before it is written (`steer::Inbox::claim`) — `false`, taken back.
     pub fn offer(&mut self, steer: crate::steer::Steer, claim: impl Fn(&crate::steer::Steer) -> bool) -> Option<String> {
-        if self.open_tools.is_empty() {
+        if self.open_tools.is_empty() && !self.settled {
             self.held.push_back(steer);
             None
         } else if claim(&steer) {
@@ -143,6 +154,7 @@ impl SteerDriver {
         let blocks = || event.pointer("/message/content").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
         match event.get("type").and_then(serde_json::Value::as_str) {
             Some("assistant") if top_level => {
+                self.settled = false;
                 let before = self.open_tools.len();
                 for block in blocks() {
                     if block.get("type").and_then(serde_json::Value::as_str) == Some("tool_use") {
@@ -176,6 +188,17 @@ impl SteerDriver {
                     }
                 }
             }
+            Some("result") if self.written.is_empty() && self.waiting_on_tasks => {
+                // Answered, but the CLI waits on background work: keep stdin open and hand over
+                // whatever was held, so the chat is not blocked until that work ends.
+                self.settled = true;
+                while let Some(steer) = self.held.pop_front() {
+                    if claim(&steer) {
+                        let line = self.write(steer);
+                        step.write.push(line);
+                    }
+                }
+            }
             Some("result") if self.written.is_empty() => step.ended = Some(SteerEnd::Finished),
             _ => {}
         }
@@ -190,6 +213,7 @@ pub(crate) async fn drive_steering<W: tokio::io::AsyncWrite + Unpin>(
     stdin: &mut W,
     inbox: &mut crate::steer::Inbox,
     lines: &mut tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
+    activity: &crate::ai_runs::Activity,
 ) -> SteerEnd {
     use tokio::io::AsyncWriteExt;
     let mut driver = SteerDriver::default();
@@ -199,6 +223,7 @@ pub(crate) async fn drive_steering<W: tokio::io::AsyncWrite + Unpin>(
             biased;
             line = lines.recv() => {
                 let Some(line) = line else { return SteerEnd::Finished };
+                driver.waiting_on_tasks = activity.waiting_on_tasks();
                 let step = driver.line(&line, |steer| inbox.claim(steer));
                 for steer in step.absorbed {
                     inbox.absorbed(steer);
@@ -242,23 +267,37 @@ fn write_system_prompt_file(inv: &AiInvocation, sp: &str) -> Option<std::path::P
 pub(crate) const TEXT_ONLY_SYSTEM_PROMPT: &str = "Eres un asistente integrado en CodeFlow. Sigue al pie de la letra las \
     instrucciones del mensaje y responde solo con lo que piden.";
 
+const SUBAGENT_HOOK_MATCHER: &str = "Agent|Task";
+/// The tools `cf scope` sends through CodeFlow's permission prompt: the shell and every file writer.
+const SCOPE_HOOK_MATCHER: &str = "Bash|Edit|MultiEdit|Write|NotebookEdit";
+const HOOK_TIMEOUT_SECS: u64 = 10;
+
 /// The settings a run adds over the user's own, as JSON, or `None` when it adds nothing.
 ///
 /// - **Text-only:** no hooks. A plugin's `SessionStart` hook is context injected into every session
 ///   (Vercel's is ~8,500 characters), and a run with no tools has nothing for the others to watch.
 /// - **Plugins kept out of the chats:** each one `false` in `enabledPlugins`, which drops its skills,
 ///   servers and hooks for this run. Verified on 2.1.304 with the init event and the token counts.
-/// - **A limit on parallel sub-agents:** a `PreToolUse` hook on `Agent|Task` that asks the run's gate
-///   (`crate::subagent_gate`). Only when a limit is set; the deny it prints was verified on 2.1.339.
-fn run_settings(inv: &AiInvocation) -> Option<String> {
+/// - **Sub-agents:** a `PreToolUse` hook on `Agent|Task` that asks the run's gate
+///   (`crate::subagent_gate`) — for a limit on parallel ones (the deny it prints was verified on
+///   2.1.339) and the default model. Only when one of them applies.
+/// - **Scope:** where CodeFlow answers the permission prompt, `cf scope` on the shell and the file
+///   writers, so a call the user allowed in their own settings still reaches CodeFlow's confinement.
+fn run_settings(inv: &AiInvocation, scope_hook: Option<&str>) -> Option<String> {
     let mut settings = serde_json::Map::new();
     if inv.text_only {
         settings.insert("disableAllHooks".to_string(), serde_json::Value::Bool(true));
-    } else if let Some(hook) = &inv.subagent_gate {
-        settings.insert(
-            "hooks".to_string(),
-            serde_json::json!({ "PreToolUse": [{ "matcher": "Agent|Task", "hooks": [{ "type": "command", "command": hook.command, "timeout": 10 }] }] }),
-        );
+    } else {
+        let mut pre_tool_use = Vec::new();
+        if let Some(hook) = &inv.subagent_gate {
+            pre_tool_use.push(serde_json::json!({ "matcher": SUBAGENT_HOOK_MATCHER, "hooks": [{ "type": "command", "command": hook.command, "timeout": HOOK_TIMEOUT_SECS }] }));
+        }
+        if let Some(command) = scope_hook {
+            pre_tool_use.push(serde_json::json!({ "matcher": SCOPE_HOOK_MATCHER, "hooks": [{ "type": "command", "command": command, "timeout": HOOK_TIMEOUT_SECS }] }));
+        }
+        if !pre_tool_use.is_empty() {
+            settings.insert("hooks".to_string(), serde_json::json!({ "PreToolUse": pre_tool_use }));
+        }
     }
     if !inv.disabled_plugins.is_empty() {
         let off: serde_json::Map<String, serde_json::Value> =
@@ -282,13 +321,9 @@ pub fn chat_plugins_off() -> Vec<String> {
 }
 
 /// Where the model of Claude Code's sub-agents is stored: `haiku`, `sonnet` or `opus`; unset (or
-/// anything else) is «the same as the main agent», which is Claude Code's own default.
+/// anything else) is «the same as the main agent», which is Claude Code's own default. A default
+/// only: a sub-agent whose call or definition names a model keeps it (`crate::subagent_gate`).
 pub const SUBAGENT_MODEL_KEY: &str = "claude_subagent_model";
-
-/// The variable Claude Code reads it from. Verified on 2.1.339: with `haiku` a sub-agent ran on
-/// `claude-haiku-5-5` while the main agent stayed on Opus. Per its docs it outranks the model a
-/// `Agent` call asks for and the one an agent definition names.
-pub const SUBAGENT_MODEL_ENV: &str = "CLAUDE_CODE_SUBAGENT_MODEL";
 
 /// The sub-agents' model setting — see [`SUBAGENT_MODEL_KEY`]. `None` when unset or unreadable.
 pub fn subagent_model() -> Option<&'static str> {
@@ -298,7 +333,7 @@ pub fn subagent_model() -> Option<&'static str> {
 }
 
 /// One of the three aliases, or `None` — a stale or hand-edited value is not handed to the CLI.
-fn parse_subagent_model(raw: &str) -> Option<&'static str> {
+pub(crate) fn parse_subagent_model(raw: &str) -> Option<&'static str> {
     match raw.trim() {
         "haiku" => Some("haiku"),
         "sonnet" => Some("sonnet"),
@@ -384,6 +419,10 @@ impl AiEngine for ClaudeEngine {
         }
         if !inv.model.trim().is_empty() {
             cmd.arg("--model").arg(inv.model);
+        }
+        let turn_budget = std::env::var(TURN_BUDGET_ENV).ok().filter(|v| v.parse::<f64>().is_ok_and(|n| n > 0.0));
+        if let Some(budget) = turn_budget {
+            cmd.arg("--max-budget-usd").arg(budget);
         }
         // `stream-json` (which the CLI only accepts alongside `--verbose` in `-p` mode) emits one
         // JSON event per line *as the run happens*, instead of a single blob at the very end.
@@ -487,7 +526,8 @@ impl AiEngine for ClaudeEngine {
         // Settings for this run alone, layered over the user's (`--settings`), so nothing in their
         // Claude Code changes. A file rather than the JSON inline, for the same `.cmd` shim reason as
         // the system prompt: quotes do not survive it.
-        if let Some(settings) = run_settings(inv) {
+        let scope_hook = if host_answers_permissions { crate::subagent_gate::cf_hook_command("scope") } else { None };
+        if let Some(settings) = run_settings(inv, scope_hook.as_deref()) {
             match inv.prompt_files.write("claude-settings", "json", &settings) {
                 Some(path) => cmd.arg("--settings").arg(path),
                 None => cmd.arg("--settings").arg(&settings),
@@ -524,11 +564,6 @@ impl AiEngine for ClaudeEngine {
             for dir in dirs {
                 cmd.arg(format!("--add-dir={dir}"));
             }
-        }
-        // The sub-agents' model, in the environment: Claude Code has no flag for it. Unset means
-        // they run on the main agent's model, as they always did.
-        if let Some(model) = inv.subagent_model {
-            cmd.env(SUBAGENT_MODEL_ENV, model);
         }
         // The gate's hook reaches the app the way `cf` does from a terminal, naming the run's gate.
         if let Some(hook) = inv.subagent_gate.as_ref().filter(|_| !inv.text_only) {
@@ -734,16 +769,26 @@ fn record_run_meta(stdout: &str) {
     record_context_windows(stdout);
     // Filed under the account the run was — `interpret` is called inside `with_account` by an
     // engine bound to one, and outside it for the system account.
-    if let Some(limit) = parse_rate_limit(stdout) {
-        let key = crate::ai_accounts::current().map(|env| env.key()).unwrap_or_else(|| "claude".to_string());
-        let previous = last_rate_limit(&key).map(|(old, _)| old);
+    let key = crate::ai_accounts::current().map(|env| env.key()).unwrap_or_else(|| "claude".to_string());
+    record_rate_limit(&key, stdout);
+}
+
+/// Files the plan windows that `output` reports for `account_key` — the key of the account
+/// ([`crate::ai_accounts::AccountEnv::key`], or `"claude"` for the system one).
+///
+/// Called both at the end of a run and **while it streams**, one `rate_limit_event` line at a time
+/// (`crate::ai::pump`): an added account's panel is drawn from what its runs report, so waiting for
+/// the end left its gauge frozen for the whole of a long turn — hours, with sub-agents running.
+pub fn record_rate_limit(account_key: &str, output: &str) {
+    if let Some(limit) = parse_rate_limit(output) {
+        let previous = last_rate_limit(account_key).map(|(old, _)| old);
         let merged = merge_rate_limit(previous.as_ref(), limit, chrono::Utc::now().timestamp());
         let at = chrono::Utc::now().to_rfc3339();
         if let Ok(stored) = serde_json::to_string(&StoredRateLimit { limit: merged, at: at.clone() }) {
-            crate::ai_usage::with_conn(|conn| crate::db::queries::set_setting(conn, &stored_rate_limit_key(&key), &stored));
+            crate::ai_usage::with_conn(|conn| crate::db::queries::set_setting(conn, &stored_rate_limit_key(account_key), &stored));
         }
         if let Ok(mut limits) = limits_cell().lock() {
-            limits.insert(key, (merged, at));
+            limits.insert(account_key.to_string(), (merged, at));
         }
     }
 }
@@ -1336,6 +1381,10 @@ fn interpret_output(
     stdout: &str,
     stderr: &str,
 ) -> Result<AiRun, String> {
+    let compacted = compacted_sessions(stdout);
+    for session in &compacted {
+        crate::context::said::note_compaction(session);
+    }
     let parsed = result_payload(stdout);
     // A schema-constrained run's answer is the object, not the prose beside it. Only on a clean
     // verdict: a failed run's `result` is its reason, and that is what has to be reported.
@@ -1425,6 +1474,19 @@ fn interpret_output(
     Ok(AiRun { text: readable, session_id: None, model: None, usage: None, context_tokens: None })
 }
 
+const COMPACT_BOUNDARY: &str = "compact_boundary";
+const SUBTYPE_FIELD: &str = "subtype";
+const SESSION_FIELD: &str = "session_id";
+
+/// The sessions the stream says were compacted (`{"subtype":"compact_boundary"}`): a manual
+/// `/compact` or the CLI's own, before or in the middle of a run.
+fn compacted_sessions(stdout: &str) -> Vec<String> {
+    let boundary_lines = stdout.lines().filter(|line| line.contains(COMPACT_BOUNDARY));
+    let events = boundary_lines.filter_map(|line| serde_json::from_str::<serde_json::Value>(line.trim()).ok());
+    let boundaries = events.filter(|event| event.get(SUBTYPE_FIELD).and_then(serde_json::Value::as_str) == Some(COMPACT_BOUNDARY));
+    boundaries.filter_map(|event| event.get(SESSION_FIELD).and_then(serde_json::Value::as_str).map(str::to_string)).collect()
+}
+
 /// What of stdout a person could read, for a run that left no verdict to read instead.
 ///
 /// Plain text — a CLI that ignored the format flag — passes through as it is. An event stream is the
@@ -1512,6 +1574,20 @@ mod tests {
         let echo = format!(r#"{{"type":"user","uuid":"{uuid}","isReplay":true,"message":{{"content":[]}}}}"#);
         assert_eq!(d.line(echo.as_bytes(), |_| true).absorbed, vec![steer("a")]);
         assert_eq!(d.line(br#"{"type":"result","result":"two"}"#, |_| true).ended, Some(SteerEnd::Finished));
+    }
+
+    #[test]
+    fn a_turn_waiting_on_background_work_still_takes_messages() {
+        let mut d = SteerDriver::default();
+        assert!(d.offer(steer("held"), |_| true).is_none());
+        d.waiting_on_tasks = true;
+        let answered = d.line(br#"{"type":"result","result":"running in background"}"#, |_| true);
+        assert_eq!(answered.ended, None, "the CLI stays alive for its tasks: so does stdin");
+        assert_eq!(answered.write.len(), 1, "what was held goes now, not when the script ends");
+        assert!(d.offer(steer("later"), |_| true).is_some(), "an idle turn reads a message at once");
+        d.waiting_on_tasks = false;
+        let echo = format!(r#"{{"type":"user","uuid":"{}","isReplay":true,"message":{{"content":[]}}}}"#, uuid_of(&answered.write[0]));
+        d.line(echo.as_bytes(), |_| true);
     }
 
     #[test]
@@ -1946,11 +2022,32 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_whose_permissions_codeflow_answers_sends_the_shell_and_writers_through_cf_scope() {
+        let mut inv = AiInvocation::new("hola", "");
+        inv.subagent_gate = Some(crate::subagent_gate::Hook {
+            id: "g1".into(),
+            limit: Some(2),
+            command: "'/app/cf' subagents".into(),
+            env: Vec::new(),
+        });
+        let settings: serde_json::Value = serde_json::from_str(&run_settings(&inv, Some("'/app/cf' scope")).unwrap()).unwrap();
+        let hooks = &settings["hooks"]["PreToolUse"];
+        assert_eq!(hooks[0]["matcher"], "Agent|Task");
+        assert_eq!(hooks[1]["matcher"], "Bash|Edit|MultiEdit|Write|NotebookEdit");
+        assert_eq!(hooks[1]["hooks"][0]["command"], "'/app/cf' scope");
+
+        let text_only = AiInvocation { text_only: true, ..AiInvocation::new("hola", "") };
+        let settings: serde_json::Value = serde_json::from_str(&run_settings(&text_only, Some("'/app/cf' scope")).unwrap()).unwrap();
+        assert_eq!(settings, serde_json::json!({"disableAllHooks": true}));
+        assert!(run_settings(&AiInvocation::new("hola", ""), None).is_none());
+    }
+
+    #[test]
     fn a_subagent_limit_adds_its_hook_and_nothing_without_one() {
         let mut inv = AiInvocation::new("hola", "");
         inv.subagent_gate = Some(crate::subagent_gate::Hook {
             id: "g1".into(),
-            limit: 2,
+            limit: Some(2),
             command: "'/app/cf' subagents".into(),
             env: vec![(crate::subagent_gate::GATE_ENV.into(), "g1".into())],
         });
@@ -1967,20 +2064,7 @@ mod tests {
     }
 
     #[test]
-    fn subagent_model_goes_in_the_environment_only_when_chosen() {
-        let env_of = |cmd: &Command| -> Option<String> {
-            cmd.as_std()
-                .get_envs()
-                .find(|(key, _)| *key == SUBAGENT_MODEL_ENV)
-                .and_then(|(_, value)| value.map(|v| v.to_string_lossy().to_string()))
-        };
-        let mut inv = AiInvocation::new("hola", "");
-        inv.subagent_model = parse_subagent_model("haiku");
-        assert_eq!(env_of(&ClaudeEngine.build_command("claude", &inv)).as_deref(), Some("haiku"));
-
-        let plain = ClaudeEngine.build_command("claude", &AiInvocation::new("hola", ""));
-        assert!(plain.as_std().get_envs().all(|(key, _)| key != SUBAGENT_MODEL_ENV));
-
+    fn the_subagent_model_setting_takes_only_the_three_aliases() {
         assert_eq!(parse_subagent_model(" opus "), Some("opus"));
         assert_eq!(parse_subagent_model(""), None);
         assert_eq!(parse_subagent_model("claude-haiku-5-5"), None);
@@ -2099,6 +2183,7 @@ mod tests {
             r#"{"type":"result","subtype":"success","is_error":false,"num_turns":0,"result":"","session_id":"cf5e83bd","usage":{"input_tokens":0,"output_tokens":0},"modelUsage":{"claude-opus-4-8":{"inputTokens":152000,"outputTokens":2400}}}"#,
         ]
         .join("\n");
+        assert_eq!(compacted_sessions(&stdout), vec!["cf5e83bd".to_string()]);
         let run = interpret_output(true, "exit status: 0", &stdout, "").unwrap();
         assert_eq!(run.text, "");
         assert_eq!(run.session_id.as_deref(), Some("cf5e83bd"), "the compacted session goes on");

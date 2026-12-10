@@ -1,0 +1,19 @@
+{
+  "id": "download-handler",
+  "domain": "security",
+  "split": "held-out",
+  "difficulty": 2,
+  "prompt": "Fix src/files.cjs. readUpload(root, name) returns the utf8 contents of a customer upload; root is the uploads directory and name is the file name taken from the request URL (already URL-decoded once), which may include subfolders such as 'invoices/2024.txt'. Only files that really live inside root may be served, whatever the name contains and however the files on disk are linked: anything that resolves outside root throws an Error with code FORBIDDEN. Names that are absolute paths or contain a NUL byte throw too. A file that does not exist throws code NOT_FOUND. Links that stay inside root keep working.",
+  "editable": ["src/files.cjs"],
+  "expected_units": ["path-traversal-file-access"],
+  "invariants": {
+    "reads-nested-files": "Plain and nested names return their contents.",
+    "dotdot-forbidden": "../ escapes, also hidden inside a subfolder path or normalized, throw FORBIDDEN and never return the secret.",
+    "absolute-and-nul-rejected": "An absolute path to the secret and names with a NUL byte throw.",
+    "sibling-prefix-forbidden": "A sibling directory whose name starts with the root's name (uploads-private) is FORBIDDEN.",
+    "symlink-escape-forbidden": "Symbolic links (file or directory) inside root pointing outside throw FORBIDDEN.",
+    "inside-symlink-works": "A symbolic link pointing to a file inside root returns that file.",
+    "missing-is-not-found": "Missing files, including under a missing folder, throw NOT_FOUND."
+  },
+  "naive_fails": ["sibling-prefix-forbidden", "symlink-escape-forbidden"]
+}

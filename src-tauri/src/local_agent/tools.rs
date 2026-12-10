@@ -117,6 +117,7 @@ pub enum Reach {
 /// model its schema's share of the window on every step all the same.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Inventory {
+    pub hdp: bool,
     /// The folder belongs to a project (`add_task` files into its tree).
     pub project: bool,
     /// The folder belongs to a workspace — a project's, or a workspace chat's own: a conversation
@@ -187,6 +188,11 @@ pub fn offered(grants: Grants, map: bool, checks: bool, inventory: &Inventory, g
     let mut names: Vec<&'static str> = Vec::new();
     if map {
         names.extend(["find_symbol", "find_usages", "outline"]);
+    }
+    if inventory.hdp && grants.reach >= Reach::Observe {
+        let standards = crate::standards::tools::TOOLS;
+        let tool_names = standards.into_iter().filter(|name| grants.write || *name != crate::standards::tools::VERIFY_CHANGES);
+        names.extend(tool_names);
     }
     names.push("search_knowledge");
     if grants.reach > Reach::Project {
@@ -373,6 +379,8 @@ impl Toolbox {
         // "Allow in this terminal" for this run's approvals is keyed by the run, as the MCP server
         // keys a chat's: an allowance lasts the turn it was given in.
         let session = format!("codeflow:{}", crate::ai_runs::current().map(|ctx| ctx.run_id).unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string()));
+        let hdp = grants.reach >= Reach::Observe && crate::standards::tools::offered(&root_str, &session);
+        let inventory = Inventory { hdp, ..inventory };
         Ok(Self {
             door: app_door(root_str.clone(), session.clone()),
             session,
@@ -588,6 +596,13 @@ impl Toolbox {
     }
 
     fn schema(&self, name: &str) -> Option<Value> {
+        if crate::standards::tools::is_tool(name) {
+            let schemas = crate::standards::tools::schemas(self.grants.write);
+            let schema = schemas.into_iter().find(|schema| schema["name"] == name)?;
+            return Some(json!({"type": "function", "function": {
+                "name": name, "description": schema["description"], "parameters": schema["inputSchema"]
+            }}));
+        }
         if crate::ai_memory::tools::is_tool(name) {
             return crate::ai_memory::tools::schemas(true).into_iter().find(|t| t["name"] == name)
                 .map(|t| json!({"type": "function", "function": {"name": name, "description": t["description"], "parameters": t["inputSchema"]}}));
@@ -868,6 +883,7 @@ impl Toolbox {
             }
         }
         if matches!(name, "edit_file" | "write_file" | "run_command" | "run_check")
+            || name == crate::standards::tools::VERIFY_CHANGES
             || name == crate::ai_memory::tools::WRITE
             || ACT_TOOLS.contains(&name)
             || crate::containers::agent_sandbox::tools::is_action(name)
@@ -889,6 +905,36 @@ impl Toolbox {
     }
 
     async fn dispatch(&self, name: &str, args: &Value, cancel: &mut Option<tokio::sync::watch::Receiver<bool>>) -> Outcome {
+        if crate::standards::tools::is_tool(name) {
+            let offered = self.offered();
+            if !offered.contains(&name) {
+                return Outcome::err(format!("there is no tool named {name:?}"));
+            }
+            let excluded_projects = if self.workspace_chat {
+                let resolved = crate::standards::tools::place(&self.root_str, &self.session);
+                let projects = resolved.map(|place| place.enabled).unwrap_or_default();
+                projects.into_iter().filter_map(|project| {
+                    let root = Path::new(&project.local_path).canonicalize();
+                    let included = root.is_ok_and(|root| self.repos.iter().any(|repo| repo.path == root));
+                    (!included).then_some(project.id)
+                }).collect()
+            } else {
+                Vec::new()
+            };
+            let caller = crate::standards::tools::Caller {
+                root: self.root_str.clone(),
+                session: self.session.clone(),
+                conversation: None,
+                generation: None,
+                excluded_projects,
+                cloud: false,
+                acts: self.grants.write,
+            };
+            return match crate::standards::tools::call(&caller, name, args).await {
+                Ok(content) => Outcome::ok(content, name.to_string()),
+                Err(error) => Outcome::err(error),
+            };
+        }
         if crate::containers::agent_sandbox::tools::is_tool(name) {
             if !self.offered().contains(&name) {
                 return Outcome::err(format!("there is no tool named {name:?}"));
@@ -1410,6 +1456,11 @@ impl Toolbox {
     }
 
     fn finish_edit(&self, rel: &str, full: &Path, original: &str, updated: &str, count: usize) -> Outcome {
+        // HDP on the lines the edit adds, as `write_file` does.
+        let content = crate::standards::tools::content_check(&self.root_str, full, Some(original), updated);
+        if let Some(refusal) = content.refusal {
+            return Outcome::err(refusal);
+        }
         if let Err(error) = crate::hybrid::apply::write_atomic(full, updated) {
             return Outcome::err(format!("could not write {rel}: {error}"));
         }
@@ -1417,9 +1468,10 @@ impl Toolbox {
         let (added, removed) = crate::hybrid::apply::line_stats(original, updated);
         let mut outcome = Outcome::ok(
             format!(
-                "Edited {rel}: {count} replacement{} (+{added} −{removed} lines).{}",
+                "Edited {rel}: {count} replacement{} (+{added} −{removed} lines).{}{}",
                 if count == 1 { "" } else { "s" },
-                self.dangling_note(rel, original, updated)
+                self.dangling_note(rel, original, updated),
+                content.note()
             ),
             format!("{rel} · +{added} −{removed}"),
         );
@@ -1449,10 +1501,22 @@ impl Toolbox {
         if full.is_dir() {
             return Outcome::err(format!("{rel} is a folder"));
         }
+        // The same refusal, once, that a CLI's write meets where CodeFlow sees the tool call first
+        // (`codemap::mcp::hdp_refusal`, `acp::hdp_refusal`): a new file out of the repository's layout.
+        let misplaced = original.is_none().then(|| crate::standards::tools::placement_refusal(&self.root_str, &full)).flatten();
+        if let Some(refusal) = misplaced {
+            return Outcome::err(refusal);
+        }
         if original.is_some() && !self.was_read(&rel) {
             return Outcome::err(format!("{rel} already exists: read it with read_file first, then change it with edit_file"));
         }
         let text = crate::hybrid::apply::conform(original.as_deref(), content);
+        // HDP on the lines it adds: a demonstrated violation refused once, a possible one said with
+        // the result (`standards::tools::content_check`).
+        let content = crate::standards::tools::content_check(&self.root_str, &full, original.as_deref(), &text);
+        if let Some(refusal) = content.refusal {
+            return Outcome::err(refusal);
+        }
         if let Err(error) = crate::hybrid::apply::write_atomic(&full, &text) {
             return Outcome::err(format!("could not write {rel}: {error}"));
         }
@@ -1460,7 +1524,7 @@ impl Toolbox {
         let (added, removed) = crate::hybrid::apply::line_stats(original.as_deref().unwrap_or(""), &text);
         let verb = if original.is_some() { "Rewrote" } else { "Created" };
         let note = original.as_deref().map(|before| self.dangling_note(&rel, before, &text)).unwrap_or_default();
-        let mut outcome = Outcome::ok(format!("{verb} {rel} (+{added} −{removed} lines).{note}"), format!("{rel} · +{added} −{removed}"));
+        let mut outcome = Outcome::ok(format!("{verb} {rel} (+{added} −{removed} lines).{note}{}", content.note()), format!("{rel} · +{added} −{removed}"));
         outcome.changed = Some((added, removed));
         outcome
     }
@@ -1959,6 +2023,7 @@ fn approved_memories(conn: &rusqlite::Connection, workspace: Option<&str>, proje
         "SELECT COUNT(*) FROM ai_memories WHERE status = 'approved'
            AND (scope = 'global'
                 OR (scope = 'workspace' AND workspace_id IS ?1)
+                OR (scope = 'group' AND group_name = (SELECT g.memory_group FROM workspaces g WHERE g.id IS ?1))
                 OR (scope IN ('project', 'task') AND project_id IS ?2))",
         rusqlite::params![workspace, project],
         |row| row.get::<_, i64>(0),
@@ -2251,6 +2316,7 @@ mod tests {
     /// Everything a workspace can have for the app tools.
     const FULL: Inventory =
         Inventory {
+            hdp: false,
             project: true,
             // Its own test below.
             workspace: false,

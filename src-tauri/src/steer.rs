@@ -41,7 +41,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::mpsc;
 
 use crate::ai::AiEngine;
@@ -88,6 +88,82 @@ pub fn with_steers(question: &str, steers: &[Steer]) -> String {
     out
 }
 
+/// The messages added to a stored question, in the order the model read them.
+pub fn added_in(question: &str) -> Vec<&str> {
+    question.split(STEER_MARK).skip(1).map(str::trim).filter(|added| !added.is_empty()).collect()
+}
+
+/// How a message the model read mid-turn is told to a session that was not there.
+pub const ADDED_LABEL: &str = "User (written while you worked; you read it in that turn)";
+
+/// The most instructions kept word for word once their turns no longer are, and the longest of them.
+const PINNED_MAX: usize = 30;
+const PINNED_CHARS: usize = 1_000;
+const PINNED_TOTAL_CHARS: usize = 6_000;
+
+/// Instructions the user added mid-turn, from turns the conversation no longer tells in full (a
+/// compaction summarised them, the budget left them out). A summary is not trusted to remember
+/// them, so they are said again as they were written. The newest ones win the room (`PINNED_MAX`
+/// of them, `PINNED_TOTAL_CHARS` between all): what was dropped is counted, not silently gone. They
+/// are history, not standing requirements: a later message, or the work being done, retires them.
+/// `None` when there are none.
+pub fn pinned(steers: &[&str]) -> Option<String> {
+    if steers.is_empty() {
+        return None;
+    }
+    let mut kept: Vec<String> = Vec::new();
+    let mut room = PINNED_TOTAL_CHARS;
+    for text in steers.iter().rev().take(PINNED_MAX) {
+        let text = text.trim();
+        let cut: String = text.chars().take(PINNED_CHARS).collect();
+        let line = format!("- {}{}", cut, if cut.chars().count() < text.chars().count() { "…" } else { "" });
+        let size = line.chars().count();
+        if size > room && !kept.is_empty() {
+            break;
+        }
+        room = room.saturating_sub(size);
+        kept.push(line);
+    }
+    kept.reverse();
+    let skipped = steers.len() - kept.len();
+    let cut_short = kept.iter().any(|line| line.ends_with('…'));
+    let more = if skipped > 0 { format!(" ({skipped} más antiguas no caben aquí.)") } else { String::new() };
+    let whole = if skipped > 0 || cut_short { " Lo que no cabe, o termina en «…», sigue completo en los mensajes de esta conversación (chat_read) por si hace falta." } else { "" };
+    Some(format!(
+        "[Instrucciones que el usuario añadió mientras trabajabas, de turnos que ya no se cuentan completos. Literales y en orden; son historial, no requisitos permanentes: si dos se contradicen sobre lo mismo vale la última, y una que el trabajo ya cumplió no hay que volver a aplicarla.{more}{whole}]\n{}",
+        kept.join("\n")
+    ))
+}
+
+/// Messages that reached — or may have reached — an engine of `conversation_id` and are in no
+/// stored turn (`filed` says whether one is): the turn never got filed, or the process went down
+/// first. Told after the turns, so an instruction the user gave is not lost with the turn that took it.
+pub fn unfiled(conn: &rusqlite::Connection, conversation_id: &str, since: Option<&str>, filed: &dyn Fn(&str) -> bool) -> Vec<String> {
+    crate::db::steer_queries::delivered(conn, conversation_id)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|row| since.is_none_or(|at| row.created_at.as_str() > at))
+        .filter(|row| !filed(row.text.trim()))
+        .map(|row| {
+            if row.state == crate::db::steer_queries::CONFIRMED {
+                format!("User (written while you worked; the engine took it, but that turn was never filed): {}", row.text.trim())
+            } else {
+                format!("User (written while you worked; handed to the engine without confirmation, so it may not have read it — it holds unless a later message changed it): {}", row.text.trim())
+            }
+        })
+        .collect()
+}
+
+/// The note a turn is sent with when the question is a message already handed to an engine in this
+/// conversation without confirmation: it may have read it, and has to look before it redoes work.
+pub fn uncertain_note(conn: &rusqlite::Connection, conversation_id: &str, question: &str) -> Option<String> {
+    crate::db::steer_queries::is_uncertain(conn, conversation_id, question).then(|| {
+        "\n\n[Nota de CodeFlow] Este mensaje ya se le entregó al motor a mitad del turno anterior y no se confirmó si lo leyó. \
+         Revisa los archivos y el historial antes de actuar: si ya lo aplicaste, no repitas el trabajo ni sus efectos."
+            .to_string()
+    })
+}
+
 /// What the frontend hears: the run can take messages (`open`), it took one (`absorbed`, with its
 /// id), or it can no longer take any (`closed`).
 #[derive(Clone, Serialize)]
@@ -99,6 +175,10 @@ struct SteerEvent<'a> {
     /// What it said, with `absorbed`: the transcript adds it even if the queue no longer has it.
     #[serde(skip_serializing_if = "Option::is_none")]
     text: Option<&'a str>,
+    /// With `closed`: the messages handed to the engine that it never confirmed reading. They stay
+    /// in the queue, marked, and are not assumed read or unread.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    uncertain: Vec<String>,
 }
 
 struct Entry {
@@ -188,7 +268,7 @@ fn register(app: Option<&AppHandle>, run_id: &str, engine: &dyn AiEngine) -> Inb
         );
     }
     if let Some(app) = app {
-        let _ = app.emit("ai:steer", SteerEvent { run_id, status: "open", id: None, text: None });
+        let _ = app.emit("ai:steer", SteerEvent { run_id, status: "open", id: None, text: None, uncertain: Vec::new() });
     }
     Inbox { app: app.cloned(), run_id: run_id.to_string(), rx }
 }
@@ -197,21 +277,28 @@ impl Inbox {
     /// Right before `steer` is handed to the engine: `false` when the user took it back meanwhile,
     /// and it is not sent. Once this says `true` the message can no longer be taken back.
     pub fn claim(&self, steer: &Steer) -> bool {
-        let Ok(mut map) = registry().lock() else { return true };
-        match map.get_mut(&self.run_id) {
-            Some(entry) if entry.retracted.contains(&steer.id) => false,
-            Some(entry) => {
-                entry.sent.insert(steer.id.clone());
-                true
+        let claimed = {
+            let Ok(mut map) = registry().lock() else { return true };
+            match map.get_mut(&self.run_id) {
+                Some(entry) if entry.retracted.contains(&steer.id) => false,
+                Some(entry) => {
+                    entry.sent.insert(steer.id.clone());
+                    true
+                }
+                None => true,
             }
-            None => true,
+        };
+        if claimed {
+            ledger(&self.app, |conn| crate::db::steer_queries::advance(conn, &steer.id, crate::db::steer_queries::HANDED).map(drop));
         }
+        claimed
     }
 
     /// The model read `steer` in this turn.
     pub fn absorbed(&self, steer: Steer) {
+        ledger(&self.app, |conn| crate::db::steer_queries::advance(conn, &steer.id, crate::db::steer_queries::CONFIRMED).map(drop));
         if let Some(app) = &self.app {
-            let _ = app.emit("ai:steer", SteerEvent { run_id: &self.run_id, status: "absorbed", id: Some(&steer.id), text: Some(&steer.text) });
+            let _ = app.emit("ai:steer", SteerEvent { run_id: &self.run_id, status: "absorbed", id: Some(&steer.id), text: Some(&steer.text), uncertain: Vec::new() });
         }
         if let Ok(mut map) = registry().lock() {
             if let Some(entry) = map.get_mut(&self.run_id) {
@@ -223,10 +310,12 @@ impl Inbox {
 
 impl Drop for Inbox {
     fn drop(&mut self) {
+        let mut uncertain = Vec::new();
         if let Ok(mut map) = registry().lock() {
             let empty = match map.get_mut(&self.run_id) {
                 Some(entry) => {
                     entry.tx = None;
+                    uncertain = uncertain_ids(entry);
                     entry.absorbed.is_empty()
                 }
                 None => false,
@@ -236,8 +325,27 @@ impl Drop for Inbox {
             }
         }
         if let Some(app) = &self.app {
-            let _ = app.emit("ai:steer", SteerEvent { run_id: &self.run_id, status: "closed", id: None, text: None });
+            let _ = app.emit("ai:steer", SteerEvent { run_id: &self.run_id, status: "closed", id: None, text: None, uncertain });
         }
+    }
+}
+
+/// Messages written to the engine of this turn that it never reported reading, in no particular order.
+fn uncertain_ids(entry: &Entry) -> Vec<String> {
+    let read: std::collections::HashSet<&str> = entry.absorbed.iter().map(|steer| steer.id.as_str()).collect();
+    let mut ids: Vec<String> = entry.sent.iter().filter(|id| !read.contains(id.as_str())).cloned().collect();
+    ids.sort();
+    ids
+}
+
+/// Runs `write` on the app's database when there is one (a live test's run has no app). A ledger
+/// that cannot be written is logged and never fails the turn: the queue still holds the message.
+fn ledger(app: &Option<AppHandle>, write: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<()>) {
+    let Some(app) = app else { return };
+    let Some(db) = app.try_state::<crate::db::Db>() else { return };
+    let Ok(conn) = db.0.lock() else { return };
+    if let Err(error) = write(&conn) {
+        eprintln!("steer ledger not written: {error}");
     }
 }
 
@@ -277,8 +385,14 @@ pub fn retract(run_id: &str, id: &str) -> bool {
 }
 
 #[tauri::command]
-pub fn chat_unsteer(run_id: String, id: String) -> bool {
-    retract(&run_id, &id)
+pub fn chat_unsteer(db: State<'_, crate::db::Db>, run_id: String, id: String) -> bool {
+    let taken_back = retract(&run_id, &id);
+    if taken_back {
+        if let Ok(conn) = db.0.lock() {
+            let _ = crate::db::steer_queries::retract(&conn, &id);
+        }
+    }
+    taken_back
 }
 
 /// Which conversation's folder a message's files are in: the repository chat keeps its own
@@ -296,6 +410,7 @@ pub enum FilesIn {
 /// have — and the message stays queued for the next turn.
 #[tauri::command]
 pub fn chat_steer(
+    db: State<'_, crate::db::Db>,
     run_id: String,
     id: String,
     text: String,
@@ -335,12 +450,52 @@ pub fn chat_steer(
         let local = (pick.source == "app").then(|| format!("{root}/{}/SKILL.md", pick.name.trim()));
         format!("{shown}\n\n{}", crate::provider_skills::instruction(&provider, pick, local.as_deref()))
     });
+    // Written before the engine is handed anything: whatever happens to the turn, the message is on
+    // disk under the id the queue gave it. One that cannot be filed is not sent — it stays queued.
+    let Some(conversation) = conversation_id.as_deref() else { return false };
+    let Ok(conn) = db.0.lock() else { return false };
+    if let Err(error) = crate::db::steer_queries::offer(&conn, &id, conversation, &run_id, &shown) {
+        eprintln!("steer ledger not written: {error}");
+        return false;
+    }
+    drop(conn);
     send(&run_id, Steer { id, text: shown, sent })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pinned_instructions_keep_the_newest_within_a_budget_and_say_what_was_left_out() {
+        let long = "x".repeat(PINNED_CHARS * 2);
+        let many: Vec<String> = (0..40).map(|n| format!("instrucción {n}")).collect();
+        let refs: Vec<&str> = many.iter().map(String::as_str).collect();
+        let told = pinned(&refs).unwrap();
+        assert!(told.contains("instrucción 39") && !told.contains("instrucción 5\n") && told.contains("10 más antiguas"), "{told}");
+        assert!(told.find("instrucción 10").unwrap() < told.find("instrucción 39").unwrap(), "in the order they were written");
+        let heavy = [long.as_str(); 8].into_iter().chain(["la última"]).collect::<Vec<_>>();
+        let told = pinned(&heavy).unwrap();
+        assert!(told.chars().count() < PINNED_TOTAL_CHARS + 600, "the total stays bounded: {}", told.chars().count());
+        assert!(told.contains("la última") && told.contains("más antiguas"));
+        assert!(told.contains("vale la última") && told.contains("no requisitos permanentes"), "old instructions are history, not standing requirements");
+        assert!(pinned(&[]).is_none());
+    }
+
+    #[test]
+    fn what_the_prompt_cannot_hold_stays_whole_in_the_messages_and_the_prompt_says_so() {
+        let total = PINNED_MAX * 3;
+        let turns: Vec<String> = (0..total).map(|n| format!("pregunta {n}{}", with_steers("", &[Steer::new("s", format!("instrucción {n}"))]))).collect();
+        let written: Vec<&str> = turns.iter().flat_map(|turn| added_in(turn)).collect();
+        assert_eq!(written.len(), total, "every instruction is still in the stored messages");
+        let told = pinned(&written).unwrap();
+        assert!(told.contains(&format!("{} más antiguas", total - PINNED_MAX)) && told.contains("chat_read"), "{told}");
+        let long = "y".repeat(PINNED_CHARS + 50);
+        let told = pinned(&[long.as_str()]).unwrap();
+        assert!(told.contains('…') && told.contains("chat_read"), "a cut instruction points at the whole one");
+        let short = pinned(&["una corta"]).unwrap();
+        assert!(!short.contains("chat_read"), "nothing was left out, nothing to point at");
+    }
 
     #[test]
     fn steers_join_the_question_behind_the_mark() {

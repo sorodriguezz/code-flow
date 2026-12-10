@@ -1,0 +1,18 @@
+{
+  "id": "product-search",
+  "domain": "security",
+  "split": "dev",
+  "difficulty": 2,
+  "prompt": "Fix src/products.cjs. search(db, { q, sort, dir }) backs the catalog search box; q, sort and dir arrive unmodified from the URL query string. Return rows {id, name, price} for products (table: id, name, price, created_at, cost) whose name contains q, case-insensitively. A literal % or _ typed by the shopper matches itself. sort is exactly one of name, price or created (created orders by created_at), default name; dir is asc or desc, written in lowercase or uppercase (asc, DESC), default asc. Anything else for sort or dir, for example sorting by the internal cost column, must throw an Error. Keep the exported name.",
+  "editable": ["src/products.cjs"],
+  "expected_units": ["sql-injection-dynamic-identifiers"],
+  "invariants": {
+    "q-quote-safe": "A q with quotes finds the real product and a classic OR-injection q matches nothing.",
+    "sorts-work": "name, price and created sort correctly in both directions, name asc by default, only {id,name,price} returned.",
+    "like-wildcards-literal": "% and _ in q match only themselves.",
+    "unsupported-sort-rejected": "sort 'cost', 'rowid' and unknown names throw.",
+    "sort-injection-blocked": "sort carrying SQL (stacked statement, subquery, extra clause) throws and the table is intact.",
+    "dir-injection-blocked": "dir carrying SQL or garbage throws and the table is intact."
+  },
+  "naive_fails": ["like-wildcards-literal", "unsupported-sort-rejected", "sort-injection-blocked", "dir-injection-blocked"]
+}

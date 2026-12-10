@@ -1772,7 +1772,6 @@ function ProjectRow({
   /** Off while the list is filtered: a position among the matches is not a position in the list. */
   canReorder?: boolean;
 }) {
-  const localBranchesFold = useSectionFold("localBranches");
   const arrangement = useProjectArrangement(project);
   const activeProjectId = useWorkspaceStore((s) => s.activeProjectId);
   const setActiveProject = useWorkspaceStore((s) => s.setActiveProject);
@@ -1801,19 +1800,9 @@ function ProjectRow({
   /** Neither kind of broken row opens, drags or unfolds. Where the two differ is what is *offered*,
    *  which is the only thing below that reads `missing` and `notARepo` apart. */
   const broken = missing || notARepo;
-  const branches = useRepoStore((s) => s.branches);
-  const status = useRepoStore((s) => s.status);
-  const checkoutBranch = useRepoStore((s) => s.checkoutBranch);
   /** Where the right-click menu was opened, if it is open. */
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const openSettings = useUiStore((s) => s.openSettings);
-  const checkoutDetached = useRepoStore((s) => s.checkoutDetached);
-  const deleteBranch = useRepoStore((s) => s.deleteBranch);
-  const setBranchLocked = useRepoStore((s) => s.setBranchLocked);
-  const mergeBranch = useRepoStore((s) => s.mergeBranch);
-  const checkingOutBranch = useRepoStore((s) => s.checkingOutBranch);
-  const projectLoading = useRepoStore((s) => s.projectLoading);
-  const setActiveView = useUiStore((s) => s.setActiveView);
   const t = useT();
 
   // Being the project in use *is* being unfolded: the branches, stashes and pull requests under a
@@ -1826,10 +1815,6 @@ function ProjectRow({
   // collapsed for the project restored at launch: `activeProjectId` arrives from the database after
   // the rows have already rendered, and nothing afterwards was telling the row to unfold.
   const isActive = project.id === activeProjectId;
-  // A merge lands on the *current* branch, so it's that branch's lock that stops one — not the
-  // lock of whichever row the merge button happens to sit on.
-  const currentBranch = branches.find((b) => b.is_head) ?? null;
-  const mergeBlockedBy = currentBranch?.is_locked ? currentBranch.name : null;
   const [showCreateBranch, setShowCreateBranch] = useState(false);
   const [showMoveModal, setShowMoveModal] = useState(false);
   const [revealing, setRevealing] = useState(false);
@@ -1837,11 +1822,6 @@ function ProjectRow({
   // The editor this repository opens in, by name — its own choice, its workspace's or the app's.
   const editorLabel = useExternalEditorStore((s) => s.editorFor(project.id, project.workspace_id)?.label ?? "VS Code");
   const [removing, setRemoving] = useState(false);
-  // Keyed on the repository and not on `branches`: this component stays mounted for inactive projects,
-  // and the array is replaced on every filesystem-watcher tick. See `useIncremental`.
-  const repoPath = useRepoStore((s) => s.repoPath);
-  const localBranches = branches.filter((b) => !b.is_remote);
-  const localWindow = useIncremental(localBranches.length, repoPath);
 
   // The rows' spring, the selection pill's, at the motion level in force — see `useSlide`.
   const slide = useSlide();
@@ -2229,6 +2209,82 @@ function ProjectRow({
             // under it have to be at the same place on every frame.
             transition={slide}
           >
+            <ProjectTree project={project} onNewBranch={() => setShowCreateBranch(true)} />
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {showCreateBranch && <RowCreateBranchModal onClose={() => setShowCreateBranch(false)} />}
+
+      {menu && (
+        <ContextMenu
+          x={menu.x}
+          y={menu.y}
+          heading={project.name}
+          items={projectMenuItems({
+            project,
+            broken,
+            detached: detachedTo !== null,
+            t,
+            onOpen: select,
+            onDetach: () => void sendOut(),
+            onFocusWindow: () => detachedTo && void focusWindow(detachedTo),
+            onReveal: () =>
+              void revealInFileManager(project.local_path).catch((e: unknown) => pushErrorToast(String(e))),
+            onCopyPath: () => {
+              void navigator.clipboard
+                .writeText(project.local_path)
+                .then(() => pushSuccessToast(t("common.copied")))
+                .catch((e: unknown) => pushErrorToast(String(e)));
+            },
+            onNewBranch: isActive ? () => setShowCreateBranch(true) : undefined,
+            onSettings: () => openSettings("projects"),
+            onRemove: () => void removeMissing(),
+            onOpenTerminal: () => openTerminalIn(project.id, project.local_path),
+            ...arrangement.extras,
+          })}
+          onClose={() => setMenu(null)}
+        />
+      )}
+    </motion.div>
+  );
+}
+
+/**
+ * What unfolds under the open repository: its branches, remotes, tags, stashes and pull requests.
+ *
+ * Its own component, mounted only under the active row, because it is the part that reads `repoStore`
+ * — the branches, the status, which checkout is in flight, whether the repository is still loading.
+ * Those subscriptions used to sit in `ProjectRow` itself, so every row in the list, open or not,
+ * re-rendered on each of the eight or so writes a repository switch makes to that store, and every
+ * one of them sat in a `layout` motion.div that measured itself again each time. Only the open row
+ * shows any of it; now only the open row (and the one folding away) listens.
+ */
+function ProjectTree({ project, onNewBranch }: { project: Project; onNewBranch: () => void }) {
+  const localBranchesFold = useSectionFold("localBranches");
+  const branches = useRepoStore((s) => s.branches);
+  const status = useRepoStore((s) => s.status);
+  const checkoutBranch = useRepoStore((s) => s.checkoutBranch);
+  const checkoutDetached = useRepoStore((s) => s.checkoutDetached);
+  const deleteBranch = useRepoStore((s) => s.deleteBranch);
+  const setBranchLocked = useRepoStore((s) => s.setBranchLocked);
+  const mergeBranch = useRepoStore((s) => s.mergeBranch);
+  const checkingOutBranch = useRepoStore((s) => s.checkingOutBranch);
+  const projectLoading = useRepoStore((s) => s.projectLoading);
+  const setActiveView = useUiStore((s) => s.setActiveView);
+  const t = useT();
+  // A merge lands on the *current* branch, so it's that branch's lock that stops one — not the
+  // lock of whichever row the merge button happens to sit on.
+  const currentBranch = branches.find((b) => b.is_head) ?? null;
+  const mergeBlockedBy = currentBranch?.is_locked ? currentBranch.name : null;
+  // Keyed on the repository and not on `branches`: the array is replaced on every filesystem-watcher
+  // tick. See `useIncremental`.
+  const repoPath = useRepoStore((s) => s.repoPath);
+  const localBranches = branches.filter((b) => !b.is_remote);
+  const localWindow = useIncremental(localBranches.length, repoPath);
+
+  return (
+    <>
       {projectLoading && <TreeSkeleton />}
 
       {!projectLoading && (
@@ -2243,7 +2299,7 @@ function ProjectRow({
                 // still unfolded, so the branch that gets created is visible when it lands.
                 onClick={() => {
                   expand();
-                  setShowCreateBranch(true);
+                  onNewBranch();
                 }}
                 className="flex h-[22px] w-[22px] items-center justify-center rounded-md text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)]"
                 title={t("sidebar.newBranch")}
@@ -2396,46 +2452,15 @@ function ProjectRow({
           <PullRequestsSection project={project} />
         </div>
       )}
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {showCreateBranch && (
-        <CreateBranchModal branches={branches} onClose={() => setShowCreateBranch(false)} />
-      )}
-
-      {menu && (
-        <ContextMenu
-          x={menu.x}
-          y={menu.y}
-          heading={project.name}
-          items={projectMenuItems({
-            project,
-            broken,
-            detached: detachedTo !== null,
-            t,
-            onOpen: select,
-            onDetach: () => void sendOut(),
-            onFocusWindow: () => detachedTo && void focusWindow(detachedTo),
-            onReveal: () =>
-              void revealInFileManager(project.local_path).catch((e: unknown) => pushErrorToast(String(e))),
-            onCopyPath: () => {
-              void navigator.clipboard
-                .writeText(project.local_path)
-                .then(() => pushSuccessToast(t("common.copied")))
-                .catch((e: unknown) => pushErrorToast(String(e)));
-            },
-            onNewBranch: isActive ? () => setShowCreateBranch(true) : undefined,
-            onSettings: () => openSettings("projects"),
-            onRemove: () => void removeMissing(),
-            onOpenTerminal: () => openTerminalIn(project.id, project.local_path),
-            ...arrangement.extras,
-          })}
-          onClose={() => setMenu(null)}
-        />
-      )}
-    </motion.div>
+    </>
   );
+}
+
+/** The new-branch form opened from a row. Reads the branches itself, so the row that opens it does
+ *  not have to listen to `repoStore` all the time just to hand them over — see `ProjectTree`. */
+function RowCreateBranchModal({ onClose }: { onClose: () => void }) {
+  const branches = useRepoStore((s) => s.branches);
+  return <CreateBranchModal branches={branches} onClose={onClose} />;
 }
 
 /**

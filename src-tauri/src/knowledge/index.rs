@@ -432,6 +432,57 @@ fn written() {
     GENERATION.fetch_add(1, Ordering::SeqCst);
 }
 
+/// Hashes whose vector was replaced **in place** ([`verify_vectors`]): same key, other data. The
+/// in-memory copy of a space keeps vectors by hash across a rebuild, so without this it went on
+/// serving the replaced one until it was evicted. Taken by [`units`] and dropped from what it
+/// keeps; only these are read again, not the whole space.
+///
+/// Bounded: past [`REPLACED_KEPT`] the list is not kept any more, only the fact that there are too
+/// many to name (`all`), and the next rebuild reads every vector again — the repair of a whole old
+/// index, once. One lock covers both, so an invalidation arriving while another is being taken lands
+/// in the next batch and is never dropped.
+#[derive(Default)]
+struct Replaced {
+    hashes: HashSet<String>,
+    all: bool,
+}
+
+static REPLACED: std::sync::LazyLock<std::sync::Mutex<Replaced>> = std::sync::LazyLock::new(Default::default);
+
+/// How many replaced hashes are named before they are all taken for replaced.
+const REPLACED_KEPT: usize = 4096;
+
+fn replaced_in_place(hashes: impl IntoIterator<Item = String>) {
+    note_replaced(&REPLACED, hashes);
+}
+
+/// Everything invalidated since the last call: `None` for "everything", else the named hashes.
+fn take_replaced() -> Option<HashSet<String>> {
+    take_from(&REPLACED)
+}
+
+fn note_replaced(cell: &std::sync::Mutex<Replaced>, hashes: impl IntoIterator<Item = String>) {
+    let Ok(mut held) = cell.lock() else { return };
+    if held.all {
+        return;
+    }
+    for hash in hashes {
+        held.hashes.insert(hash);
+        if held.hashes.len() > REPLACED_KEPT {
+            held.hashes = HashSet::new();
+            held.all = true;
+            return;
+        }
+    }
+}
+
+fn take_from(cell: &std::sync::Mutex<Replaced>) -> Option<HashSet<String>> {
+    let Ok(mut held) = cell.lock() else { return None };
+    let all = std::mem::take(&mut held.all);
+    let hashes = std::mem::take(&mut held.hashes);
+    (!all).then_some(hashes)
+}
+
 /// How a refresh reaches the index: one connection it may hold throughout (tests, a folder of a few
 /// files), or the app's, locked once per batch ([`Global`]) so searches interleave.
 pub trait Writer {
@@ -1151,7 +1202,7 @@ pub fn matched_terms<'a>(terms: &'a [Term], hit: &Hit) -> Vec<&'a Term> {
 /// Which of `terms` `text` contains. `stems`: a long plain word counts by its first six letters, so
 /// "validación" finds "validamos" and "registro" "registrar" — Spanish conjugates where the FTS
 /// query's prefix rule cannot follow.
-fn matched_in<'a>(terms: &'a [Term], text: &str, stems: bool) -> Vec<&'a Term> {
+pub(crate) fn matched_in<'a>(terms: &'a [Term], text: &str, stems: bool) -> Vec<&'a Term> {
     let words = folded_words(text);
     terms
         .iter()
@@ -1199,24 +1250,50 @@ const HIT_COLUMNS: &str = "c.id, s.collection, s.path, c.start_line, c.end_line,
 /// The `limit` best chunks of `collections` for `question` by bm25 (heading weighed double), with
 /// their bm25 — lower is better, as SQLite has it. `include_private`: local-only sources too (a
 /// local model asks).
+#[cfg(test)]
 pub fn search_fts_ranked(conn: &Connection, collections: &[String], question: &str, limit: usize, include_private: bool) -> rusqlite::Result<Vec<(Hit, f64)>> {
+    search_fts_ranked_hiding(conn, collections, question, limit, include_private, None)
+}
+
+/// Passages a search must not see: the `paths` of one `collection` — what a worktree's overlay
+/// masks in its project's index ([`super::overlay`]). Taken out **before** the ranking and the
+/// `limit`: dropped afterwards they had already taken places from passages that were allowed
+/// (2026-12-08, consolidation of 3.0.5).
+pub type Hidden<'a> = Option<(&'a str, &'a HashSet<String>)>;
+
+fn hidden_paths_json(hidden: Hidden<'_>) -> Option<(String, String)> {
+    let (collection, paths) = hidden.filter(|(_, paths)| !paths.is_empty())?;
+    let mut sorted: Vec<&String> = paths.iter().collect();
+    sorted.sort();
+    Some((collection.to_string(), serde_json::to_string(&sorted).unwrap_or_else(|_| "[]".into())))
+}
+
+/// [`search_fts_ranked`] without the passages of `hidden`.
+pub fn search_fts_ranked_hiding(conn: &Connection, collections: &[String], question: &str, limit: usize, include_private: bool, hidden: Hidden<'_>) -> rusqlite::Result<Vec<(Hit, f64)>> {
     let Some(query) = fts_query(question) else { return Ok(Vec::new()) };
     if collections.is_empty() {
         return Ok(Vec::new());
     }
+    let hiding = hidden_paths_json(hidden);
+    let first_free = collections.len() + 2;
     let sql = format!(
         "SELECT {HIT_COLUMNS}, bm25(chunks_fts, 2.0, 1.0)
          FROM chunks_fts f JOIN chunks c ON c.id = f.rowid JOIN sources s ON s.id = c.source_id
-         WHERE chunks_fts MATCH ?1 AND s.collection IN ({}) {}
+         WHERE chunks_fts MATCH ?1 AND s.collection IN ({}) {} {}
          ORDER BY bm25(chunks_fts, 2.0, 1.0) LIMIT {}",
         placeholders(collections.len(), 2),
         if include_private { "" } else { "AND s.private = 0" },
+        if hiding.is_some() { format!("AND NOT (s.collection = ?{first_free} AND s.path IN (SELECT value FROM json_each(?{})))", first_free + 1) } else { String::new() },
         limit
     );
     let mut stmt = conn.prepare(&sql)?;
     let mut values: Vec<&dyn rusqlite::ToSql> = vec![&query];
     for c in collections {
         values.push(c);
+    }
+    if let Some((collection, paths)) = &hiding {
+        values.push(collection);
+        values.push(paths);
     }
     let rows = stmt.query_map(values.as_slice(), |r| Ok((row_to_hit(r)?, r.get::<_, f64>(11)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
@@ -1510,19 +1587,22 @@ pub const SAME_TEXT_COSINE: f32 = 0.98;
 pub fn verify_vectors(conn: &mut Connection, space: &str, checked: &[(String, String, Vec<f32>)], fresh: &[Vec<f32>]) -> rusqlite::Result<usize> {
     let tx = conn.transaction()?;
     let mut replaced = 0;
+    let mut changed: Vec<String> = Vec::new();
     {
         let mut settle = tx.prepare("UPDATE embeddings SET checked = 1 WHERE hash = ?1 AND space = ?2")?;
         let mut replace = tx.prepare("UPDATE embeddings SET checked = 1, data = ?3 WHERE hash = ?1 AND space = ?2")?;
         for ((hash, _, stored), again) in checked.iter().zip(fresh) {
             if cosine(stored, again) >= SAME_TEXT_COSINE {
                 settle.execute(params![hash, space])?;
-            } else {
-                replaced += replace.execute(params![hash, space, to_blob(again)])?;
+            } else if replace.execute(params![hash, space, to_blob(again)])? > 0 {
+                replaced += 1;
+                changed.push(hash.clone());
             }
         }
     }
     tx.commit()?;
     if replaced > 0 {
+        replaced_in_place(changed);
         written();
     }
     Ok(replaced)
@@ -1569,6 +1649,11 @@ pub fn store_vectors(conn: &mut Connection, space: &str, items: &[(i64, Vec<f32>
 /// newline, the text — hashed. The key of `embeddings`.
 pub(crate) fn embed_hash_of(heading: &str, text: &str) -> String {
     embed_hash(&format!("{heading}\n{text}"))
+}
+
+/// The key of a text as [`pending_vectors`] hands it over (heading, newline, text).
+pub(crate) fn embed_hash_of_text(text: &str) -> String {
+    embed_hash(text)
 }
 
 fn embed_hash(input: &str) -> String {
@@ -1744,9 +1829,24 @@ fn units(conn: &Connection, space: &str) -> rusqlite::Result<Arc<Vec<Unit>>> {
                 entry.used = Instant::now();
                 return Ok(entry.units.clone());
             }
-            // Stale: keep its vectors to build on, the units are made again.
-            Some(_) => cache.take().map(|c| c.by_hash).unwrap_or_default(),
-            None => HashMap::new(),
+            // Stale: keep its vectors to build on, the units are made again — minus the ones
+            // replaced in place since, which are read again from the table.
+            Some(_) => {
+                let mut kept = cache.take().map(|c| c.by_hash).unwrap_or_default();
+                match take_replaced() {
+                    Some(hashes) => hashes.iter().for_each(|hash| {
+                        kept.remove(hash);
+                    }),
+                    None => kept.clear(),
+                }
+                kept
+            }
+            // Nothing held to correct: a build from nothing reads the table as it is, so what was
+            // listed is settled and does not wait for a copy that may never come.
+            None => {
+                let _ = take_replaced();
+                HashMap::new()
+            }
         },
         Err(_) => HashMap::new(),
     };
@@ -1783,16 +1883,32 @@ fn start_evictor() {
 /// The `limit` nearest passages of `collections` to `query` in `space`, by cosine, best first —
 /// private ones only with `include_private` (a local model asks). Exact: every passage of the scope
 /// is scored; only the first `limit` are sorted.
+#[cfg(test)]
 pub fn search_vectors_scoped(conn: &Connection, space: &str, collections: &[String], query: &[f32], limit: usize, include_private: bool) -> rusqlite::Result<Vec<(Hit, f32)>> {
+    search_vectors_hiding(conn, space, collections, query, limit, include_private, None)
+}
+
+/// [`search_vectors_scoped`] without the passages of `hidden`, taken out before the top `limit`.
+pub fn search_vectors_hiding(conn: &Connection, space: &str, collections: &[String], query: &[f32], limit: usize, include_private: bool, hidden: Hidden<'_>) -> rusqlite::Result<Vec<(Hit, f32)>> {
     if collections.is_empty() || query.is_empty() || limit == 0 {
         return Ok(Vec::new());
     }
     let wanted: HashSet<&str> = collections.iter().map(String::as_str).collect();
     let query = normalised(query.to_vec());
     let units = units(conn, space)?;
+    let hidden_ids: HashSet<i64> = match hidden_paths_json(hidden) {
+        Some((collection, paths)) => {
+            let mut stmt = conn.prepare(
+                "SELECT c.id FROM chunks c JOIN sources s ON s.id = c.source_id WHERE s.collection = ?1 AND s.path IN (SELECT value FROM json_each(?2))",
+            )?;
+            let ids = stmt.query_map(params![collection, paths], |r| r.get::<_, i64>(0))?.collect::<rusqlite::Result<HashSet<_>>>()?;
+            ids
+        }
+        None => HashSet::new(),
+    };
     let mut scored: Vec<(i64, f32)> = units
         .iter()
-        .filter(|u| (include_private || !u.private) && wanted.contains(&*u.collection) && u.vector.len() == query.len())
+        .filter(|u| (include_private || !u.private) && wanted.contains(&*u.collection) && u.vector.len() == query.len() && !hidden_ids.contains(&u.chunk_id))
         .map(|u| (u.chunk_id, u.vector.dot(&query)))
         .collect();
     let by_score = |a: &(i64, f32), b: &(i64, f32)| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then(a.0.cmp(&b.0));
@@ -1981,6 +2097,106 @@ mod tests {
         // Stored by the fix: checked from the start.
         assert_eq!(store_embedded(&mut conn, "s2", &[pending[0].1.clone()], &[vec![1.0, 0.0]]).unwrap(), 1);
         assert_eq!(count_unchecked_vectors(&conn, "s2", &cols, true).unwrap(), 0);
+    }
+
+    /// Finding 1 of the 3.0.5 consolidation: the repair replaces a vector under the **same** hash, and
+    /// the in-memory copy of the space was rebuilt keeping every vector it already held by hash — so
+    /// searches kept scoring the wrong vector until the cache was evicted.
+    #[test]
+    fn a_vector_the_repair_replaced_is_not_served_from_the_old_copy() {
+        let (dir, mut conn) = fixture();
+        let cols = vec!["repo:p".to_string()];
+        refresh(&mut conn, "repo:p", &dir.0, &files()).unwrap();
+        let pending = pending_vectors(&conn, "s_repair", &cols, 100, true).unwrap();
+        let old: Vec<(i64, Vec<f32>)> = pending.iter().map(|(id, _)| (*id, vec![1.0, 0.0])).collect();
+        store_vectors(&mut conn, "s_repair", &old).unwrap();
+        // Warms the copy held in memory: every passage is at [1, 0].
+        let before = search_vectors(&conn, "s_repair", &cols, &[0.0, 1.0], 10).unwrap();
+        assert!(before.iter().all(|(_, score)| *score < 0.01), "the stored vectors are orthogonal to the query");
+        let batch = unchecked_vectors(&conn, "s_repair", &cols, 100, true).unwrap();
+        let fresh: Vec<Vec<f32>> = batch.iter().map(|_| vec![0.0, 1.0]).collect();
+        assert_eq!(verify_vectors(&mut conn, "s_repair", &batch, &fresh).unwrap(), batch.len());
+        let after = search_vectors(&conn, "s_repair", &cols, &[0.0, 1.0], 10).unwrap();
+        assert!(!after.is_empty() && after.iter().all(|(_, score)| *score > 0.99), "the repaired vectors are the ones searched: {after:?}");
+    }
+
+    /// Finding 2: what an overlay hides was dropped *after* the top-k, so every hidden passage that
+    /// ranked well took a place from one that was allowed. Measured: 6 files of "zebrafish", 5 of
+    /// them hidden, `limit` 3 — after the fact 0 of the 3 best are left; before the ranking, the 1
+    /// allowed file is found (and the vectors behave the same).
+    #[test]
+    fn what_is_hidden_is_taken_out_before_the_ranking_and_the_limit() {
+        let dir = tempdir::Dir::new();
+        let mut conn = open_at(&dir.0.join("index.sqlite")).unwrap();
+        let mut paths = Vec::new();
+        for n in 0..6 {
+            let name = format!("f{n}.md");
+            let body = if n == 5 { "# Otro\n\nzebrafish una vez entre muchas otras palabras de relleno aqui.\n".to_string() } else { "# Zebrafish\n\nzebrafish zebrafish zebrafish zebrafish.\n".to_string() };
+            std::fs::write(dir.0.join(&name), body).unwrap();
+            paths.push(name);
+        }
+        refresh(&mut conn, "repo:p", &dir.0, &paths).unwrap();
+        let cols = vec!["repo:p".to_string()];
+        let hidden: HashSet<String> = paths[..5].iter().cloned().collect();
+        // As it was: the top 3, then the filter.
+        let after_the_fact = search_fts_ranked(&conn, &cols, "zebrafish", 3, true).unwrap().into_iter().filter(|(h, _)| !hidden.contains(&h.path)).count();
+        assert_eq!(after_the_fact, 0, "the hidden files took every place");
+        let before = search_fts_ranked_hiding(&conn, &cols, "zebrafish", 3, true, Some(("repo:p", &hidden))).unwrap();
+        assert_eq!(before.iter().map(|(h, _)| h.path.as_str()).collect::<Vec<_>>(), vec!["f5.md"]);
+
+        let pending = pending_vectors(&conn, "s_hide", &cols, 100, true).unwrap();
+        let items: Vec<(i64, Vec<f32>)> = pending.iter().map(|(id, _)| (*id, vec![1.0, 0.0])).collect();
+        store_vectors(&mut conn, "s_hide", &items).unwrap();
+        let plain = search_vectors(&conn, "s_hide", &cols, &[1.0, 0.0], 3).unwrap();
+        assert!(plain.iter().all(|(h, _)| hidden.contains(&h.path)) || plain.len() == 3, "the best three, hidden or not");
+        let hiding = search_vectors_hiding(&conn, "s_hide", &cols, &[1.0, 0.0], 3, true, Some(("repo:p", &hidden))).unwrap();
+        assert_eq!(hiding.iter().map(|(h, _)| h.path.as_str()).collect::<Vec<_>>(), vec!["f5.md"]);
+        // Another collection's file of the same name is not hidden.
+        let elsewhere = search_fts_ranked_hiding(&conn, &cols, "zebrafish", 10, true, Some(("repo:other", &hidden))).unwrap();
+        assert_eq!(elsewhere.len(), 6);
+    }
+
+    /// The list of replaced hashes is bounded, and nothing noted while it is being taken is lost.
+    #[test]
+    fn the_replaced_hashes_are_bounded_and_none_noted_concurrently_is_lost() {
+        let cell = std::sync::Arc::new(std::sync::Mutex::new(Replaced::default()));
+        // Four writers note 500 distinct hashes each while a reader keeps taking: every one is taken once.
+        let taken = std::sync::Arc::new(std::sync::Mutex::new(HashSet::<String>::new()));
+        let writers: Vec<_> = (0..4)
+            .map(|w| {
+                let cell = cell.clone();
+                std::thread::spawn(move || {
+                    for n in 0..500 {
+                        note_replaced(&cell, [format!("w{w}-{n}")]);
+                    }
+                })
+            })
+            .collect();
+        let reader = {
+            let (cell, taken) = (cell.clone(), taken.clone());
+            std::thread::spawn(move || {
+                for _ in 0..2000 {
+                    let got = take_from(&cell).expect("2000 hashes are under the bound");
+                    taken.lock().unwrap().extend(got);
+                    std::thread::yield_now();
+                }
+            })
+        };
+        for writer in writers {
+            writer.join().unwrap();
+        }
+        reader.join().unwrap();
+        taken.lock().unwrap().extend(take_from(&cell).unwrap());
+        assert_eq!(taken.lock().unwrap().len(), 2000, "no invalidation was dropped");
+
+        // Past the bound only "everything" is kept, and what is held stays small.
+        let flooded = std::sync::Mutex::new(Replaced::default());
+        note_replaced(&flooded, (0..REPLACED_KEPT + 10).map(|n| format!("h{n}")));
+        assert!(flooded.lock().unwrap().hashes.is_empty() && flooded.lock().unwrap().all);
+        note_replaced(&flooded, ["more".to_string()]);
+        assert!(flooded.lock().unwrap().hashes.is_empty(), "nothing grows once it is everything");
+        assert_eq!(take_from(&flooded), None, "taken as everything, once");
+        assert_eq!(take_from(&flooded), Some(HashSet::new()), "and then it starts again");
     }
 
     #[test]

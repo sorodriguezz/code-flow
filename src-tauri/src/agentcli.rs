@@ -720,13 +720,12 @@ async fn dispatch(request: Request, app: &AppHandle) -> Reply {
         // `install <command>` answer no with the reason when the open task or the admission refuses
         // them; `stop` answers with a reminder when the agent leaves its task unverified, once.
         "hdp" => hdp(&request).await,
-        // `cf subagents`, a Claude run's `PreToolUse` hook on `Agent|Task`: whether this call fits
-        // under the run's limit on parallel sub-agents (`crate::subagent_gate`): the gate is its first
-        // argument, `text` the call's id. No is the reason the model reads.
-        "subagents" => match crate::subagent_gate::admit(request.args.first().map(|id| id.trim()).unwrap_or_default(), request.text.trim()) {
-            Ok(()) => Reply::ok(""),
-            Err(reason) => Reply::no(reason),
-        },
+        // `cf subagents`, a Claude run's `PreToolUse` hook on `Agent|Task` (`crate::subagent_gate`):
+        // whether this call fits under the run's limit on parallel sub-agents, and the input it starts
+        // with when it gets the default model. The gate is its first argument and the run's Claude
+        // folder its second, `text` the call's id and `stdin` the hook's payload. No is the reason
+        // the model reads; yes carries the new input, or nothing for the call as it is.
+        "subagents" => subagents(&request),
         "open" => work::open(&request, app),
         "logs" => work::logs(&request, app),
         "restart" => work::restart(&request, app).await,
@@ -790,6 +789,19 @@ async fn dispatch(request: Request, app: &AppHandle) -> Reply {
             }
         }
         other => Reply::no(format!("unknown verb: {other}")),
+    }
+}
+
+/// `cf subagents` — see the verb's arm in [`dispatch`].
+fn subagents(request: &Request) -> Reply {
+    let arg = |at: usize| request.args.get(at).map(|value| value.trim()).unwrap_or_default();
+    let payload: serde_json::Value = serde_json::from_str(&request.stdin).unwrap_or_default();
+    let cwd = payload.get("cwd").and_then(serde_json::Value::as_str).filter(|cwd| !cwd.is_empty()).unwrap_or(&request.cwd);
+    let claude_dir = Some(arg(1)).filter(|dir| !dir.is_empty()).map(std::path::Path::new);
+    let dirs = crate::subagent_gate::agent_dirs(std::path::Path::new(cwd), claude_dir);
+    match crate::subagent_gate::admit(arg(0), request.text.trim(), payload.get("tool_input"), &dirs) {
+        Ok(input) => Reply::ok(input.map(|input| input.to_string()).unwrap_or_default()),
+        Err(reason) => Reply::no(reason),
     }
 }
 

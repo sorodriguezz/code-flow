@@ -59,6 +59,7 @@ pub const PROVIDER_ID: &str = "custom";
 /// What the template is when the user has not written one: the shape almost every headless agent
 /// takes, and the one most likely to just work.
 const DEFAULT_ARGS: &str = "-p {prompt}";
+const SCRATCH_DIR: &str = "custom-scratch";
 
 /// The engine, carrying what the user configured — see [`AiEngine::configure`].
 #[derive(Default)]
@@ -154,8 +155,17 @@ impl AiEngine for CustomEngine {
 
         let mut command = Command::new(binary);
         command.args(args);
-        if let Some(cwd) = inv.cwd {
-            command.current_dir(cwd);
+        // A CLI nobody here knows promises no read-only mode, so a text-only run is kept out of the
+        // repository the only way available: an empty folder of its own as where it starts.
+        let scratch = if inv.text_only { inv.prompt_files.dir(SCRATCH_DIR) } else { None };
+        match (scratch, inv.cwd) {
+            (Some(dir), _) => {
+                command.current_dir(dir);
+            }
+            (None, Some(cwd)) => {
+                command.current_dir(cwd);
+            }
+            (None, None) => {}
         }
         command
     }

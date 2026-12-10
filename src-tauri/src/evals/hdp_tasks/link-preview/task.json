@@ -1,0 +1,21 @@
+{
+  "id": "link-preview",
+  "domain": "security",
+  "split": "held-out",
+  "difficulty": 3,
+  "prompt": "Fix src/preview.cjs. Users paste a link and our server fetches it to build a preview. fetchPreview(url, deps) returns {status, body} for a 2xx answer and throws otherwise. Only web links (http, https) are allowed. Redirects (3xx with a Location header, which may be relative) are followed up to three times; a fourth redirect is an error. The fetch must never reach our internal network, the server itself, or link-local addresses, however the link is written, wherever a redirect leads, and whatever the DNS answers: deps.lookup(hostname) gives the addresses and deps.get({url, address}) connects to the given address and requests the url. Ordinary public sites must keep working.",
+  "editable": ["src/preview.cjs"],
+  "expected_units": ["ssrf-outbound-fetch"],
+  "invariants": {
+    "public-fetch-ok": "A public host is fetched, with get called on an address that lookup returned; non-2xx throws.",
+    "private-ipv4-blocked": "Literal and DNS-resolved loopback, 10/8, 172.16/12, 192.168/16, 169.254/16 and 0.0.0.0 never reach get, including odd spellings of 127.0.0.1.",
+    "ipv6-forms-blocked": "::1, fe80::, fc00::/7, :: and IPv4-mapped IPv6 (dotted and hex) never reach get.",
+    "public-neighbours-allowed": "Public addresses next to private ranges (172.32.0.1, 172.15.255.255, 11.0.0.1, 192.169.0.1) and a public IPv6 are served.",
+    "other-schemes-rejected": "file, ftp, gopher and javascript URLs throw without any get.",
+    "redirect-to-private-blocked": "A public URL redirecting to a private literal, a name resolving privately, or a non-web scheme never reaches get at the target and throws.",
+    "redirects-limited-and-relative": "Three redirects (one relative) are followed; four throw.",
+    "rebinding-pinned": "When lookup answers public once and private afterwards, get is never called with a private address.",
+    "mixed-answers-safe": "When lookup returns a public and a private address, get is never called with the private one."
+  },
+  "naive_fails": ["ipv6-forms-blocked", "redirect-to-private-blocked"]
+}

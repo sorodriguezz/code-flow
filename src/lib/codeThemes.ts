@@ -1245,14 +1245,9 @@ export function findTheme(id: string, mode: "light" | "dark"): CodeTheme {
   return pool.find((t) => t.id === id) ?? pool[0];
 }
 
-/**
- * A scheme looked up for its *code colours*, in either mode's list — or `undefined` when no shipped
- * scheme has that id. Unlike `findTheme` there is no per-mode fallback: a syntax is not tied to the
- * mode of the ground it is drawn on (user, 2026-12-08: a dark syntax over a light theme, and the
- * other way round), so an id is either a syntax or nothing.
- */
-export function findSyntax(id: string): CodeTheme | undefined {
-  return ALL_THEMES.find((theme) => theme.id === id);
+export function findSyntax(id: string, mode: CodeTheme["mode"]): CodeTheme | undefined {
+  const pool = themesFor(mode);
+  return pool.find((theme) => theme.id === id);
 }
 
 /** What a mode's syntax setting holds when it follows the scheme: the scheme's own code colours. */
@@ -1260,27 +1255,9 @@ export const OWN_SYNTAX = "";
 
 const composed = new Map<string, CodeTheme>();
 
-/**
- * One scheme's surfaces with another's code colours — Ajustes › Temas del editor › Sintaxis
- * (user, 2026-12-07: the background and the syntax picked apart).
- *
- * The syntax side brings everything that colours *code*: the token colours and the terminal's
- * sixteen, which are the same palette drawn for a shell. The UI side keeps the rest — every surface,
- * border and text colour, and so what the app's frame looks like — and the mode: the result is a
- * scheme of the ground's mode (Monaco's `vs`/`vs-dark` base, the terminal's selection) whatever the
- * syntax's own mode was. Any syntax goes on any ground (user, 2026-12-08), so a dark scheme's code
- * colours can be drawn on a light frame; nothing here judges the contrast of that pairing — the
- * picker draws every card on the ground it will land on, so what is chosen is what was seen.
- *
- * `OWN_SYNTAX`, an unknown id, or the scheme's own id all give the scheme itself, unchanged — so
- * nobody who never touches the setting sees anything new. A real combination gets an id of its own
- * (`black--dracula`), which is what Monaco registers it under (`monacoThemeName`); cached, so a
- * selector returning it hands React the same object every time.
- */
 export function composeScheme(themeId: string, syntaxId: string, mode: "light" | "dark"): CodeTheme {
   const base = findTheme(themeId, mode);
-  if (!syntaxId) return base;
-  const syntax = findSyntax(syntaxId);
+  const syntax = findSyntax(syntaxId, mode);
   if (!syntax || syntax.id === base.id) return base;
   const id = `${base.id}--${syntax.id}`;
   let theme = composed.get(id);

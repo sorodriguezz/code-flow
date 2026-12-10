@@ -83,6 +83,9 @@ const SCAN_COUNT: usize = 500;
 /// 20 000 keys, which is tens of milliseconds on a LAN and bounded on a keyspace of any size.
 const SCAN_BUDGET: usize = 40;
 
+/// How many times the connection manager tries again after a failed dial — see `RedisSession::open`.
+const CONNECT_RETRIES: usize = 1;
+
 /// Namespace nodes returned by one expansion.
 const TREE_GROUPS_MAX: usize = 500;
 
@@ -153,14 +156,20 @@ impl RedisSession {
             .map_err(|_| format!("\"{index}\" is not a Redis database number. Redis numbers its databases 0, 1, 2 …"))?;
 
         let client = build_client(&config, db)?;
-        let mut manager_config = client::aio::ConnectionManagerConfig::new();
+        // One retry, not the crate's six: every attempt is a TCP and TLS handshake (and a login) on
+        // the server, and the manager runs the same schedule on every reconnect — so a refused
+        // certificate or a wrong password was seven connections per click. The dial is bounded by
+        // the connection's own timeout, as every other engine's is.
+        let mut manager_config = client::aio::ConnectionManagerConfig::new()
+            .set_number_of_retries(CONNECT_RETRIES)
+            .set_connection_timeout(Some(config.connect_timeout()));
         let entra = config.auth_method.is_entra().then(|| EntraCredentials::new(&config));
         if let Some(entra) = &entra {
             manager_config = manager_config.set_credentials_provider(entra.clone());
         }
         let manager = client::aio::ConnectionManager::new_with_config(client, manager_config)
             .await
-            .map_err(|e| describe_db_error(&config, "Connecting", &entra_hint(&config, redis_error(&e))))?;
+            .map_err(|e| describe_db_error(&config, "Connecting", &privatelink_hint(&config, entra_hint(&config, redis_error(&e)))))?;
 
         let user = match &entra {
             Some(entra) => entra.signed_in_as().await.map(|oid| format!("Entra ID {oid}")).unwrap_or_else(|| "Entra ID".to_string()),
@@ -185,7 +194,7 @@ impl RedisSession {
         let info = session
             .text_command(&["INFO", "server"])
             .await
-            .map_err(|e| describe_db_error(&config, "Connecting", &entra_hint(&config, e)))?;
+            .map_err(|e| describe_db_error(&config, "Connecting", &privatelink_hint(&config, entra_hint(&config, e))))?;
         if let Some(version) = info_field(&info, "redis_version") {
             session.version = format!("Redis {version}");
         }
@@ -419,7 +428,7 @@ pub async fn subscribe(
         config.ssl = if config.ssl == DbSslMode::Disable { DbSslMode::VerifyFull } else { config.ssl };
     }
     let client = build_client(&config, db)?;
-    let mut pubsub = client.get_async_pubsub().await.map_err(|e| describe_db_error(&config, "Connecting", &redis_error(&e)))?;
+    let mut pubsub = client.get_async_pubsub().await.map_err(|e| describe_db_error(&config, "Connecting", &privatelink_hint(&config, redis_error(&e))))?;
     for channel in channels {
         if channel.contains('*') || channel.contains('?') {
             pubsub.psubscribe(channel.as_str()).await.map_err(|e| redis_error(&e))?;
@@ -554,6 +563,42 @@ fn entra_hint(config: &DbConnectionConfig, raw: String) -> String {
     }
 }
 
+/// The Azure private-endpoint zones whose certificate names only the regular address.
+const PRIVATE_LINK_ZONES: [&str; 2] = [".privatelink.redis.azure.net", ".privatelink.redis.cache.windows.net"];
+
+/// The name to dial for `host`: a cache's private-link name (`amr-x.eastus.privatelink.redis.azure.net`)
+/// becomes its regular one (`amr-x.eastus.redis.azure.net`), and anything else is left as it is.
+///
+/// Azure's certificate for the cache lists the regular name and never the private-link one, so TLS
+/// to the name as saved fails with a hostname mismatch — what the user saw as "invalid peer
+/// certificate". Azure's own guidance is to connect with the regular name, which inside the network
+/// resolves (it is a CNAME to the private-link zone) to the same private endpoint. Only the dial
+/// changes: the saved connection keeps the name the user wrote.
+fn public_name(host: &str) -> String {
+    let lower = host.trim().to_ascii_lowercase();
+    PRIVATE_LINK_ZONES
+        .iter()
+        .find_map(|zone| {
+            let name = lower.strip_suffix(zone).filter(|name| !name.is_empty())?;
+            Some(format!("{name}{}", &zone[".privatelink".len()..]))
+        })
+        .unwrap_or_else(|| host.to_string())
+}
+
+/// A certificate refused on a host still named by its private-link address — one in a zone
+/// [`public_name`] does not rewrite — told what to change.
+fn privatelink_hint(config: &DbConnectionConfig, raw: String) -> String {
+    let private = config.host.to_ascii_lowercase().contains(".privatelink.");
+    if private && raw.to_ascii_lowercase().contains("certificate") {
+        format!(
+            "{raw}\n\nThe server's certificate names its regular address, not the private-link one. Connect with \
+             the host name without `.privatelink`: inside the network it resolves to the same private endpoint."
+        )
+    } else {
+        raw
+    }
+}
+
 fn default_database(config: &DbConnectionConfig) -> String {
     let named = config.database.trim();
     if named.is_empty() {
@@ -611,8 +656,8 @@ fn build_client(config: &DbConnectionConfig, db: i64) -> Result<client::Client, 
     }
 
     let (host, port) = match base.addr() {
-        client::ConnectionAddr::Tcp(host, port) => (host.clone(), *port),
-        client::ConnectionAddr::TcpTls { host, port, .. } => (host.clone(), *port),
+        client::ConnectionAddr::Tcp(host, port) => (public_name(host), *port),
+        client::ConnectionAddr::TcpTls { host, port, .. } => (public_name(host), *port),
         // `ConnectionAddr` is `#[non_exhaustive]`, so this arm also catches whatever the crate
         // adds next. Passing the address through untouched is the right answer for any of them:
         // the credentials and db index above still apply, and only the TLS rewrite below is
@@ -2586,6 +2631,32 @@ mod tests {
         let raw = "WRONGPASS invalid username-password pair or user is disabled.".to_string();
         assert!(entra_hint(&azure_config(serde_json::json!({})), raw.clone()).contains("data access policy"));
         assert_eq!(entra_hint(&azure_config(serde_json::json!({"auth_method": "password"})), raw.clone()), raw);
+    }
+
+    /// A cache's private-link name is dialled by its regular one, whose name the certificate holds;
+    /// every other host is left as written.
+    #[test]
+    fn a_private_link_host_is_dialled_by_its_regular_name() {
+        assert_eq!(public_name("amr-desa-salud.eastus.privatelink.redis.azure.net"), "amr-desa-salud.eastus.redis.azure.net");
+        assert_eq!(public_name("AMR-QA-SALUD.EastUS.PrivateLink.Redis.Azure.Net"), "amr-qa-salud.eastus.redis.azure.net");
+        assert_eq!(public_name("cache.privatelink.redis.cache.windows.net"), "cache.redis.cache.windows.net");
+        assert_eq!(public_name("amr-desa-salud.eastus.redis.azure.net"), "amr-desa-salud.eastus.redis.azure.net");
+        assert_eq!(public_name("privatelink.redis.azure.net"), "privatelink.redis.azure.net");
+        assert_eq!(public_name("redis.internal"), "redis.internal");
+        assert_eq!(public_name("127.0.0.1"), "127.0.0.1");
+    }
+
+    /// A refused certificate on a private-link name says what to change; any other error, or any
+    /// other host, is passed through as it came.
+    #[test]
+    fn a_refused_certificate_on_a_private_link_name_says_what_to_change() {
+        let mut config = azure_config(serde_json::json!({}));
+        config.host = "x.privatelink.example.net".into();
+        let raw = "invalid peer certificate: NotValidForName".to_string();
+        assert!(privatelink_hint(&config, raw.clone()).contains("without `.privatelink`"));
+        assert_eq!(privatelink_hint(&config, "WRONGPASS".to_string()), "WRONGPASS");
+        config.host = "x.eastus.redis.azure.net".into();
+        assert_eq!(privatelink_hint(&config, raw.clone()), raw);
     }
 
     fn argv(line: &str) -> Vec<String> {

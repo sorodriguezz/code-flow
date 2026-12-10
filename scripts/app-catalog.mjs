@@ -89,6 +89,12 @@ const SPAWNS = /^(?:chat_send|send_chat_message|create_agent_task|codi_order|cod
  *  book (2026-12-05). */
 const HANDS_OVER = /^(?:meetings_set_book_local_only|harness_(?:set_enabled|write_profile|approve_profile|revoke_profile|save_standard|reset_standard|set_repo_standard|dismiss_turn_check|save_architecture|approve_architecture)|flows_share|supabase_share|remote_import_ppk|remotectl_(?!status$|list_).*|db_update_connection|db_create_connection|db_set_connection_scope|db_move_connection_to_workspace|remote_open_draft_session|remote_create_host|remote_update_host|containers_policy_save|containers_policy_reset|containers_envs_approve_init|design_(?:apply_ops|save|proposal_decide|export_write|link_to_repo|figma_set_token|figma_import|import_tokens|image_set_key|generate_image|amend_proposal))$/;
 
+/** HDP's hold on the model (`standards::active`): strict mode, continuing with incomplete
+ *  coverage and an exception to a rule are the person's decisions about the door the model is held
+ *  at, recorded as theirs. Through `app_call` a turn could lift its own hold or approve its own
+ *  exception in the person's name (2026-12-09). Revoking an exception tightens it and stays asked. */
+const HDP_DOORS = /^harness_(?:accept_incomplete|set_strict|approve_exception)$/;
+
 /** «Relacionado» and «Hilo» as the window reads them (`links_cmd.rs`): what a thing is tied to, as the
  *  person at the app sees it — local-only books included — and links made in that person's name.
  *  A model has `related`, which reads the same links under the rules for what leaves the computer
@@ -117,7 +123,7 @@ const REPOINTS = /^(?:reviewer_save_server|messaging_save_connection|observe_sav
 /** The memory pane's own writes: they record the user as the author, so a model calling them would
  *  write or approve memories in the user's name (2026-11-17). A model has `manage_memory`, which
  *  records it as the agent and approves only what the user asked for. */
-const MEMORY_PANE = /^ai_memory_(?:create|edit|set_status|confirm|settle_clash|delete)$/;
+const MEMORY_PANE = /^ai_memory_(?:create|edit|set_status|set_workspaces|confirm|settle_clash|delete)$/;
 
 /** A turn exactly as it left the app (`ai_sent`), for the chat's «Ver lo enviado»: the text of
  *  any conversation's last turn, with the notes and memories that rode it. A model asking for
@@ -261,7 +267,7 @@ const NOUNS = [
 export function riskOf(name) {
   if (WITH_A_YES.test(name)) return "destructive";
   if (OPENED.has(name)) return OPENED.get(name);
-  if (SECRET.test(name) || SELF.test(name) || BROWSER_PLUMBING.test(name) || INVITATION.test(name) || MEMORY_PANE.test(name) || REPOINTS.test(name) || HANDS_OVER.test(name) || PERSONS_VIEW.test(name) || EVIDENCE.test(name) || STORY_REVIEW.test(name) || SENT_TURN.test(name) || DOCS_CLICK.test(name) || DATA_FILES_USER.test(name)) return "blocked";
+  if (SECRET.test(name) || SELF.test(name) || BROWSER_PLUMBING.test(name) || INVITATION.test(name) || MEMORY_PANE.test(name) || REPOINTS.test(name) || HANDS_OVER.test(name) || PERSONS_VIEW.test(name) || EVIDENCE.test(name) || STORY_REVIEW.test(name) || SENT_TURN.test(name) || DOCS_CLICK.test(name) || DATA_FILES_USER.test(name) || HDP_DOORS.test(name)) return "blocked";
   if (EXECUTES.test(name) || OUTWARD.test(name) || SPAWNS.test(name) || CONSUMES.test(name) || LISTENS.test(name)) return "destructive";
   if (LOOKS.has(name)) return "read";
   let plain = name;

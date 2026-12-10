@@ -80,6 +80,15 @@ pub struct SystemLoad {
     /// machine. Computed here rather than in the webview so it is the same division the CPU figure
     /// beside it already went through, against the same total.
     pub app_mem_percent: f32,
+    /// The part of [`Self::app_mem`] that is what the app launched — agent CLIs, terminals, local
+    /// engines and whatever they ran in turn — rather than the app and its windows. Said apart
+    /// because a build an agent started can be most of the figure, and "CodeFlow takes 13 GB" read
+    /// alone blames the app for it.
+    pub app_launched_mem: u64,
+    /// Whether the processes together are billed more than the machine has in use, so
+    /// [`Self::app_mem`] is held at [`Self::mem_used`]. macOS bills each process its compressed and
+    /// swapped pages too, which are not RAM in use: at the cap the figure is a ceiling, not a reading.
+    pub app_mem_capped: bool,
     /// How many processes that tree came to. It is the line that explains the two figures above
     /// it: "42%, across 9 processes" is an agent run, "1 process" is the app sitting idle.
     pub app_processes: usize,
@@ -108,7 +117,7 @@ struct State {
     ticks: u64,
     /// The last real answer from [`app_share`], reused on the polls that skip the process walk.
     /// See [`read`] — this is what lets the panel open on a figure rather than on a zero.
-    app: (f32, u64, usize),
+    app: AppShare,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -158,7 +167,7 @@ pub fn read(detail: bool) -> SystemLoad {
         system: crate::sysload::new_system(),
         disks: crate::sysload::new_disks(),
         ticks: 0,
-        app: (0.0, 0, 0),
+        app: AppShare::default(),
     });
 
     // Only what is drawn. The default refresh also walks components (thermals), users and network
@@ -206,8 +215,10 @@ pub fn read(detail: bool) -> SystemLoad {
     // panel's whole job is the comparison "the box is at 71%, and 4 of that is us", and a reading
     // that claims the app uses more than the machine reads as broken however defensible its
     // provenance.
-    let (app_cpu_raw, app_mem_raw, app_processes) = state.app;
+    let AppShare { cpu: app_cpu_raw, memory: app_mem_raw, launched: app_launched_raw, processes: app_processes } = state.app;
     let app_mem = app_mem_raw.min(mem_used);
+    let app_mem_capped = app_mem_raw > mem_used;
+    let app_launched_mem = app_launched_raw.min(app_mem);
 
     if state.ticks % DISK_EVERY == 0 {
         // `remove_not_listed_disks: true` so a volume that was unmounted since the last refresh
@@ -234,6 +245,8 @@ pub fn read(detail: bool) -> SystemLoad {
         app_cpu_percent: clamp(app_cpu_raw / cores as f32),
         app_mem,
         app_mem_percent: percent(app_mem, mem_total),
+        app_launched_mem,
+        app_mem_capped,
         app_processes,
         windows: Vec::new(),
     }
@@ -252,25 +265,60 @@ pub fn read(detail: bool) -> SystemLoad {
 /// The tree is walked to a fixed point rather than recursively because sysinfo's map is flat: pid →
 /// process with a `parent()` on each and no children index. It converges in as many passes as the
 /// tree is deep, which for "app → shell → command" is three.
-fn app_share(system: &System) -> (f32, u64, usize) {
+fn app_share(system: &System) -> AppShare {
     let Ok(me) = sysinfo::get_current_pid() else {
-        return (0.0, 0, 0);
+        return AppShare::default();
     };
     let mine = ours(system, me);
 
-    let mut cpu = 0.0_f32;
-    let mut memory = 0_u64;
-    let mut count = 0_usize;
+    let mut share = AppShare::default();
     for pid in &mine {
         if let Some(process) = system.process(*pid) {
-            cpu += process.cpu_usage();
+            share.cpu += process.cpu_usage();
             // Resident size only when the OS declines to answer — see [`footprint`] and the module
             // note above for why that is the fallback and not the reading.
-            memory += footprint(*pid).unwrap_or_else(|| process.memory());
-            count += 1;
+            let billed = footprint(*pid).unwrap_or_else(|| process.memory());
+            share.memory += billed;
+            if launched_by(system, me, *pid) {
+                share.launched += billed;
+            }
+            share.processes += 1;
         }
     }
-    (cpu, memory, count)
+    share
+}
+
+/// What [`app_share`] adds up: CPU per core, memory billed, the part of it launched, and how many
+/// processes.
+#[derive(Clone, Copy, Debug, Default)]
+struct AppShare {
+    cpu: f32,
+    memory: u64,
+    launched: u64,
+    processes: usize,
+}
+
+/// How far up a parent chain [`launched_by`] looks before giving up — far deeper than "app →
+/// agent → shell → build → compiler", and a bound on a cycle a stale pid table could hold.
+const MAX_LAUNCH_DEPTH: usize = 64;
+
+/// Whether `pid` descends from `me` — an agent, a terminal, an engine, or something one of those
+/// ran — rather than being `me` or a webview helper the OS adopted for it (parent 1).
+fn launched_by(system: &System, me: Pid, pid: Pid) -> bool {
+    if pid == me {
+        return false;
+    }
+    let mut current = pid;
+    for _ in 0..MAX_LAUNCH_DEPTH {
+        let Some(parent) = system.process(current).and_then(|process| process.parent()) else {
+            return false;
+        };
+        if parent == me {
+            return true;
+        }
+        current = parent;
+    }
+    false
 }
 
 /// The pid set behind [`app_share`], split out so it can be aimed at a pid other than this process
@@ -660,6 +708,27 @@ mod tests {
         }
         println!("{:>8}  {:>12}  {:>12}", "total", mb(billed_total), mb(resident_total));
         println!("\nthe left column is the panel's figure; the right one is what it used to report");
+    }
+
+    #[test]
+    fn a_child_process_is_launched_and_the_app_itself_is_not() {
+        let mut child = std::process::Command::new("sleep").arg("5").spawn().expect("sleep runs");
+        let me = sysinfo::get_current_pid().expect("a running process has a pid");
+        let mut system = crate::sysload::new_system();
+        system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+        let launched = launched_by(&system, me, Pid::from_u32(child.id()));
+        let _ = child.kill();
+        let _ = child.wait();
+
+        assert!(launched, "a process this one started is what it launched");
+        assert!(!launched_by(&system, me, me), "the app is not something it launched");
+    }
+
+    #[test]
+    fn the_launched_share_never_exceeds_the_figure_it_is_part_of() {
+        let load = read(true);
+        assert!(load.app_launched_mem <= load.app_mem);
+        assert!(!load.app_mem_capped || load.app_mem == load.mem_used, "capped is held at the machine's figure");
     }
 
     /// The second read is the one that matters: it is the first that can carry a CPU delta, and the

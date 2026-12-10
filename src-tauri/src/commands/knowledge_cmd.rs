@@ -420,7 +420,7 @@ pub async fn knowledge_search(db: State<'_, Db>, workspace_id: String, query: St
         let conn = db.0.lock().map_err(|e| e.to_string())?;
         workspace_scope(&conn, &workspace_id)?
     };
-    knowledge::search_answer(&scope, &query, limit.unwrap_or(knowledge::DEFAULT_LIMIT).clamp(1, 30)).await
+    knowledge::search_answer_profile(&scope, &query, limit.unwrap_or(knowledge::DEFAULT_LIMIT).clamp(1, 30), knowledge::Profile::Deep).await
 }
 
 #[tauri::command]

@@ -1,4 +1,5 @@
 import type { ContextSource, EditorContextPayload } from "../editorContext";
+import type { ChatSubagents } from "../chatSubagents";
 import { invoke } from "./invoke";
 import type {
   ToolInstallResult,
@@ -896,6 +897,42 @@ export interface SentTurn {
   blocks: SentBlock[];
   text: string;
   truncated: boolean;
+  /** What the turn's Context Compiler decided, piece by piece — chat turns only. */
+  manifest?: SentManifest;
+}
+
+/** How much a piece of context matters (`context::compiler::Tier`). */
+export type SentTier = "mandatory" | "essential" | "relevant" | "complementary" | "retrievable" | "historical" | "obsolete";
+/** What the compiler did with it (`context::compiler::Status`). */
+export type SentStatus = "sent" | "held" | "duplicate" | "withheld" | "deferred" | "dropped" | "obsolete";
+
+/** One piece of context a turn offered, and the decision about it. Tokens are estimated. */
+export interface SentEntry {
+  kind: string;
+  label: string;
+  origin: string;
+  tier: SentTier;
+  scope: string;
+  permission: string;
+  validity: string;
+  version: string;
+  chars: number;
+  sentChars: number;
+  estTokens: number;
+  dedupedChars: number;
+  redactions: number;
+  status: SentStatus;
+  /** With `duplicate`, the piece that carries it; with `deferred`, the tool that reads it. */
+  detail?: string;
+}
+
+export interface SentManifest {
+  entries: SentEntry[];
+  budgetChars: number;
+  reservedChars: number;
+  sentChars: number;
+  savedChars: number;
+  overBudget: boolean;
 }
 
 /** The last turn a conversation sent since the app started, or `null` when none has run. */
@@ -1578,6 +1615,8 @@ export const CLAUDE_SUBAGENT_MODEL_KEY = "claude_subagent_model";
 /** How many sub-agents a Claude run may have going at once; unset is no limit
  *  (`subagent_gate::MAX_KEY`, enforced by the `cf subagents` hook). */
 export const CLAUDE_SUBAGENT_MAX_KEY = "claude_subagent_max";
+export const CODEX_SUBAGENT_MODEL_KEY = "codex_subagent_model";
+export const CODEX_SUBAGENT_MAX_KEY = "codex_subagent_max";
 
 export const skillSaveDraft = (workspaceId: string, name: string, files: SkillFile[]) =>
   invoke<WorkspaceSkill>("skill_save_draft", { workspaceId, name, files });
@@ -2005,6 +2044,8 @@ export const sendChatMessage = (
   editor?: EditorContextPayload | null,
   /** The composer's permissions: `"full"` («Completo») asks nothing — see `lib/chatPermissions`. */
   permissions?: "full" | null,
+  /** The composer's «Subagentes» — see `lib/chatSubagents`. */
+  subagents?: ChatSubagents | null,
 ) =>
   invoke<ChatReply>("send_chat_message", {
     projectId,
@@ -2023,6 +2064,7 @@ export const sendChatMessage = (
     plan: plan ?? null,
     editor: editor ?? null,
     permissions: permissions ?? null,
+    subagents: subagents ?? null,
   });
 
 // ---------- pull requests (Azure DevOps / GitHub / GitLab) ----------

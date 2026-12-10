@@ -1,0 +1,18 @@
+{
+  "id": "order-feed-paging",
+  "domain": "database",
+  "split": "dev",
+  "difficulty": 2,
+  "prompt": "Fix src/orders.cjs. listOrders(db, { limit, after }) feeds an infinite-scroll list of the orders table (id, created_at in whole seconds, total), newest first. It returns { items, next }: next is a string the client sends back as `after` to get the following page, and null when no orders remain. Many orders share the same second, and new orders keep arriving (while old ones get deleted) as a user scrolls: every order that exists for the whole scroll must be shown exactly once, none skipped or repeated. Items keep the shape {id, created_at, total}. An `after` value that this function never issued must be rejected by throwing an Error.",
+  "editable": ["src/orders.cjs"],
+  "expected_units": ["keyset-pagination"],
+  "invariants": {
+    "first-page-shape": "First page has `limit` newest-first items and a string next.",
+    "walk-everything-once-with-ties": "Walking all pages over data with many equal created_at shows every order exactly once, newest first, ending with next null.",
+    "last-page-ends": "An exact-multiple last page and an empty table both return next null.",
+    "stable-under-inserts": "Orders inserted (also in an already-seen second) between pages cause no repeat and no skipped original order.",
+    "stable-under-deletes": "Deleting seen and unseen orders between pages leaves every remaining unseen order shown exactly once.",
+    "rejects-foreign-token": "Tokens the function never issued throw an Error."
+  },
+  "naive_fails": ["stable-under-inserts", "stable-under-deletes"]
+}

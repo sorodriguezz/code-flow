@@ -408,6 +408,19 @@ export function disablePanelPersistence(): void {
   persistenceOff = true;
 }
 
+/** The draft of `key` as the main window last wrote it — what a chat island turned to that
+ *  conversation starts from. Empty when there is none or it cannot be read. */
+export async function readStoredDraft(key: string): Promise<string> {
+  const raw = await getSetting(DRAFTS_KEY).catch(() => null);
+  try {
+    const parsed: unknown = raw ? JSON.parse(raw) : {};
+    const text = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>)[key] : undefined;
+    return typeof text === "string" ? text : "";
+  } catch {
+    return "";
+  }
+}
+
 /** Writes the drafts now rather than in 400 ms — before a chat island boots and reads them. */
 export async function flushDrafts(): Promise<void> {
   const pending = persistTimers.get(DRAFTS_KEY);

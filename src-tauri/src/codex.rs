@@ -42,6 +42,32 @@ use tokio::process::Command;
 use crate::ai::{quota_signal, refusal_reply, AiEngine, AiInvocation, AiRun, AiUsage, QUOTA_MARKER};
 
 const DEFAULT_BINARY: &str = "codex";
+const SUBAGENT_MODEL_KEY: &str = "codex_subagent_model";
+const SUBAGENT_MAX_KEY: &str = "codex_subagent_max";
+const NATIVE_SUBAGENT_MODEL: &str = "agents.default_subagent_model";
+const NATIVE_SUBAGENT_MAX: &str = "agents.max_threads";
+const CONFIG_ARG: &str = "-c";
+const SUBAGENT_ID_MAX: usize = 120;
+const SUBAGENT_ID_PUNCTUATION: [char; 5] = ['-', '_', '.', '/', ':'];
+const MAX_SUBAGENTS: u8 = 64;
+
+fn subagent_overrides(model: Option<&str>, limit: Option<&str>) -> Vec<String> {
+    let mut args = Vec::new();
+    if let Some(model) = model.map(str::trim) {
+        let valid = !model.is_empty() && model.len() <= SUBAGENT_ID_MAX && model.chars().all(|character| {
+            character.is_ascii_alphanumeric() || SUBAGENT_ID_PUNCTUATION.contains(&character)
+        });
+        if valid {
+            args.extend([CONFIG_ARG.to_string(), format!("{NATIVE_SUBAGENT_MODEL}=\"{model}\"")]);
+        }
+    }
+    let limit = limit.and_then(|value| value.trim().parse::<u8>().ok());
+    if let Some(limit) = limit.filter(|limit| (1..=MAX_SUBAGENTS).contains(limit)) {
+        args.extend([CONFIG_ARG.to_string(), format!("{NATIVE_SUBAGENT_MAX}={limit}")]);
+    }
+    args
+}
+
 
 /// Let the CLI pick its own model for commit messages — which ids a ChatGPT plan exposes depends on
 /// the subscription tier, so hardcoding one risks naming something the account can't use.
@@ -120,6 +146,9 @@ impl AiEngine for CodexEngine {
         if inv.text_only {
             return text_only_command(cmd, inv);
         }
+        let model = crate::ai_usage::setting(SUBAGENT_MODEL_KEY);
+        let limit = crate::ai_usage::setting(SUBAGENT_MAX_KEY);
+        cmd.args(subagent_overrides(model.as_deref(), limit.as_deref()));
         // Read-only unless the flow may write (chat / fix) — and always for a run marked read-only,
         // whatever else it says. `workspace-write` is the documented successor to the deprecated
         // `--full-auto`, and stays scoped to the repo rather than the whole machine. The sandbox is
@@ -778,6 +807,18 @@ mod tests {
 
     /// A text-only turn switches Codex's own servers off by name — its sandbox does not reach the
     /// programs its config starts — and a name that is not a bare TOML key is left alone.
+    #[test]
+    fn subagent_defaults_are_native_codex_overrides() {
+        const MODEL: &str = "gpt-6.2-sol";
+        const LIMIT: &str = "3";
+        const INVALID_MODEL: &str = "value\"\ncommand";
+        let model = format!("{NATIVE_SUBAGENT_MODEL}=\"{MODEL}\"");
+        let limit = format!("{NATIVE_SUBAGENT_MAX}={LIMIT}");
+        let args = subagent_overrides(Some(MODEL), Some(LIMIT));
+        assert_eq!(args, [CONFIG_ARG, &model, CONFIG_ARG, &limit]);
+        assert!(subagent_overrides(Some(INVALID_MODEL), None).is_empty());
+    }
+
     #[test]
     fn a_read_only_turn_switches_the_users_servers_off() {
         let mut inv = AiInvocation::new("hola", "");

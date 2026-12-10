@@ -146,7 +146,9 @@ impl AiEngine for ClineEngine {
         // to be started from. An empty scratch directory says the truth instead: this operation has
         // no repository. If one cannot be made, the invocation's own (absent) directory is left to
         // the CLI rather than failing the run over a temp directory.
-        match inv.cwd {
+        // A text-only run answers from its brief alone, so it is never pointed at the repository
+        // the invocation names: it is the one way a turn held to explaining stays out of the files.
+        match inv.cwd.filter(|_| !inv.text_only) {
             Some(dir) => {
                 cmd.arg("--cwd").arg(dir);
             }
@@ -257,10 +259,13 @@ fn user_mcp_settings_path() -> Option<std::path::PathBuf> {
 }
 
 /// The MCP settings a run with the app's servers is pointed at, or `None` to leave Cline on the
-/// user's own file — no app server to add, or a file this should not stand in for (see
+/// user's own file — no app server to add (a text-only run gets none), or a file this should not stand in for (see
 /// [`merged_mcp_settings`]). A file that is not there is an empty one; one that cannot be read is
 /// not, and the run keeps the user's servers rather than gaining the map.
 fn mcp_settings(inv: &AiInvocation) -> Option<String> {
+    if inv.text_only {
+        return None;
+    }
     // The map and nothing else: `mcp_registry::supports` offers Cline none of the servers declared
     // in CodeFlow, and a flow's node hands over its pick without asking it.
     let servers: Vec<_> = crate::codemap::mcp::loadable(&inv.app_mcp, inv.read_only)

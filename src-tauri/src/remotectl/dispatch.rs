@@ -1302,6 +1302,8 @@ pub async fn dispatch(
                     None,
                     // Nor the permissions selector: a phone's turn keeps every question (restricted).
                     None,
+                    // Nor the sub-agents selector: Settings' apply.
+                    None,
                 )
                 .await?,
                 Invalidate::Chat,

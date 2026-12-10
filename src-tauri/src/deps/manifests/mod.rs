@@ -151,6 +151,26 @@ pub fn scan(root: &Path) -> Scan {
     out
 }
 
+pub(crate) fn scan_for_path(root: &Path, path: Option<&Path>) -> Scan {
+    const NPM_MANIFEST: &str = "package.json";
+    const CARGO_MANIFEST: &str = "Cargo.toml";
+    let start = path.and_then(|path| {
+        let is_dir = path.is_dir();
+        if is_dir { Some(path) } else { path.parent() }
+    }).filter(|dir| dir.starts_with(root)).unwrap_or(root);
+    let mut files = Files::default();
+    for name in [NPM_MANIFEST, CARGO_MANIFEST] {
+        let manifest = nearest(root, start, &[name]);
+        if let Some(manifest) = manifest {
+            files.by_name.push(manifest);
+        }
+    }
+    let mut scan = Scan::default();
+    npm::scan(root, &files, &mut scan);
+    cargo::scan(root, &files, &mut scan);
+    scan
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

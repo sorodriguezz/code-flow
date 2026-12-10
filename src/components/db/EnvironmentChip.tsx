@@ -4,29 +4,56 @@ import { useT } from "../../state/languageStore";
 import { ENVIRONMENT_COLOR, type DbAiAccess, type DbEnvironment } from "../../types/database";
 import { AiGlyph } from "../common/AiGlyph";
 
+type ConnectionRowLike = { id: string; kind: string; spec: string };
+
+function environmentOf(connection: ConnectionRowLike | undefined): DbEnvironment {
+  if (!connection?.spec || !connection.kind) return "";
+  const config = parseSpec(connection as Parameters<typeof parseSpec>[0]);
+  const env = config?.environment ?? "";
+  return env === "local" || env === "dev" || env === "test" || env === "prod" ? env : "";
+}
+
+function aiAccessOf(spec: string | undefined): DbAiAccess {
+  try {
+    const access = (JSON.parse(spec ?? "{}") as { ai_access?: unknown }).ai_access;
+    return access === "read" || access === "write" ? access : "";
+  } catch {
+    return "";
+  }
+}
+
 /** A connection's environment label, `""` when it has none (or the connection is gone). */
 export function useConnectionEnvironment(connectionId: string): DbEnvironment {
   const spec = useDbStore((s) => s.connections.find((c) => c.id === connectionId)?.spec);
   const kind = useDbStore((s) => s.connections.find((c) => c.id === connectionId)?.kind);
-  return useMemo(() => {
-    if (!spec || !kind) return "";
-    const config = parseSpec({ spec, kind, id: connectionId } as Parameters<typeof parseSpec>[0]);
-    const env = config?.environment ?? "";
-    return env === "dev" || env === "test" || env === "prod" ? env : "";
-  }, [spec, kind, connectionId]);
+  return useMemo(() => environmentOf(spec && kind ? { id: connectionId, spec, kind } : undefined), [spec, kind, connectionId]);
 }
 
 /** What a connection lets AI do (`""` = closed), from its spec — `ai_access`. */
 export function useConnectionAiAccess(connectionId: string): DbAiAccess {
   const spec = useDbStore((s) => s.connections.find((c) => c.id === connectionId)?.spec);
-  return useMemo(() => {
-    try {
-      const access = (JSON.parse(spec ?? "{}") as { ai_access?: unknown }).ai_access;
-      return access === "read" || access === "write" ? access : "";
-    } catch {
-      return "";
-    }
-  }, [spec]);
+  return useMemo(() => aiAccessOf(spec), [spec]);
+}
+
+/** Which of the tree's trailing marks any connection carries. Each one present gets a column of
+ *  fixed width on every row, so the sparkle, the environment pill and the scope icon line up down
+ *  the list instead of each row packing its own to the right. */
+export interface MarkColumns {
+  ai: boolean;
+  environment: boolean;
+  scope: boolean;
+}
+
+export function useConnectionMarkColumns(): MarkColumns {
+  const connections = useDbStore((s) => s.connections);
+  return useMemo(
+    () => ({
+      ai: connections.some((c) => aiAccessOf(c.spec) !== ""),
+      environment: connections.some((c) => environmentOf(c) !== ""),
+      scope: connections.some((c) => c.scope !== "workspace"),
+    }),
+    [connections],
+  );
 }
 
 /** The tree's mark for a connection open to AI; the level is in its tooltip. */

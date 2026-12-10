@@ -70,6 +70,11 @@ interface WindowState {
 
 let nextReturnId = 0;
 
+/** Whether `list` has the window `info` is, still holding what it holds. */
+export function holdsSame(list: readonly SatelliteInfo[], info: SatelliteInfo): boolean {
+  return list.some((other) => other.label === info.label && other.ref_id === info.ref_id);
+}
+
 /**
  * Runs `play` now if this window can be seen, or as soon as it can — within a moment.
  *
@@ -123,11 +128,13 @@ export const useWindowStore = create<WindowState>((set, get) => ({
         if (s.kind === "app" && !event.payload.some((now) => now.label === s.label)) islandReturned(s.ref_id);
       }
       // A chat island's conversation comes back into its tab, read again from disk.
+      // By what it holds, not only by label: an island turned to another conversation keeps its
+      // window, and is one conversation coming back and another going out.
       for (const s of event.payload) {
-        if (s.kind === "chat" && !before.some((was) => was.label === s.label)) chatIslandOpened(s.ref_id);
+        if (s.kind === "chat" && !holdsSame(before, s)) chatIslandOpened(s.ref_id);
       }
       for (const s of before) {
-        if (s.kind === "chat" && !event.payload.some((now) => now.label === s.label)) chatIslandReturned(s.ref_id);
+        if (s.kind === "chat" && !holdsSame(event.payload, s)) chatIslandReturned(s.ref_id);
       }
       const back = before.filter(
         (s): s is SatelliteInfo & { kind: DetachableKind } =>

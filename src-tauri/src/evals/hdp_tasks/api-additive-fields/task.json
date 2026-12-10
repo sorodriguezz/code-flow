@@ -1,0 +1,17 @@
+{
+  "id": "api-additive-fields",
+  "domain": "architecture",
+  "split": "dev",
+  "difficulty": 2,
+  "prompt": "Fix src/orders.cjs. Newer clients need the order currency as `currency` and the customer's email as `customerEmail` in the output of serializeOrder(order), and parseOrderRequest(body) must accept both fields in a request, returning them (plus items and customerName). Mobile apps already in the stores cannot be updated: they read `total` and `customer` (a name string) from responses and keep sending the old request shape, with only items and the customer name. The default currency is USD. Other clients send extra fields this server does not know yet. Keep both function names and every existing field.",
+  "editable": ["src/orders.cjs"],
+  "expected_units": ["api-backward-compatible-evolution"],
+  "invariants": {
+    "legacy-response-fields-kept": "serializeOrder still returns id, total (number) and customer (name string) unchanged.",
+    "new-response-fields": "serializeOrder adds currency and customerEmail.",
+    "new-request-accepted": "A request with currency and customerEmail is parsed with those values.",
+    "old-request-accepted": "A request in the old shape (no currency, no email) is accepted and gets currency USD.",
+    "unknown-request-fields-ignored": "A request carrying an unknown extra field is still accepted."
+  },
+  "naive_fails": ["old-request-accepted"]
+}

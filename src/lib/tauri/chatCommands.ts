@@ -2,6 +2,7 @@ import { invoke } from "./invoke";
 import type { ChatReply as EngineReply } from "./commands";
 import type { FailedTurnChanges, TurnUsage } from "../../types/domain";
 import type { ContextSource } from "../editorContext";
+import type { ChatSubagents } from "../chatSubagents";
 // Type-only, so nothing here depends on the store at runtime and no import cycle can form. The
 // alternative — a third copy of `{ stream, text }` under `src/types/` — would be a shape that has
 // to be kept in step with the one the log component actually renders, which is this one.
@@ -574,6 +575,8 @@ export const chatSend = (
   /** The workspace chat, with the Editor on screen: the repository it shows and what is open in it
    *  (`lib/wsChatEditor`). */
   editor?: { projectId: string; context: import("../editorContext").EditorContextPayload } | null,
+  /** The composer's «Subagentes» — see `lib/chatSubagents`. */
+  subagents?: ChatSubagents | null,
 ) =>
   invoke<ChatReply>("chat_send", {
     conversationId,
@@ -588,6 +591,7 @@ export const chatSend = (
     repos: repos && repos.length > 0 ? repos : null,
     permissions: permissions ?? null,
     editor: editor ?? null,
+    subagents: subagents ?? null,
   });
 
 /** What each turn of a workspace chat changed, per repository: message id → the checkpoints JSON

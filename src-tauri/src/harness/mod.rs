@@ -155,7 +155,8 @@ pub fn matches_any(file: &str, globs: &[String]) -> bool {
 
 /// Tables of this module (`store`).
 pub fn migrate(conn: &Connection) -> rusqlite::Result<()> {
-    store::migrate(conn)
+    store::migrate(conn)?;
+    crate::standards::store::migrate(conn)
 }
 
 #[cfg(test)]

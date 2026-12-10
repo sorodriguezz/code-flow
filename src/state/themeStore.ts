@@ -24,8 +24,6 @@ interface ThemeState {
    * unreadable on a light one — switching modes swaps schemes rather than recoloring one. */
   darkThemeId: string;
   lightThemeId: string;
-  /** Whose code colours each mode uses: another scheme of either mode, or `OWN_SYNTAX` — the
-   *  scheme's own. See `composeScheme`. */
   darkSyntaxId: string;
   lightSyntaxId: string;
   /** The scheme in force right now, as Monaco knows it — what every editor passes as `theme`. */
@@ -66,11 +64,10 @@ export function useActiveScheme(): CodeTheme {
   return useThemeStore((s) => activeScheme(s));
 }
 
-/** A stored syntax id, or the scheme's own when it names no shipped scheme. Either mode's: a syntax
- * is not tied to the mode it is used in (see `composeScheme`). */
-function syntaxOf(raw: string | undefined): string {
+function syntaxOf(raw: string | undefined, mode: CodeTheme["mode"]): string {
   if (!raw) return OWN_SYNTAX;
-  return findSyntax(raw) ? raw : OWN_SYNTAX;
+  const syntax = findSyntax(raw, mode);
+  return syntax?.id ?? OWN_SYNTAX;
 }
 
 function systemPrefersDark(): boolean {
@@ -101,8 +98,8 @@ async function readStored(): Promise<{
     preference: raw === "light" || raw === "dark" || raw === "system" ? raw : "system",
     darkThemeId: findTheme(stored[DARK_KEY] ?? DEFAULT_DARK_THEME, "dark").id,
     lightThemeId: findTheme(stored[LIGHT_KEY] ?? DEFAULT_LIGHT_THEME, "light").id,
-    darkSyntaxId: syntaxOf(stored[DARK_SYNTAX_KEY]),
-    lightSyntaxId: syntaxOf(stored[LIGHT_SYNTAX_KEY]),
+    darkSyntaxId: syntaxOf(stored[DARK_SYNTAX_KEY], "dark"),
+    lightSyntaxId: syntaxOf(stored[LIGHT_SYNTAX_KEY], "light"),
   };
 }
 
@@ -233,7 +230,7 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
   },
 
   setSyntaxId: async (mode, id) => {
-    const syntaxId = syntaxOf(id);
+    const syntaxId = syntaxOf(id, mode);
     const remember = () => set(mode === "dark" ? { darkSyntaxId: syntaxId } : { lightSyntaxId: syntaxId });
     // Only the code changes colour — the frame keeps its surfaces — so no curtain: editors and
     // terminals recolour in place, as they do when a token colour is edited anywhere else.

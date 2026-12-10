@@ -6,11 +6,13 @@ import { MAIN_LABEL, WINDOW } from "./windowIdentity";
 import { onWindowClosing } from "./windowClose";
 import { onWindowMessage, sendTo } from "./windowBus";
 import { chatIslandRefId, parseChatIslandRef, registerChatIslandHandler, type ChatIslandRef } from "./chatIslandSync";
-import type { SatelliteInfo } from "./tauri/windows";
+import { retargetChatSatellite, type SatelliteInfo } from "./tauri/windows";
 import {
+  type ChatPanelTarget,
   chatTabKey,
   disablePanelPersistence,
   flushDrafts,
+  readStoredDraft,
   registerOpenInterceptor,
   useAiPanelStore,
   wsChatTabKey,
@@ -84,13 +86,44 @@ export function chatTabBusy(tab: PanelTab): boolean {
       queuedMessages(chatQueueKey("panel", tab.conversationId)).length > 0
     );
   }
-  if (tab.kind === "wsChat") {
-    return (
-      Boolean(useWorkspaceChatStore.getState().byConversation[tab.conversationId]?.sending) ||
-      queuedMessages(wsChatQueueKey(tab.conversationId)).length > 0
-    );
-  }
+  if (tab.kind === "wsChat") return wsChatBusy(tab.conversationId);
   return false;
+}
+
+function wsChatBusy(conversationId: string): boolean {
+  return (
+    Boolean(useWorkspaceChatStore.getState().byConversation[conversationId]?.sending) ||
+    queuedMessages(wsChatQueueKey(conversationId)).length > 0
+  );
+}
+
+/**
+ * The main window's half of a workspace chat island turning to another of its workspace's chats:
+ * the conversation another island holds brings that island forward; one running or queued here
+ * opens in the panel as it always did, since an island is never opened under a turn; any other
+ * turns the island that asked, in its own window. The conversation it showed comes back to its tab
+ * (`chatIslandReturned`), and the new one is held (`chatIslandOpened`), as a detach and a close do.
+ */
+async function turnIsland(from: string, workspaceId: string, conversationId: string): Promise<void> {
+  const key = wsChatTabKey(conversationId);
+  const target: ChatPanelTarget = { kind: "wsChat", workspaceId, conversationId, focusChainId: null };
+  const holder = islandLabelFor(key);
+  if (holder) {
+    void useWindowStore.getState().focus(holder);
+    return;
+  }
+  const busy = wsChatBusy(conversationId);
+  if (busy) {
+    useAiPanelStore.getState().open(target);
+    return;
+  }
+  await Promise.all([flushDrafts(), flushWsPrefs()]);
+  const listed = useWorkspaceChatStore.getState().listByWorkspace[workspaceId] ?? [];
+  const row = listed.find((conversation) => conversation.id === conversationId);
+  const window = useWindowStore.getState().satellites.find((satellite) => satellite.label === from);
+  const title = row?.title || window?.title || "";
+  const refId = chatIslandRefId({ surface: "ws", workspaceId, conversationId });
+  await retargetChatSatellite(from, refId, title).catch(() => useAiPanelStore.getState().open(target));
 }
 
 /**
@@ -145,6 +178,10 @@ export function installChatIslands(): void {
   onWindowMessage((message) => {
     if (message.kind !== "panel-open" || message.to !== WINDOW.label) return;
     useAiPanelStore.getState().open(message.target);
+  });
+  onWindowMessage((message) => {
+    if (message.kind !== "island-turn" || message.to !== WINDOW.label) return;
+    void turnIsland(message.from, message.workspaceId, message.conversationId);
   });
 
   registerChatIslandHandler({
@@ -205,26 +242,53 @@ export function installChatIslands(): void {
 
 function installInIsland(): void {
   disablePanelPersistence();
-  const ref = parseChatIslandRef(WINDOW.satellite?.refId ?? "");
-  // Everything the conversation would open in a panel is the main window's to open.
+  let ref = parseChatIslandRef(WINDOW.satellite?.refId ?? "");
+  // Everything the conversation would open in a panel is the main window's to open — but another
+  // chat of the same workspace, picked from its history, is asked for here, in this window.
   registerOpenInterceptor((target) => {
     const own = ref && target.conversationId === ref.conversationId;
     if (own) return true;
+    const sameWorkspace =
+      ref?.surface === "ws" && target.kind === "wsChat" && target.workspaceId === ref.workspaceId && Boolean(target.conversationId);
+    if (sameWorkspace && ref?.surface === "ws" && target.conversationId) {
+      const turn = { kind: "island-turn" as const, to: MAIN_LABEL, from: WINDOW.label, workspaceId: ref.workspaceId, conversationId: target.conversationId };
+      void sendTo(MAIN_LABEL, turn).catch(() => {});
+      return true;
+    }
     void sendTo(MAIN_LABEL, { kind: "panel-open", to: MAIN_LABEL, target }).catch(() => {});
     return true;
   });
   if (!ref) return;
   // Its own draft, written where the main window will look for it on return — every change on its
   // way to disk at once (no timer), and the close waits for the last one. Both ways out of the window
-  // («Volver al panel» and the red button, the OS's close too) are a close request.
-  const key = islandTabKey(ref);
-  const writer = createLatestWriter((text: string) => setSetting(islandDraftKey(key), JSON.stringify({ text })));
+  // («Volver al panel» and the red button, the OS's close too) are a close request. One writer per
+  // conversation shown, so a turn never writes one conversation's draft under another's key.
+  let key = islandTabKey(ref);
+  const writerFor = (draftOf: string) => createLatestWriter((text: string) => setSetting(islandDraftKey(draftOf), JSON.stringify({ text })));
+  let writer = writerFor(key);
   let last = useAiPanelStore.getState().drafts[key] ?? "";
   useAiPanelStore.subscribe((state) => {
     const now = state.drafts[key] ?? "";
     if (now === last) return;
     last = now;
     writer.push(now);
+  });
+  // Turned to another conversation: the old one's draft is finished off, the new one's read from
+  // where the main window wrote it before it turned this window.
+  useWindowStore.subscribe((state) => {
+    const mine = state.satellites.find((satellite) => satellite.label === WINDOW.label);
+    const next = mine ? parseChatIslandRef(mine.ref_id) : null;
+    if (!next || !ref || next.conversationId === ref.conversationId) return;
+    void writer.flush();
+    ref = next;
+    key = islandTabKey(next);
+    writer = writerFor(key);
+    const turnedTo = key;
+    void readStoredDraft(turnedTo).then((text) => {
+      if (key !== turnedTo) return;
+      last = text;
+      useAiPanelStore.getState().setDraft(turnedTo, text);
+    });
   });
   // A close guard holds the close until the last write is down (`lib/windowClose`).
   onWindowClosing(async () => {

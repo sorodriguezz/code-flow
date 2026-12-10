@@ -1,3 +1,4 @@
+import { MultiSelect } from "../common/MultiSelect";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { Check, ChevronRight, History, Lightbulb, Pencil, Plus, Search, Trash2, Undo2, X } from "lucide-react";
@@ -20,6 +21,11 @@ import {
   aiMemoryRevisions,
   aiMemorySetStatus,
   aiMemorySettleClash,
+  aiMemorySetWorkspaces,
+  aiMemorySetGroup,
+  aiMemorySetWorkspaceGroup,
+  aiMemoryWorkspaceGroups,
+  type WorkspaceGroup,
   MEMORY_REVIEW_DAYS,
   type Memory,
   type MemoryFilter,
@@ -27,6 +33,7 @@ import {
   type MemoryPatch,
   type MemoryRevision,
   type MemoryScope,
+  type NewMemoryScope,
   type MemoryStatus,
 } from "../../lib/tauri/memoryCommands";
 import type { TranslationKey } from "../../lib/i18n/translations";
@@ -41,6 +48,7 @@ const KIND_KEY: Record<MemoryKind, TranslationKey> = {
 const SCOPE_KEY: Record<MemoryScope, TranslationKey> = {
   global: "memory.scopeGlobal",
   workspace: "memory.scopeWorkspace",
+  group: "memory.scopeGroup",
   project: "memory.scopeProject",
   task: "memory.scopeTask",
 };
@@ -61,6 +69,83 @@ const ACTOR_KEY: Record<string, TranslationKey> = {
   experience: "memory.sourceExperience",
   system: "memory.actorSystem",
 };
+
+/** Where a global or workspace memory holds, its own workspace first; empty = everywhere. `null`: a repository's or a task's. */
+function placeOf(memory: Memory): string[] | null {
+  if (memory.scope === "global") return [];
+  if (memory.scope === "workspace" && memory.workspaceId) return [memory.workspaceId, ...(memory.alsoIn ?? [])];
+  if (memory.scope === "group") return [];
+  return null;
+}
+
+const GROUP_LIST_ID = "cf-memory-groups";
+
+/**
+ * The group of memories the open workspace is in — «Trabajo», «Personal» — written as it is left.
+ * A group's memories hold in every workspace put in it; the names already in use are offered.
+ */
+function WorkspaceGroupField({ value, names, onCommit }: { value: string; names: string[]; onCommit: (group: string) => void }) {
+  const t = useT();
+  const [text, setText] = useState(value);
+  const commit = () => {
+    const next = text.trim();
+    if (next !== value) onCommit(next);
+  };
+  return (
+    <label className="flex items-center gap-1.5 text-[11px] text-[var(--cf-text-muted)]" title={t("memory.groupHint")}>
+      {t("memory.groupOfWorkspace")}
+      <input
+        value={text}
+        list={GROUP_LIST_ID}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") commit();
+        }}
+        placeholder={t("memory.groupNone")}
+        aria-label={t("memory.groupOfWorkspace")}
+        className={fieldClass({ size: "sm", className: "w-[120px]" })}
+      />
+      <datalist id={GROUP_LIST_ID}>
+        {names.map((name) => (
+          <option key={name} value={name} />
+        ))}
+      </datalist>
+    </label>
+  );
+}
+
+function sameSet(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((id) => b.includes(id));
+}
+
+/**
+ * The workspaces a memory holds in: one, several, or none picked for everywhere — a multiple choice
+ * with a search box, not a checkbox per workspace across the form. Hidden when there is only one
+ * workspace to choose — then «Este workspace» and «En todas partes» say it all.
+ */
+export function WorkspacePicker({ value, onChange }: { value: string[]; onChange: (ids: string[]) => void }) {
+  const t = useT();
+  const workspaces = useWorkspaceStore((s) => s.workspaces);
+  const options = useMemo(() => workspaces.map((workspace) => ({ value: workspace.id, label: workspace.name })), [workspaces]);
+  if (workspaces.length < 2) return null;
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+      <span className="text-[11px] text-[var(--cf-text-muted)]">{t("memory.workspaces")}</span>
+      <MultiSelect
+        options={options}
+        value={value}
+        onChange={onChange}
+        ariaLabel={t("memory.workspaces")}
+        emptyLabel={t("memory.workspacesAll")}
+        clearLabel={t("memory.workspacesClear")}
+        searchPlaceholder={t("memory.workspacesSearch")}
+        noMatchLabel={t("memory.workspacesNoMatch")}
+      />
+      <span className="text-[11px] text-[var(--cf-text-faint)]">{t(value.length === 0 ? "memory.workspacesEverywhere" : "memory.workspacesOnly", { n: String(value.length) })}</span>
+    </div>
+  );
+}
 
 /** What happened to a memory, in its history. Anything else shows as it is stored. */
 const ACTION_KEY: Record<string, TranslationKey> = {
@@ -100,7 +185,7 @@ function MemoryBody({ body }: { body: string }) {
 }
 
 /** Which memories the list shows: what applies here (the default), one repository, one workspace, or the global ones. */
-type Where = "all" | "project" | "workspace" | "global";
+type Where = "all" | "project" | "workspace" | "group" | "global";
 /** A status, or «para revisar» — approved and waiting for the user (see `ai_memory::review`). */
 type StatusFilter = "" | MemoryStatus | "review";
 
@@ -152,6 +237,7 @@ function filterFor(where: Where, status: StatusFilter, query: string, workspaceI
   if (where === "global" || !workspaceId) return { ...base, scope: "global" };
   if (where === "project" && projectId) return { ...base, projectId };
   if (where === "workspace") return { ...base, scope: "workspace", workspaceId };
+  if (where === "group") return { ...base, scope: "group", workspaceId };
   return { ...base, workspaceId, includeGlobal: true };
 }
 
@@ -350,8 +436,15 @@ export function AiMemorySettings() {
   const [counts, setCounts] = useState({ total: 0, candidates: 0, review: 0 });
   /** Bumped when a pass over the code finished, so the list shows what it found. */
   const [reviewed, setReviewed] = useState(0);
-  const [draft, setDraft] = useState<({ title: string; body: string; scope: MemoryScope } & Fields) | null>(null);
-  const [editing, setEditing] = useState<({ id: string; title: string; body: string; workspaceId: string | null } & Fields) | null>(null);
+  const [draft, setDraft] = useState<({ title: string; body: string; scope: MemoryScope; workspaces: string[] } & Fields) | null>(null);
+  /** `workspaces`: where a global or workspace memory holds (empty = everywhere); `null` for a repository's.
+   *  `inGroup`: it holds in the open workspace's whole group instead; `wasInGroup`, as it was. */
+  const [editing, setEditing] = useState<
+    ({ id: string; title: string; body: string; workspaceId: string | null; workspaces: string[] | null; wasIn: string[] | null; inGroup: boolean; wasInGroup: boolean } & Fields) | null
+  >(null);
+  const [groups, setGroups] = useState<WorkspaceGroup[]>([]);
+  const ownGroup = groups.find((row) => row.workspaceId === workspaceId)?.group ?? null;
+  const groupNames = useMemo(() => [...new Set(groups.flatMap((row) => (row.group ? [row.group] : [])))].sort(), [groups]);
   const [details, setDetails] = useState<{ id: string; revisions: MemoryRevision[] } | null>(null);
 
   useEffect(() => {
@@ -380,6 +473,24 @@ export function AiMemorySettings() {
   useEffect(() => {
     void reload();
   }, [reload, reviewed]);
+
+  useEffect(() => {
+    let live = true;
+    aiMemoryWorkspaceGroups()
+      .then((rows) => live && setGroups(rows))
+      .catch(() => live && setGroups([]));
+    return () => {
+      live = false;
+    };
+  }, [reviewed]);
+
+  const putWorkspaceInGroup = (group: string) => {
+    if (!workspaceId) return;
+    void act(async () => {
+      await aiMemorySetWorkspaceGroup(workspaceId, group);
+      setGroups((rows) => rows.map((row) => (row.workspaceId === workspaceId ? { ...row, group: group || null } : row)));
+    });
+  };
 
   useEffect(() => {
     let disposed = false;
@@ -427,8 +538,10 @@ export function AiMemorySettings() {
     const current = draft;
     setDraft(null);
     await act(async () => {
+      const toGroup = current.scope === "group" && ownGroup !== null;
+      const written: NewMemoryScope = current.scope === "group" ? "workspace" : current.scope;
       const { memory, outcome } = await aiMemoryCreate({
-        scope: current.scope,
+        scope: written,
         workspaceId,
         projectId: current.scope === "project" ? projectId : null,
         kind: current.kind,
@@ -439,6 +552,11 @@ export function AiMemorySettings() {
         expiresAt: fromDay(current.expires),
         supersedes: current.supersedes || null,
       });
+      // Shared with more workspaces than this one, or none at all (everywhere).
+      if (current.scope === "workspace" && !sameSet(current.workspaces, workspaceId ? [workspaceId] : [])) {
+        await aiMemorySetWorkspaces(memory.id, current.workspaces);
+      }
+      if (toGroup) await aiMemorySetGroup(memory.id, ownGroup);
       // The same title was already there: say what became of it rather than pretend it is new.
       if (outcome === "approved") pushSuccessToast(t("memory.approvedExisting", { title: memory.title }));
       else if (outcome === "updated") pushSuccessToast(t("memory.updated", { title: memory.title }));
@@ -463,6 +581,10 @@ export function AiMemorySettings() {
       title: memory.title,
       body: memory.body,
       workspaceId: memory.workspaceId,
+      workspaces: placeOf(memory),
+      wasIn: placeOf(memory),
+      inGroup: memory.scope === "group",
+      wasInGroup: memory.scope === "group",
       kind: memory.kind,
       localOnly: memory.localOnly,
       expires: toDay(memory.expiresAt),
@@ -476,9 +598,10 @@ export function AiMemorySettings() {
       if (name) return name;
     }
     if (memory.scope === "workspace") {
-      const name = workspaces.find((w) => w.id === memory.workspaceId)?.name;
-      if (name) return name;
+      const names = [memory.workspaceId, ...(memory.alsoIn ?? [])].map((id) => workspaces.find((w) => w.id === id)?.name).filter(Boolean);
+      if (names.length) return names.join(", ");
     }
+    if (memory.scope === "group" && memory.groupName) return t("memory.scopeGroupNamed", { name: memory.groupName });
     return t(SCOPE_KEY[memory.scope]);
   };
 
@@ -503,6 +626,7 @@ export function AiMemorySettings() {
               { value: "all", label: t("memory.whereAll") },
               ...(projectId ? [{ value: "project", label: t("memory.scopeProject") }] : []),
               { value: "workspace", label: t("memory.scopeWorkspace") },
+              ...(ownGroup ? [{ value: "group", label: t("memory.scopeGroupNamed", { name: ownGroup }) }] : []),
               { value: "global", label: t("memory.scopeGlobal") },
             ]}
           />
@@ -535,7 +659,7 @@ export function AiMemorySettings() {
         <button
           type="button"
           onClick={() =>
-            setDraft({ title: "", body: "", kind: "convention", scope: projectId ? "project" : "workspace", localOnly: false, expires: "", supersedes: "" })
+            setDraft({ title: "", body: "", kind: "convention", scope: projectId ? "project" : "workspace", workspaces: workspaceId ? [workspaceId] : [], localOnly: false, expires: "", supersedes: "" })
           }
           className={buttonClass({ variant: "secondary", size: "sm" })}
         >
@@ -544,6 +668,7 @@ export function AiMemorySettings() {
         <button type="button" disabled={!workspaceId} onClick={() => void propose()} className={buttonClass({ variant: "ghost", size: "sm" })}>
           <Lightbulb size={13} /> {t("memory.propose")}
         </button>
+        {workspaceId && <WorkspaceGroupField key={`${workspaceId}:${ownGroup ?? ""}`} value={ownGroup ?? ""} names={groupNames} onCommit={putWorkspaceInGroup} />}
         {counts.candidates > 0 && <span className={chipClass("info")}>{t("memory.pending", { n: String(counts.candidates) })}</span>}
         {counts.review > 0 && (
           <button type="button" title={t("memory.reviewHint")} onClick={() => setStatus("review")} className={chipClass("warn")}>
@@ -577,9 +702,13 @@ export function AiMemorySettings() {
                 value={draft.scope}
                 ariaLabel={t("memory.scope")}
                 onChange={(value) => setDraft({ ...draft, scope: value as MemoryScope })}
-                options={(["global", "workspace", ...(projectId ? ["project"] : [])] as MemoryScope[]).map((k) => ({ value: k, label: t(SCOPE_KEY[k]) }))}
+                options={(["global", "workspace", ...(ownGroup ? ["group"] : []), ...(projectId ? ["project"] : [])] as MemoryScope[]).map((k) => ({
+                  value: k,
+                  label: k === "group" && ownGroup ? t("memory.scopeGroupNamed", { name: ownGroup }) : t(SCOPE_KEY[k]),
+                }))}
               />
             </div>
+            {draft.scope === "workspace" && <WorkspacePicker value={draft.workspaces} onChange={(ids) => setDraft({ ...draft, workspaces: ids })} />}
             <FieldsRow value={draft} onChange={(fields) => setDraft({ ...draft, ...fields })} workspaceId={workspaceId} />
             <div className="ml-auto flex gap-1">
               <button type="button" onClick={() => setDraft(null)} className={buttonClass({ variant: "ghost", size: "sm" })}>
@@ -641,6 +770,13 @@ export function AiMemorySettings() {
                     <div className="mt-1.5 flex flex-col gap-1.5">
                       <input value={editing.title} onChange={(e) => setEditing({ ...editing, title: e.target.value })} aria-label={t("memory.title")} className={fieldClass({ size: "sm" })} />
                       <textarea value={editing.body} onChange={(e) => setEditing({ ...editing, body: e.target.value })} aria-label={t("memory.body")} rows={3} className={`${fieldClass({ size: "sm" })} h-auto py-1.5`} />
+                      {editing.workspaces && ownGroup && (
+                        <label className="flex items-center gap-1.5 text-[12px] text-[var(--cf-text)]">
+                          <Checkbox checked={editing.inGroup} onChange={(on) => setEditing({ ...editing, inGroup: on })} />
+                          {t("memory.holdInGroup", { name: ownGroup })}
+                        </label>
+                      )}
+                      {editing.workspaces && !editing.inGroup && <WorkspacePicker value={editing.workspaces} onChange={(ids) => setEditing({ ...editing, workspaces: ids })} />}
                       <div className="flex flex-wrap items-center gap-2">
                         <FieldsRow
                           value={editing}
@@ -658,7 +794,18 @@ export function AiMemorySettings() {
                             onClick={() => {
                               const current = editing;
                               setEditing(null);
-                              void act(() => aiMemoryEdit(current.id, { title: current.title, body: current.body, ...fieldsPatch(current) }));
+                              void act(async () => {
+                                await aiMemoryEdit(current.id, { title: current.title, body: current.body, ...fieldsPatch(current) });
+                                const groupChanged = current.inGroup !== current.wasInGroup;
+                                if (current.inGroup && groupChanged && ownGroup) {
+                                  await aiMemorySetGroup(current.id, ownGroup);
+                                  return;
+                                }
+                                const placeChanged = current.workspaces && current.wasIn && !sameSet(current.workspaces, current.wasIn);
+                                if (current.workspaces && !current.inGroup && (placeChanged || groupChanged)) {
+                                  await aiMemorySetWorkspaces(current.id, current.workspaces);
+                                }
+                              });
                             }}
                             className={buttonClass({ variant: "primary", size: "sm" })}
                           >

@@ -13,11 +13,11 @@ admission, the system map, contracts and change sets were taken out on 2026-12-0
 | `packs/languages/typescript/skills/typescript-{types,async}` + `knowledge/{type-system,node-runtime}.md` | `typescript-types`, `typescript-async` (the guide folded into its skill as «Contexto») |
 | `packs/languages/java/skills/java-{concurrency,testing,transactions}` + `knowledge/*.md` | `java-concurrency`, `java-testing`, `java-transactions` (same folding) |
 | skill `manifest.yaml` `context.activationMaxTokens` (≤ 800) | `every_builtin_standard_parses_and_is_short` holds each body under that |
-| discovery (name + description, ~80 tokens) / activation | the index in the code map server's instructions / `standards_get`, once per conversation |
+| discovery (name + description, ~80 tokens) / activation | the chat brief and task guidance / `standards_get`, scoped to the run and content |
 | `context/retrieval.ts` `repositoryMap` | `standards::structure`: where each kind of file lives, plus the placement check |
 | `engineering/knowledge/constitution.md` («engineering discipline», «load only the context necessary») | `standards::CORE_RULES` |
 
-Not ported: skill versions, the learning pipeline, held-out evaluation, analyzers.
+Specialized units add optional versions and applicability metadata. The existing eval harness includes a pilot A/B/C/D corpus. Dedicated HDP analyzers and the upstream learning pipeline remain outside this integration.
 
 ## Verification: the repository's files
 

@@ -62,6 +62,8 @@ export interface ComposerOps {
   /** Takes a queued message back out; its files return to the composer with it. */
   takeQueued: (id: string) => QueuedChatMessage | null;
   resumeQueue: () => void;
+  /** «Enviar ahora» on a queued message, beside `pause`: absent where a turn cannot be paused. */
+  sendQueuedNow?: (id: string) => void;
   discardAllQueued: () => void;
 }
 
@@ -343,6 +345,7 @@ export function PanelComposer(props: PanelComposerProps) {
         if (retriedFailedTurn) return;
         ops.current.resumeQueue();
       },
+      onSendNow: ops.current.sendQueuedNow ? (id) => ops.current.sendQueuedNow?.(id) : undefined,
       onDiscardAll: () => ops.current.discardAllQueued(),
       autoResumeAt,
       onCancelAutoResume: () => cancelQuotaResume(queueKey),

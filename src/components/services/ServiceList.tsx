@@ -430,7 +430,7 @@ function GroupSection({
 /** How much of a service's log a question to the chat carries: the end, where a failure says why. */
 const LOG_LINES_TO_ASK = 80;
 
-function ServiceRowItem({
+export function ServiceRowItem({
   service,
   runtime,
   selected,
@@ -568,14 +568,9 @@ function ServiceRowItem({
         {active && runtime?.debug && (
           <Bug size={10} className="shrink-0 text-[var(--cf-accent)]" aria-label={t("services.debugging")} />
         )}
-        {meta}
-        {!meta && ports.length > 0 && (
-          <span className="flex shrink-0 items-center gap-0.5">
-            <PortChip port={ports[0]} dim={!live} />
-            {ports.length > 1 && <span className="text-[10.5px] tabular-nums opacity-60">+{ports.length - 1}</span>}
-          </span>
-        )}
-
+        {/* The actions open to the left of the port, not after it: grown at the row's end they pushed
+            the port from under the pointer onto stop or «Más acciones» (2026-12-09). The port and
+            the state stay where they are; the name gives way. */}
         <div
           className={menu ? OPEN_ROW_ACTIONS_CLASS : ROW_ACTIONS_CLASS}
         >
@@ -612,6 +607,13 @@ function ServiceRowItem({
             <MoreHorizontal size={11} />
           </RowButton>
         </div>
+        {meta}
+        {!meta && ports.length > 0 && (
+          <span className="flex shrink-0 items-center gap-0.5">
+            <PortChip port={ports[0]} dim={!live} />
+            {ports.length > 1 && <span className="text-[10.5px] tabular-nums opacity-60">+{ports.length - 1}</span>}
+          </span>
+        )}
       </div>
 
       {/* A sibling of the row, not a child. The menu is portalled to the body, but React still
@@ -650,6 +652,12 @@ function ElsewhereRow({ run }: { run: RunningService }) {
     <div className="group/row mx-1 flex select-none items-center gap-1.5 rounded-md py-[3px] pl-4 pr-1 text-[12px] text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)]">
       <StatusGlyph status={run.status} />
       <span className="min-w-0 flex-1 truncate">{run.name}</span>
+      {/* Stop opens before the workspace's chip, as on the services' own rows: the chip stays put. */}
+      <div className={ROW_ACTIONS_CLASS}>
+        <RowButton onClick={() => void stop(run.id)} label={t("services.stop")} danger>
+          <Square size={9} />
+        </RowButton>
+      </div>
       {workspace && (
         <button
           onClick={() => setActiveWorkspace(workspace.id)}
@@ -660,11 +668,6 @@ function ElsewhereRow({ run }: { run: RunningService }) {
           <span className="max-w-[70px] truncate">{workspace.name}</span>
         </button>
       )}
-      <div className={ROW_ACTIONS_CLASS}>
-        <RowButton onClick={() => void stop(run.id)} label={t("services.stop")} danger>
-          <Square size={9} />
-        </RowButton>
-      </div>
     </div>
   );
 }

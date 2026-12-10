@@ -216,6 +216,9 @@ pub const TABLES: &[&str] = &[
     // The artifacts the chats' answers carried (`chat_refs::artifacts`): after their workspace and
     // project, and beside the transcripts they were lifted out of.
     "chat_artifacts",
+    // The mid-turn messages the engines were handed, which a restored conversation still needs to
+    // know (`steer.rs`).
+    "steer_ledger",
     "review_runs",
     "quality_runs",
     "quality_findings",
@@ -247,6 +250,8 @@ pub const TABLES: &[&str] = &[
     // the point of carrying them. See the `aiLearning` group.
     "ai_memories",
     "ai_memory_revisions",
+    // The other workspaces a workspace memory holds in (after the memories it points at).
+    "ai_memory_workspaces",
     "ai_knowledge_collections",
     // The reference repositories the user keeps for the AI surfaces, and where each applies. The
     // clones do not travel: a restore lists them and clones each again on this machine.
@@ -260,6 +265,12 @@ pub const TABLES: &[&str] = &[
     "harness_profiles",
     // The same for a repository's architecture rules.
     "harness_architecture",
+    // The exceptions to HDP rules a person approved for a repository, with their reason: decisions
+    // too, which a restore must not turn back into violations.
+    "hdp_exceptions",
+    // A person's decisions to continue a conversation with incomplete HDP coverage: the record of
+    // who accepted which missing obligations, which a restore must keep with the conversation.
+    "hdp_decisions",
     // Design documents and the AI's proposals on them: drawn by hand, like the diagrams.
     "design_docs",
     "design_proposals",
@@ -274,6 +285,8 @@ pub const TABLES: &[&str] = &[
     // «Investigar»: the saved sources of metrics, logs and traces. Their tokens are in the keychain.
     "observe_sources",
 ];
+
+const MACHINE_LOCAL_PANEL_PAUSE_TABLE: &str = "panel_pauses";
 
 /// Tables that are deliberately *not* in a backup, and the only sanctioned way to be absent from
 /// [`TABLES`].
@@ -320,6 +333,10 @@ pub const TABLES: &[&str] = &[
 /// writing it down compulsory.
 #[allow(dead_code)]
 pub const NEVER_BACKED_UP: &[&str] = &[
+    // Which HDP profile each conversation's sessions were sent, and when: about sessions of this
+    // machine's engines, which a restored machine does not have — it sends every profile afresh.
+    "hdp_profile_revisions",
+    "hdp_deliveries",
     // When each note was last compared with the rest (`note_relations`): a stamp, redone by the
     // next look at the note.
     "note_relation_scans",
@@ -341,6 +358,7 @@ pub const NEVER_BACKED_UP: &[&str] = &[
     "notes_fts_config",
     "workspace_terminals",
     "workspace_bench_tabs",
+    MACHINE_LOCAL_PANEL_PAUSE_TABLE,
     "remote_devices",
     // What those paired devices did on this machine (`remotectl::activity`): a log of acts by
     // pairings that are not restored either, trimmed to the newest few hundred rows anyway.
@@ -478,6 +496,8 @@ pub const CORE_TABLES: &[&str] = &[
     // HDP's approved checks: setup, like the rest of this list.
     "harness_profiles",
     "harness_architecture",
+    "hdp_exceptions",
+    "hdp_decisions",
 ];
 
 /// The optional groups, in the order the panel lists them.
@@ -565,6 +585,7 @@ pub const GROUPS: &[Group] = &[
             "chat_conversations",
             "chat_messages",
             "chat_artifacts",
+            "steer_ledger",
             "workspace_activity",
             "job_history",
             "ai_usage",
@@ -576,6 +597,7 @@ pub const GROUPS: &[Group] = &[
         tables: &[
             "ai_memories",
             "ai_memory_revisions",
+            "ai_memory_workspaces",
             "ai_knowledge_collections",
             "reference_repos",
             "reference_repo_workspaces",

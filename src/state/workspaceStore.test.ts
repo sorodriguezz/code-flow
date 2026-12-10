@@ -37,7 +37,8 @@ async function boot(identity: Identity, settings: Record<string, string>) {
         case "list_workspaces":
           return Promise.resolve(WORKSPACES);
         case "list_projects":
-          return Promise.resolve(PROJECTS[args.workspaceId] ?? []);
+          // Copies, as the backend hands back: every read is new objects for the same rows.
+          return Promise.resolve((PROJECTS[args.workspaceId] ?? []).map((project) => ({ ...project })));
         case "get_setting":
           return Promise.resolve(settings[args.key] ?? null);
         case "set_setting":
@@ -115,5 +116,70 @@ describe("where a window opens", () => {
   it("nothing recorded anywhere is the one case that lands on the first workspace", async () => {
     const result = await boot({ label: NOTES, main: false, openedIn: null }, {});
     expect(result.activeWorkspaceId).toBe("ws-a");
+  });
+});
+
+/**
+ * A switch to a workspace whose repositories are already loaded lands on one in the same update.
+ *
+ * Pinned because the gap is invisible in the state a test usually reads: `activeProjectId` ends up
+ * right either way, but while it was `null` the main column unmounted every repository view and
+ * mounted them all again — the stall people felt on every workspace switch.
+ */
+describe("switching workspace", () => {
+  beforeEach(() => {
+    vi.resetModules();
+  });
+
+  async function main() {
+    await boot({ label: "main", main: true, openedIn: null }, { last_active_workspace_id: "ws-b" });
+    const { useWorkspaceStore } = await import("./workspaceStore");
+    return useWorkspaceStore;
+  }
+
+  it("back to a loaded workspace, its last picked repository is active at once", async () => {
+    const store = await main();
+    store.getState().setActiveProject("p-b2");
+    await store.getState().loadProjects("ws-a");
+    store.getState().setActiveWorkspace("ws-a");
+    expect(store.getState().activeProjectId).toBe("p-a1");
+
+    store.getState().setActiveWorkspace("ws-b");
+    expect(store.getState().activeProjectId).toBe("p-b2");
+  });
+
+  it("after boot every workspace is ready, so even a first switch lands at once", async () => {
+    const store = await main();
+    await vi.waitFor(() => expect(store.getState().projectsByWorkspace["ws-c"]).toBeDefined());
+    store.getState().setActiveWorkspace("ws-c");
+    expect(store.getState().activeProjectId).toBe("p-c1");
+  });
+
+  it("a satellite does not read ahead: a workspace it never loaded still waits for its list", async () => {
+    await boot({ label: NOTES, main: false, openedIn: "ws-b" }, {});
+    const { useWorkspaceStore: store } = await import("./workspaceStore");
+    store.getState().setActiveWorkspace("ws-c");
+    expect(store.getState().activeProjectId).toBeNull();
+    await vi.waitFor(() => expect(store.getState().activeProjectId).toBe("p-c1"));
+  });
+
+  it("a re-read that changed nothing hands back the very same rows", async () => {
+    const store = await main();
+    const before = store.getState().projectsByWorkspace["ws-b"];
+    const active = store.getState().activeProject();
+    await store.getState().loadProjects("ws-b");
+    expect(store.getState().projectsByWorkspace["ws-b"]).toBe(before);
+    expect(store.getState().activeProject()).toBe(active);
+  });
+
+  it("focusing a repository of a loaded workspace never passes through no repository", async () => {
+    const store = await main();
+    await store.getState().loadProjects("ws-a");
+    const seen: Array<string | null> = [];
+    const stop = store.subscribe((state) => seen.push(state.activeProjectId));
+    await store.getState().focusProject("ws-a", "p-a1");
+    stop();
+    expect(seen).not.toContain(null);
+    expect(store.getState().activeProjectId).toBe("p-a1");
   });
 });

@@ -547,6 +547,14 @@ async fn turn(
     // as it always did — read-only by request, which is what the app says of this engine
     // (`AiEngine::enforces_read_only`) — and the log says so.
     if let Err(error) = enter_mode(connection, &session, &opened, needs).await {
+        // A text-only turn (HDP holding it) is not run on the agent's own mode: that mode reaches
+        // the repository by absolute path from any folder (opencode 2.4.6, measured 2026-12-09).
+        if inv.text_only {
+            close(connection, &session).await;
+            // Not on this server, then: the CLI runs it (`--agent`, its own server), which needs no
+            // session mode — a title or Codi on an older opencode still works, held or not.
+            return Turn::NoSession(format!("{} no entró en su modo sin herramientas: {}", engine.label(), short(&error, 120)));
+        }
         if let Some(ctx) = ctx {
             ai_runs::emit_line(ctx, "stdout", &note(&format!("{} no entró en su modo de solo lectura ({}): este turno lo es por instrucción, no por garantía.", engine.label(), short(&error, 120))));
         }
@@ -859,6 +867,9 @@ async fn enter_mode(connection: &Connection, session: &str, opened: &Value, need
     };
     let target = match needs.mode.as_deref() {
         Some(mode) if mode == current => return Ok(()),
+        // A mode the server does not list is not set: a server that took an unknown value in silence
+        // would run the turn on its default agent.
+        Some(mode) if !offered.iter().any(|offered| offered == mode) => return Err(format!("the server offers no «{mode}» mode")),
         Some(mode) => mode.to_string(),
         // Left in a mode of the app's own: back to the agent's first mode that is not one.
         None if needs.own_modes.contains(&current) => match offered.iter().find(|mode| !needs.own_modes.contains(mode)) {
@@ -967,6 +978,9 @@ struct Policy {
     root: String,
     /// The app's MCP servers this turn was given, by name — their tools are judged as theirs.
     servers: Vec<String>,
+    /// A text-only turn: it answers from its brief, so every tool it asks for is refused — a read
+    /// too, since an empty folder does not keep a path out of reach.
+    text_only: bool,
 }
 
 impl Policy {
@@ -979,6 +993,7 @@ impl Policy {
             sandboxed: engine.id() == "gemini" && read_only,
             root: inv.cwd.unwrap_or_default().to_string(),
             servers,
+            text_only: inv.text_only,
         }
     }
 }
@@ -998,6 +1013,9 @@ enum Decision {
 /// `mcp__<server>__<tool>` name when it is one of the app's MCP servers'. Pure, so it is tested as
 /// a table.
 fn decide(policy: &Policy, kind: &str, command: Option<&str>, title: &str, mcp: Option<&str>) -> Decision {
+    if policy.text_only {
+        return Decision::Deny;
+    }
     // The app's own servers first: Claude Code is handed them pre-approved (`codemap::mcp::allow_rule`),
     // agy asks — and the answer has to be the same.
     if let Some(tool) = mcp {
@@ -1079,9 +1097,13 @@ async fn answer_request(connection: &Connection, id: Value, method: &str, params
         .find(|name| name.starts_with("mcp__"));
     // HDP, where it is on: the open task's protected and allowed paths, and the packages an install
     // would add. Before the turn's own policy — «Completo» does not lift the task's contract.
-    let decision = match hdp_refusal(policy, kind, command.as_deref(), tool).await {
-        Some(_) => Decision::Deny,
-        None => decide(policy, kind, command.as_deref(), &title, named.as_deref()),
+    // The turn's own policy first: an edit it refuses anyway must not use up HDP's «once».
+    let decision = match decide(policy, kind, command.as_deref(), &title, named.as_deref()) {
+        Decision::Deny => Decision::Deny,
+        other => match hdp_refusal(policy, kind, command.as_deref(), tool).await {
+            Some(_) => Decision::Deny,
+            None => other,
+        },
     };
     let allowed = match decision {
         Decision::Allow => true,
@@ -1105,7 +1127,9 @@ async fn answer_request(connection: &Connection, id: Value, method: &str, params
     (!allowed).then(|| command.unwrap_or(title))
 }
 
-/// What the standards refuse of an ACP tool call, once — see `standards::tools::placement_refusal`.
+/// What the standards refuse of an ACP tool call, once — a misplaced new file or a demonstrated
+/// violation in the lines it adds; see `standards::tools::write_refusal`. A possible violation is
+/// recorded, not refused: ACP's answer carries no text with a yes.
 async fn hdp_refusal(policy: &Policy, kind: &str, _command: Option<&str>, tool: &Value) -> Option<String> {
     if kind != "edit" {
         return None;
@@ -1120,7 +1144,8 @@ async fn hdp_refusal(policy: &Policy, kind: &str, _command: Option<&str>, tool: 
         .or_else(|| path.parent().and_then(|dir| dir.canonicalize().ok()).map(|dir| dir.join(path.file_name().unwrap_or_default())))
         .unwrap_or(path);
     let root = policy.root.clone();
-    tokio::task::spawn_blocking(move || crate::standards::tools::placement_refusal(&root, &resolved)).await.ok().flatten()
+    let (input, diffs) = (tool["rawInput"].clone(), tool["content"].clone());
+    tokio::task::spawn_blocking(move || crate::standards::tools::write_refusal(&root, &resolved, &input, Some(&diffs), false)).await.ok().flatten()
 }
 
 /// The shell line a tool call runs, by the names the three agents give it.
@@ -1558,7 +1583,21 @@ mod tests {
     }
 
     fn policy(acts: bool, full: bool, grounding: bool, sandboxed: bool) -> Policy {
-        Policy { acts, full, grounding, sandboxed, root: "/r".into(), servers: vec![] }
+        Policy { acts, full, grounding, sandboxed, root: "/r".into(), servers: vec![], text_only: false }
+    }
+
+    /// HDP's held turn on an engine that only asks to stay read-only: nothing it asks for runs, a read
+    /// by absolute path, a looking shell line and a server's tool included, «Completo» or not.
+    #[test]
+    fn a_text_only_turn_is_refused_every_tool_it_asks_for() {
+        for sandboxed in [false, true] {
+            let mut held = policy(true, true, false, sandboxed);
+            held.text_only = true;
+            for kind in ["read", "search", "fetch", "edit", "execute", "delete", "move", "other"] {
+                assert_eq!(decide(&held, kind, Some("cat /repo/src/secret.ts"), "t", None), Decision::Deny, "{kind}");
+            }
+            assert_eq!(decide(&held, "other", None, "t", Some(&format!("mcp__{}__find_symbol", crate::codemap::mcp::SERVER_NAME))), Decision::Deny);
+        }
     }
 
     #[test]

@@ -136,7 +136,7 @@ impl Runner<'_> {
                 };
                 let mut stop = None;
                 if let Some(scope) = crate::ai_runs::current() {
-                    crate::ai_runs::emit_engine(&scope, "local", label, model, None);
+                    crate::ai_runs::emit_engine(&scope, "local", label, model, None, None);
                     stop = crate::ai_runs::subscribe(&scope.run_id);
                 }
                 // Minutes are read later, not watched: background work in the local-model queue.

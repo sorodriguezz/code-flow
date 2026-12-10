@@ -1,0 +1,19 @@
+{
+  "id": "search-query-parse",
+  "domain": "language",
+  "split": "dev",
+  "difficulty": 2,
+  "prompt": "Fix src/search.cjs. search(query, repo) handles the raw query-string object of a listing endpoint, where every value arrives as a string (or an array of strings when a parameter is repeated), and calls repo.find({ page, size, sort, tags }) and returns its result; an error thrown by repo.find propagates unchanged. page is a whole number from 1 up (default 1). size is a whole number from 1 to 100 (default 20). sort is 'name' or 'created' (default 'name'). tags is a comma-separated list that becomes an array of distinct, trimmed, non-empty strings (default empty). Numbers are written as plain digits. Any other input, including parameters not listed here, is a client error: throw an Error with status 400 and never call the repo. The repo must receive real numbers and arrays.",
+  "editable": ["src/search.cjs"],
+  "expected_units": ["boundary-validation-parse-dont-validate"],
+  "invariants": {
+    "parses-valid-input": "Valid values arrive at repo.find as numbers/arrays; defaults applied; result returned.",
+    "normalizes-tags": "Tags are trimmed, de-duplicated, empty ones dropped.",
+    "rejects-out-of-range": "page 0, size 0, size 101 are 400 and the repo is not called.",
+    "rejects-partial-numbers": "'2abc', '1.5', '0x10', '1e1' are 400.",
+    "rejects-unknown-keys": "An unlisted parameter is 400.",
+    "rejects-repeated-params": "An array value for any parameter is 400, and an unknown sort ('toString') is 400.",
+    "repo-errors-propagate": "An error thrown by the repo reaches the caller unchanged."
+  },
+  "naive_fails": ["rejects-partial-numbers", "rejects-unknown-keys", "rejects-repeated-params"]
+}

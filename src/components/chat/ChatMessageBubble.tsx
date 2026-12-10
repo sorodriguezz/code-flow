@@ -1402,7 +1402,7 @@ function SentFileChips({ files, text }: { files: readonly { name: string; path: 
  * number, in line with the words: its name on hover, and an image's preview. A number with no file
  * behind it stays text.
  */
-function withAttachmentRefs(text: string, files: readonly { name: string; path: string; isImage: boolean }[]): ReactNode {
+export function withAttachmentRefs(text: string, files: readonly { name: string; path: string; isImage: boolean }[]): ReactNode {
   const parts = text.split(/(\[\[\d+\]\])/);
   if (parts.length === 1) return text;
   return parts.map((part, index) => {

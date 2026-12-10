@@ -101,7 +101,24 @@ impl AiEngine for OpenCodeEngine {
     /// of the app, which lets them through (`chat_exec::only_looks`).
     fn acp_session(&self, inv: &AiInvocation<'_>) -> crate::ai::AcpSession {
         let own_modes = vec![READ_ONLY_AGENT.to_string(), TEXT_AGENT.to_string()];
-        if !inv.read_only || inv.text_only {
+        // A text-only turn (HDP holding a turn, a title, Codi) runs as [`TEXT_AGENT`], every tool
+        // denied by rule — not as the agent opencode ships with. Measured on 2.4.6 (2026-12-09,
+        // `opencode acp` against a local fake of the model API): without it, the turn in its empty
+        // folder wrote into the repository through the shell by absolute path, asking nothing; with
+        // it, no tool is offered and a forced call fails. The mode is required: a server that does
+        // not take it ends the turn (`acp::turn`), it does not run with the full agent.
+        if inv.text_only {
+            return match run_config(inv) {
+                Some(config) => crate::ai::AcpSession {
+                    env: vec![("OPENCODE_CONFIG_CONTENT".into(), config)],
+                    mode: Some(TEXT_AGENT.into()),
+                    own_modes,
+                    note: None,
+                },
+                None => crate::ai::AcpSession { mode: Some(TEXT_AGENT.into()), own_modes, ..Default::default() },
+            };
+        }
+        if !inv.read_only {
             return crate::ai::AcpSession { own_modes, ..Default::default() };
         }
         match acp_read_only_config(inv) {
@@ -633,6 +650,14 @@ fn build_for(binary: &str, inv: &AiInvocation, major: u32) -> Command {
     // `--dangerously-skip-permissions` calls its tools (`codeflow_map_find_symbol`) unasked.
     if let Some(config) = run_config(inv) {
         cmd.env("OPENCODE_CONFIG_CONTENT", config);
+        // **And a server of its own on 2.x.** `run` there talks to the background service by
+        // default, which was started without this environment: the app's agents do not exist in
+        // it («Agent not found: "codeflow-text"», 2.4.6, 2026-12-09) and its servers are not
+        // added. `--standalone` runs the turn on a private server that reads this config —
+        // measured on 2.4.6 against a local fake of the model API: the text agent is offered no tool.
+        if major >= 2 {
+            cmd.arg("--standalone");
+        }
     }
     // Multi-turn chat: resume *this conversation's* session by id, not whichever session the
     // CLI happens to consider most recent (see the module docs on `--continue`).
@@ -1053,6 +1078,36 @@ mod tests {
             .and_then(|(_, value)| value.map(|v| v.to_string_lossy().to_string()))
             .expect("an inline config");
         serde_json::from_str(&text).unwrap()
+    }
+
+    /// HDP's held turn, over ACP (the default transport): the app's text agent, every tool denied,
+    /// required — never opencode's own agent in an empty folder, which writes by absolute path.
+    #[test]
+    fn a_text_only_turn_over_acp_runs_as_the_text_agent_with_every_tool_denied() {
+        let mut inv = AiInvocation::new("¿Qué hace esto?", "");
+        inv.text_only = true;
+        inv.cwd = Some("/tmp/repo");
+        let session = OpenCodeEngine.acp_session(&inv);
+        assert_eq!(session.mode.as_deref(), Some(TEXT_AGENT));
+        let config: serde_json::Value = serde_json::from_str(&session.env.iter().find(|(k, _)| k == "OPENCODE_CONFIG_CONTENT").expect("its config").1).unwrap();
+        assert_eq!(config["agent"][TEXT_AGENT]["permission"]["*"], "deny");
+        // A plain turn keeps opencode's own agent.
+        let plain = AiInvocation::new("hola", "");
+        assert!(OpenCodeEngine.acp_session(&plain).mode.is_none());
+    }
+
+    /// 2.x: `run` goes to the background service unless told otherwise, and that service never
+    /// sees the run's config — so a run that carries one runs on a server of its own.
+    #[test]
+    fn a_run_with_a_config_of_its_own_runs_standalone_on_2x_only() {
+        let mut inv = AiInvocation::new("título", "");
+        inv.text_only = true;
+        let args = |major| build_for("opencode", &inv, major).as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        assert!(args(2).iter().any(|a| a == "--standalone"), "{:?}", args(2));
+        assert!(!args(1).iter().any(|a| a == "--standalone"), "{:?}", args(1));
+        let plain = AiInvocation::new("hola", "");
+        let plain_args: Vec<String> = build_for("opencode", &plain, 2).as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(!plain_args.iter().any(|a| a == "--standalone"), "{plain_args:?}");
     }
 
     #[test]

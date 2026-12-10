@@ -17,6 +17,10 @@ use std::path::{Component, Path};
 
 use serde::{Deserialize, Serialize};
 
+pub mod compiler;
+#[cfg(test)]
+mod continuity;
+pub mod handoff;
 pub mod need;
 pub mod on_demand;
 pub mod pinned;

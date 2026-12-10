@@ -1,8 +1,12 @@
-import { Clock, Paperclip, Pause, Pencil, Play, Puzzle, X } from "lucide-react";
+import { Clock, Paperclip, Pause, Pencil, Play, Puzzle, SendHorizontal, X } from "lucide-react";
 import { SteerTicks } from "./SteerTicks";
 import { Tooltip } from "../common/Tooltip";
 import type { QueueHold, QueuedChatMessage } from "../../state/chatQueueStore";
 import { useT } from "../../state/languageStore";
+import { withAttachmentRefs } from "./ChatMessageBubble";
+import { AttachmentNumber } from "./AttachmentBar";
+import { ImageChipHover } from "./ImageChipHover";
+import { markersAsNames } from "../../lib/attachmentMarkers";
 
 /**
  * A conversation's queue as a composer is handed it — the same five things in both chats, so
@@ -17,6 +21,9 @@ export interface ComposerQueue {
   /** Takes one back out of the queue; the composer puts its text and skill in the box. */
   onEdit: (id: string) => QueuedChatMessage | null;
   onResume: () => void;
+  /** «Enviar ahora»: pauses the running turn and sends this message first. Absent where a turn
+   *  cannot be paused. */
+  onSendNow?: (id: string) => void;
   /** Drops the whole queue — offered with resume when it came back from a restart. */
   onDiscardAll?: () => void;
   autoResumeAt?: number | null;
@@ -145,11 +152,21 @@ export function QueuedMessages({ queue }: { queue: ComposerQueue }) {
               <SteerTicks stage="queued" />
             ) : null}
             <span
-              title={item.text}
+              title={item.attachments?.length ? markersAsNames(item.text, item.attachments) : item.text}
               className={`min-w-0 flex-1 truncate ${item.command ? "font-mono text-[12px]" : ""}`}
             >
-              {item.text}
+              {item.attachments && item.attachments.length > 0 && !item.command
+                ? withAttachmentRefs(item.text, item.attachments)
+                : item.text}
             </span>
+            {item.delivery === "uncertain" && (
+              <span
+                title={t("chat.queueUncertainHint")}
+                className="shrink-0 text-[11px] font-medium text-[var(--cf-warning)]"
+              >
+                {t("chat.queueUncertain")}
+              </span>
+            )}
             {item.skill && (
               <span
                 title={t("chat.skillPicked")}
@@ -160,13 +177,31 @@ export function QueuedMessages({ queue }: { queue: ComposerQueue }) {
               </span>
             )}
             {item.attachments && item.attachments.length > 0 && (
-              <span
-                title={item.attachments.map((file) => file.name).join("\n")}
-                className="flex shrink-0 items-center gap-0.5 text-[11px] tabular-nums text-[var(--cf-text-muted)]"
-              >
+              <span className="flex shrink-0 items-center gap-1 text-[11px] text-[var(--cf-text-muted)]">
                 <Paperclip size={10} className="shrink-0" />
-                {item.attachments.length}
+                {item.attachments.map((file, index) =>
+                  file.isImage ? (
+                    <ImageChipHover key={file.id} path={file.path} name={file.name} className="flex cursor-pointer items-center">
+                      <AttachmentNumber n={index + 1} />
+                    </ImageChipHover>
+                  ) : (
+                    <span key={file.id} title={`${file.name}\n${file.path}`} className="flex items-center">
+                      <AttachmentNumber n={index + 1} />
+                    </span>
+                  ),
+                )}
               </span>
+            )}
+            {queue.onSendNow && (
+              <button
+                type="button"
+                onClick={() => queue.onSendNow?.(item.id)}
+                title={t("chat.queueSendNow")}
+                aria-label={t("chat.queueSendNow")}
+                className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--cf-text-muted)] transition-colors hover:bg-[var(--cf-hover)] hover:text-[var(--cf-accent)]"
+              >
+                <SendHorizontal size={11} />
+              </button>
             )}
             <button
               type="button"

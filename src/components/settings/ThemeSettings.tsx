@@ -265,6 +265,73 @@ function TransparencyControl() {
   );
 }
 
+/**
+ * The neon glow on the accent (macOS only): Sí/No, and how bright once it is Sí. Painted only in
+ * dark mode — the switch is kept in light mode and says so, rather than vanishing.
+ *
+ * Same draft-then-save slider as `TransparencyControl`: dragging repaints, releasing saves.
+ */
+function NeonControl() {
+  const t = useT();
+  const resolved = useThemeStore((s) => s.resolved);
+  const enabled = useAccentStore((s) => s.neon);
+  const level = useAccentStore((s) => s.neonLevel);
+  const setNeon = useAccentStore((s) => s.setNeon);
+  const setNeonLevel = useAccentStore((s) => s.setNeonLevel);
+  const previewNeon = useAccentStore((s) => s.previewNeon);
+  const [draft, setDraft] = useState<number | null>(null);
+  const shown = draft ?? level;
+
+  const commit = () => {
+    if (draft === null) return;
+    void setNeonLevel(draft);
+    setDraft(null);
+  };
+
+  return (
+    <div className="space-y-3 border-t border-[var(--cf-border)] pt-3">
+      <div className="flex flex-wrap items-center gap-3">
+        <span className="w-[72px] shrink-0 text-[13px] text-[var(--cf-text)]">{t("settings.accentNeon")}</span>
+        <Segmented
+          ariaLabel={t("settings.accentNeon")}
+          layoutId="cf-neon-switch"
+          value={enabled ? "on" : "off"}
+          onChange={(value) => void setNeon(value === "on")}
+          options={[
+            { value: "on", label: t("settings.accentNeonOn") },
+            { value: "off", label: t("settings.accentNeonOff") },
+          ]}
+        />
+      </div>
+      {enabled && (
+        <label className="flex items-center gap-2.5">
+          <span className="w-[72px] shrink-0 text-[13px] text-[var(--cf-text)]">{t("settings.accentNeonLevel")}</span>
+          <input
+            type="range"
+            min={0}
+            max={100}
+            step={1}
+            value={shown}
+            onChange={(event) => {
+              const value = Number(event.target.value);
+              setDraft(value);
+              previewNeon(value);
+            }}
+            onPointerUp={commit}
+            onKeyUp={commit}
+            onBlur={commit}
+            className="w-full max-w-[280px] accent-[var(--cf-accent)]"
+          />
+          <span className="w-10 shrink-0 text-right text-[12px] tabular-nums text-[var(--cf-text-muted)]">{shown}%</span>
+        </label>
+      )}
+      {enabled && resolved !== "dark" && (
+        <p className="text-[12px] leading-snug text-[var(--cf-text-muted)]">{t("settings.accentNeonDarkOnly")}</p>
+      )}
+    </div>
+  );
+}
+
 /** The selected scheme, shown in a collapsed header: its name next to a chip painted in its own
  * background and border, so the palette is recognizable before opening anything. */
 function ThemeSummary({ mode }: { mode: "light" | "dark" }) {
@@ -273,7 +340,7 @@ function ThemeSummary({ mode }: { mode: "light" | "dark" }) {
   const syntaxId = useThemeStore((s) => (mode === "dark" ? s.darkSyntaxId : s.lightSyntaxId));
   const theme = findTheme(id, mode);
   // Named only when it is not the scheme's own, so an untouched setting reads exactly as before.
-  const syntax = syntaxId && syntaxId !== theme.id ? findSyntax(syntaxId) : undefined;
+  const syntax = syntaxId && syntaxId !== theme.id ? findSyntax(syntaxId, mode) : undefined;
   return (
     <>
       <span
@@ -342,21 +409,6 @@ function CodeSample({ tokens, word }: { tokens: CodeTheme["tokens"]; word: strin
   );
 }
 
-/**
- * Whose code colours a mode uses, picked apart from its scheme (user, 2026-12-07). Every card is
- * painted on the *chosen scheme's* ground with the candidate's syntax, so what the card shows is the
- * combination you would get — including the pairings where a comment colour sinks into the
- * background, which is the one way this can go wrong.
- *
- * Every syntax is offered in both modes (user, 2026-12-08): a dark scheme's colours over a light
- * ground and the other way round. The mode's own family comes first, in the order the theme grid
- * uses, then the other family under a small heading — drawn on this mode's ground like the rest, so
- * a dark syntax in the light section shows exactly the light frame it would land on.
- *
- * The cards stay in that order whatever scheme is picked: only the marks move. The picked scheme's
- * own syntax is its own card, tagged «Del tema», and picking it stores `OWN_SYNTAX` — it used to be
- * a separate first card, which reshuffled the grid on every theme change (user, 2026-12-07).
- */
 function SyntaxGrid({ mode }: { mode: "light" | "dark" }) {
   const t = useT();
   const themeId = useThemeStore((s) => (mode === "dark" ? s.darkThemeId : s.lightThemeId));
@@ -365,7 +417,7 @@ function SyntaxGrid({ mode }: { mode: "light" | "dark" }) {
   const ground = findTheme(themeId, mode);
   // The scheme whose syntax is in force — the ground's own when nothing else is picked.
   const picked = syntaxId || ground.id;
-  const other = mode === "dark" ? "light" : "dark";
+  const themes = themesFor(mode);
 
   const card = (theme: CodeTheme) => {
     const selected = theme.id === picked;
@@ -400,11 +452,7 @@ function SyntaxGrid({ mode }: { mode: "light" | "dark" }) {
     <div className="mt-5">
       <div className="mb-1 text-[12.5px] font-semibold text-[var(--cf-text)]">{t("settings.syntax")}</div>
       <p className="mb-2.5 text-[12px] text-[var(--cf-text-muted)]">{t("settings.syntaxHint")}</p>
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">{themesFor(mode).map(card)}</div>
-      <div className="mb-2 mt-4 text-[11.5px] font-medium text-[var(--cf-text-muted)]">
-        {t(other === "dark" ? "settings.syntaxFromDark" : "settings.syntaxFromLight")}
-      </div>
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">{themesFor(other).map(card)}</div>
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">{themes.map(card)}</div>
     </div>
   );
 }
@@ -467,7 +515,10 @@ export function ThemeSettings() {
 
               {/* The picker says what an accent is for in its own first line. */}
               <PaneBlock title={t("settings.accentColor")}>
-                <AccentPicker />
+                <div className="space-y-3">
+                  <AccentPicker />
+                  {platform === "macos" && <NeonControl />}
+                </div>
               </PaneBlock>
 
               {glassAvailable && (

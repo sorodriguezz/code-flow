@@ -157,24 +157,31 @@ pub fn blocks(conn: &Connection, workspace_id: &str, roots: &[Root<'_>], pins: &
         .collect()
 }
 
-/// The pins a turn carries, appended to `message`: each said through `said` (so a resumed session
-/// gets only what it does not hold), under one heading. Returns the sources of the files sent.
+/// The pins a turn carries, appended to `message` through the compiler as a turn does — what the
+/// tests read. Returns the sources of the files sent.
+#[cfg(test)]
 pub fn append(message: &mut String, said: &mut crate::context::said::Blocks, blocks: Vec<(&'static str, String, Option<ContextSource>)>) -> Vec<ContextSource> {
-    let mut sources = Vec::new();
-    let mut headed = false;
-    for (kind, text, source) in blocks {
-        let fresh = said.say(kind, &text);
-        if fresh.is_empty() {
-            continue;
-        }
-        if !headed {
-            message.push_str(HEAD);
-            headed = true;
-        }
-        message.push_str(fresh);
-        sources.extend(source);
+    use crate::context::compiler::{Budget, Compiler};
+    let mut compiler = Compiler::new(false, Budget::for_window(None));
+    for piece in pieces(blocks) {
+        compiler.add(piece);
     }
-    sources
+    compiler.finish(message, said).1
+}
+
+/// The pins as pieces for the compiler (`context::compiler`): what [`append`] does, decided with
+/// the rest of the turn. A pinned instruction is the user's and is never cut; a pinned file or
+/// note is what the question is about.
+pub fn pieces(blocks: Vec<(&'static str, String, Option<ContextSource>)>) -> Vec<crate::context::compiler::Piece> {
+    use crate::context::compiler::{Origin, Piece, Scope, Tier};
+    blocks
+        .into_iter()
+        .map(|(kind, text, source)| {
+            let instruction = text.starts_with("\n\n### Instrucciones fijadas");
+            let (origin, tier) = if instruction { (Origin::UserInstruction, Tier::Mandatory) } else { (Origin::Knowledge, Tier::Essential) };
+            Piece::new(kind, origin, tier, text).said(Scope::Conversation).head(HEAD, "").sources(source)
+        })
+        .collect()
 }
 
 #[cfg(test)]

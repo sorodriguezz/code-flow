@@ -63,6 +63,8 @@ pub fn key_for(project_id: &str, root: &Path) -> String {
 
 struct State {
     masked: Arc<HashSet<String>>,
+    /// The masked files that exist in the worktree: what is read into the overlay's collection.
+    files: Arc<Vec<String>>,
     at: Instant,
 }
 
@@ -112,8 +114,13 @@ pub fn refresh(overlay: &Overlay, force: bool) -> Result<Option<index::Refreshed
         return Ok(None);
     }
     let Some(_claim) = fresh::claim(&overlay.key) else { return Ok(None) };
-    let fresh_enough = STATES.lock().ok().and_then(|states| states.get(&overlay.key).map(|s| s.at.elapsed() < STALE)).unwrap_or(false);
-    if fresh_enough && !force {
+    let trusted = STATES.lock().ok().and_then(|states| states.get(&overlay.key).map(|s| (s.at.elapsed() < STALE, s.files.clone())));
+    if let (Some((true, files)), false) = (&trusted, force) {
+        // The set of changed files is trusted for [`STALE`] — measuring it is a git status of two
+        // checkouts — but the files in it are read again whenever they changed: a stat each, so a
+        // second edit of the same file a moment after the first is never answered as it was.
+        let head = super::sources::head_of(&overlay.root);
+        index::refresh_files(&mut index::Global, &overlay.key, &overlay.root, files, Some(head.as_deref().unwrap_or_default()))?;
         return Ok(None);
     }
     let Some(masked) = changes(&overlay.main, &overlay.root) else { return Ok(None) };
@@ -122,17 +129,55 @@ pub fn refresh(overlay: &Overlay, force: bool) -> Result<Option<index::Refreshed
     let head = super::sources::head_of(&overlay.root);
     let done = index::refresh_files(&mut index::Global, &overlay.key, &overlay.root, &files, Some(head.as_deref().unwrap_or_default()))?;
     if let Ok(mut states) = STATES.lock() {
-        states.insert(overlay.key.clone(), State { masked: Arc::new(masked), at: Instant::now() });
+        states.insert(overlay.key.clone(), State { masked: Arc::new(masked), files: Arc::new(files), at: Instant::now() });
     }
     Ok(Some(done))
 }
 
 /// `found` without the project's passages the overlay masks — the files the worktree changed or
-/// deleted, as the main checkout has them. Untouched when the changes are not measured yet.
+/// deleted, as the main checkout has them.
+///
+/// **While the worktree's changes are not measured** (the first measure has not finished, or git
+/// could not compute them) the project's passages are left out altogether: without the list of what
+/// the worktree changed they are the main checkout's files, which a worktree may have rewritten or
+/// deleted, and handing them over as the worktree's was the 3.0.5 behaviour this replaces. The answer
+/// says it is partial ([`measured`]); the passages the overlay itself holds are still found.
 pub fn mask(overlay: Option<&Overlay>, found: Vec<Found>) -> Vec<Found> {
     let Some(overlay) = overlay else { return found };
-    let Some(masked) = masked(&overlay.key) else { return found };
+    let Some(masked) = masked(&overlay.key) else {
+        return found.into_iter().filter(|f| f.collection != overlay.base).collect();
+    };
     found.into_iter().filter(|f| !(f.collection == overlay.base && masked.contains(&f.path))).collect()
+}
+
+/// Whether the worktree's changes have been measured — what lets the project's passages stand for it.
+pub fn measured(overlay: &Overlay) -> bool {
+    masked(&overlay.key).is_some()
+}
+
+/// What a search must leave out of the project's collection before it ranks: the paths the overlay
+/// masks.
+pub fn hidden(overlay: Option<&Overlay>) -> Option<(String, Arc<HashSet<String>>)> {
+    let overlay = overlay?;
+    masked(&overlay.key).map(|paths| (overlay.base.clone(), paths))
+}
+
+/// Whether a passage of the project's index that the overlay does **not** mask is nevertheless not
+/// what the worktree holds now: the worktree changed that file after its changes were last measured
+/// ([`STALE`] trusts them for a few seconds), so the project's passage would be answered for a file
+/// that reads differently here. Compared by content, for the few files a search found — the overlay's
+/// own collection is checked like any file collection (`super::stale_hits`).
+pub fn diverged(overlay: &Overlay, found: &[Found]) -> bool {
+    let Some(masked) = masked(&overlay.key) else { return false };
+    let mut seen: HashSet<&str> = HashSet::new();
+    found.iter().filter(|f| f.collection == overlay.base && !masked.contains(&f.path) && seen.insert(f.path.as_str())).any(|f| {
+        let (mine, theirs) = (std::fs::read(overlay.root.join(&f.path)), std::fs::read(overlay.main.join(&f.path)));
+        match (mine, theirs) {
+            (Ok(a), Ok(b)) => a != b,
+            (Err(a), Err(b)) => a.kind() != b.kind(),
+            _ => true,
+        }
+    })
 }
 
 /// How many files the overlay reads from the worktree, once measured.

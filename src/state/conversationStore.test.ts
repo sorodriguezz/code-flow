@@ -7,6 +7,7 @@ import {
   revealedLength,
   startTypewriter,
   questionBehind,
+  keepUnchanged,
   traceOf,
   useConversationStore,
   type ConversationMessage,
@@ -455,6 +456,31 @@ describe("messages sent while a turn runs", () => {
     expect(queueHold(KEY)).toBe("error");
   });
 
+  it("sends the chosen message first when a Codex turn finishes as it is paused", async () => {
+    const id = "c-1";
+    const session = useConversationStore.getState().byConversation[id];
+    useConversationStore.setState({ byConversation: { [id]: { ...session, provider: "codex" } } });
+    const store = useConversationStore.getState();
+    store.submit(id, "running");
+    store.submit(id, "older");
+    store.submit(id, "send now");
+    const [, chosen] = queuedMessages(KEY);
+    store.sendQueuedNow(id, chosen.id);
+    await flush();
+    const pause = backend.calls.find((call) => call.cmd === "pause_ai_run");
+    expect(pause).toBeDefined();
+
+    answer(id);
+    await flush();
+    expect(sent()).toEqual(["c-1: running", "c-1: send now"]);
+    expect(queued()).toEqual(["older"]);
+
+    answer(id);
+    await flush();
+    answer(id);
+    await flush();
+  });
+
   it("holds the queue when the user stops the turn", async () => {
     const store = useConversationStore.getState();
     store.submit("c-1", "one");
@@ -555,5 +581,44 @@ describe("messages sent while a turn runs", () => {
     compaction.resolve({ summary: "s", through_turn: 1, before_chars: 100, after_chars: 10 });
     await flush();
     expect(sent()).toEqual(["c-1: one", "c-1: two"]);
+  });
+});
+
+describe("reopening a conversation", () => {
+  const row = (id: string, over: Partial<ConversationMessage> = {}): ConversationMessage =>
+    ({ id, conversationId: "c-9", turn: 1, role: "assistant", content: `answer ${id}`, isError: false, isCancelled: false, createdAt: "2026-12-09T10:00:00Z", ...over }) as ConversationMessage;
+
+  /** Pinned because the cost was invisible in the state: the transcript came back equal, but as new
+   *  objects, and every memoised turn of a long chat drew itself again. */
+  it("a re-read that says the same hands back the objects memory had", () => {
+    const held = [row("a"), row("b")];
+    expect(keepUnchanged(held, [row("a"), row("b")])).toBe(held);
+  });
+
+  it("only what changed is new: an edited answer and a turn that arrived elsewhere", () => {
+    const held = [row("a"), row("b")];
+    const merged = keepUnchanged(held, [row("a"), row("b", { content: "edited" }), row("c")]);
+    expect(merged[0]).toBe(held[0]);
+    expect(merged[1]).not.toBe(held[1]);
+    expect(merged[1].content).toBe("edited");
+    expect(merged[2].id).toBe("c");
+  });
+
+  it("a turn of this session keeps its trace; one that can fetch a trace memory lacks is replaced", () => {
+    const live = row("a", { trace: [{ kind: "text", text: "step" }] as unknown as ConversationMessage["trace"] });
+    expect(keepUnchanged([live], [row("a", { traceId: "a" })])[0]).toBe(live);
+    const bare = row("b");
+    expect(keepUnchanged([bare], [row("b", { traceId: "b" })])[0].traceId).toBe("b");
+  });
+
+  it("a conversation already in memory is on screen at the click, before the re-read lands", () => {
+    useConversationStore.setState({
+      activeId: "other",
+      byConversation: {
+        "c-9": { ...EMPTY_CONVERSATION, conversationId: "c-9", workspaceId: "ws-1", provider: "claude", loaded: true, persisted: true, messages: [row("a")] },
+      },
+    });
+    void useConversationStore.getState().open("c-9");
+    expect(useConversationStore.getState().activeId).toBe("c-9");
   });
 });

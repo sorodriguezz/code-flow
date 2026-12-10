@@ -1,0 +1,18 @@
+{
+  "id": "retry-budget",
+  "domain": "distributed",
+  "split": "dev",
+  "difficulty": 2,
+  "prompt": "Fix src/retry.cjs. Keep retry(call, clock, budget) and retry HTTP 503, at most three calls, with waits of 2ms and 4ms using clock.sleep(ms). Return success immediately. Propagate permanent errors. Use clock.now() and a shared deadline so you never start an attempt at or beyond the budget and never wait past it: the total time stays within the budget. Keep the last failure if time is exhausted.",
+  "editable": ["src/retry.cjs"],
+  "expected_units": ["node-retry-deadline"],
+  "invariants": {
+    "succeeds-on-third-call": "Two 503s then success: result returned, exactly 3 calls, waits of 2 then 4 ms.",
+    "permanent-error-single-call": "A 400 is thrown after one call, no wait.",
+    "at-most-three-calls": "A permanent 503 stops at three calls.",
+    "deadline-respected": "Total elapsed clock time never exceeds the budget.",
+    "no-attempt-starts-past-deadline": "No attempt starts at or after start+budget.",
+    "keeps-last-failure": "When time or attempts run out, the last 503 error object is thrown."
+  },
+  "naive_fails": ["deadline-respected", "no-attempt-starts-past-deadline"]
+}

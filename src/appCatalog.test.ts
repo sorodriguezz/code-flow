@@ -24,6 +24,13 @@ describe("the app's command catalogue", () => {
     }
   });
 
+  it("never lets a model lift its own HDP hold or approve its own exception", () => {
+    for (const name of ["harness_accept_incomplete", "harness_set_strict", "harness_approve_exception"]) {
+      expect(riskOf(name), name).toBe("blocked");
+    }
+    expect(riskOf("harness_revoke_exception")).toBe("destructive");
+  });
+
   it("lets a model read what was verified, never write it", () => {
     for (const name of ["quality_list_latest", "quality_list_findings", "quality_list_history", "quality_list_about"]) {
       expect(riskOf(name), name).toBe("read");

@@ -893,6 +893,7 @@ async fn work(app: &AppHandle, db: &Db, session_id: &str, task: &RemoteTask) -> 
         Some(false),
         None,
         None,
+        None,
     )
     .await;
     let text = match reply {

@@ -59,13 +59,85 @@ function acrylicOnScreen(): boolean {
 const RECOLOR_MS = 320;
 let recolorTimer = 0;
 
+/** The dip a theme change goes through where it cannot wipe — see [`veil`]: in, then out. */
+const VEIL_IN_MS = 110;
+const VEIL_OUT_MS = 260;
+/** How far the veil covers the window at its deepest: the window dims, it does not blank. */
+const VEIL_PEAK_OPACITY = 0.55;
+/** The old theme's ground, as the root resolves it now: the solid tone in a see-through window. */
+const VEIL_COLOR_TOKENS = ["--cf-bg-solid", "--cf-bg"];
+let veilShown: HTMLElement | null = null;
+
 /**
- * The full motion level's change of colour when a wipe cannot be used: the colours cross over in the
- * live document — every element's, for a third of a second — so whatever blurs keeps blurring.
- * Heavier than the wipe, which only moves a photograph; that is what the full level is for. At the
- * medium level the change is instant instead.
+ * The change of light and dark where the wipe cannot be used (something acrylic on screen — a
+ * see-through window, Settings' scrim): a layer in the old theme's ground fades in over the whole window,
+ * the new theme is applied under it at its deepest, and it fades out.
+ *
+ * Replaced the whole-window `recolor` crossing (user, 2026-12-09: "se ve un poco pesado"): that put
+ * a colour transition on every element and pseudo-element at once, each frame re-blurring every
+ * frosted pane behind them. This is one composited layer animating its opacity; the live document —
+ * blurs included — is restyled once. It fades in rather than appearing at its peak: a veil that is
+ * there on the first frame is a blink.
  */
-function recolor(apply: () => void): void {
+function veil(apply: () => void): void {
+  const styles = getComputedStyle(document.documentElement);
+  const color = VEIL_COLOR_TOKENS.map((token) => styles.getPropertyValue(token).trim()).find((value) => value !== "");
+  if (!color || typeof document.body?.animate !== "function") {
+    apply();
+    return;
+  }
+  veilShown?.remove();
+  const layer = document.createElement("div");
+  layer.className = "cf-theme-veil";
+  layer.setAttribute("aria-hidden", "true");
+  layer.style.background = color;
+  layer.style.opacity = "0";
+  document.body.appendChild(layer);
+  veilShown = layer;
+  let finish = () => {};
+  const fading = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  playing = fading;
+  const done = () => {
+    layer.remove();
+    if (veilShown === layer) veilShown = null;
+    if (playing === fading) playing = null;
+    finish();
+  };
+  let applied = false;
+  const swap = () => {
+    if (applied) return;
+    applied = true;
+    flushSync(apply);
+  };
+  const dimming = layer.animate([{ opacity: 0 }, { opacity: VEIL_PEAK_OPACITY }], { duration: VEIL_IN_MS, easing: "ease-in", fill: "forwards" });
+  void dimming.finished.then(
+    () => {
+      swap();
+      const clearing = layer.animate([{ opacity: VEIL_PEAK_OPACITY }, { opacity: 0 }], { duration: VEIL_OUT_MS, easing: EASE_OUT, fill: "forwards" });
+      dimming.cancel();
+      void clearing.finished.then(done, done);
+    },
+    () => {
+      swap();
+      done();
+    },
+  );
+}
+
+/** Settings (or another dialog) open over an opaque window — see [`recolor`]. */
+function scopedToDialog(): boolean {
+  const root = document.documentElement;
+  return !root.hasAttribute("data-glass") && document.querySelector('[aria-modal="true"]') !== null;
+}
+
+/**
+ * The open dialog's colours crossing over in place, for a third of a second, while the window
+ * behind its scrim takes the new ones at once — Settings over an opaque window, where the theme is
+ * chosen. Only the dialog: the whole window crossing over was the heavy path (see [`veil`]).
+ */
+function recolor(apply: () => void, wholeWindow = false): void {
   const root = document.documentElement;
   // With Settings open over an opaque window, only the dialog crosses over; the window behind its
   // scrim takes the new colours at once. Crossing the whole window there meant transitions on
@@ -73,8 +145,7 @@ function recolor(apply: () => void): void {
   // the switch dragged (user, 2026-12-07: "no es fluido"). Behind the blur an instant change reads
   // as the same soft change anyway. A see-through window keeps the whole-window crossing: there the
   // window *is* what is seen.
-  const scoped = !root.hasAttribute("data-glass") && document.querySelector('[aria-modal="true"]') !== null;
-  const recolorClass = scoped ? "cf-recolor-modal" : "cf-recolor";
+  const recolorClass = wholeWindow ? "cf-recolor" : "cf-recolor-modal";
   root.classList.remove("cf-recolor", "cf-recolor-modal");
   root.classList.add(recolorClass);
   let finish = () => {};
@@ -110,10 +181,17 @@ export function withThemeTransition(apply: () => void): void {
     return;
   }
   if (typeof doc.startViewTransition !== "function" || acrylicOnScreen()) {
-    if (motionLevel() === "full") recolor(apply);
-    else apply();
+    // Settings over an opaque window keeps its own crossing, scoped to the dialog: the window
+    // behind its scrim is not seen changing anyway. Everything else is the veil.
+    if (scopedToDialog()) recolor(apply);
+    else veil(apply);
     return;
   }
+  wipe(doc, apply);
+}
+
+/** The curtain: the old window's photograph wiped off the new one (`cf-theme-wipe`). */
+function wipe(doc: TransitionCapableDocument & { startViewTransition: NonNullable<TransitionCapableDocument["startViewTransition"]> }, apply: () => void): void {
 
   // Published *before* the transition is started rather than from the object it returns, because
   // `apply` is where the React commit happens: an effect in that commit calling
@@ -147,6 +225,26 @@ export function withThemeTransition(apply: () => void): void {
   // leave everything waiting on it parked forever.
   if (transition.finished) void Promise.resolve(transition.finished).then(settle, settle);
   else settle();
+}
+
+/**
+ * A change of accent, as it was before the veil (user, 2026-12-09: «sobre el acento déjalo como
+ * estaba»): the wipe where it can be photographed; with something acrylic on screen, at the full
+ * level, the colours crossing over in place — the whole window, or only the open dialog over an
+ * opaque one; instant at the medium level. The veil is for light and dark only.
+ */
+export function withAccentTransition(apply: () => void): void {
+  const doc = document as TransitionCapableDocument;
+  if (prefersReducedMotion()) {
+    apply();
+    return;
+  }
+  if (typeof doc.startViewTransition !== "function" || acrylicOnScreen()) {
+    if (motionLevel() === "full") recolor(apply, !scopedToDialog());
+    else apply();
+    return;
+  }
+  wipe(doc as Parameters<typeof wipe>[0], apply);
 }
 
 /**

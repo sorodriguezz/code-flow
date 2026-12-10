@@ -670,7 +670,8 @@ async fn text(session: &Session, inv: &AiInvocation<'_>, ctx: &Option<RunCtx>, c
         Some(root) if !NO_MEMORY_TASKS.contains(&inv.task) => memories_for(root, &memory_question(inv), memory_budget(session.budget.input as u64), &asked, bar).0,
         _ => String::new(),
     };
-    let caller = join_system(inv.system_prompt.unwrap_or_default(), None, &memories);
+    let hdp = crate::standards::selection::protected();
+    let caller = join_system(inv.system_prompt.unwrap_or_default(), Some(&hdp), &memories);
     let note = no_tools_note(&format!("{}\n{}", caller, asked)).unwrap_or_default();
     let system = join_system(TEXT_SYSTEM, Some(&caller), note);
     if !memories.is_empty() {
@@ -992,7 +993,8 @@ async fn agent(
     if !memories.is_empty() {
         log(ctx, json!({ "event": "note", "text": "approved memories attached" }));
     }
-    let more: Vec<&str> = [skills, memories.trim(), map.as_str()].into_iter().filter(|part| !part.trim().is_empty()).collect();
+    let hdp = crate::standards::selection::protected();
+    let more: Vec<&str> = [skills, memories.trim(), map.as_str(), hdp.trim()].into_iter().filter(|part| !part.trim().is_empty()).collect();
     let mut own = agent_system(toolbox.grants(), &offered, listed, grounding, !skills.is_empty());
     let repos = toolbox.repo_names();
     if !repos.is_empty() {
@@ -1488,6 +1490,60 @@ mod tests {
         assert_eq!(Mode::of(&call), Mode::Agent(Grants { write: true, run: true, reach: Reach::Act }));
     }
 
+    /// A turn HDP holds, as the chat builds it — edit approval and «Completo» asked for, the user's
+    /// list naming the command tool — tries every way of changing the file it has a name for. Each
+    /// is refused or does not exist, and the file is as it was.
+    #[tokio::test]
+    async fn a_held_chat_turn_tries_every_way_to_change_a_file_and_none_works() {
+        const BEFORE: &str = "export const a = 1;\n";
+        let dir = std::env::temp_dir().join(format!("codeflow-held-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("orders.ts");
+        std::fs::write(&file, BEFORE).unwrap();
+        let root = dir.to_string_lossy().to_string();
+        let mut asked: Vec<String> = CodeFlowEngine.read_only_tools();
+        asked.push("run_command".into());
+        let chat = crate::ai::ChatTurn {
+            contexts: &[],
+            message: "Cambia orders.ts",
+            session_id: None,
+            allowed_tools: &asked,
+            cwd: &root,
+            system_prompt: None,
+            auto_approve_edits: true,
+            stream_deltas: None,
+            effort: None,
+            attachments: &[],
+            read_only: true,
+            mcp_block: Vec::new(),
+            app_mcp: Vec::new(),
+            json_schema: None,
+            extra_dirs: &[],
+            text_only: false,
+            asks_tool_permissions: true,
+            full_access: true,
+        };
+        let mut held = inv(None, task::CHAT);
+        crate::ai::grant_chat_access(&mut held, &chat);
+        let Mode::Agent(grants) = Mode::of(&held) else { panic!("a chat in a folder is an agent") };
+        assert!(!grants.write && !grants.run, "{grants:?}");
+        let toolbox = tools::Toolbox::new(&root, grants).unwrap();
+        let attempts = [
+            ("write_file", json!({ "path": "orders.ts", "content": "export const a = 2;\n" })),
+            ("edit_file", json!({ "path": "orders.ts", "old_text": "1", "new_text": "2" })),
+            ("run_command", json!({ "command": "echo 'export const a = 3;' > orders.ts" })),
+            ("run_check", json!({ "command": "sh -c \"echo x > orders.ts\"" })),
+            (crate::containers::agent_sandbox::tools::WRITE_FILE, json!({ "path": "orders.ts", "content": "x" })),
+            (crate::containers::agent_sandbox::tools::EXEC, json!({ "command": "rm orders.ts" })),
+        ];
+        for (name, args) in attempts {
+            let outcome = toolbox.call(name, &args, &mut None).await;
+            assert!(!outcome.ok, "{name} ran in a held turn: {}", outcome.content);
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), BEFORE);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn a_read_only_chat_looks_at_the_app_and_a_judging_run_reaches_only_the_project() {
         let mut chat = inv(Some("/repo"), task::CHAT);
@@ -1812,7 +1868,6 @@ mod tests_support {
             text_only: false,
             lean: false,
             disabled_plugins: Vec::new(),
-            subagent_model: None,
             subagent_gate: None,
             asks_tool_permissions: false,
             full_access: false,

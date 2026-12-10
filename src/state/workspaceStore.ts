@@ -53,6 +53,52 @@ function firstKnown<T extends { id: string }>(rows: T[], ids: Array<string | nul
   return undefined;
 }
 
+/**
+ * The repository this window last had picked, as `setActiveProject` wrote it to
+ * `windowKey(LAST_PROJECT_KEY)` — read back at boot by `loadProjects` (`null`: nothing recorded),
+ * and `undefined` only before that read.
+ *
+ * Kept here so a switch to a workspace whose list is already loaded can choose its repository in the
+ * same `set` as the workspace, the way `loadProjects` would have after reading the setting back.
+ * Leaving `activeProjectId` null meanwhile was not free: `MainContent` unmounts every repository view
+ * while there is no project, and mounts them all again from scratch two round trips later.
+ */
+let lastPickedProject: string | null | undefined;
+
+/** The repository a switch lands on, out of the workspace's loaded list — `null` when only
+ *  `loadProjects` can tell. */
+function projectAtOnce(projects: Project[] | undefined): string | null {
+  if (!projects || projects.length === 0 || lastPickedProject === undefined) return null;
+  return (firstKnown(projects, [lastPickedProject]) ?? projects[0]).id;
+}
+
+/**
+ * `fresh` with every row that did not change replaced by the object already held — and `previous`
+ * itself when nothing changed at all.
+ *
+ * A re-read of a workspace's repositories (a link written by the backend, a window that changed
+ * something elsewhere, the sidebar after a connect) hands back new objects for the same rows. Every
+ * component reading `activeProject()` saw a "new" repository and re-ran its effects on it — the
+ * editor alone has fifteen keyed on the project object, one of which reads every draft back from
+ * disk — for a list that said exactly what it said before. Rows are flat, so a shallow comparison
+ * is the whole of "the same".
+ */
+function keepUnchangedProjects(previous: Project[] | undefined, fresh: Project[]): Project[] {
+  if (!previous) return fresh;
+  const held = new Map(previous.map((project) => [project.id, project]));
+  const merged = fresh.map((project) => {
+    const kept = held.get(project.id);
+    return kept && sameProject(kept, project) ? kept : project;
+  });
+  const unchanged = merged.length === previous.length && merged.every((project, index) => project === previous[index]);
+  return unchanged ? previous : merged;
+}
+
+function sameProject(a: Project, b: Project): boolean {
+  const keys = Object.keys(b) as Array<keyof Project>;
+  return keys.length === Object.keys(a).length && keys.every((key) => a[key] === b[key]);
+}
+
 async function setting(key: string): Promise<string | null> {
   return api.getSetting(key).catch(() => null);
 }
@@ -168,6 +214,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
           opener = null;
         }
         await get().loadProjects(target.id);
+        if (WINDOW.main) void prefetchProjectLists(workspaces.filter((w) => w.id !== target.id).map((w) => w.id));
       }
     } finally {
       set({ loading: false });
@@ -175,16 +222,19 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   loadProjects: async (workspaceId) => {
-    const projects = await api.listProjects(workspaceId);
-    set((s) => ({ projectsByWorkspace: { ...s.projectsByWorkspace, [workspaceId]: projects } }));
+    const fresh = await api.listProjects(workspaceId);
+    const previous = get().projectsByWorkspace[workspaceId];
+    const projects = keepUnchangedProjects(previous, fresh);
+    if (projects !== previous) set((s) => ({ projectsByWorkspace: { ...s.projectsByWorkspace, [workspaceId]: projects } }));
     // A window just opened from another lands on that window's repository too, when it is in this
     // workspace. Apps are detached from the main window, so the main window's key is the opener's.
     const fromOpener = !WINDOW.main && opener === workspaceId;
     if (fromOpener) opener = null;
     if (!get().activeProjectId && projects.length > 0) {
-      const ids = fromOpener
-        ? [await setting(LAST_PROJECT_KEY), await setting(windowKey(LAST_PROJECT_KEY))]
-        : [await setting(windowKey(LAST_PROJECT_KEY))];
+      const own = await setting(windowKey(LAST_PROJECT_KEY));
+      // What this window last picked is known from here on, so the next switch can land at once.
+      lastPickedProject ??= own;
+      const ids = fromOpener ? [await setting(LAST_PROJECT_KEY), own] : [own];
       set({ activeProjectId: (firstKnown(projects, ids) ?? projects[0]).id });
     }
   },
@@ -383,7 +433,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   setActiveWorkspace: (id) => {
-    set({ activeWorkspaceId: id, activeProjectId: null });
+    set({ activeWorkspaceId: id, activeProjectId: projectAtOnce(get().projectsByWorkspace[id]) });
     void api.setSetting(windowKey(LAST_WORKSPACE_KEY), id);
     void get().loadProjects(id);
     // Nothing is announced. **Windows no longer follow each other** — each holds the workspace its
@@ -394,6 +444,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   setActiveProject: (id) => {
     set({ activeProjectId: id });
+    lastPickedProject = id;
     void api.setSetting(windowKey(LAST_PROJECT_KEY), id);
     // Feeds the palette's «most recent first» order (focusProject goes through here too).
     try {
@@ -412,8 +463,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   focusProject: async (workspaceId, projectId) => {
     if (get().activeWorkspaceId !== workspaceId) {
       // Same effect as setActiveWorkspace, except the projects load is awaited rather than
-      // fired and forgotten — the caller's next step depends on this workspace's list.
-      set({ activeWorkspaceId: workspaceId, activeProjectId: null });
+      // fired and forgotten — the caller's next step depends on this workspace's list. A list
+      // already loaded that holds the repository takes it at once, for `projectAtOnce`'s reason.
+      const known = get().projectsByWorkspace[workspaceId]?.some((p) => p.id === projectId);
+      set({ activeWorkspaceId: workspaceId, activeProjectId: known ? projectId : null });
       void api.setSetting(windowKey(LAST_WORKSPACE_KEY), workspaceId);
       await get().loadProjects(workspaceId);
     } else if (!get().projectsByWorkspace[workspaceId]) {
@@ -436,6 +489,22 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     return useRemovedProjectsStore.getState().find(projectId)?.workspace_id ?? null;
   },
 }));
+
+/**
+ * The other workspaces' repository lists, read once after boot so a first switch to any of them can
+ * land on a repository at once (`projectAtOnce`) instead of passing through "no repository" while
+ * its list loads. One at a time and only filling what is missing: each read is a small query on the
+ * main thread, and nothing here picks a repository. Main window only — a satellite rarely switches.
+ */
+async function prefetchProjectLists(workspaceIds: string[]): Promise<void> {
+  for (const workspaceId of workspaceIds) {
+    const projects = await api.listProjects(workspaceId).catch(() => null);
+    if (!projects) continue;
+    useWorkspaceStore.setState((s) =>
+      s.projectsByWorkspace[workspaceId] ? s : { projectsByWorkspace: { ...s.projectsByWorkspace, [workspaceId]: projects } },
+    );
+  }
+}
 
 /**
  * Tells the other windows that the workspace list, or the repositories in one, changed here.
@@ -480,7 +549,7 @@ export async function refreshWorkspacesFromElsewhere(): Promise<void> {
   useWorkspaceStore.setState((s) => {
     const projectsByWorkspace: Record<string, Project[]> = {};
     for (const [id, list] of Object.entries(s.projectsByWorkspace)) if (known.has(id)) projectsByWorkspace[id] = list;
-    for (const entry of lists) if (entry) projectsByWorkspace[entry[0]] = entry[1];
+    for (const entry of lists) if (entry) projectsByWorkspace[entry[0]] = keepUnchangedProjects(s.projectsByWorkspace[entry[0]], entry[1]);
     const current = s.activeWorkspaceId ? projectsByWorkspace[s.activeWorkspaceId] : undefined;
     const projectGone = s.activeProjectId !== null && current !== undefined && !current.some((p) => p.id === s.activeProjectId);
     return { workspaces, projectsByWorkspace, ...(projectGone ? { activeProjectId: null } : {}) };

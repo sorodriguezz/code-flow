@@ -20,8 +20,8 @@ use serde_json::{json, Map, Value};
 use super::data::{literal_for, retype, rows_of};
 use super::{number, text, NodeCtx, NodeError};
 use crate::datasource::{
-    sqlgen, DbCell, DbKind, DbNodeKind, DbNodeRef, DbQueryOptions, DbRowEdit, DbRowEditKind, DbSortKey, DbTableDataRequest, Session,
-    SqlDialect,
+    sqlgen, DbCell, DbKind, DbNodeKind, DbNodeRef, DbQueryOptions, DbRowEdit, DbRowEditKind, DbSortKey, DbTableDataRequest,
+    DbTransactionState, Session, SqlDialect,
 };
 use crate::flows::engine::LogStream;
 use crate::flows::run::{Item, Ports};
@@ -74,10 +74,7 @@ pub async fn execute(ctx: &NodeCtx) -> Result<Ports, NodeError> {
     }
     let database = Some(ctx.param_str("database").trim().to_string()).filter(|d| !d.is_empty());
     let tag = format!("flow-{}-{}", ctx.run.run_id, ctx.node.id);
-    let session = tokio::select! {
-        session = Session::open_tagged(&config, database.as_deref(), &tag) => session.map_err(NodeError::Failed)?,
-        _ = ctx.cancel.cancelled() => return Err(NodeError::Cancelled),
-    };
+    let session = ctx.db_session(&config, database.as_deref(), &tag).await?;
     let dialect = session.dialect();
     // A Mongo node names its database: the tree's nodes carry it, and the connection's is the one
     // meant when the field is left blank.
@@ -87,21 +84,30 @@ pub async fn execute(ctx: &NodeCtx) -> Result<Ports, NodeError> {
     };
     let (schema, table) = split_table(&ctx.param_str("schema"), &ctx.param_str("dbTable"), dialect.is_none());
     let target = Target { dialect, database, schema, table };
+    let outcome = operate(ctx, &session, &target).await;
+    // Back to the run for this node's next execution (a loop's next item) only after one that went
+    // through: a write's transaction is committed by then, and anything that failed or was stopped
+    // closes its session, which is what rolls back whatever it was in the middle of.
+    session.finish(outcome.is_ok(), DbTransactionState::None);
+    outcome
+}
+
+async fn operate(ctx: &NodeCtx, session: &Session, target: &Target) -> Result<Ports, NodeError> {
     let op = ctx.param_str("dbOp");
     if op == "dbTables" {
-        return tables(ctx, &session, &target).await;
+        return tables(ctx, session, target).await;
     }
     if target.table.is_empty() {
         return Err(NodeError::failed("Choose the table"));
     }
     match op.as_str() {
         "dbColumns" => {
-            let columns = load_columns(ctx, &session, &target).await?;
+            let columns = load_columns(ctx, session, target).await?;
             Ok(vec![columns.into_iter().map(|column| Item::new(column_json(&column))).collect()])
         }
-        "dbRead" | "" => read(ctx, &session, &target).await,
-        "dbCount" => count(ctx, &session, &target).await,
-        "dbInsert" | "dbUpdate" | "dbUpsert" | "dbDelete" => write(ctx, &session, &target, &op).await,
+        "dbRead" | "" => read(ctx, session, target).await,
+        "dbCount" => count(ctx, session, target).await,
+        "dbInsert" | "dbUpdate" | "dbUpsert" | "dbDelete" => write(ctx, session, target, &op).await,
         other => Err(NodeError::failed(format!("«{other}» is not something this node does"))),
     }
 }

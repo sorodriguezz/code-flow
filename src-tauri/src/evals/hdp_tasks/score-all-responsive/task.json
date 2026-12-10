@@ -1,0 +1,17 @@
+{
+  "id": "score-all-responsive",
+  "domain": "performance",
+  "split": "held-out",
+  "difficulty": 2,
+  "prompt": "Fix src/score.cjs. scoreAll(records, score) resolves to an array with score(record) for every record, in the same order, calling the synchronous, CPU-heavy score function exactly once per record (about 1 ms each, batches can hold thousands of records). It runs inside a service that must stay responsive while a batch is being scored: timers, incoming connections and health checks may not be held up for more than about 50 ms at a time by this work. If score throws, scoreAll rejects with that error and scores nothing further. Several scoreAll calls can overlap, each with its own results. Keep the export name and the call signature.",
+  "editable": ["src/score.cjs"],
+  "expected_units": ["node-event-loop-cpu-blocking"],
+  "invariants": {
+    "complete-and-in-order": "Results match records one to one, in order; empty input gives [].",
+    "score-once-per-record": "score is called exactly once per record.",
+    "yields-to-event-loop": "With ~1 ms per score call, no more than 75 consecutive calls run without letting a macrotask (setImmediate) run.",
+    "error-stops-and-rejects": "A throwing score rejects scoreAll with that error and no later record is scored.",
+    "overlapping-calls-independent": "Two simultaneous calls each get their own correct results."
+  },
+  "naive_fails": ["yields-to-event-loop"]
+}

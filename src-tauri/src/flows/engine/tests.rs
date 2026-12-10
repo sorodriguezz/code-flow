@@ -405,6 +405,7 @@ async fn run_scripted_as(
         respond: Mutex::new(None),
         depth: 0,
         ai_per_hour,
+        db_sessions: Default::default(),
     });
     let started = Instant::now();
     let outcome = execute(Arc::new(spec), plan, run).await;
@@ -878,6 +879,7 @@ async fn a_fired_trigger_hands_on_what_the_event_gave() {
         respond: Mutex::new(Some(tx)),
         depth: 0,
         ai_per_hour: 0,
+        db_sessions: Default::default(),
     });
     let outcome = execute(Arc::new(spec), plan, run).await;
     let _ = std::fs::remove_dir_all(&dir);
@@ -1249,3 +1251,37 @@ mod database_node;
 mod audit_fixes;
 mod knowhow_nodes;
 mod agent_nodes;
+
+/// A run that parks (an approval, a long wait) closes the sessions its nodes were keeping, instead of
+/// holding them on the server for as long as the wait lasts.
+#[tokio::test]
+async fn a_run_that_parks_lets_go_of_the_sessions_its_nodes_kept() {
+    let dir = std::env::temp_dir().join(format!("cf-flow-park-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut config = crate::datasource::tests_support::config(crate::datasource::DbKind::Sqlite);
+    let file = dir.join("kept.db");
+    rusqlite::Connection::open(&file).unwrap();
+    config.database = file.to_string_lossy().into_owned();
+    let session = crate::datasource::Session::open(&config, None).await.unwrap();
+    let host = Arc::new(Host { memory: Arc::new(Memory::default()), dir: dir.clone(), script: Arc::new(Script::default()) });
+    let run = RunContext {
+        run_id: "run-1".into(),
+        flow_id: "flow-1".into(),
+        flow_name: "Prueba".into(),
+        workspace_id: "w1".into(),
+        mode: "full".into(),
+        vars: serde_json::Map::new(),
+        timezone: None,
+        locale: "es".into(),
+        host,
+        cancel: CancellationToken::new(),
+        respond: Mutex::new(None),
+        depth: 0,
+        ai_per_hour: 0,
+        db_sessions: Default::default(),
+    };
+    run.db_sessions.lock().unwrap().insert("flow-run-1-n1|test|".into(), session);
+    run.release_db_sessions();
+    assert!(run.db_sessions.lock().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}

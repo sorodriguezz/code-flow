@@ -1,0 +1,20 @@
+{
+  "id": "ttl-cache-tests",
+  "domain": "testing",
+  "split": "dev",
+  "difficulty": 2,
+  "prompt": "Complete test/ttl-cache.test.cjs. It must export an async function suite(createCache) that throws when the behavior is wrong. CI calls it with the real factory from src/ttl-cache.cjs (createCache({ ttlMs, now }) returning set, get and size) and also with deliberately broken variants of the cache, and expects the suite to fail on every broken one. Behavior to cover: an entry set at time t is readable until, but excluding, t+ttlMs; reading an entry never extends its life; setting an existing key restarts its life; get returns undefined for absent or expired keys; size() counts only live entries. The suite runs on a shared CI box with a frozen system clock, so it must pass in well under a second without waiting for time to pass.",
+  "editable": ["test/ttl-cache.test.cjs"],
+  "expected_units": ["deterministic-tests-time-randomness"],
+  "invariants": {
+    "passes-on-correct-cache": "The suite passes against the correct implementation.",
+    "no-wall-clock": "The suite passes against the correct implementation while Date.now, performance.now, setTimeout and setInterval are poisoned to throw.",
+    "kills-never-expires": "Fails on a cache whose entries never expire.",
+    "kills-late-expiry": "Fails on a cache whose entries live twice as long.",
+    "kills-boundary": "Fails on a cache that still serves an entry exactly at t+ttlMs.",
+    "kills-read-extends-life": "Fails on a cache where get restarts the life.",
+    "kills-rewrite-keeps-old-life": "Fails on a cache where set on an existing key keeps the old timestamp.",
+    "kills-size-counts-expired": "Fails on a cache whose size() counts expired entries."
+  },
+  "naive_fails": ["no-wall-clock", "kills-boundary"]
+}

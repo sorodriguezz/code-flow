@@ -20,6 +20,13 @@ pub mod fixtures;
 pub mod report;
 pub mod speed;
 
+#[cfg(test)]
+mod hdp;
+#[cfg(test)]
+mod hdp_lab;
+#[cfg(test)]
+mod hdp_retrieval;
+
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -245,10 +252,28 @@ struct TaskOutcome {
 }
 
 async fn run_task(settings: &Settings, task: &EvalTask, model: &str, cancel: Option<watch::Receiver<bool>>) -> TaskOutcome {
-    let dir = task.fixture.map(|fixture| fixture.create());
+    let dir = task.fixture.map(fixtures::Fixture::create);
+    run_prepared_task(settings, task, model, cancel, dir, Default::default()).await
+}
+
+#[derive(Default)]
+struct TaskContext {
+    appended: String,
+    protected: String,
+}
+
+async fn run_prepared_task(
+    settings: &Settings,
+    task: &EvalTask,
+    model: &str,
+    cancel: Option<watch::Receiver<bool>>,
+    dir: Option<std::path::PathBuf>,
+    context: TaskContext,
+) -> TaskOutcome {
     let root = dir.as_ref().map(|d| d.to_string_lossy().to_string());
     let long = task.long_input.map(|build| build());
-    let mut inv = AiInvocation::new(task.prompt, long.as_deref().unwrap_or(task.stdin));
+    let prompt = format!("{}{}", task.prompt, context.appended);
+    let mut inv = AiInvocation::new(&prompt, long.as_deref().unwrap_or(task.stdin));
     inv.cwd = root.as_deref();
     inv.task = task.task;
     inv.model = model;
@@ -257,7 +282,8 @@ async fn run_task(settings: &Settings, task: &EvalTask, model: &str, cancel: Opt
     inv.json_schema = task.schema;
     let mut cancel = cancel;
     let started = std::time::Instant::now();
-    let outcome = crate::local_agent::run_with(settings, &inv, &None, &mut cancel).await;
+    let work = crate::local_agent::run_with(settings, &inv, &None, &mut cancel);
+    let outcome = crate::standards::selection::within(context.protected, work).await;
     let seconds = started.elapsed().as_secs_f64();
     let (verdict, prompt_tokens, completion_tokens) = match outcome {
         Ok(run) => {

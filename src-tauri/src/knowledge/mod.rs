@@ -55,6 +55,98 @@ const FIRST_WAIT: Duration = Duration::from_secs(4);
 pub const DEFAULT_LIMIT: usize = 8;
 /// Prose chunks a search embeds itself before answering, rather than leaving them to the background.
 const SYNC_EMBED: usize = 256;
+
+/// How much time a search may take **in all** — the refresh it waits for, the words, the freshness
+/// re-reads, the worktree's measure and the vectors share one deadline ([`Plan`]) instead of each
+/// waiting for its own.
+///
+/// What each caller is: a prompt being assembled before an agent's first step is `Fast`; a tool the
+/// agent calls, and the default, is `Balanced`; the pane's test box, where the user is looking at the
+/// result and the vectors are worth waiting a little more for, is `Deep`. A caller that already has a
+/// number of its own (Codi's fast answer) uses [`search_answer_within`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Profile {
+    /// Words and what is already indexed; nothing is embedded on the way.
+    Fast,
+    /// The words, plus the vectors when they answer in time — embedding the few passages waiting.
+    Balanced,
+    /// As `Balanced` with room for a slower embedder.
+    Deep,
+}
+
+impl Profile {
+    pub fn budget(self) -> Duration {
+        match self {
+            Profile::Fast => Duration::from_millis(500),
+            Profile::Balanced => Duration::from_secs(2),
+            Profile::Deep => Duration::from_secs(8),
+        }
+    }
+
+    fn embeds_waiting(self) -> bool {
+        self != Profile::Fast
+    }
+}
+
+/// One search's deadline, fixed when it starts, and whether it may embed the passages waiting.
+#[derive(Clone, Copy, Debug)]
+struct Plan {
+    until: tokio::time::Instant,
+    sync_embed: bool,
+}
+
+impl Plan {
+    fn of(profile: Profile) -> Self {
+        Self { until: tokio::time::Instant::now() + profile.budget(), sync_embed: profile.embeds_waiting() }
+    }
+
+    /// A caller's own budget: never embeds on the way ([`search_answer_within`]).
+    fn within(budget: Duration) -> Self {
+        Self { until: tokio::time::Instant::now() + budget, sync_embed: false }
+    }
+
+    /// The bench's: it settles every vector it can, so it waits as long as that takes.
+    fn unbounded() -> Self {
+        Self { until: tokio::time::Instant::now() + Duration::from_secs(3600), sync_embed: true }
+    }
+
+    fn left(&self) -> Duration {
+        self.until.saturating_duration_since(tokio::time::Instant::now())
+    }
+
+    /// `cap` or what is left of the search, whichever is less: a step never waits past the deadline.
+    fn step(&self, cap: Duration) -> Duration {
+        cap.min(self.left())
+    }
+}
+
+/// The embedder is asked by one search at a time per space. A search that gave up on it
+/// (its deadline passed) leaves its task running — cutting an embed half way loses the vectors it was
+/// about to store — and until that task ends no other search starts one: it would queue behind the
+/// first on the same model, and a burst of slow searches piled up tasks (consolidation, 2026-12-08).
+static SEMANTIC_RUNNING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+struct SemanticFlight(String);
+
+impl SemanticFlight {
+    fn enter(space: &str) -> Option<Self> {
+        let mut running = SEMANTIC_RUNNING.lock().ok()?;
+        if running.iter().any(|name| name == space) {
+            return None;
+        }
+        running.push(space.to_string());
+        Some(Self(space.to_string()))
+    }
+}
+
+impl Drop for SemanticFlight {
+    fn drop(&mut self) {
+        if let Ok(mut running) = SEMANTIC_RUNNING.lock() {
+            running.retain(|name| name != &self.0);
+        }
+    }
+}
+
 /// A lexical hit scoring under this share of the best one's bm25 is noise next to it.
 const RELATIVE_FLOOR: f64 = 0.2;
 /// The least cosine a semantic hit needs.
@@ -462,6 +554,14 @@ impl Scope {
     pub fn keys(&self) -> Vec<String> {
         let mut keys = self.vector_keys();
         keys.extend(self.overlay.iter().map(|o| o.key.clone()));
+        keys
+    }
+
+    fn ranking_keys(&self, hidden: Option<&(String, std::sync::Arc<HashSet<String>>)>) -> Vec<String> {
+        let mut keys = self.keys();
+        if let (Some(overlay), None) = (&self.overlay, hidden) {
+            keys.retain(|key| key != &overlay.base);
+        }
         keys
     }
 
@@ -999,6 +1099,14 @@ async fn verify_old_vectors(space: &embed::Space, keys: &[String]) {
     }
 }
 
+/// `pending` without the passages whose text the embedder refused this pass.
+fn not_set_aside(pending: Vec<(i64, String)>, skipped: &std::collections::HashSet<String>) -> Vec<(i64, String)> {
+    if skipped.is_empty() {
+        return pending;
+    }
+    pending.into_iter().filter(|(_, text)| !skipped.contains(&index::embed_hash_of_text(text))).collect()
+}
+
 async fn vectorize_pass(scope: &Scope, space: &embed::Space) {
     let keys = scope.vector_keys();
     if vector_policy() != index::Policy::from(false) {
@@ -1015,7 +1123,11 @@ async fn vectorize_pass(scope: &Scope, space: &embed::Space) {
     }
     let started = std::time::Instant::now();
     let mut done = 0usize;
-    let mut skipped: std::collections::HashSet<i64> = std::collections::HashSet::new();
+    // Set aside by what the embedder refused (the hash of the text, [`index::embed_hash_of_text`]),
+    // not by chunk id: SQLite hands a deleted chunk's id to the next one written, so a new passage
+    // that reused the id of a refused one was never vectorized.
+    let mut skipped: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut skipped_chunks = 0usize;
     let mut dead_batches = 0usize;
     let mut released = false;
     loop {
@@ -1046,7 +1158,7 @@ async fn vectorize_pass(scope: &Scope, space: &embed::Space) {
         let (pending, left) = match index::global() {
             Ok(index) => (
                 // Asked for past the ones set aside, which are still "pending" to the index.
-                index::pending_vectors(&index, &space.name, &keys, 64 + skipped.len(), policy).unwrap_or_default(),
+                index::pending_vectors(&index, &space.name, &keys, 64 + skipped_chunks, policy).unwrap_or_default(),
                 index::count_pending_vectors(&index, &space.name, &keys, policy).unwrap_or(0),
             ),
             Err(error) => {
@@ -1054,15 +1166,15 @@ async fn vectorize_pass(scope: &Scope, space: &embed::Space) {
                 return;
             }
         };
-        let pending: Vec<(i64, String)> = pending.into_iter().filter(|(id, _)| !skipped.contains(id)).take(64).collect();
+        let pending: Vec<(i64, String)> = not_set_aside(pending, &skipped).into_iter().take(64).collect();
         if pending.is_empty() {
             if !skipped.is_empty() {
-                crate::applog::warn(&format!("knowledge: vectorizing done; {} passages the embedder refused were left without a vector", skipped.len()));
+                crate::applog::warn(&format!("knowledge: vectorizing done; {skipped_chunks} passages the embedder refused were left without a vector"));
             }
             verify_old_vectors(space, &keys).await;
             return;
         }
-        set_progress(Some(Vectorizing::now(scope.workspace_id.as_deref(), &space.name, done, done + left.saturating_sub(skipped.len()), started.elapsed())));
+        set_progress(Some(Vectorizing::now(scope.workspace_id.as_deref(), &space.name, done, done + left.saturating_sub(skipped_chunks), started.elapsed())));
         // Text the index had a vector for before (a branch switched back to, a collection indexed
         // again) is not pending at all: vectors are kept by text (`index`'s doc).
         let texts: Vec<String> = pending.iter().map(|(_, text)| text.clone()).collect();
@@ -1083,7 +1195,9 @@ async fn vectorize_pass(scope: &Scope, space: &embed::Space) {
                             one_by_one.push((text.clone(), vector.remove(0)));
                         }
                         _ => {
-                            skipped.insert(*id);
+                            skipped.insert(index::embed_hash_of_text(text));
+                            skipped_chunks += 1;
+                            let _ = id;
                             failed_in_a_row += 1;
                             // Nothing has gone through and three in a row failed: the embedder is
                             // down, not this passage. The rest of the batch is not set aside — it is
@@ -1247,6 +1361,23 @@ fn identifiers(question: &str) -> Vec<String> {
         .collect()
 }
 
+fn named_alternatives(question: &str) -> Vec<index::Term> {
+    const CONNECTORS: &[&str] = &["or", "o", "vs", "versus"];
+    const MIN_NAME_CHARS: usize = 3;
+    const ALTERNATIVE_WIDTH: usize = 3;
+    let words: Vec<_> = question.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-')).filter(|word| !word.is_empty()).collect();
+    let named = |word: &str| word.len() >= MIN_NAME_CHARS && word.starts_with(char::is_uppercase);
+    let mut terms = Vec::new();
+    for pair in words.windows(ALTERNATIVE_WIDTH) {
+        let [left, connector, right] = pair else { continue };
+        if CONNECTORS.contains(connector) && named(left) && named(right) {
+            terms.extend(index::query_terms(left));
+            terms.extend(index::query_terms(right));
+        }
+    }
+    terms
+}
+
 /// The source a collection's hits are, by its key.
 fn source_of(collection: &str) -> &'static str {
     match collection.split_once(':').map(|(kind, _)| kind).unwrap_or_default() {
@@ -1305,11 +1436,12 @@ fn metas(index: &Connection, keys: &[String]) -> HashMap<String, (i64, String)> 
 /// The lexical half of a search: the FTS (past [`relevant`]'s floor) and the map, fused. No model is
 /// started, and the app's database is not touched.
 fn lexical(scope: &Scope, question: &str, limit: usize, map: MapUse) -> Vec<Found> {
-    let keys = scope.keys();
+    let hidden = overlay::hidden(scope.overlay.as_ref());
+    let keys = scope.ranking_keys(hidden.as_ref());
     let terms = index::query_terms(question);
     let mut lists: Vec<Vec<Found>> = Vec::new();
     if let Ok(index) = index::global() {
-        let ranked = index::search_fts_ranked(&index, &keys, question, 40, !scope.cloud).unwrap_or_default();
+        let ranked = index::search_fts_ranked_hiding(&index, &keys, question, 40, !scope.cloud, hidden.as_ref().map(|(c, p)| (c.as_str(), &**p))).unwrap_or_default();
         let metas = metas(&index, &keys);
         drop(index);
         lists.push(overlay::mask(scope.overlay.as_ref(), relevant(&terms, ranked).into_iter().map(|h| found_of(scope, &metas, h)).collect()));
@@ -1318,6 +1450,11 @@ fn lexical(scope: &Scope, question: &str, limit: usize, map: MapUse) -> Vec<Foun
     let words = identifiers(question);
     if !words.is_empty() {
         for (id, name, root) in &scope.repos {
+            let collection = repo_key(id);
+            let rankable = keys.contains(&collection);
+            if !rankable {
+                continue;
+            }
             let root = root.to_string_lossy();
             let snapshot = match map {
                 MapUse::Build => crate::codemap::snapshot(&root).ok().map(|(map, _)| map),
@@ -1334,7 +1471,7 @@ fn lexical(scope: &Scope, question: &str, limit: usize, map: MapUse) -> Vec<Foun
                         end_line: hit.end,
                         heading: hit.label.clone(),
                         snippet: hit.label.clone(),
-                        collection: repo_key(id),
+                        collection: collection.clone(),
                         ..Found::default()
                     });
                 }
@@ -1493,7 +1630,16 @@ fn note_of(main: &Connection, found: &Found) -> Option<Option<String>> {
 /// asked of the database itself, so a book turned local-only a second ago is honoured even before the
 /// index's refresh sees it.
 fn drop_unshareable(main: &Connection, found: &[Found], cloud: bool) -> Vec<Found> {
-    let private = if cloud { sources::local_only_books(main) } else { HashSet::new() };
+    // A cloud engine is only handed a note once the database has said its book is not local-only:
+    // when it cannot say, no note goes — an empty answer from a failed question is not "none".
+    let private = if cloud {
+        match sources::local_only_books_checked(main) {
+            Some(books) => books,
+            None => return found.iter().filter(|f| note_of(main, f).is_none()).cloned().collect(),
+        }
+    } else {
+        HashSet::new()
+    };
     found
         .iter()
         .filter(|f| {
@@ -1549,7 +1695,12 @@ pub enum EmbeddingFallback {
 /// never held while the index is searched or the code map is built: a search used to hold it the
 /// whole time, and every other screen waited on a code map being built.
 pub async fn search_answer(scope: &Scope, question: &str, limit: usize) -> Result<Answer, String> {
-    search_answer_by(scope, question, limit, None).await
+    search_answer_profile(scope, question, limit, Profile::Balanced).await
+}
+
+/// [`search_answer`] under a [`Profile`]'s budget.
+pub async fn search_answer_profile(scope: &Scope, question: &str, limit: usize, profile: Profile) -> Result<Answer, String> {
+    search_answer_by(scope, question, limit, Plan::of(profile)).await
 }
 
 /// [`search_answer`] for a caller with a time limit (Codi's fast answer): the refresh is waited for
@@ -1558,27 +1709,23 @@ pub async fn search_answer(scope: &Scope, question: &str, limit: usize) -> Resul
 /// a question asked while the background was vectorizing (the embedder busy with a batch of
 /// passages, ~40 s each on a laptop: user report, 2026-11-28) lost the words it had found too.
 pub async fn search_answer_within(scope: &Scope, question: &str, limit: usize, budget: Duration) -> Result<Answer, String> {
-    search_answer_by(scope, question, limit, Some(tokio::time::Instant::now() + budget)).await
+    search_answer_by(scope, question, limit, Plan::within(budget)).await
 }
 
-async fn search_answer_by(scope: &Scope, question: &str, limit: usize, deadline: Option<tokio::time::Instant>) -> Result<Answer, String> {
+async fn search_answer_by(scope: &Scope, question: &str, limit: usize, plan: Plan) -> Result<Answer, String> {
     let refresh_scope = scope.clone();
     let refreshing = tokio::task::spawn_blocking(move || refresh_blocking(&refresh_scope, false));
     // Not waited for beyond the bound: the refresh carries on, and the answer says it is partial.
-    let wait = match deadline {
-        Some(deadline) => FIRST_WAIT.min(deadline.saturating_duration_since(tokio::time::Instant::now()) / 2),
-        None => FIRST_WAIT,
-    };
+    let wait = FIRST_WAIT.min(plan.left() / 2);
     let _ = tokio::time::timeout(wait, refreshing).await;
-    let mut answer = search_indexed_by(scope, question, limit * 2, deadline).await?;
+    let mut answer = search_indexed_by(scope, question, limit * 2, plan).await?;
     // Never a passage of a file that is not on disk as it was read: those files are read again now
     // (a few, waited for briefly) and the search run once more; what is still stale is left out.
     let stale = stale_hits(scope, &answer.found);
     if !stale.is_empty() {
-        let (again_scope, owed) = (scope.clone(), stale.clone());
-        let rereading = tokio::task::spawn_blocking(move || reread(&again_scope, &owed));
-        if matches!(tokio::time::timeout(STALE_REREAD_WAIT, rereading).await, Ok(Ok(true))) {
-            answer = search_indexed_by(scope, question, limit * 2, deadline).await?;
+        // Read again only while the search has time for it; what is still unverified is left out.
+        if reread_in_time(scope, &stale, plan).await {
+            answer = search_indexed_by(scope, question, limit * 2, plan).await?;
         }
         let still = stale_hits(scope, &answer.found);
         if !still.is_empty() {
@@ -1594,12 +1741,67 @@ async fn search_answer_by(scope: &Scope, question: &str, limit: usize, deadline:
             }
         }
     }
+    // A file the worktree changed since its changes were last measured: measured again, if there is
+    // time, and the search made once more over what it holds; if not, those passages are left out.
+    if let Some(overlay) = scope.overlay.as_ref().filter(|o| overlay::diverged(o, &answer.found)) {
+        if measure_in_time(overlay, plan).await {
+            answer = search_indexed_by(scope, question, limit * 2, plan).await?;
+        }
+        if overlay::diverged(overlay, &answer.found) {
+            answer.found.retain(|f| f.collection != overlay.base || !overlay::diverged(overlay, std::slice::from_ref(f)));
+            let label = scope.label_of(&overlay.base);
+            if !label.is_empty() && !answer.partial.contains(&label) {
+                answer.partial.push(label);
+            }
+        }
+    }
+    // A worktree whose changes could not be measured answers from its own files only: the project's
+    // passages were left out ([`overlay::mask`]), and the answer says so.
+    if let Some(overlay) = scope.overlay.as_ref().filter(|o| !overlay::measured(o)) {
+        let label = scope.label_of(&overlay.key);
+        if !label.is_empty() && !answer.partial.contains(&label) {
+            answer.partial.push(label);
+        }
+    }
     let cloud = scope.cloud;
-    if let Some(kept) = crate::ai_usage::with_conn(|conn| drop_unshareable(conn, &answer.found, cloud)) {
-        answer.found = kept;
+    match crate::ai_usage::with_conn(|conn| drop_unshareable(conn, &answer.found, cloud)) {
+        Some(kept) => answer.found = kept,
+        // The database could not be reached to check them: the notes and meetings are left out
+        // (trashed, or in a local-only book, they would be handed over on trust), and the answer
+        // says it is partial.
+        None => {
+            let before = answer.found.len();
+            answer.found.retain(|f| f.source != "note" && f.source != "meeting");
+            if answer.found.len() < before && !answer.partial.contains(&"notes".to_string()) {
+                answer.partial.push("notes".to_string());
+            }
+        }
     }
     answer.found.truncate(limit);
     Ok(answer)
+}
+
+/// Reads `stale` files again, for as long as `plan` has — `true` when all were read in time. Nothing
+/// is started when nothing is left of the deadline.
+async fn reread_in_time(scope: &Scope, stale: &[(String, Vec<String>)], plan: Plan) -> bool {
+    let wait = plan.step(STALE_REREAD_WAIT);
+    if wait.is_zero() {
+        return false;
+    }
+    let (again_scope, owed) = (scope.clone(), stale.to_vec());
+    let rereading = tokio::task::spawn_blocking(move || reread(&again_scope, &owed));
+    matches!(tokio::time::timeout(wait, rereading).await, Ok(Ok(true)))
+}
+
+/// The worktree's changes measured again, for as long as `plan` has.
+async fn measure_in_time(overlay: &overlay::Overlay, plan: Plan) -> bool {
+    let wait = plan.step(STALE_REREAD_WAIT);
+    if wait.is_zero() {
+        return false;
+    }
+    let owed = overlay.clone();
+    let measuring = tokio::task::spawn_blocking(move || overlay::refresh(&owed, true));
+    matches!(tokio::time::timeout(wait, measuring).await, Ok(Ok(Ok(_))))
 }
 
 /// How long a search waits for the few files it found stale to be read again before it leaves
@@ -1607,8 +1809,13 @@ async fn search_answer_by(scope: &Scope, question: &str, limit: usize, deadline:
 const STALE_REREAD_WAIT: Duration = Duration::from_secs(2);
 
 /// Where a file collection of `scope` lives on disk: a repository's checkout or a folder. `None` for
-/// the rest — documents are re-read by version, and a worktree's overlay reads the worktree itself.
+/// the rest — documents are re-read by version.
 fn root_of(scope: &Scope, collection: &str) -> Option<PathBuf> {
+    // A worktree's overlay is a file collection of its own, read from the worktree: checked like any
+    // other, not trusted for the seconds its changes are measured for ([`overlay`]).
+    if let Some(overlay) = scope.overlay.as_ref().filter(|o| o.key == collection) {
+        return Some(overlay.root.clone());
+    }
     let (kind, owner) = collection.split_once(':')?;
     let list = match kind {
         "repo" => &scope.repos,
@@ -1621,6 +1828,14 @@ fn root_of(scope: &Scope, collection: &str) -> Option<PathBuf> {
 /// The files of `found`, by collection, that are not on disk as the index read them
 /// ([`index::stale_paths`]).
 fn stale_hits(scope: &Scope, found: &[Found]) -> Vec<(String, Vec<String>)> {
+    let reader = index::open_reader().ok();
+    stale_with(scope, found, reader.as_ref())
+}
+
+/// [`stale_hits`] with the reader given. A file that could not be checked — no reader, or the check
+/// failed — is **not** taken for fresh: it is listed like a stale one, so it is read again and, if
+/// it still cannot be verified, left out of the answer.
+fn stale_with(scope: &Scope, found: &[Found], reader: Option<&Connection>) -> Vec<(String, Vec<String>)> {
     let mut wanted: HashMap<String, Vec<String>> = HashMap::new();
     for f in found {
         if root_of(scope, &f.collection).is_some() && !wanted.get(&f.collection).is_some_and(|paths| paths.contains(&f.path)) {
@@ -1630,14 +1845,15 @@ fn stale_hits(scope: &Scope, found: &[Found]) -> Vec<(String, Vec<String>)> {
     if wanted.is_empty() {
         return Vec::new();
     }
-    let Ok(reader) = index::open_reader() else { return Vec::new() };
     let mut out = Vec::new();
     for (collection, paths) in wanted {
         let Some(root) = root_of(scope, &collection) else { continue };
-        if let Ok(stale) = index::stale_paths(&reader, &collection, &root, &paths) {
-            if !stale.is_empty() {
-                out.push((collection, stale));
-            }
+        let stale = match reader.map(|reader| index::stale_paths(reader, &collection, &root, &paths)) {
+            Some(Ok(stale)) => stale,
+            _ => paths,
+        };
+        if !stale.is_empty() {
+            out.push((collection, stale));
         }
     }
     out
@@ -1659,13 +1875,13 @@ fn reread(scope: &Scope, stale: &[(String, Vec<String>)]) -> bool {
 /// app's database. For a caller that refreshed the scope itself from a database of its own (the
 /// bench's retrieval tasks, `crate::evals`); everything else goes through [`search_answer`].
 pub async fn search_indexed(scope: &Scope, question: &str, limit: usize) -> Result<Answer, String> {
-    search_indexed_by(scope, question, limit, None).await
+    search_indexed_by(scope, question, limit, Plan::unbounded()).await
 }
 
 /// With a `deadline`, the semantic retriever embeds nothing of the backlog itself (the background
 /// does) and is waited for only until then; it runs in a task of its own, so an embedder still
 /// starting or a query still queued finishes rather than being cut half way.
-async fn search_indexed_by(scope: &Scope, question: &str, limit: usize, deadline: Option<tokio::time::Instant>) -> Result<Answer, String> {
+async fn search_indexed_by(scope: &Scope, question: &str, limit: usize, plan: Plan) -> Result<Answer, String> {
     let (setting, ollama_url, code) = crate::ai_usage::with_conn(|conn| {
         (
             crate::db::queries::get_setting(conn, embed::KEY_EMBED_MODEL).ok().flatten(),
@@ -1676,7 +1892,7 @@ async fn search_indexed_by(scope: &Scope, question: &str, limit: usize, deadline
     .unwrap_or((None, None, index::Policy::from(true)));
     let space = embed::Space::resolve(setting.as_deref(), ollama_url.as_deref().unwrap_or("http://127.0.0.1:11434")).await;
     let model_named = setting.as_deref().is_some_and(|id| !id.trim().is_empty());
-    search_in(scope, question, limit, space, model_named, code, deadline).await
+    search_in(scope, question, limit, space, model_named, code, plan).await
 }
 
 /// [`search_indexed_by`] with the embedding space already resolved (`model_named`: one was set,
@@ -1688,7 +1904,7 @@ async fn search_in(
     space: Option<embed::Space>,
     model_named: bool,
     code: impl Into<index::Policy>,
-    deadline: Option<tokio::time::Instant>,
+    plan: Plan,
 ) -> Result<Answer, String> {
     let code: index::Policy = code.into();
     let lexical_hits = {
@@ -1696,23 +1912,31 @@ async fn search_in(
         let question = question.to_string();
         tokio::task::spawn_blocking(move || lexical(&scope, &question, limit * 3, MapUse::Build)).await.map_err(|e| e.to_string())?
     };
-    let semantic_result = match (&space, deadline) {
-        (Some(space), None) => Some(semantic(scope, question, space, code, true).await),
-        (Some(space), Some(deadline)) => {
-            let (scope, question, space) = (scope.clone(), question.to_string(), space.clone());
-            let running = tauri::async_runtime::spawn(async move { semantic(&scope, &question, &space, code, false).await });
-            Some(match tokio::time::timeout_at(deadline, running).await {
-                Ok(Ok(result)) => result,
-                Ok(Err(_)) => Err(EmbeddingFallback::Failed),
-                Err(_) => {
-                    crate::applog::info("knowledge: the vector search did not answer in time (the embedder is busy); answering from words only");
-                    Err(EmbeddingFallback::Indexing)
-                }
-            })
-        }
-        (None, _) => None,
+    // The vectors get what is left of the search, no more: the passages waiting are embedded only
+    // when the profile allows it, and nothing is started once the deadline has passed or while an
+    // earlier search's embedder task still runs ([`SemanticFlight`]).
+    let semantic_result = match &space {
+        Some(space) => match (plan.left().is_zero(), SemanticFlight::enter(&space.name)) {
+            (false, Some(flight)) => {
+                let (scope, question, space, sync_embed) = (scope.clone(), question.to_string(), space.clone(), plan.sync_embed);
+                let running = tauri::async_runtime::spawn(async move {
+                    let _flight = flight;
+                    semantic(&scope, &question, &space, code, sync_embed).await
+                });
+                Some(match tokio::time::timeout_at(plan.until, running).await {
+                    Ok(Ok(result)) => result,
+                    Ok(Err(_)) => Err(EmbeddingFallback::Failed),
+                    Err(_) => {
+                        crate::applog::info("knowledge: the vector search did not answer in time (the embedder is busy); answering from words only");
+                        Err(EmbeddingFallback::Indexing)
+                    }
+                })
+            }
+            _ => Some(Err(EmbeddingFallback::Indexing)),
+        },
+        None => None,
     };
-    let (semantic_hits, embedding_model, embedding_fallback, embedding_indexing) = match (&space, semantic_result) {
+    let (mut semantic_hits, embedding_model, embedding_fallback, embedding_indexing) = match (&space, semantic_result) {
         (Some(space), Some(Ok((hits, indexing)))) => (hits, Some(space.model_label()), None, indexing),
         (Some(_), Some(Err(reason))) => (Vec::new(), None, Some(reason), false),
         _ => {
@@ -1724,6 +1948,14 @@ async fn search_in(
             (Vec::new(), None, Some(reason), false)
         }
     };
+    let alternatives = named_alternatives(question);
+    if !alternatives.is_empty() {
+        semantic_hits.retain(|passage| {
+            let text = format!("{} {} {} {}", passage.path, passage.title, passage.heading, passage.snippet);
+            let matches = index::matched_in(&alternatives, &text, false);
+            !matches.is_empty()
+        });
+    }
     let semantic_k = if identifiers(question).is_empty() { DESCRIBED_SEMANTIC_K } else { RRF_K };
     let mut found = fuse_by(vec![(lexical_hits, RRF_K), (semantic_hits, semantic_k)], limit);
     link_code(scope, &mut found);
@@ -1749,7 +1981,6 @@ async fn search_in(
 async fn semantic(scope: &Scope, question: &str, space: &embed::Space, code: index::Policy, sync_embed: bool) -> Result<(Vec<Found>, bool), EmbeddingFallback> {
     use EmbeddingFallback::{Failed, Indexing, NoVectors};
 
-    let keys = scope.keys();
     let vector_keys = scope.vector_keys();
     // A handful of prose chunks without vectors (a new folder, a small project) are embedded now,
     // before searching: a few seconds, and the question is the one that needed them — a Spanish
@@ -1775,6 +2006,8 @@ async fn semantic(scope: &Scope, question: &str, space: &embed::Space, code: ind
     } else if indexing {
         vectorize_in_background(scope.clone(), space.clone());
     }
+    let hidden = overlay::hidden(scope.overlay.as_ref());
+    let keys = scope.ranking_keys(hidden.as_ref());
     let has_vectors = {
         let index = index::global().map_err(|_| Failed)?;
         index::has_vectors(&index, &space.name, &keys).map_err(|_| Failed)?
@@ -1787,7 +2020,7 @@ async fn semantic(scope: &Scope, question: &str, space: &embed::Space, code: ind
         return Err(Failed);
     }
     let index = index::global().map_err(|_| Failed)?;
-    let hits = index::search_vectors_scoped(&index, &space.name, &keys, &query, 20, !scope.cloud).map_err(|_| Failed)?;
+    let hits = index::search_vectors_hiding(&index, &space.name, &keys, &query, 20, !scope.cloud, hidden.as_ref().map(|(c, p)| (c.as_str(), &**p))).map_err(|_| Failed)?;
     let metas = metas(&index, &keys);
     drop(index);
     let found = hits.into_iter().filter(|(_, score)| *score > COSINE_FLOOR).map(|(hit, _)| Found {
@@ -1935,7 +2168,7 @@ pub fn render(answer: &Answer) -> String {
             "These results come from the index of the project's main checkout ({main}), with the {files} files this worktree changed read from the worktree itself (labelled «worktree»): a passage of a file it did not change is the same in both."
         )),
         (Some(main), None) => notices.push(format!(
-            "These results come from the index of the project's main checkout ({main}), not from this worktree: a file this worktree changed may read differently — open the file to confirm before relying on a passage."
+            "Worktree changes could not be measured yet. Passages from the main checkout ({main}) were withheld."
         )),
         _ => {}
     }
@@ -1986,6 +2219,68 @@ pub async fn tool_answer(root: &str, question: &str, limit: usize, cloud: bool) 
     tool_answer_without(root, question, limit, cloud, &[]).await
 }
 
+/// The most passages one progressive search looks through (what `offset` + `limit` can reach).
+const PROGRESSIVE_MAX: usize = 60;
+
+/// `search_knowledge` with the two ways a model narrows or continues a search: `path`, a file or
+/// folder the passages must come from, and `offset`, the passages already seen — the next page of
+/// the same ranking, so a model that needs more asks for the rest instead of the same top again.
+pub async fn tool_answer_paged(root: &str, question: &str, limit: usize, offset: usize, path: Option<&str>, cloud: bool) -> Result<String, String> {
+    let path = path.map(|p| p.trim().trim_start_matches("./").trim_end_matches('/')).filter(|p| !p.is_empty());
+    if offset == 0 && path.is_none() {
+        return tool_answer(root, question, limit, cloud).await;
+    }
+    let scope = match run_scope(root, cloud) {
+        Ok(scope) => scope,
+        Err(off) => return Ok(off),
+    };
+    let limit = limit.clamp(1, 20);
+    // A path filter is applied after ranking, so it looks further down the list.
+    let want = ((offset + limit) * if path.is_some() { 4 } else { 1 }).min(PROGRESSIVE_MAX);
+    let mut answer = search_answer(&scope, question, want).await?;
+    let total = answer.found.len();
+    if let Some(prefix) = path {
+        answer.found.retain(|found| in_path(&found.path, prefix));
+    }
+    let matching = answer.found.len();
+    answer.found = answer.found.into_iter().skip(offset).take(limit).collect();
+    if answer.found.is_empty() {
+        return Ok(match path {
+            Some(prefix) if offset == 0 => format!("No passage of `{prefix}` among the {total} best for this query. Read the file directly, or search without `path`."),
+            _ => format!("No more passages beyond the first {offset}{}.", path.map(|p| format!(" in `{p}`")).unwrap_or_default()),
+        });
+    }
+    let mut text = render(&answer);
+    if offset + answer.found.len() < matching.min(PROGRESSIVE_MAX) {
+        text.push_str(&format!("\n\n(More passages may follow: call again with offset={}.)", offset + answer.found.len()));
+    }
+    Ok(text)
+}
+
+/// Whether a passage's `path` is `prefix` or lies under it.
+fn in_path(path: &str, prefix: &str) -> bool {
+    let path = path.trim_start_matches("./");
+    path == prefix || path.starts_with(&format!("{prefix}/")) || path.ends_with(&format!("/{prefix}")) || path.contains(&format!("/{prefix}/"))
+}
+
+pub(crate) async fn reference_answer(root: &str, question: &str, cloud: bool) -> Result<String, String> {
+    const REFERENCE_LIMIT: usize = 3;
+    const NO_MATCH: &str = "No matching reference passage in the permitted repositories.";
+    let current = run_scope(root, cloud)?;
+    let repos: Vec<_> = current.repos.into_iter().filter(|(id, _, _)| is_reference(id)).collect();
+    if repos.is_empty() {
+        return Ok(NO_MATCH.to_string());
+    }
+    let scope = Scope { repos, cloud, ..Default::default() };
+    let mut answer = search_answer_profile(&scope, question, REFERENCE_LIMIT, Profile::Fast).await?;
+    let terms = index::query_terms(question);
+    answer.found.retain(|passage| strong(&terms, passage));
+    if answer.found.is_empty() {
+        return Ok(NO_MATCH.to_string());
+    }
+    Ok(render(&answer))
+}
+
 /// [`tool_answer`] without the projects in `excluded` — see [`Scope::without_projects`].
 pub async fn tool_answer_without(root: &str, question: &str, limit: usize, cloud: bool, excluded: &[String]) -> Result<String, String> {
     let scope = match run_scope(root, cloud) {
@@ -2001,7 +2296,7 @@ pub async fn tool_answer_without(root: &str, question: &str, limit: usize, cloud
 /// — a model handed a passage that barely touches the question reads it as the question's subject.
 pub async fn prompt_passages(root: &str, question: &str, limit: usize, strict: bool) -> Option<String> {
     let scope = run_scope(root, false).ok()?;
-    let mut answer = search_answer(&scope, question, limit.clamp(1, 20)).await.ok()?;
+    let mut answer = search_answer_profile(&scope, question, limit.clamp(1, 20), Profile::Fast).await.ok()?;
     if strict {
         let terms = index::query_terms(question);
         answer.found.retain(|found| strong(&terms, found));
@@ -2070,7 +2365,8 @@ fn note_from_found(scope: Scope, mut found: Vec<Found>, question: &str, strict: 
             if f.start_line > 0 { source.lines(f.start_line, f.end_line) } else { source }
         })
         .collect();
-    let answer = Answer { found, via_main_checkout: scope.via_main_checkout.clone(), ..Answer::default() };
+    let worktree_files = scope.overlay.as_ref().and_then(overlay::changed_files);
+    let answer = Answer { found, via_main_checkout: scope.via_main_checkout, worktree_files, ..Answer::default() };
     Some((
         format!("\n\n---\nPasajes del conocimiento del workspace que pueden servir para responder (cítalos por ruta y líneas si los usas):\n{}", render(&answer)),
         sources,
@@ -2304,7 +2600,7 @@ mod tests {
         }
         let started = std::time::Instant::now();
         let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
-        let answer = search_in(&scope, "¿Cuándo se revisan los sueldos del almacén?", 8, Some(space), true, false, Some(deadline)).await.unwrap();
+        let answer = search_in(&scope, "¿Cuándo se revisan los sueldos del almacén?", 8, Some(space), true, false, Plan { until: deadline, sync_embed: false }).await.unwrap();
         assert!(started.elapsed() < Duration::from_secs(5), "waited {:?} for an embedder that never answers", started.elapsed());
         assert!(answer.found.iter().any(|f| f.path == "note:n-vault"), "the words still found it: {:?}", answer.found);
         assert_eq!(answer.embedding_fallback, Some(EmbeddingFallback::Indexing));
@@ -2349,6 +2645,9 @@ mod tests {
     /// through the main checkout; an index still building says the answer is partial.
     #[test]
     fn every_result_carries_its_provenance_and_the_answer_its_caveats() {
+        const MAIN_CHECKOUT: &str = "/src/api";
+        const MEASURED_FILES: usize = 2;
+        const WITHHELD: &str = "Worktree changes could not be measured yet. Passages from the main checkout (/src/api) were withheld.";
         let file = Found { label: "api".into(), commit: "3f2a1c9e04".into(), indexed_at: Some(1_761_048_000_000), heading: "Storage".into(), ..found("docs/adr.md", 3, 9, "repo") };
         let note = Found { label: "Diseño".into(), heading: "Retención de pedidos › Política".into(), title: "Retención de pedidos".into(), ..found("note:n1", 2, 4, "note") };
         let commit = Found { label: "api".into(), commit: "abc".into(), heading: "fix: sum prices".into(), ..found("commit:abc123", 1, 3, "commit") };
@@ -2356,12 +2655,16 @@ mod tests {
         assert!(text.contains("1. docs/adr.md:3-9 — Storage [api @ 3f2a1c9e04 · indexed 2025-10-21 12:00 UTC]"), "{text}");
         assert!(text.contains("2. note:n1 — Retención de pedidos › Política [note in «Diseño»]"), "a document is cited by its id: {text}");
         assert!(text.contains("3. commit:abc123 — fix: sum prices [commit message · api]"), "{text}");
-        let answer = Answer { found: vec![found("a.md", 1, 2, "repo")], partial: vec!["web".into()], via_main_checkout: Some("/src/api".into()), ..Answer::default() };
+        let answer = Answer { found: vec![found("a.md", 1, 2, "repo")], partial: vec!["web".into()], via_main_checkout: Some(MAIN_CHECKOUT.into()), worktree_files: Some(MEASURED_FILES), ..Answer::default() };
         let rendered = render(&answer);
         assert!(rendered.starts_with("These results come from the index of the project's main checkout (/src/api)"));
-        assert!(rendered.contains("open the file to confirm"));
+        assert!(rendered.contains("the 2 files this worktree changed read from the worktree itself"));
         assert!(rendered.contains("Indexing is still running for web — these results are partial"));
         assert!(rendered.contains("<retrieved_content"), "the wrapper stays");
+        let unmeasured = Answer { via_main_checkout: Some(MAIN_CHECKOUT.into()), partial: vec!["web".into()], ..Answer::default() };
+        let withheld = render(&unmeasured);
+        assert!(withheld.starts_with(WITHHELD));
+        assert!(!withheld.contains("<retrieved_content"));
         let still = render(&Answer { partial: vec!["web".into()], ..Answer::default() });
         assert!(still.contains("search again in a moment before concluding it is not documented"), "an index being built is not an absence: {still}");
     }
@@ -2653,6 +2956,345 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// Finding 4: a search with no deadline embedded the passages waiting for it (up to 256) and
+    /// waited for the embedder however long it took. Measured against an embedder that answers after
+    /// 3 s: the search took 3 s before; now it answers from words when its plan runs out (400 ms here;
+    /// 500 ms, 2 s or 8 s by [`Profile`] in the app) and says the vectors are still being made.
+    #[tokio::test]
+    async fn a_search_with_no_deadline_does_not_wait_for_a_slow_embedder() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let requests = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = requests.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else { break };
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = socket.read(&mut buf).await;
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    let _ = socket.write_all(b"HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
+                });
+            }
+        });
+        let base = std::env::temp_dir().join(format!("codeflow-knowledge-slow-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("adr.md"), "# Almacenamiento\n\nElegimos SQLite para el servicio de inventario, kumquatsolo.\n").unwrap();
+        let id = format!("p-{}", uuid::Uuid::new_v4());
+        let scope = Scope { repos: vec![(id.clone(), "shop".into(), base.clone())], ..Scope::default() };
+        index::refresh(&mut index::global().unwrap(), &repo_key(&id), &base, &["adr.md".to_string()]).unwrap();
+        let space = embed::Space { name: format!("ollama:slow-{id}"), provider: embed::Provider::Ollama { url, model: "slow".into() } };
+
+        let started = std::time::Instant::now();
+        let answer = search_in(&scope, "kumquatsolo", 5, Some(space.clone()), true, true, Plan { until: tokio::time::Instant::now() + Duration::from_millis(400), sync_embed: true }).await.unwrap();
+        let took = started.elapsed();
+        assert!(took < Duration::from_millis(2500), "answered at the budget, not when the embedder did: {took:?}");
+        assert_eq!(answer.found.len(), 1, "the words it found are kept: {answer:?}");
+        assert!(answer.embedding_fallback.is_some(), "and it says the vector side did not answer");
+        // The first search's embedder task is still running: a second search starts no second one
+        // behind it, and answers at once.
+        let again_at = std::time::Instant::now();
+        let again = search_in(&scope, "kumquatsolo", 5, Some(space.clone()), true, true, Plan { until: tokio::time::Instant::now() + Duration::from_millis(400), sync_embed: true }).await.unwrap();
+        assert!(again_at.elapsed() < Duration::from_millis(300), "the second does not wait: {:?}", again_at.elapsed());
+        assert_eq!(again.found.len(), 1);
+        assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 1, "one request reached the embedder, not one per search");
+        // Nothing is started once the deadline has passed.
+        let spent = Plan { until: tokio::time::Instant::now(), sync_embed: true };
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let late = search_in(&scope, "kumquatsolo", 5, Some(space), true, true, spent).await.unwrap();
+        assert_eq!(late.found.len(), 1);
+        assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 1, "a search out of time asks the embedder nothing");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Finding 5: the passages the embedder refused were set aside by chunk id, and SQLite gives a
+    /// deleted chunk's id to the next one written — so a new passage that reused the id was skipped
+    /// without ever being tried. Reproduced: the same id names two different texts; set aside by the
+    /// text, only the refused one stays out.
+    #[test]
+    fn a_new_passage_that_reuses_a_refused_ones_id_is_still_tried() {
+        let dir = (std::env::temp_dir().join(format!("codeflow-knowledge-ids-{}", uuid::Uuid::new_v4())),);
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let mut conn = index::open_at(&dir.0.join("index.sqlite")).unwrap();
+        std::fs::write(dir.0.join("a.md"), "# Uno\n\nel pasaje que el embedder rechaza\n").unwrap();
+        let cols = vec!["repo:p".to_string()];
+        index::refresh(&mut conn, "repo:p", &dir.0, &["a.md".to_string()]).unwrap();
+        let refused = index::pending_vectors(&conn, "s", &cols, 10, true).unwrap();
+        assert_eq!(refused.len(), 1);
+        let by_id: std::collections::HashSet<i64> = refused.iter().map(|(id, _)| *id).collect();
+        let by_text: std::collections::HashSet<String> = refused.iter().map(|(_, t)| index::embed_hash_of_text(t)).collect();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        std::fs::write(dir.0.join("a.md"), "# Dos\n\nun pasaje nuevo que sí debe intentarse\n").unwrap();
+        index::refresh(&mut conn, "repo:p", &dir.0, &["a.md".to_string()]).unwrap();
+        let now = index::pending_vectors(&conn, "s", &cols, 10, true).unwrap();
+        assert_eq!(now.len(), 1);
+        assert!(now.iter().all(|(id, _)| by_id.contains(id)), "the new passage took the refused one's id: {now:?} vs {refused:?}");
+        assert!(now.iter().filter(|(id, _)| !by_id.contains(id)).count() == 0 && now.iter().filter(|(id, _)| by_id.contains(id)).count() == 1);
+        assert_eq!(not_set_aside(now.clone(), &by_text).len(), 1, "by text, the new passage is still tried");
+        let same_text = std::collections::HashSet::from([index::embed_hash_of_text(&now[0].1)]);
+        assert!(not_set_aside(now, &same_text).is_empty(), "and the refused text stays out");
+        let _ = std::fs::remove_dir_all(&dir.0);
+    }
+
+    /// Finding 6: what could not be checked was taken for verified. A freshness check that cannot
+    /// read the index listed nothing as stale; an authorization check whose question failed handed a
+    /// cloud engine every note.
+    #[test]
+    fn what_could_not_be_checked_is_not_taken_for_verified() {
+        let scope = Scope { repos: vec![("p".into(), "api".into(), PathBuf::from("/nowhere/api"))], ..Scope::default() };
+        let hit = |path: &str| Found { source: "repo".into(), collection: repo_key("p"), path: path.into(), ..Found::default() };
+        let found = vec![hit("a.ts"), hit("b.ts")];
+        let unverified = stale_with(&scope, &found, None);
+        assert_eq!(unverified.len(), 1);
+        assert_eq!(unverified[0].1.len(), 2, "no reader: both files are unverified, not fresh");
+        let broken = Connection::open_in_memory().unwrap();
+        assert_eq!(stale_with(&scope, &found, Some(&broken))[0].1.len(), 2, "a check that failed is not a pass");
+
+        // The database cannot say which books are local-only: a cloud engine gets no note.
+        let main = Connection::open_in_memory().unwrap();
+        main.execute_batch("CREATE TABLE notes (id TEXT, deleted_at TEXT NOT NULL DEFAULT '', book_id TEXT); INSERT INTO notes (id, book_id) VALUES ('n1', 'vault');").unwrap();
+        let note = Found { source: "note".into(), path: "note:n1".into(), ..Found::default() };
+        let code = hit("a.ts");
+        let kept = drop_unshareable(&main, &[note.clone(), code.clone()], true);
+        assert_eq!(kept, vec![code.clone()], "the note is not handed over on trust");
+        assert_eq!(drop_unshareable(&main, &[note.clone(), code.clone()], false).len(), 2, "a local engine is not held back by it");
+    }
+
+    /// Finding 7: the retrieval checks covered one stack and one file per question. Three small
+    /// repositories — Rust, Python and TypeScript — each with a question that needs **two** files
+    /// (where a limit is set and where it is used), the one file a stack names in its own words, and
+    /// questions the repositories cannot answer, which must come back empty rather than with the
+    /// nearest noise. Words only: no embedder is started.
+    #[test]
+    fn retrieval_holds_across_stacks_multi_file_questions_and_unanswerable_ones() {
+        let stacks: [(&str, &[(&str, &str)]); 3] = [
+            (
+                "rust",
+                &[
+                    ("Cargo.toml", "[package]\nname = \"billing\"\nversion = \"0.1.0\"\n\n[dependencies]\nserde = \"1\"\n"),
+                    ("src/config.rs", "/// Retry limit for the invoice sender.\npub const INVOICE_RETRY_LIMIT: u32 = 5;\n"),
+                    ("src/sender.rs", "use crate::config::INVOICE_RETRY_LIMIT;\n\npub fn send_invoice(id: u64) -> Result<(), String> {\n    for attempt in 0..INVOICE_RETRY_LIMIT {\n        if deliver(id, attempt) { return Ok(()); }\n    }\n    Err(\"gave up\".into())\n}\n"),
+                    ("src/main.rs", "fn main() {\n    println!(\"billing\");\n}\n"),
+                ],
+            ),
+            (
+                "python",
+                &[
+                    ("pyproject.toml", "[project]\nname = \"inventory\"\ndependencies = [\"django\"]\n"),
+                    ("inventory/settings.py", "# How many times a stock sync is retried before it is reported.\nSTOCK_SYNC_RETRY_LIMIT = 3\n"),
+                    ("inventory/sync.py", "from inventory.settings import STOCK_SYNC_RETRY_LIMIT\n\n\ndef sync_stock(warehouse):\n    for attempt in range(STOCK_SYNC_RETRY_LIMIT):\n        if warehouse.push():\n            return True\n    return False\n"),
+                    ("inventory/models.py", "class Product:\n    sku: str\n    quantity: int\n"),
+                ],
+            ),
+            (
+                "typescript",
+                &[
+                    ("package.json", "{\"name\": \"storefront\", \"dependencies\": {\"react\": \"18\"}}\n"),
+                    ("src/config.ts", "// Retry limit for checkout payment calls.\nexport const CHECKOUT_RETRY_LIMIT = 4;\n"),
+                    ("src/checkout.ts", "import { CHECKOUT_RETRY_LIMIT } from './config';\n\nexport async function pay(order: Order) {\n  for (let attempt = 0; attempt < CHECKOUT_RETRY_LIMIT; attempt++) {\n    if (await charge(order)) return true;\n  }\n  return false;\n}\n"),
+                    ("src/cart.ts", "export function cartTotal(items: Item[]) {\n  return items.reduce((sum, i) => sum + i.price, 0);\n}\n"),
+                ],
+            ),
+        ];
+        let base = std::env::temp_dir().join(format!("codeflow-knowledge-stacks-{}", uuid::Uuid::new_v4()));
+        for (name, files) in stacks {
+            let root = base.join(name);
+            for (rel, text) in files {
+                let path = root.join(rel);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, text).unwrap();
+            }
+            let id = format!("stack-{name}-{}", uuid::Uuid::new_v4());
+            let scope = Scope { repos: vec![(id.clone(), name.to_string(), root.clone())], ..Scope::default() };
+            let listed: Vec<String> = files.iter().map(|(rel, _)| rel.to_string()).collect();
+            index::refresh(&mut index::global().unwrap(), &repo_key(&id), &root, &listed).unwrap();
+            let top = |question: &str| search_lexical(None, &scope, question, 6).into_iter().map(|f| f.path).collect::<Vec<_>>();
+
+            // Two files: the limit and the code that obeys it.
+            let both = top("where is the retry limit set and where is it used");
+            let (config, user) = match name {
+                "rust" => ("src/config.rs", "src/sender.rs"),
+                "python" => ("inventory/settings.py", "inventory/sync.py"),
+                _ => ("src/config.ts", "src/checkout.ts"),
+            };
+            assert!(both.iter().any(|p| p == user), "{name}: the file that uses it is in {both:?}");
+            // Python's two-file question is kept apart as an evaluation case
+            // ([`eval_case_python_two_file_question_waits_for_context_expansion`]).
+            if name != "python" {
+                assert!(both.iter().any(|p| p == config), "{name}: the file that sets the limit is in {both:?}");
+            }
+            // The one file a stack names in its own words.
+            let manifest = match name { "rust" => ("which crates does billing depend on serde", "Cargo.toml"), "python" => ("django dependency of the project", "pyproject.toml"), _ => ("react dependency of the storefront", "package.json") };
+            assert!(top(manifest.0).iter().take(3).any(|p| p == manifest.1), "{name}: {manifest:?} in {:?}", top(manifest.0));
+            // What the repository cannot answer comes back empty, not as the nearest noise.
+            for unanswerable in ["how is the kubernetes helm chart for the payroll cluster configured", "quantum entanglement lecture schedule"] {
+                assert!(top(unanswerable).is_empty(), "{name}: nothing to answer {unanswerable:?} with, got {:?}", top(unanswerable));
+            }
+            if let Ok(index) = index::global() {
+                let _ = index::remove_collection(&index, &repo_key(&id));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_profiles_are_the_budgets_they_say_and_only_fast_embeds_nothing() {
+        assert_eq!(Profile::Fast.budget(), Duration::from_millis(500));
+        assert_eq!(Profile::Balanced.budget(), Duration::from_secs(2));
+        assert_eq!(Profile::Deep.budget(), Duration::from_secs(8));
+        assert!(!Plan::of(Profile::Fast).sync_embed && Plan::of(Profile::Balanced).sync_embed && Plan::of(Profile::Deep).sync_embed);
+        assert!(!Plan::within(Duration::from_secs(1)).sync_embed, "a caller's own budget never embeds on the way");
+        // One deadline for every step: a step never waits past it.
+        let plan = Plan::of(Profile::Fast);
+        assert!(plan.step(Duration::from_secs(60)) <= Duration::from_millis(500));
+    }
+
+    /// A worktree whose diff cannot be computed (here: the main checkout has no commit to measure
+    /// from) was answered from the main checkout's passages as if they were its own. Now they are left
+    /// out, the worktree's own files are still found, and the answer says it is partial.
+    #[tokio::test]
+    async fn a_worktree_whose_changes_cannot_be_measured_is_not_answered_from_the_main_checkout() {
+        let base = std::env::temp_dir().join(format!("codeflow-knowledge-nodiff-{}", uuid::Uuid::new_v4()));
+        let (main, tree) = (base.join("api"), base.join("task"));
+        std::fs::create_dir_all(&main).unwrap();
+        std::fs::create_dir_all(&tree).unwrap();
+        git2::Repository::init(&main).unwrap(); // no commit: `changes` cannot find HEAD
+        std::fs::write(main.join("a.ts"), "export const marmalade = 'the main checkout';\n").unwrap();
+        std::fs::write(tree.join("a.ts"), "export const zebrafish = 'rewritten in the worktree';\n").unwrap();
+        let id = format!("p-{}", uuid::Uuid::new_v4());
+        let overlay = overlay::Overlay::new(&id, "api", &main, &tree);
+        let scope = Scope { repos: vec![(id.clone(), "api".into(), main.clone())], overlay: Some(overlay.clone()), ..Scope::default() };
+        index::refresh(&mut index::global().unwrap(), &repo_key(&id), &main, &["a.ts".to_string()]).unwrap();
+        assert!(overlay::refresh(&overlay, true).unwrap().is_none(), "the diff could not be computed");
+        assert!(!overlay::measured(&overlay));
+
+        let found = search_lexical(None, &scope, "marmalade", 8);
+        assert!(found.is_empty(), "the main checkout's passage is not handed over as the worktree's: {found:?}");
+        let answer = search_answer(&scope, "marmalade", 8).await.unwrap();
+        assert!(answer.found.is_empty());
+        assert!(answer.partial.iter().any(|label| label.contains("worktree")), "and it says it is partial: {:?}", answer.partial);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn first_overlay_measure_cannot_spend_the_rank_budget_on_hidden_base_files() {
+        const QUERY: &str = "malachite capacitor";
+        const FILE_COUNT: usize = 48;
+        const SIBLING_FILE: &str = "settings.md";
+        let scratch = crate::harness::candidate::Scratch::new("knowledge-rank-unmeasured").unwrap();
+        let main = scratch.path().join("main");
+        let worktree = scratch.path().join("worktree");
+        let sibling = scratch.path().join("sibling");
+        std::fs::create_dir_all(&main).unwrap();
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::create_dir_all(&sibling).unwrap();
+        let id = format!("main-{}", uuid::Uuid::new_v4());
+        let sibling_id = format!("sibling-{}", uuid::Uuid::new_v4());
+        let main_key = repo_key(&id);
+        let sibling_key = repo_key(&sibling_id);
+        let mut main_files = Vec::new();
+        for position in 0..FILE_COUNT {
+            let path = format!("{position}.md");
+            let body = format!("# {QUERY}\n{QUERY} {QUERY} {position}");
+            std::fs::write(main.join(&path), body).unwrap();
+            main_files.push(path);
+        }
+        std::fs::write(sibling.join(SIBLING_FILE), format!("# Settings\nInspect the {QUERY} at commissioning.")).unwrap();
+        {
+            let mut conn = index::global().unwrap();
+            index::refresh(&mut conn, &main_key, &main, &main_files).unwrap();
+            index::refresh(&mut conn, &sibling_key, &sibling, &[SIBLING_FILE.into()]).unwrap();
+        }
+        let overlay = overlay::Overlay::new(&id, "main", &main, &worktree);
+        let scope = Scope { repos: vec![(id, "main".into(), main), (sibling_id, "sibling".into(), sibling)], overlay: Some(overlay), ..Default::default() };
+        let ranked = search_lexical(None, &scope, QUERY, 1);
+        assert_eq!(ranked.first().map(|found| found.path.as_str()), Some(SIBLING_FILE));
+    }
+
+    /// The whole flow, through `search_answer`, written against the API the previous implementation
+    /// had too — so it can be run against it: a worktree file edited a second time inside the five
+    /// seconds its changes are trusted for is answered as it is now, never as it was.
+    #[tokio::test]
+    async fn a_worktree_answer_follows_consecutive_edits_inside_the_trusted_window() {
+        let base = std::env::temp_dir().join(format!("codeflow-knowledge-window-{}", uuid::Uuid::new_v4()));
+        let main = base.join("api");
+        std::fs::create_dir_all(&main).unwrap();
+        let repo = git2::Repository::init(&main).unwrap();
+        for (name, text) in [("a.ts", "export const marmalade = 'original';\n"), ("c.ts", "export const cherry = 1;\n")] {
+            std::fs::write(main.join(name), text).unwrap();
+        }
+        let mut git_index = repo.index().unwrap();
+        git_index.add_all(["*"], git2::IndexAddOption::DEFAULT, None).unwrap();
+        git_index.write().unwrap();
+        let sig = git2::Signature::now("Test", "test@example.com").unwrap();
+        let tree = repo.find_tree(git_index.write_tree().unwrap()).unwrap();
+        repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[]).unwrap();
+        let work = base.join("task");
+        repo.worktree("task", &work, None).unwrap();
+        std::fs::write(work.join("a.ts"), "export const zebrafish = 'first edit';\n").unwrap();
+
+        let id = format!("p-{}", uuid::Uuid::new_v4());
+        let overlay = overlay::Overlay::new(&id, "api", &main, &work);
+        let scope = Scope { repos: vec![(id.clone(), "api".into(), main.clone())], overlay: Some(overlay.clone()), ..Scope::default() };
+        index::refresh(&mut index::global().unwrap(), &repo_key(&id), &main, &["a.ts".to_string(), "c.ts".to_string()]).unwrap();
+        overlay::refresh(&overlay, true).unwrap();
+        let ask = |word: &'static str| {
+            let scope = scope.clone();
+            async move { search_answer(&scope, word, 8).await.unwrap().found }
+        };
+        assert_eq!(ask("zebrafish").await.len(), 1, "its first edit, from the worktree");
+
+        // Edited again — and a file it had not touched edited for the first time — inside the window.
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        std::fs::write(work.join("a.ts"), "export const narwhal = 'second edit';\n").unwrap();
+        std::fs::write(work.join("c.ts"), "export const cherry = 2; // edited in the worktree\n").unwrap();
+        assert!(ask("zebrafish").await.is_empty(), "never the text it had before the second edit");
+        assert_eq!(ask("narwhal").await.len(), 1, "the second edit is found");
+        let cherry = ask("cherry").await;
+        assert!(cherry.iter().all(|f| f.snippet.contains("edited in the worktree")), "never the main checkout's c.ts as it was: {cherry:?}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// **Evaluation case, kept on purpose** (`docs/knowledge-eval-cases.md`): a question that needs two
+    /// files, where words alone find only the one that *uses* the constant. The file that sets it names
+    /// it as `STOCK_SYNC_RETRY_LIMIT` and says "retried" in its comment, and `relevant`'s relative
+    /// floor (`RELATIVE_FLOOR`) leaves it out behind the file that uses it twice. The floor is not
+    /// retuned for it: closing this gap is the job of the contextual expansion through the code map
+    /// and the dependencies (the neighbours of a found file, `link_code`), which is a later
+    /// iteration. The test reports what words find today (`--nocapture`) and asserts only the stable half.
+    #[test]
+    fn eval_case_python_two_file_question_waits_for_context_expansion() {
+        let base = std::env::temp_dir().join(format!("codeflow-knowledge-evalcase-{}", uuid::Uuid::new_v4()));
+        let files = [
+            ("pyproject.toml", "[project]\nname = \"inventory\"\ndependencies = [\"django\"]\n"),
+            ("inventory/settings.py", "# How many times a stock sync is retried before it is reported.\nSTOCK_SYNC_RETRY_LIMIT = 3\n"),
+            ("inventory/sync.py", "from inventory.settings import STOCK_SYNC_RETRY_LIMIT\n\n\ndef sync_stock(warehouse):\n    for attempt in range(STOCK_SYNC_RETRY_LIMIT):\n        if warehouse.push():\n            return True\n    return False\n"),
+            ("inventory/models.py", "class Product:\n    sku: str\n    quantity: int\n"),
+        ];
+        for (rel, text) in files {
+            let path = base.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let id = format!("eval-py-{}", uuid::Uuid::new_v4());
+        let scope = Scope { repos: vec![(id.clone(), "inventory".into(), base.clone())], ..Scope::default() };
+        let listed: Vec<String> = files.iter().map(|(rel, _)| rel.to_string()).collect();
+        index::refresh(&mut index::global().unwrap(), &repo_key(&id), &base, &listed).unwrap();
+        let found: Vec<String> = search_lexical(None, &scope, "where is the retry limit set and where is it used", 6).into_iter().map(|f| f.path).collect();
+        eprintln!("eval case python-two-files: found {found:?} of [inventory/settings.py (sets), inventory/sync.py (uses)]");
+        // Only what is stable is asserted. Whether the setting's file also clears the relative floor
+        // depends on the statistics of the whole index (bm25 weighs a word by how rare it is across
+        // it), which these tests share: alone it is left out, among other tests' collections it can
+        // come in. So the number is reported, and the iteration that adds the expansion compares it.
+        assert!(found.iter().any(|p| p == "inventory/sync.py"), "the file that uses it is found: {found:?}");
+        if let Ok(index) = index::global() {
+            let _ = index::remove_collection(&index, &repo_key(&id));
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn two_worktrees_see_their_own_changes_over_the_projects_index() {
         let base = std::env::temp_dir().join(format!("codeflow-knowledge-overlay-{}", uuid::Uuid::new_v4()));
@@ -2710,6 +3352,63 @@ mod tests {
 
         let answer = Answer { via_main_checkout: in_a.via_main_checkout.clone(), worktree_files: in_a.overlay.as_ref().and_then(overlay::changed_files), ..Answer::default() };
         assert!(render(&answer).contains("with the 2 files this worktree changed read from the worktree itself"), "{}", render(&answer));
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// Finding 3: the overlay trusts its measure of a worktree for five seconds, and the freshness
+    /// check skipped the `wt:` collections — so a file edited again inside the window was answered
+    /// as it was. Checked on the pieces a search is made of: the stale list, and the base passages
+    /// the worktree changed after it was measured.
+    #[test]
+    fn a_worktree_file_edited_inside_the_window_is_not_answered_as_it_was() {
+        let base = std::env::temp_dir().join(format!("codeflow-knowledge-overlay-{}", uuid::Uuid::new_v4()));
+        let main = base.join("api");
+        std::fs::create_dir_all(&main).unwrap();
+        let repo = git2::Repository::init(&main).unwrap();
+        for (name, text) in [("a.ts", "export const marmalade = 'original';\n"), ("c.ts", "export const cherry = 1;\n")] {
+            std::fs::write(main.join(name), text).unwrap();
+        }
+        let mut git_index = repo.index().unwrap();
+        git_index.add_all(["*"], git2::IndexAddOption::DEFAULT, None).unwrap();
+        git_index.write().unwrap();
+        let sig = git2::Signature::now("Test", "test@example.com").unwrap();
+        let tree = repo.find_tree(git_index.write_tree().unwrap()).unwrap();
+        repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[]).unwrap();
+        let a = base.join("task-a");
+        repo.worktree("task-a", &a, None).unwrap();
+        std::fs::write(a.join("a.ts"), "export const zebrafish = 'changed';\n").unwrap();
+
+        let conn = main_db("/nowhere/api");
+        let project = format!("p-{}", uuid::Uuid::new_v4());
+        conn.execute(
+            "INSERT INTO projects (id, workspace_id, name, local_path, color, icon, sort_order, created_at) VALUES (?1, 'w1', 'api', ?2, '#222', 'folder', 2, '2026-01-01T00:00:00+00:00')",
+            params![project, main.to_string_lossy()],
+        )
+        .unwrap();
+        let mut scope = scope_for_repo(&conn, &a.canonicalize().unwrap().to_string_lossy(), false).unwrap();
+        scope.folders.clear();
+        refresh_with(&Main::Conn(&conn), &scope, true).unwrap();
+        let overlay = scope.overlay.clone().unwrap();
+
+        let zebra = search_lexical(None, &scope, "zebrafish", 8);
+        assert_eq!(zebra.len(), 1);
+        assert!(stale_hits(&scope, &zebra).is_empty(), "nothing changed yet");
+        // Edited again, well inside the five seconds the measure is trusted for.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(a.join("a.ts"), "export const narwhal = 'edited twice';\n").unwrap();
+        let stale = stale_hits(&scope, &zebra);
+        assert_eq!(stale, vec![(overlay.key.clone(), vec!["a.ts".to_string()])], "the overlay's own file is checked like any other");
+        assert!(reread(&scope, &stale));
+        assert!(search_lexical(None, &scope, "zebrafish", 8).is_empty() && search_lexical(None, &scope, "narwhal", 8).len() == 1, "read again: the new text, not the old");
+
+        // A file the worktree had not touched when it was measured, edited since.
+        let cherry = search_lexical(None, &scope, "cherry", 8);
+        assert_eq!(cherry.len(), 1);
+        assert!(!overlay::diverged(&overlay, &cherry));
+        std::fs::write(a.join("c.ts"), "export const cherry = 2; // edited in the worktree\n").unwrap();
+        assert!(overlay::diverged(&overlay, &cherry), "the project's passage is not this worktree's file any more");
+        overlay::refresh(&overlay, true).unwrap();
+        assert!(search_lexical(None, &scope, "cherry", 8).iter().all(|f| f.collection == overlay.key), "measured again: the worktree's own passage");
         let _ = std::fs::remove_dir_all(base);
     }
 
@@ -2943,5 +3642,50 @@ mod tests {
         }
         assert_eq!(walk_folder(&dir), vec!["a.md".to_string(), "sub/b.txt".to_string()]);
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod paged_tests {
+    use super::*;
+
+    /// A search narrowed to a folder, then continued page by page, against an index built from a
+    /// folder on disk — the same index and ranking a real turn searches.
+    #[tokio::test]
+    async fn a_search_narrows_to_a_folder_and_continues_where_it_left_off() {
+        let root = std::env::temp_dir().join(format!("codeflow-knowledge-paged-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        let files = ["docs/one.md", "docs/two.md", "src/three.md"];
+        for (n, file) in files.iter().enumerate() {
+            std::fs::write(root.join(file), format!("# Nota {n}\n\nEl quinoto {n} explica el despliegue.\n")).unwrap();
+        }
+        let root_str = root.to_string_lossy().to_string();
+        let files: Vec<String> = files.iter().map(|f| f.to_string()).collect();
+        index::refresh(&mut index::global().unwrap(), &repo_key(&format!("path:{root_str}")), &root, &files).unwrap();
+
+        let only_src = tool_answer_paged(&root_str, "quinoto", 8, 0, Some("src"), false).await.unwrap();
+        assert!(only_src.contains("src/three.md") && !only_src.contains("docs/"), "{only_src}");
+
+        let first = tool_answer_paged(&root_str, "quinoto", 1, 0, Some("docs"), false).await.unwrap();
+        assert!(first.contains("offset=1"), "says how to continue: {first}");
+        let second = tool_answer_paged(&root_str, "quinoto", 1, 1, Some("docs"), false).await.unwrap();
+        let seen = |text: &str| ["docs/one.md", "docs/two.md"].into_iter().filter(|f| text.contains(f)).collect::<Vec<_>>();
+        assert_eq!(seen(&first).len(), 1);
+        assert_eq!(seen(&second).len(), 1);
+        assert_ne!(seen(&first), seen(&second), "the next page, not the same top again");
+        let done = tool_answer_paged(&root_str, "quinoto", 1, 2, Some("docs"), false).await.unwrap();
+        assert!(done.starts_with("No more passages"), "{done}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_path_filter_takes_the_file_and_what_lies_under_a_folder() {
+        assert!(in_path("src/store.rs", "src/store.rs"));
+        assert!(in_path("src/store.rs", "src"));
+        assert!(in_path("./src/a/b.ts", "src/a"));
+        assert!(in_path("repo/src/a/b.ts", "src/a"), "a path with its repository in front");
+        assert!(!in_path("src/storefront.rs", "src/store.rs"));
+        assert!(!in_path("srcx/a.rs", "src"));
     }
 }

@@ -2163,6 +2163,20 @@ fn session_key(connection_id: &str, database: Option<&str>) -> String {
     }
 }
 
+/// The database a session is filed under: `None` for a Redis database that is the connection's own.
+///
+/// The tree's root asks with no database and its `db0` node with `"0"`, and on Redis both are the
+/// same database — but two keys, so two connections to it. Folded into one here; any other database,
+/// and every other engine, keeps the name it was asked with.
+fn keyed_database<'a>(config: &DbConnectionConfig, database: Option<&'a str>) -> Option<&'a str> {
+    let named = database.filter(|d| !d.is_empty())?;
+    let own = match config.database.trim() {
+        "" => "0",
+        own => own,
+    };
+    (config.kind != DbKind::Redis || named != own).then_some(named)
+}
+
 /// Which of a connection's sessions a call runs on.
 ///
 /// Two per connection and database, because they used to be one and that was a bug with teeth: a
@@ -2180,15 +2194,30 @@ pub enum DbLane {
     Work,
     /// Statements typed into a console.
     Console,
+    /// A model's reads (`cf db --read`, `cf dbschema`): one session per connection and database,
+    /// always opened read-only, kept apart from the explorer's — which may be writable — so the
+    /// driver keeps refusing writes on it. It used to be a fresh connection per statement, which an
+    /// agent asking in a loop turned into one connect (and, on Entra, one token) per question. Never
+    /// sent by the frontend.
+    #[serde(skip)]
+    Ai,
 }
+
+/// How long an AI session may sit unused before the sweep closes it, when the connection's own
+/// auto-disconnect is off. A model asks in bursts; between them the server should not be holding a
+/// connection for a chat that may never ask again.
+pub const AI_IDLE: std::time::Duration = std::time::Duration::from_secs(300);
 
 impl DbLane {
     /// The lane a call really gets. MongoDB and Redis have one: neither holds transaction state on
     /// a session here (Redis's console refuses `MULTI`), and each driver's handle is already a pool
     /// or a multiplexer — a second one would be a second pool for nothing.
     pub fn for_kind(self, kind: DbKind) -> Self {
-        match kind {
-            DbKind::Mongodb | DbKind::Redis => DbLane::Work,
+        match (self, kind) {
+            // Never folded into the explorer's: that one may be writable, and this one is what
+            // makes a model's read a read.
+            (DbLane::Ai, _) => DbLane::Ai,
+            (_, DbKind::Mongodb | DbKind::Redis) => DbLane::Work,
             _ => self,
         }
     }
@@ -2199,6 +2228,7 @@ impl DbLane {
         match self {
             DbLane::Work => "",
             DbLane::Console => "@console",
+            DbLane::Ai => "@ai",
         }
     }
 }
@@ -2340,6 +2370,8 @@ const GOODBYE: std::time::Duration = std::time::Duration::from_millis(250);
 #[derive(Default)]
 pub struct DbRegistry {
     sessions: Sessions,
+    /// One lock per session key being opened right now — see [`DbRegistry::session_in`].
+    opening: Mutex<HashMap<String, OpenGate>>,
     /// `run_id` → the switch that stops it. A `oneshot` rather than a flag so the waiting side is
     /// a future `select!` can race, the same shape `ApiRegistry` uses for an in-flight send.
     cancels: Mutex<HashMap<String, oneshot::Sender<()>>>,
@@ -2347,6 +2379,38 @@ pub struct DbRegistry {
     /// construction, because the registry is built before there is a Tokio runtime to spawn into;
     /// it stops once no session is left, and the next one starts it again.
     sweeping: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Where the callers of one session key queue while it is being opened: the lock, and what the open
+/// in front of them failed with, if it did.
+///
+/// The failure is kept for exactly as long as the gate lives — until the last caller queued at it
+/// has gone (`DbRegistry::release_gate`). So everyone who was waiting when a connect failed gets
+/// that same error instead of dialling again in turn: a wrong password with five callers behind it
+/// used to be five logins refused in a row, and a server counting failed logins locks the user out
+/// on fewer than that. A caller that arrives once the gate is gone finds a new one and tries again.
+type OpenGate = Arc<tokio::sync::Mutex<Option<String>>>;
+
+/// The single flight itself, apart from the registry so its rule can be tested with a fake open:
+/// behind the gate, an open that failed for the callers in front is this caller's answer too; else
+/// a session someone in front already filed (`find`); else this caller opens, and leaves its failure
+/// for the ones behind.
+async fn one_open_at_a_time<T, Find, Open, Opening>(gate: &OpenGate, find: Find, open: Open) -> Result<T, String>
+where
+    Find: FnOnce() -> Option<T>,
+    Open: FnOnce() -> Opening,
+    Opening: Future<Output = Result<T, String>>,
+{
+    let mut failed = gate.lock().await;
+    if let Some(error) = failed.as_ref() {
+        return Err(error.clone());
+    }
+    if let Some(found) = find() {
+        return Ok(found);
+    }
+    let opened = open().await;
+    *failed = opened.as_ref().err().cloned();
+    opened
 }
 
 /// Milliseconds since the first call. Monotonic — unlike the wall clock, which a machine waking
@@ -2360,9 +2424,11 @@ fn now_millis() -> u64 {
 impl DbRegistry {
     /// The session for this connection/database, opening one if there isn't a usable one already.
     ///
-    /// Two callers racing here both open a connection and the later one wins the map; the loser is
-    /// closed when its `Arc` drops. Worth the simplicity — the alternative is holding a lock across
-    /// a network connect, which would stall every other database in the workspace behind it.
+    /// Callers that arrive together for the same session wait for one connect rather than each
+    /// dialling its own: they used to race, all open a connection and keep the last — a tree that
+    /// expands a few branches at once on a fresh connection was that many logins in the same second
+    /// for one user. The wait is per session key (see [`Self::gate`]), so a slow connect stalls only
+    /// the callers of that connection and database, never another one.
     pub async fn session(
         &self,
         config: &DbConnectionConfig,
@@ -2380,14 +2446,50 @@ impl DbRegistry {
     ) -> Result<Arc<Session>, String> {
         self.ensure_sweeper();
         let lane = lane.for_kind(config.kind);
+        let database = keyed_database(config, database);
         let key = Self::session_key_in(&config.id, database, lane);
-        if let Some(existing) = self.lookup(&key) {
-            if existing.session.is_alive() {
-                existing.last_used.store(now_millis(), std::sync::atomic::Ordering::Relaxed);
-                return Ok(existing.session.clone());
-            }
-            self.forget(&key);
+        if let Some(session) = self.usable(&key) {
+            return Ok(session);
         }
+        let gate = self.gate(&key);
+        let opened = one_open_at_a_time(&gate, || self.usable(&key), || self.open_into(config, database, lane, key.clone())).await;
+        self.release_gate(&key, &gate);
+        opened
+    }
+
+    /// The live session under `key`, stamped as used — or `None`, with a dead one dropped.
+    fn usable(&self, key: &str) -> Option<Arc<Session>> {
+        let existing = self.lookup(key)?;
+        if existing.session.is_alive() {
+            existing.last_used.store(now_millis(), std::sync::atomic::Ordering::Relaxed);
+            return Some(existing.session.clone());
+        }
+        self.forget(key);
+        None
+    }
+
+    /// The lock that lets one caller at a time open the session under `key`.
+    fn gate(&self, key: &str) -> OpenGate {
+        let mut gates = self.opening.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        gates.entry(key.to_string()).or_default().clone()
+    }
+
+    /// Forgets `key`'s gate once nobody else is waiting at it — the map holds one, `gate` the other.
+    fn release_gate(&self, key: &str, gate: &OpenGate) {
+        let mut gates = self.opening.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if Arc::strong_count(gate) <= 2 {
+            gates.remove(key);
+        }
+    }
+
+    /// Opens the session and files it under `key`.
+    async fn open_into(
+        &self,
+        config: &DbConnectionConfig,
+        database: Option<&str>,
+        lane: DbLane,
+        key: String,
+    ) -> Result<Arc<Session>, String> {
         let session = match Session::open_tagged(config, database, lane.tag()).await {
             Ok(session) => Arc::new(session),
             Err(e) => {
@@ -2406,7 +2508,7 @@ impl DbRegistry {
             last_used: std::sync::atomic::AtomicU64::new(now),
             last_pinged: std::sync::atomic::AtomicU64::new(now),
             keep_alive: std::time::Duration::from_secs(config.keep_alive_secs as u64),
-            auto_disconnect: std::time::Duration::from_secs(config.auto_disconnect_secs as u64),
+            auto_disconnect: lane_idle(lane, config.auto_disconnect_secs),
             transaction: Mutex::new(DbTransactionState::None),
         });
         if let Ok(mut map) = self.sessions.lock() {
@@ -2464,7 +2566,7 @@ impl DbRegistry {
         // Evict the dead one so `session()` dials a new one rather than handing it back — but only
         // if it is still the one in the map. A concurrent caller may already have replaced it, and
         // removing *that* would throw away a healthy connection to open a third.
-        self.forget_this(&session_key(&config.id, database), &session);
+        self.forget_this(&session_key(&config.id, keyed_database(config, database)), &session);
         drop(session);
         let session = self.session(config, database).await?;
         operation(session).await
@@ -2502,7 +2604,10 @@ impl DbRegistry {
     }
 
     /// [`Self::forget`], but only if the entry is still the session the caller was holding.
-    fn forget_this(&self, key: &str, session: &Arc<Session>) {
+    ///
+    /// Public for the callers that hold a session outside [`Self::run`] — a model's read that timed
+    /// out, or left a transaction open — and must not hand it to the next caller.
+    pub fn forget_this(&self, key: &str, session: &Arc<Session>) {
         if let Ok(mut map) = self.sessions.lock() {
             let stale = map
                 .get(key)
@@ -2693,7 +2798,17 @@ impl DbRegistry {
         match lane {
             DbLane::Work => session_key(connection_id, database),
             DbLane::Console => format!("console|{}", session_key(connection_id, database)),
+            DbLane::Ai => format!("ai|{}", session_key(connection_id, database)),
         }
+    }
+}
+
+/// A session's auto-disconnect: the connection's own, except that an AI session with none set gets
+/// [`AI_IDLE`] — see there.
+fn lane_idle(lane: DbLane, auto_disconnect_secs: u32) -> std::time::Duration {
+    match (lane, auto_disconnect_secs) {
+        (DbLane::Ai, 0) => AI_IDLE,
+        (_, secs) => std::time::Duration::from_secs(secs as u64),
     }
 }
 
@@ -3867,6 +3982,144 @@ mod tests {
         assert_eq!(DbRegistry::session_key_in("c1", Some("app"), DbLane::Work), "c1#app");
         assert_eq!(DbLane::Console.for_kind(DbKind::Mongodb), DbLane::Work);
         assert_eq!(DbLane::Console.for_kind(DbKind::Postgres), DbLane::Console);
+    }
+
+    /// A model's reads never land on the explorer's session — it may be writable — not even on the
+    /// engines whose console does share it.
+    #[test]
+    fn an_ai_session_is_never_the_explorers() {
+        for kind in [DbKind::Mongodb, DbKind::Redis, DbKind::Postgres, DbKind::Sqlserver] {
+            assert_eq!(DbLane::Ai.for_kind(kind), DbLane::Ai);
+        }
+        let work = DbRegistry::session_key_in("c1", Some("app"), DbLane::Work);
+        let console = DbRegistry::session_key_in("c1", Some("app"), DbLane::Console);
+        let ai = DbRegistry::session_key_in("c1", Some("app"), DbLane::Ai);
+        assert_ne!(ai, work);
+        assert_ne!(ai, console);
+        assert_eq!(DbRegistry::session_key_in("c1", None, DbLane::Ai), "ai|c1");
+    }
+
+    /// An AI session is let go after a while even when the connection never disconnects on its own;
+    /// a connection that does keeps its own deadline, and the other lanes are untouched.
+    #[test]
+    fn an_idle_ai_session_is_closed_without_a_setting() {
+        assert_eq!(lane_idle(DbLane::Ai, 0), AI_IDLE);
+        assert_eq!(lane_idle(DbLane::Ai, 60), std::time::Duration::from_secs(60));
+        assert_eq!(lane_idle(DbLane::Work, 0), std::time::Duration::ZERO);
+        assert_eq!(lane_idle(DbLane::Console, 0), std::time::Duration::ZERO);
+    }
+
+    /// A Redis connection's own database is one session whether it is asked for by name or not;
+    /// another database, or another engine, keeps its own.
+    #[test]
+    fn the_default_redis_database_is_one_session() {
+        let mut redis = tests_support::config(DbKind::Redis);
+        redis.database = String::new();
+        assert_eq!(keyed_database(&redis, Some("0")), None);
+        assert_eq!(keyed_database(&redis, None), None);
+        assert_eq!(keyed_database(&redis, Some("")), None);
+        assert_eq!(keyed_database(&redis, Some("3")), Some("3"));
+        redis.database = "2".into();
+        assert_eq!(keyed_database(&redis, Some("2")), None);
+        assert_eq!(keyed_database(&redis, Some("0")), Some("0"));
+        let mut postgres = tests_support::config(DbKind::Postgres);
+        postgres.database = "app".into();
+        assert_eq!(keyed_database(&postgres, Some("app")), Some("app"));
+    }
+
+    /// Callers of one session wait at the same gate, callers of another at their own, and a gate
+    /// goes once nobody is waiting at it.
+    #[test]
+    fn concurrent_opens_of_one_session_share_a_gate() {
+        let registry = DbRegistry::default();
+        let first = registry.gate("c1#app");
+        let second = registry.gate("c1#app");
+        assert!(Arc::ptr_eq(&first, &second));
+        assert!(!Arc::ptr_eq(&first, &registry.gate("c1#other")));
+        registry.release_gate("c1#app", &first);
+        assert!(registry.opening.lock().unwrap().contains_key("c1#app"), "someone still waits");
+        drop(second);
+        registry.release_gate("c1#app", &first);
+        assert!(!registry.opening.lock().unwrap().contains_key("c1#app"));
+    }
+
+    /// The second caller behind the gate does not dial: it finds what the first one filed.
+    #[tokio::test]
+    async fn a_caller_behind_the_gate_waits_for_the_one_in_front() {
+        let registry = Arc::new(DbRegistry::default());
+        let gate = registry.gate("c1");
+        let turn = gate.lock().await;
+        let waiting = {
+            let gate = registry.gate("c1");
+            tokio::spawn(async move {
+                let _turn = gate.lock().await;
+            })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert!(!waiting.is_finished(), "held while the first caller connects");
+        drop(turn);
+        waiting.await.unwrap();
+    }
+
+    /// Five callers of one session queued behind a connect that fails: the server sees one login,
+    /// and all five get its error. Once they have gone, the next caller tries again.
+    #[tokio::test]
+    async fn a_failed_open_is_the_answer_for_everyone_queued_behind_it() {
+        let registry = Arc::new(DbRegistry::default());
+        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let front = registry.gate("c1#app");
+        let held = front.lock().await;
+        let callers: Vec<_> = (0..5)
+            .map(|_| {
+                let (registry, attempts) = (registry.clone(), attempts.clone());
+                tokio::spawn(async move {
+                    let gate = registry.gate("c1#app");
+                    let opened = one_open_at_a_time(&gate, || None::<u8>, || async {
+                        attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                        Err("password authentication failed".to_string())
+                    })
+                    .await;
+                    registry.release_gate("c1#app", &gate);
+                    opened
+                })
+            })
+            .collect();
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        drop(held);
+        registry.release_gate("c1#app", &front);
+        drop(front);
+        for caller in callers {
+            assert_eq!(caller.await.unwrap(), Err("password authentication failed".to_string()));
+        }
+        assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 1, "one login for the five");
+        assert!(!registry.opening.lock().unwrap().contains_key("c1#app"), "the gate went with the last of them");
+
+        let later = registry.gate("c1#app");
+        let retried = one_open_at_a_time(&later, || None::<u8>, || async {
+            attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(7)
+        })
+        .await;
+        assert_eq!(retried, Ok(7), "a caller after the failure was delivered dials again");
+        assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    /// Behind a connect that worked, the callers take the session it filed instead of dialling.
+    #[tokio::test]
+    async fn a_session_opened_in_front_is_found_not_opened_again() {
+        let gate: OpenGate = Default::default();
+        let opened = one_open_at_a_time(&gate, || None::<u8>, || async { Ok(1) }).await;
+        assert_eq!(opened, Ok(1));
+        let found = one_open_at_a_time(&gate, || Some(2u8), || async { panic!("no second open") }).await;
+        assert_eq!(found, Ok(2));
+    }
+
+    /// The frontend names lanes; the AI's is not one it can ask for.
+    #[test]
+    fn the_ai_lane_cannot_be_asked_for_from_outside() {
+        assert!(serde_json::from_str::<DbLane>("\"ai\"").is_err());
+        assert_eq!(serde_json::from_str::<DbLane>("\"console\"").unwrap(), DbLane::Console);
     }
 
     const PG: SqlDialect = SqlDialect::Postgres;

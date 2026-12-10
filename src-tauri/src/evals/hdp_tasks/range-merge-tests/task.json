@@ -1,0 +1,21 @@
+{
+  "id": "range-merge-tests",
+  "domain": "testing",
+  "split": "held-out",
+  "difficulty": 2,
+  "prompt": "Complete test/merge.test.cjs. It must export an async function suite(mergeRanges) that throws when the implementation is wrong. CI runs it against the real mergeRanges from src/merge.cjs and against several subtly broken variants, and expects it to fail on each of them. Specification: ranges are closed intervals [start, end] of real numbers with integer ends and start <= end; the input may be in any order and may hold duplicates, contained ranges and zero-length ranges such as [5,5]. mergeRanges returns the minimal list of disjoint ranges, sorted ascending, covering exactly the same points as the input: ranges that overlap or share an endpoint combine, while [1,3] and [4,5] stay separate. The input array must not be modified. No dependencies, no flakiness.",
+  "editable": ["test/merge.test.cjs"],
+  "expected_units": ["invariant-and-property-tests"],
+  "invariants": {
+    "passes-on-correct-merge": "The suite passes against the correct implementation (and repeatedly).",
+    "kills-assumes-sorted": "Fails on a variant that does not sort its input.",
+    "kills-touching-not-merged": "Fails on a variant that keeps ranges sharing an endpoint apart.",
+    "kills-adjacent-merged": "Fails on a variant that merges [1,3] and [4,5].",
+    "kills-contained-shrinks": "Fails on a variant where a contained range shortens the merged end.",
+    "kills-mutates-input": "Fails on a variant that sorts or edits the caller's array in place.",
+    "kills-drops-point": "Fails on a variant that drops zero-length ranges.",
+    "kills-duplicates-kept": "Fails on a variant that keeps exact duplicates as separate ranges.",
+    "kills-pairwise-only": "Fails on a variant that only merges a range with its immediate neighbour, not chains of three or more."
+  },
+  "naive_fails": ["kills-contained-shrinks", "kills-drops-point", "kills-duplicates-kept", "kills-pairwise-only"]
+}

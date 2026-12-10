@@ -222,6 +222,7 @@ export function PanelChat({
   /** Plan mode: each turn runs read-only and answers with a plan (see `ai::PLAN_MODE_NOTE`). */
   const planMode = useChatStore((s) => s.planByConversation[conversationId] ?? false);
   const permissions = useChatStore((s) => s.permissionsByConversation[conversationId] ?? DEFAULT_CHAT_PERMISSIONS);
+  const subagents = useChatStore((s) => s.subagentsByConversation[conversationId]);
   /**
    * The panel's own commands — see `CommandSurface`. Everything else behind a slash is the CLI's.
    *
@@ -283,9 +284,8 @@ export function PanelChat({
       const runId = useChatStore.getState().byConversation[conversationId]?.runId;
       if (runId) void useAiRunStore.getState().cancel(runId);
     },
-    // «Pausar» where carrying on resumes the engine's own session with everything done so far:
-    // Claude Code, whose session is written as the turn goes (`chat_pause.rs`).
-    ...(provider === "claude" ? { pause: () => useChatStore.getState().pause(conversationId) } : {}),
+    pause: () => useChatStore.getState().pause(conversationId),
+    sendQueuedNow: (id) => useChatStore.getState().sendQueuedNow(projectId, conversationId, id),
     attachPath: (path) => useChatStore.getState().attachFilePath(conversationId, path),
     attachBytes: (name, data) => useChatStore.getState().attachFileBytes(conversationId, name, data),
     removeAttachment: (id) => useChatStore.getState().removeAttachment(conversationId, id),
@@ -758,6 +758,8 @@ export function PanelChat({
               onPlan={(on) => useChatStore.getState().setPlan(conversationId, on)}
               permissions={permissions}
               onPermissions={(next) => useChatStore.getState().setPermissions(conversationId, next)}
+              subagents={subagents}
+              onSubagents={(next) => useChatStore.getState().setSubagents(conversationId, next)}
               contextReading={contextReading}
             />
           </>

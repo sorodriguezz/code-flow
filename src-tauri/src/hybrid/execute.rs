@@ -180,7 +180,7 @@ async fn run_inner<R: Runtime>(job: Job<'_, R>) -> Result<String, String> {
     };
     let kind = BackendKind::from_setting(&run.backend).unwrap_or(BackendKind::Ollama);
     if let Some(ctx) = ai_runs::current() {
-        ai_runs::emit_engine(&ctx, "local-exec", backend_label(kind), &run.model, None);
+        ai_runs::emit_engine(&ctx, "local-exec", backend_label(kind), &run.model, None, None);
     }
 
     // The baseline, before anything is written — and if it cannot be taken, nothing is written.

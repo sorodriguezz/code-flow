@@ -57,3 +57,33 @@ describe("chat Markdown local images", () => {
     expect(html).toContain(SAFE_ALT);
   });
 });
+
+describe("chat Markdown, rendered once per text", () => {
+  /** Pinned because the cost was silent: every remount of a long chat parsed and sanitised every
+   *  answer again, in the click that opened it. */
+  it("the same text is parsed and sanitised once, and comes back the same", () => {
+    const source = "## Cached\n\nOnly **once**, whatever the remounts.";
+    const sanitize = vi.mocked(DOMPurify.sanitize);
+    const before = sanitize.mock.calls.length;
+    const first = renderChatMarkdown(source);
+    const second = renderChatMarkdown(source);
+    expect(second).toBe(first);
+    expect(sanitize.mock.calls.length - before).toBe(1);
+  });
+
+  it("a different text is rendered on its own", () => {
+    expect(renderChatMarkdown("**one**")).toContain("<strong>one</strong>");
+    expect(renderChatMarkdown("**two**")).toContain("<strong>two</strong>");
+  });
+
+  it("past its budget the cache lets the oldest go, so memory stays bounded", () => {
+    const sanitize = vi.mocked(DOMPurify.sanitize);
+    const oldest = "first of many";
+    renderChatMarkdown(oldest);
+    const filler = "x".repeat(500_000);
+    for (let i = 0; i < 10; i++) renderChatMarkdown(`${i}${filler}`);
+    const before = sanitize.mock.calls.length;
+    renderChatMarkdown(oldest);
+    expect(sanitize.mock.calls.length - before).toBe(1);
+  });
+});

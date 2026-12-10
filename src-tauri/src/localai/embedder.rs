@@ -508,6 +508,18 @@ fn pidfile() -> PathBuf {
     crate::paths::state_dir().join(".llama-embed.pid")
 }
 
+/// Stops the embedder when dropped, panic included: a test binary that started it ends without
+/// dropping the static it lives in, and the server would outlive it until the app's next start.
+#[cfg(test)]
+pub struct StopOnDrop;
+
+#[cfg(test)]
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        let _ = std::thread::spawn(|| tauri::async_runtime::block_on(shutdown())).join();
+    }
+}
+
 /// Kills an embedder left behind by a previous run. Called once at startup.
 pub fn sweep_stale() {
     engine::sweep_pidfile(pidfile());

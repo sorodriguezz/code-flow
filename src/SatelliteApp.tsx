@@ -637,6 +637,15 @@ function FileWindow({ refId }: { refId: string }) {
   );
 }
 
+/** The chat island on the conversation it shows now: the one it opened on, until the main window
+ *  turns it to another (`lib/chatIslands`' `turnIsland`) — then its own entry in the satellites
+ *  list says which. */
+function OwnChatWindow() {
+  const opened = WINDOW.satellite?.refId ?? "";
+  const refId = useWindowStore((s) => s.satellites.find((satellite) => satellite.label === WINDOW.label)?.ref_id ?? opened);
+  return <ChatWindow refId={refId} />;
+}
+
 /**
  * One assistant conversation in a window of its own — a chat island (`lib/chatIslands`). Its
  * workspace is the conversation's, derived as a repository window derives its own: a repository chat
@@ -854,7 +863,7 @@ export default function SatelliteApp() {
           <FileWindow refId={spec.refId} />
         ) : kind === "chat" ? (
           <div className="cf-sheet flex min-h-0 flex-1 flex-col overflow-hidden">
-            <ChatWindow refId={spec.refId} />
+            <OwnChatWindow />
           </div>
         ) : (
           <RepoWindow projectId={spec.refId} />

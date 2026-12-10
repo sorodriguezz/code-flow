@@ -1204,15 +1204,41 @@ fn panel_replay(conn: &Connection, project_id: &str, conversation_id: &str, repl
             format!("{}…", text.chars().take(max).collect::<String>())
         }
     };
+    // A turn the user stopped or paused, or that failed after the engine took instructions the user
+    // wrote meanwhile, is still part of what was asked: its question and those instructions are
+    // told, and the turn says it never answered. Any other failed turn stays out.
+    let told_turn = |turn: &crate::db::models::ActivityLogEntry| {
+        if turn.answer.trim().is_empty() {
+            return false;
+        }
+        !turn.is_error || turn.answer.starts_with(ai_runs::CANCELLED_MARKER) || turn.question.contains(crate::steer::STEER_MARK)
+    };
     let answered: Vec<&crate::db::models::ActivityLogEntry> = turns
         .iter()
-        .filter(|turn| !turn.is_error && !turn.answer.trim().is_empty())
+        .filter(|turn| told_turn(turn))
         .filter(|turn| cleared.as_deref().map_or(true, |at| turn.created_at.as_str() > at))
         .collect();
-    let parts: Vec<String> = answered
+    let in_summary = |turn: &crate::db::models::ActivityLogEntry| compaction.as_ref().is_some_and(|c| turn.created_at.as_str() <= c.through.as_str());
+    let live: Vec<&&crate::db::models::ActivityLogEntry> = answered.iter().filter(|turn| !in_summary(turn)).collect();
+    let parts: Vec<String> = live
         .iter()
-        .filter(|turn| compaction.as_ref().is_none_or(|c| turn.created_at.as_str() > c.through.as_str()))
-        .map(|turn| format!("User: {}\nAssistant: {}", clip(&turn.question, question_chars), clip(&turn.answer, answer_chars)))
+        .map(|turn| {
+            // The words added mid-turn are kept whole and in order: they sit at the end of the
+            // stored question, which is exactly what a cut of a long one removes.
+            let mut pieces = turn.question.split(crate::steer::STEER_MARK);
+            let mut told = format!("User: {}", clip(pieces.next().unwrap_or_default(), question_chars));
+            for added in pieces.map(str::trim).filter(|added| !added.is_empty()) {
+                told.push_str(&format!("\n{}: {}", crate::steer::ADDED_LABEL, clip(added, question_chars)));
+            }
+            let answer = if !turn.is_error {
+                clip(&turn.answer, answer_chars)
+            } else if turn.answer.starts_with(ai_runs::CANCELLED_MARKER) {
+                "[turn stopped before it was answered; the request above still stands]".to_string()
+            } else {
+                "[turn failed before it was answered; the request above still stands]".to_string()
+            };
+            format!("{told}\nAssistant: {answer}")
+        })
         .collect();
     let mut kept: Vec<&String> = Vec::new();
     let mut total = 0;
@@ -1232,15 +1258,80 @@ fn panel_replay(conn: &Connection, project_id: &str, conversation_id: &str, repl
     if left_out > 0 {
         told.push(format!("[…{left_out} turnos anteriores omitidos: no los tienes. Si te preguntan por ellos, dilo en vez de suponer.]"));
     }
+    // What the user added mid-turn, from turns that are only a summary or no longer fit: said as it
+    // was written, because a summary is not trusted to have kept it.
+    let no_longer_whole: Vec<&str> = answered
+        .iter()
+        .filter(|turn| in_summary(turn))
+        .chain(live.iter().take(left_out).map(|turn| &**turn))
+        .flat_map(|turn| crate::steer::added_in(&turn.question))
+        .collect();
+    told.extend(crate::steer::pinned(&no_longer_whole));
     if !kept.is_empty() {
         told.push(kept.iter().map(|part| part.as_str()).collect::<Vec<_>>().join("\n\n"));
     }
+    // Messages an engine was handed that no stored turn holds (the turn was never filed, or the app
+    // went down first): the ledger kept them.
+    let unfiled = crate::steer::unfiled(conn, conversation_id, cleared.as_deref(), &|text| turns.iter().any(|turn| turn.question.contains(text)));
+    let has_unfiled = !unfiled.is_empty();
+    told.extend(unfiled);
     Replayed {
-        text: (!kept.is_empty() || compaction.is_some()).then(|| told.join("\n\n")),
+        text: (!kept.is_empty() || compaction.is_some() || has_unfiled).then(|| told.join("\n\n")),
         left_out,
         turns: answered.len(),
         through: answered.last().map(|turn| turn.created_at.clone()),
     }
+}
+
+/// The messages still queued and the files a repository conversation carries, for the session that
+/// takes it over — see `chat_cmd::carried_context`, which does the same for the chat app.
+fn carried_context(db: &State<'_, Db>, project_id: &str, conversation_id: &str, current: &str, cloud: bool) -> Vec<(String, String)> {
+    use crate::context::handoff;
+    let mut out = Vec::new();
+    let Ok(conn) = db.0.lock() else { return out };
+    let blob = queries::get_setting(&conn, "chat_queues").ok().flatten().unwrap_or_default();
+    let pending = handoff::pending_from_queues(&blob, &[format!("panel:{conversation_id}")], current);
+    out.extend(handoff::pending_note(&pending).map(|note| ("Queued messages".to_string(), note)));
+    let files = super::chat_attach::repo_conversation_attachments(conversation_id);
+    if !files.is_empty() {
+        let local_agent = queries::get_conversation_messages_lite(&conn, project_id, conversation_id)
+            .map(|turns| turns.iter().any(|turn| turn.provider.as_deref() == Some(crate::local_agent::PROVIDER_ID)))
+            .unwrap_or(false);
+        let note = if handoff::files_may_travel(cloud, local_agent) {
+            handoff::files_note(&files.iter().map(|f| handoff::Carried { name: f.name.clone(), path: f.path.clone(), image: f.is_image }).collect::<Vec<_>>())
+        } else {
+            Some(handoff::FILES_WITHHELD.to_string())
+        };
+        out.extend(note.map(|note| ("Conversation files".to_string(), if cloud { crate::secret_scan::redact(&note).0 } else { note })));
+    }
+    out
+}
+
+/// The handoff note for the repository at `path` — see `context::handoff`. Read off the async
+/// threads: it runs git. Paths are redacted for a cloud provider like any other context.
+/// `progress` is what the conversation's stored turns say they did (`handoff::progress`): it is told
+/// after the facts, with the next action CodeFlow infers from both.
+async fn work_state(path: &str, name: &str, conversation_id: Option<&str>, cloud: bool, progress: Option<crate::context::handoff::Progress>) -> Option<String> {
+    let (root, name, conversation) = (std::path::PathBuf::from(path), name.to_string(), conversation_id.unwrap_or_default().to_string());
+    let text = tokio::task::spawn_blocking(move || {
+        let facts = crate::context::handoff::repo_facts(&root)?;
+        let check = crate::harness::evidence::last_check(&conversation);
+        let mut note = crate::context::handoff::note(&name, &facts, check.as_ref());
+        let (failed, stale) = crate::context::handoff::check_state(&facts, check.as_ref());
+        if let Some(progress) = progress.as_ref().and_then(|progress| crate::context::handoff::progress_note(progress, failed, stale)) {
+            note.push_str("\n\n");
+            note.push_str(&progress);
+        }
+        if let Some(profile) = crate::standards::active::handoff_note(&conversation) {
+            note.push('\n');
+            note.push_str(&profile);
+        }
+        Some(note)
+    })
+    .await
+    .ok()
+    .flatten()?;
+    Some(if cloud { crate::secret_scan::redact(&text).0 } else { text })
 }
 
 /// Compacts a repository conversation: its engine writes a summary of what the conversation would
@@ -1419,6 +1510,9 @@ pub async fn send_chat_message(
     // The composer's permissions: `"full"` («Completo») asks the user nothing on a turn that acts —
     // see `ai::AiInvocation::full_access`. Anything else is «Restringido», as every turn ran before.
     permissions: Option<String>,
+    // The composer's «Subagentes»: their model and how many at once for this turn; what it leaves
+    // unchosen is Settings' — see `subagent_gate::TurnChoice`.
+    subagents: Option<crate::subagent_gate::TurnChoice>,
 ) -> Result<ChatReply, String> {
     let plan = plan.unwrap_or(false);
     let full_access = !plan && permissions.as_deref() == Some(super::chat_cmd::FULL_PERMISSIONS);
@@ -1573,6 +1667,9 @@ pub async fn send_chat_message(
         // kept on disk — promised this question a fresh session, whatever session the caller holds.
         let session_id = match conversation_id.as_deref() {
             Some(id) if queries::conversation_reset_pending(&conn, &project_id, id).unwrap_or(false) => None,
+            // A rule flipped (MUST ↔ MUST NOT) last turn: a fresh session, told the conversation and
+            // the whole profile, so the opposite obligation is not left in the old session's memory.
+            Some(id) if crate::standards::active::take_rebuild(&conn, id) => None,
             // Compacted, or its compaction undone, since its last turn: the session it had holds
             // the turns as they were, and the next one is told them as they now stand.
             Some(id) if queries::panel_compaction_pending(&conn, &project_id, id).unwrap_or(false) => None,
@@ -1662,6 +1759,29 @@ pub async fn send_chat_message(
         });
         if let Some(replay) = replay {
             enabled_contexts.push(("Conversation so far".to_string(), replay));
+            // A fresh session that takes a conversation over is also told what is true of the
+            // repository now (branch, changed files, whether the last check still stands), read by
+            // git — not what the previous model said it had done (`context::handoff`).
+            if matches!(kind, Replay::Once) {
+                // What the turns did, from their stored record (`handoff::progress`) — read here, under a
+                // short lock, so git runs with none held.
+                let progress = conversation_id.as_deref().and_then(|id| {
+                    let conn = db.0.lock().ok()?;
+                    let turns = queries::get_conversation_messages_lite(&conn, &project_id, id).ok()?;
+                    let records: Vec<crate::context::handoff::TurnRecord<'_>> = turns.iter().map(Into::into).collect();
+                    let paused = queries::panel_pause(&conn, id).ok().flatten().is_some();
+                    let blob = queries::get_setting(&conn, "chat_queues").ok().flatten().unwrap_or_default();
+                    let queued = crate::context::handoff::pending_from_queues(&blob, &[format!("panel:{id}")], &message).len();
+                    Some(crate::context::handoff::progress(&records, paused, queued))
+                });
+                if let Some(state) = work_state(&project.local_path, &project.name, conversation_id.as_deref(), config.provider != crate::local_agent::PROVIDER_ID, progress).await {
+                    enabled_contexts.push(("Work state".to_string(), state));
+                }
+                if let Some(id) = conversation_id.as_deref() {
+                    let cloud = config.provider != crate::local_agent::PROVIDER_ID;
+                    enabled_contexts.extend(carried_context(&db, &project_id, id, &message, cloud));
+                }
+            }
         }
     }
 
@@ -1702,6 +1822,15 @@ pub async fn send_chat_message(
         }
         None => message.clone(),
     };
+    // The message was already handed to an engine mid-turn and never confirmed (`crate::steer`): this
+    // one may have read it, and is asked to look before it repeats anything.
+    let engine_message = match conversation_id
+        .as_deref()
+        .and_then(|id| db.0.lock().ok().and_then(|conn| crate::steer::uncertain_note(&conn, id, &message)))
+    {
+        Some(note) => format!("{engine_message}{note}"),
+        None => engine_message,
+    };
     // The turn before this one was paused: said once, before the user's words, then the mark is gone.
     let engine_message = match pause.as_ref() {
         Some(pause) => {
@@ -1721,8 +1850,17 @@ pub async fn send_chat_message(
     };
     // The blocks below that are not this turn's own — rules, the editor's state, memories — are said
     // to a resumed session only when it does not already hold them (`context::said`).
+    let mut hdp_prepared = None;
     let said_key = conversation_id.clone().unwrap_or_else(|| format!("panel:{project_id}"));
     let mut said = crate::context::said::Blocks::new(&said_key, session_id.as_deref().filter(|_| config.engine.resumes_sessions()));
+    // Every block below is offered to the turn's compiler (`context::compiler`), which decides — once
+    // all are in — what goes to this engine, what the session already holds, what repeats another
+    // source, and what waits for the budget the model leaves after the obligations.
+    use crate::context::compiler::{Origin, Piece, Scope, Tier};
+    let mut compiler = crate::context::compiler::Compiler::new(
+        config.provider != crate::local_agent::PROVIDER_ID,
+        crate::context::compiler::Budget::for_model(&config.model),
+    );
     // The question's judgement (`context::need`), for a conversation: what goes with it, and — for the
     // in-process agent, which reads it inside the run — whether the project's map and passages do.
     let mut turn: Option<crate::context::need::Turn> = None;
@@ -1735,15 +1873,15 @@ pub async fn send_chat_message(
             // the artifact rules — artifacts are how members hand each other documents.
             let team_turn = conversation_id.as_deref().is_some_and(|id| crate::team::is_team_conversation(&conn, id));
             let rules = if team_turn { crate::chat_refs::artifacts::ARTIFACT_RULES.to_string() } else { ai::chat_turn_rules(&conn) };
-            engine_message.push_str(said.say("rules", &rules));
+            compiler.add(Piece::new("rules", Origin::AppRules, Tier::Mandatory, rules).said(Scope::Global));
             // Which of the user's accounts this turn runs as — said once per session, again if it changes.
-            engine_message.push_str(said.say("account", &crate::ai_accounts::turn_note(&conn, &config.provider, config.account_id())));
-            // HDP, only where the person turned it on: what it is, its rules in order and the ids of
-            // the standards (`standards::brief`), said once to a session; the detail is on demand.
-            // Here and not in the code map server's instructions, which Claude Code cuts at 4096
-            // characters (`standards::tools::POINTER`); every engine reads the turn.
+            compiler.add(
+                Piece::new("account", Origin::Account, Tier::Essential, crate::ai_accounts::turn_note(&conn, &config.provider, config.account_id())).said(Scope::Conversation),
+            );
             if crate::harness::enabled_for(&conn, &project) {
-                engine_message.push_str(said.say("standards", &crate::standards::brief(&conn, Some(&project), &[])));
+                let standards = crate::standards::chat_brief(&conn, Some(&project), &[], reaches_tools);
+                compiler.add(Piece::new("standards", Origin::Hdp, Tier::Mandatory, standards).said(Scope::Project));
+                hdp_prepared = crate::standards::selection::Prepared::for_project(&conn, Some(&project), !analysis);
             }
             // What the user pinned to this conversation (`context::pinned`): a file of this
             // repository, a note, a few lines of instructions — each said once to a session.
@@ -1752,13 +1890,15 @@ pub async fn send_chat_message(
                 let roots = [crate::context::pinned::Root { id: &project.id, name: &project.name, path: &project.local_path }];
                 let cloud = config.provider != crate::local_agent::PROVIDER_ID;
                 let blocks = crate::context::pinned::blocks(&conn, &project.workspace_id, &roots, &pins, cloud, false);
-                context_sources.extend(crate::context::pinned::append(&mut engine_message, &mut said, blocks));
+                for piece in crate::context::pinned::pieces(blocks) {
+                    compiler.add(piece);
+                }
             }
         }
         let mentioned = ai::mentioned_paths(&asked, &project.local_path);
         context_sources.extend(crate::context::mention_sources(&mentioned));
         if let Some(note) = ai::mention_note(&mentioned) {
-            engine_message.push_str(&note);
+            compiler.add(Piece::new("mention", Origin::Mention, Tier::Essential, note));
         }
         // What leaves for a cloud engine leaves without the keys in it: a diff of a `.env`, a token
         // pasted into an unsaved buffer. The user's rule — credentials are used, never handed over —
@@ -1769,8 +1909,7 @@ pub async fn send_chat_message(
         let mut noted = false;
         if let Ok(conn) = db.0.lock() {
             if let Some((note, sources)) = ai::note_mention_note(&conn, Some(&workspace_id), &asked, cloud) {
-                engine_message.push_str(&note);
-                context_sources.extend(sources);
+                compiler.add(Piece::new("notes", Origin::Knowledge, Tier::Essential, note).sources(sources));
                 noted = true;
             }
         }
@@ -1778,10 +1917,12 @@ pub async fn send_chat_message(
         if !diffs.is_empty() {
             context_sources.push(crate::context::ContextSource::new(crate::context::SourceKind::Diff, "diff", None));
         }
-        engine_message.push_str(&diffs);
+        // A diff the engine can read again with git is pointed at when it does not fit.
+        let diff = Piece::new("diff", Origin::Mention, Tier::Essential, diffs.clone());
+        compiler.add(if reaches_tools { diff.retrieve("git diff") } else { diff });
         // The standards: what CodeFlow found in the last turn's change, said once to the agent.
         if let Some(note) = conversation_id.as_deref().and_then(crate::harness::evidence::turn_note) {
-            engine_message.push_str(&note);
+            compiler.add(Piece::new("evidence", Origin::Evidence, Tier::Mandatory, note));
         }
         // Other chats and artifacts cited as `@chat:` / `@artefacto:` (`chat_refs::refs`).
         let cited = db
@@ -1792,29 +1933,22 @@ pub async fn send_chat_message(
         let cited = scrub(cited);
         if !cited.is_empty() {
             context_sources.push(crate::context::ContextSource::new(crate::context::SourceKind::Mention, "@chat / @artefacto", None));
-            engine_message.push_str(&cited);
+            compiler.add(Piece::new("thread", Origin::Thread, Tier::Essential, cited.clone()));
         }
         // Tickets, pull requests, pipeline runs and saved requests cited with `@` (`links::cite`),
         // read as this engine may read them.
         let linked = scrub(db.0.lock().map(|conn| crate::links::cite::notes(&conn, &workspace_id, &asked, cloud)).unwrap_or_default());
         if !linked.is_empty() {
             context_sources.push(crate::context::ContextSource::new(crate::context::SourceKind::Mention, "@ticket / @pr / @pipeline / @request", None));
-            engine_message.push_str(&linked);
+            compiler.add(Piece::new("links", Origin::Thread, Tier::Essential, linked.clone()));
         }
         // The editor's state, part by part: each is said when the session does not hold that
         // exact text, so a cursor that moved does not bring the selection and the unsaved buffers
         // along again (`context::editor_note_parts`).
         let (editor_parts, editor_sources) = crate::context::editor_note_parts(&editor, std::path::Path::new(&project.local_path));
-        let mut editor_note = String::new();
-        for (kind, text) in editor_parts {
-            let text = scrub(text);
-            let fresh = said.say(kind, &text);
-            if !fresh.is_empty() {
-                editor_note.push_str(if editor_note.is_empty() { crate::context::EDITOR_NOTE_HEAD } else { "\n" });
-                editor_note.push_str(fresh);
-            }
+        for piece in crate::context::compiler::editor_pieces(editor_parts) {
+            compiler.add(piece);
         }
-        engine_message.push_str(&editor_note);
         context_sources.extend(editor_sources);
         // Whether this question needs the project attached at all (`context::need`): a follow-up or
         // a general question goes with the standing rules alone, and the model keeps its tools. Not
@@ -1867,12 +2001,11 @@ pub async fn send_chat_message(
                 crate::ai_memory::relevant_with(&conn, Some(&workspace_id), Some(&project_id), &asked, cloud, MEMORY_NOTE_CHARS, push.memories())
             {
                 if let Some((note, sources)) = crate::ai_memory::note(&found) {
-                    engine_message.push_str(said.say("memories", &note));
-                    context_sources.extend(sources);
+                    compiler.add(Piece::new("memories", Origin::Memory, Tier::Relevant, note).said(Scope::Project).sources(sources));
                 }
             }
             if let Ok(catalog) = crate::ai_memory::tools::catalog(&conn, Some(&workspace_id), Some(&project_id), cloud) {
-                engine_message.push_str(said.say("memory_catalog", &catalog));
+                compiler.add(Piece::new("memory_catalog", Origin::Tools, Tier::Complementary, catalog).said(Scope::Project));
             }
         }
         // A read-only Gemini or Grok run refuses MCP tools, so it cannot call `search_knowledge`:
@@ -1881,8 +2014,7 @@ pub async fn send_chat_message(
         if analysis && matches!(config.provider.as_str(), "gemini" | "grok") && push.attaches() {
             if let Ok(conn) = db.0.lock() {
                 if let Some((note, sources)) = crate::knowledge::prompt_note(&conn, &project.local_path, &asked, push == crate::context::need::Push::Relevant) {
-                    engine_message.push_str(&note);
-                    context_sources.extend(sources);
+                    compiler.add(Piece::new("knowledge", Origin::Knowledge, Tier::Relevant, note).sources(sources));
                 }
             }
         }
@@ -1891,7 +2023,7 @@ pub async fn send_chat_message(
             context_sources.push(source);
         }
         if plan {
-            engine_message.push_str(ai::PLAN_MODE_NOTE);
+            compiler.add(Piece::new("plan", Origin::UserInstruction, Tier::Mandatory, ai::PLAN_MODE_NOTE).permission(crate::context::compiler::Permission::Any));
         }
         // A command for the CLI goes to it as the user wrote it: everything appended above is
         // addressed to a model answering a question, and it is exactly what stopped `/compact`
@@ -1899,6 +2031,7 @@ pub async fn send_chat_message(
         if super::chat_cmd::is_cli_command(&asked) {
             engine_message = asked.clone();
             said = crate::context::said::Blocks::new(&said_key, None);
+            compiler = crate::context::compiler::Compiler::new(false, crate::context::compiler::Budget::for_window(None));
         }
     } else if analysis && matches!(config.provider.as_str(), "gemini" | "grok") {
         // A task's step leans on the map server for memories and knowledge (`recall`,
@@ -2010,14 +2143,76 @@ pub async fn send_chat_message(
                 crate::agentcli::origin::AskChat { kind: "repo", conversation_id: id.to_string(), workspace_id: workspace_id.clone(), project_id: Some(project.id.clone()) },
             )
         });
+    let hdp_path = editor.active_path.as_deref();
+    let local_hdp = config.provider == crate::local_agent::PROVIDER_ID;
+    let hdp_note = match hdp_prepared {
+        Some(prepared) => prepared.note(&asked, hdp_path, !reaches_tools).await,
+        None => String::new(),
+    };
+    let is_cli_command = super::chat_cmd::is_cli_command(&asked);
+    // The obligations of the HDP normative profile (`standards::active`), for a conversation, a
+    // team member's turn and a story's step alike: compiled for what this turn is about and said in
+    // full, as a delta or not at all, by what the resumed session holds.
+    let hdp_inputs = (!is_cli_command)
+        .then(|| db.0.lock().ok())
+        .flatten()
+        .filter(|conn| crate::harness::enabled_for(conn, &project))
+        .and_then(|conn| crate::standards::active::Inputs::load(&conn, &workspace_id, &said_key, &project, Some(&project.local_path)));
+    let hdp_resumed = session_id.clone().filter(|_| config.engine.resumes_sessions());
+    let mut hdp_planned = match hdp_inputs {
+        Some(inputs) => {
+            let question = asked.clone();
+            let active_path = hdp_path.map(str::to_string);
+            let model = config.model.clone();
+            let provider = config.provider.clone();
+            let account = config.account_id().unwrap_or_default().to_string();
+            let resumed = hdp_resumed.clone();
+            let writes = !analysis;
+            tokio::task::spawn_blocking(move || {
+                let turn = crate::standards::active::Turn { question: &question, active_path: active_path.as_deref(), model: &model, provider: &provider, account: &account, resumed: resumed.as_deref(), writes };
+                let mut profile = crate::standards::active::compile(&inputs, &turn);
+                let limits = crate::standards::active::Limits::for_turn(&model, &inputs.conversation_id, resumed.as_deref());
+                crate::standards::active::plan(&inputs, &turn, &mut profile, limits)
+            })
+            .await
+            .ok()
+        }
+        None => None,
+    };
+    // Not every obligation fitted and the repository is strict: the turn explains, it does not write.
+    // On an engine whose read-only mode is only a request, it runs without the repository at all.
+    let mut read_only_run = analysis;
+    let hdp_held = hdp_planned.as_mut().and_then(|planned| crate::standards::active::held_access(planned, &*config.engine));
+    let hdp_text_only = hdp_held.as_ref().is_some_and(|held| held.text_only);
+    if let Some(held) = hdp_held {
+        read_only_run = true;
+        tools = held.allowed_tools;
+    }
+    let hdp_profile = hdp_planned.as_ref().map(|planned| planned.text.clone()).unwrap_or_default();
+    if let Some(planned) = hdp_planned.as_ref() {
+        let profile_chars = planned.text.chars().count();
+        said.note(crate::standards::active::PROFILE_BLOCK, profile_chars, !planned.text.is_empty());
+    }
+    let protected_hdp = if is_cli_command {
+        String::new()
+    } else if local_hdp {
+        format!("{hdp_profile}{hdp_note}")
+    } else {
+        compiler.add(Piece::new("hdp_profile", Origin::Hdp, Tier::Mandatory, hdp_profile.clone()));
+        compiler.add(Piece::new("hdp_guidance", Origin::Hdp, Tier::Essential, hdp_note.clone()));
+        String::new()
+    };
+    // Everything offered above, decided at once (`context::compiler`).
+    let (manifest, compiled_sources) = compiler.finish(&mut engine_message, &mut said);
+    context_sources.extend(compiled_sources);
     // The engine's future is boxed: three wrappers move what they are handed by value, and in a debug
     // build each move is a copy on the stack — the unboxed turn overflowed a tokio worker's 2 MB.
     // Kept: what the turn took mid-run is looked up by it afterwards (`crate::steer`).
     let steer_key = run_id.clone();
     // What this turn carries besides the question, for «Ver lo enviado» (`ai_sent`).
-    let ledger = crate::ai_sent::Ledger { conversation: said_key.clone(), asked_chars: asked.chars().count(), said: said.tally() };
-    let (result, trace) = ai_runs::scoped_with_trace(app, run_id, crate::context::with_unsaved(unsaved, crate::context::need::within(turn, async {
-        crate::ai_sent::with_ledger(ledger, Box::pin(ai::chat_with_repo(
+    let ledger = crate::ai_sent::Ledger { conversation: said_key.clone(), asked_chars: asked.chars().count(), said: said.tally(), manifest: Some(manifest) };
+    let (result, mut trace) = ai_runs::scoped_with_trace(app, run_id, crate::context::with_unsaved(unsaved, crate::context::need::within(turn, crate::standards::selection::within(protected_hdp, async {
+        crate::subagent_gate::within(subagents, crate::ai_sent::with_ledger(ledger, Box::pin(ai::chat_with_repo(
             &*config.engine,
             &config.binary,
             &config.model,
@@ -2027,7 +2222,7 @@ pub async fn send_chat_message(
             &tools,
             &project.local_path,
             stream_deltas,
-            analysis,
+            read_only_run,
             crate::standards::tools::without_standalone(turn_mcp.block.clone(), &project.local_path),
             turn_mcp.app.iter().cloned().chain(browser.clone()).collect(),
             &attachments,
@@ -2041,10 +2236,11 @@ pub async fn send_chat_message(
             &extra_dirs,
             effort.as_deref().map(str::trim).filter(|e| ai::effort::valid(e)),
             // A read-only turn (plan, a team member's worktree) keeps every question it has.
-            full_access && !analysis,
-        )))
+            full_access && !read_only_run,
+            hdp_text_only,
+        ))))
         .await
-    })))
+    }))))
     .await;
     let response_time_ms = started.elapsed().as_millis() as i64;
     // Kept, with the files it differs in, when the turn changed something — the per-turn review
@@ -2052,16 +2248,19 @@ pub async fn send_chat_message(
     //
     // A cancelled or failed turn is settled the same way: what it managed to write stays reviewable
     // (see the error branch below).
-    let turn_checkpoint = crate::git::checkpoint::settle_turn(vec![(project.local_path.clone(), checkpoint)])
-        .await
-        .pop()
-        .map(|change| serde_json::json!({ "id": change.id, "paths": change.paths }).to_string());
+    let turn_change = crate::git::checkpoint::settle_turn(vec![(project.local_path.clone(), checkpoint)]).await.pop();
+    if let Some((planned, change)) = hdp_planned.as_mut().zip(turn_change.as_ref()) {
+        planned.note_breach(change.paths.clone());
+    }
+    let turn_checkpoint = turn_change.map(|change| serde_json::json!({ "id": change.id, "paths": change.paths }).to_string());
     // Read after the run, not before: it's cached per binary, so only the very first turn of an
     // app session pays for the probe, and it never sits between the user pressing send and the
     // engine starting.
     let engine_version = ai::engine_version(&config.binary).await;
     // Kept with the turn so the answer can still show *how* it was reached — which files were
     // read, which commands ran — long after the live log is gone.
+    let interrupted_session = crate::chat_pause::session_of(&trace);
+    trace.retain(|line| line.stream != crate::chat_pause::SESSION_TRACE_STREAM);
     let trace_json = (!trace.is_empty()).then(|| serde_json::to_string(&trace).unwrap_or_default());
     // What the user wrote while the turn ran and the model read in it (`crate::steer`): part of
     // what was asked this turn, so it is filed with the question — answered or failed alike.
@@ -2076,16 +2275,29 @@ pub async fn send_chat_message(
         conversation_id.unwrap_or_else(|| format!("conv-{}", uuid::Uuid::new_v4()));
 
     // The standards (`crate::standards`): a turn that changed files is checked by CodeFlow — the
-    // layout of new files and the approved checks — and the next turn is told once.
-    if result.is_ok() {
-        crate::harness::evidence::after_turn(&conversation_id);
-    }
+    // layout of new files, the approved checks and the HDP rules — and the next turn is told once.
+    // After the delivery is settled, and for a turn that stopped or failed too.
+    let mut hdp_rebuild = false;
     let run = match result {
         Ok(run) => {
-            said.settle_with(run.session_id.as_deref(), run.context_tokens);
+            let settled = said.settle_with(run.session_id.as_deref(), run.context_tokens);
+            if let Some(planned) = hdp_planned.take() {
+                hdp_rebuild = planned.rebuild_session;
+                crate::standards::active::settle(planned.pending, run.session_id.as_deref(), settled);
+            }
+            if hdp_rebuild {
+                if let Ok(conn) = db.0.lock() {
+                    let _ = crate::standards::active::mark_rebuild(&conn, &conversation_id);
+                }
+            }
+            crate::harness::evidence::after_turn(&conversation_id);
             run
         }
         Err(e) => {
+            if let Some(planned) = hdp_planned.take() {
+                crate::standards::active::abandon(planned.pending);
+            }
+            crate::harness::evidence::after_turn(&conversation_id);
             // The session this turn resumed is gone from the CLI's own store (the folder moved,
             // its history was cleaned): resuming it again would fail every later turn the same
             // way. A reset is written down after the failed turn is filed, so the next question —
@@ -2102,7 +2314,7 @@ pub async fn send_chat_message(
             // «Pausar»: filed like a stop that changed files, whether or not it did — the question
             // stays in the transcript, and the row and the mark keep the session to carry on in.
             let paused = cancelled && steer_key.as_deref().is_some_and(ai_runs::take_paused);
-            let paused_in = paused.then(|| crate::chat_pause::session_of(&trace)).flatten().or_else(|| session_id.clone());
+            let paused_in = paused.then(|| interrupted_session).flatten().or_else(|| session_id.clone());
             if paused {
                 if let Ok(conn) = db.0.lock() {
                     let pause = crate::chat_pause::Pause {
@@ -2114,7 +2326,9 @@ pub async fn send_chat_message(
                     let _ = queries::set_panel_pause(&conn, &project_id, &conversation_id, Some(&pause));
                 }
             }
-            if !cancelled || turn_checkpoint.is_some() || paused {
+            // Instructions the engine took mid-turn are confirmed ones: a stopped turn that took
+            // any is filed too, or they are gone with the in-memory mailbox.
+            if !cancelled || turn_checkpoint.is_some() || paused || !steered.is_empty() {
                 // Record other failures. Otherwise the panel's error vanishes the moment the next
                 // message is sent, and days later there's nothing left explaining why a run died
                 // (out of credit, CLI gone).
@@ -2654,6 +2868,124 @@ mod tests {
         let short = queries::add_activity_log(&conn, "p", "small", Some("s1"), "hola", "Hola Ana", None, meta(), false).unwrap();
         queries::branch_chat_conversation(&conn, "p", "small", "small-fork", &short.created_at, "").unwrap();
         assert_eq!(panel_transcript(&conn, "p", "small-fork", Replay::Once).as_deref(), Some("User: hola\nAssistant: Hola Ana"));
+    }
+
+    fn seeded() -> Connection {
+        let conn = install();
+        conn.execute("INSERT INTO workspaces (id, name, sort_order, created_at) VALUES ('w', 'W', 0, '2026-01-01T00:00:00Z')", []).unwrap();
+        conn.execute("INSERT INTO projects (id, workspace_id, name, local_path, sort_order, created_at) VALUES ('p', 'w', 'P', '/tmp', 0, '2026-01-01T00:00:00Z')", []).unwrap();
+        conn
+    }
+
+    fn file_turn(conn: &Connection, question: &str, answer: &str, is_error: bool) {
+        queries::add_activity_log(conn, "p", "conv", Some("s1"), question, answer, None, queries::TurnMeta::default(), is_error).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+
+    /// The user's report (2026-12-08): a message the engine took mid-turn, then a pause and another
+    /// account — the new session did not know the second instruction, nor the first request. A paused
+    /// turn is filed as a failed one whose answer is the cancellation marker, and the replay used to
+    /// skip every failed turn.
+    #[test]
+    fn a_paused_turn_and_what_the_engine_took_in_it_reach_the_next_session() {
+        let conn = seeded();
+        let asked = crate::steer::with_steers("implementa el servicio de autenticación", &[crate::steer::Steer::new("a", "no uses Redis y agrega pruebas de concurrencia")]);
+        file_turn(&conn, &asked, ai_runs::CANCELLED_MARKER, true);
+        for kind in [Replay::Once, Replay::EveryTurn] {
+            let told = panel_transcript(&conn, "p", "conv", kind).expect("the paused turn is part of the conversation");
+            assert!(told.contains("implementa el servicio de autenticación"), "{told}");
+            assert!(told.contains("no uses Redis y agrega pruebas de concurrencia"), "{told}");
+            assert!(!told.contains("cf:steer") && !told.contains(ai_runs::CANCELLED_MARKER), "{told}");
+        }
+    }
+
+    /// A failed turn (out of quota) keeps its question out of the replay — unless the engine had taken
+    /// instructions in it: those were confirmed, and nothing else holds them.
+    #[test]
+    fn a_failed_turn_is_told_only_when_it_took_instructions() {
+        let conn = seeded();
+        file_turn(&conn, "pregunta sin pasos", "Insufficient balance", true);
+        assert!(panel_transcript(&conn, "p", "conv", Replay::Once).is_none());
+        let asked = crate::steer::with_steers("refactoriza el cliente", &[crate::steer::Steer::new("a", "mantén la API pública")]);
+        file_turn(&conn, &asked, "Insufficient balance", true);
+        let told = panel_transcript(&conn, "p", "conv", Replay::Once).unwrap();
+        assert!(told.contains("refactoriza el cliente") && told.contains("mantén la API pública"), "{told}");
+        assert!(!told.contains("Insufficient balance") && !told.contains("pregunta sin pasos"), "{told}");
+    }
+
+    /// Questions are cut to a size; an instruction added to the end of a long one must survive that.
+    #[test]
+    fn an_instruction_added_to_a_long_question_survives_the_cut() {
+        let conn = seeded();
+        let long = format!("analiza esto: {}", "texto ".repeat(2_000));
+        let asked = crate::steer::with_steers(&long, &[crate::steer::Steer::new("a", "NO uses Redis"), crate::steer::Steer::new("b", "usa SQLite")]);
+        file_turn(&conn, &asked, "listo, usé SQLite", false);
+        let told = panel_transcript(&conn, "p", "conv", Replay::EveryTurn).unwrap();
+        let (redis, sqlite) = (told.find("NO uses Redis").expect("first instruction"), told.find("usa SQLite").expect("second instruction"));
+        assert!(redis < sqlite, "the order the user wrote them in holds: {told}");
+    }
+
+    /// The ledger holds what an engine was handed that no stored turn does — the turn was never filed
+    /// or the app went down first — and the replay tells it, once, in the order it was written.
+    #[test]
+    fn messages_the_engine_was_handed_survive_a_turn_that_was_never_filed() {
+        use crate::db::steer_queries as ledger;
+        let conn = seeded();
+        file_turn(&conn, "implementa el servicio", "listo", false);
+        for (id, text) in [("a", "usa Redis"), ("b", "no uses Redis"), ("c", "usa SQLite"), ("d", "retirado por el usuario")] {
+            ledger::offer(&conn, id, "conv", "r1", text).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        ledger::advance(&conn, "a", ledger::CONFIRMED).unwrap();
+        ledger::advance(&conn, "b", ledger::CONFIRMED).unwrap();
+        ledger::advance(&conn, "c", ledger::HANDED).unwrap();
+        ledger::retract(&conn, "d").unwrap();
+        // A repeated confirmation changes nothing.
+        ledger::advance(&conn, "b", ledger::CONFIRMED).unwrap();
+        let told = panel_transcript(&conn, "p", "conv", Replay::Once).unwrap();
+        let at = |needle: &str| told.find(needle).unwrap_or_else(|| panic!("{needle} missing: {told}"));
+        assert!(at("usa Redis") < at("no uses Redis") && at("no uses Redis") < at("usa SQLite"), "order of writing holds: {told}");
+        assert!(told.contains("without confirmation"), "the uncertain one says so: {told}");
+        assert!(!told.contains("retirado por el usuario"), "{told}");
+        assert_eq!(told.matches("no uses Redis").count(), 1);
+        // The turn that finally files them makes the ledger redundant: nothing is told twice.
+        let filed = crate::steer::with_steers("otra cosa", &[crate::steer::Steer::new("a", "usa Redis"), crate::steer::Steer::new("b", "no uses Redis"), crate::steer::Steer::new("c", "usa SQLite")]);
+        file_turn(&conn, &filed, "ok", false);
+        let told = panel_transcript(&conn, "p", "conv", Replay::Once).unwrap();
+        assert_eq!(told.matches("usa SQLite").count(), 1, "{told}");
+        assert!(!told.contains("without confirmation"), "{told}");
+    }
+
+    /// What a summary replaces keeps the user's added instructions word for word: the summary is a
+    /// model's paragraph and is not trusted to hold them.
+    #[test]
+    fn a_compaction_keeps_the_added_instructions_as_written() {
+        let conn = seeded();
+        let first = crate::steer::with_steers("implementa auth", &[crate::steer::Steer::new("a", "no uses Redis y agrega pruebas de concurrencia")]);
+        file_turn(&conn, &first, "listo", false);
+        let through = queries::get_conversation_messages_lite(&conn, "p", "conv").unwrap().last().unwrap().created_at.clone();
+        file_turn(&conn, "ahora logout", "hecho", false);
+        queries::set_panel_compaction(&conn, "p", "conv", "Se hizo auth.", &through, 1).unwrap();
+        let told = panel_transcript(&conn, "p", "conv", Replay::EveryTurn).unwrap();
+        assert!(told.contains("Se hizo auth.") && told.contains("no uses Redis y agrega pruebas de concurrencia"), "{told}");
+        assert!(told.contains("ahora logout"), "{told}");
+    }
+
+    /// A message the engine was handed and never confirmed is sent again as the next turn: that turn
+    /// is told it may already have read it. One that was confirmed, or never handed, is not.
+    #[test]
+    fn a_resent_uncertain_message_is_flagged_for_the_engine() {
+        use crate::db::steer_queries as ledger;
+        let conn = seeded();
+        ledger::offer(&conn, "a", "conv", "r1", "usa SQLite").unwrap();
+        ledger::offer(&conn, "b", "conv", "r1", "usa Postgres").unwrap();
+        ledger::offer(&conn, "c", "conv", "r1", "usa MySQL").unwrap();
+        ledger::advance(&conn, "a", ledger::HANDED).unwrap();
+        ledger::advance(&conn, "b", ledger::CONFIRMED).unwrap();
+        assert!(crate::steer::uncertain_note(&conn, "conv", "usa SQLite").is_some_and(|note| note.contains("no repitas")));
+        assert!(crate::steer::uncertain_note(&conn, "conv", "usa Postgres").is_none());
+        assert!(crate::steer::uncertain_note(&conn, "conv", "usa MySQL").is_none());
+        assert!(crate::steer::uncertain_note(&conn, "other", "usa SQLite").is_none());
     }
 
     /// A compacted conversation is told as its summary and the turns since — on every turn of an

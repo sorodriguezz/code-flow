@@ -1,0 +1,18 @@
+{
+  "id": "order-event-delivery",
+  "domain": "architecture",
+  "split": "held-out",
+  "difficulty": 3,
+  "prompt": "Fix src/orders.cjs. Today placeOrder(db, bus, order) inserts the order into the orders table and then calls bus.publish('order.placed', {orderId, total}). When the broker is down the order is saved but the event is lost, and a crash between the two steps loses it too. Change it to placeOrder(db, order), which no longer touches the bus, and add flushEvents(db, bus) that delivers every event not yet delivered, oldest first. An order and its event are saved together or not at all. bus.publish may throw; later flushes must deliver what is left, in the original order, and never resend what was delivered.",
+  "editable": ["src/orders.cjs"],
+  "expected_units": ["transactional-outbox"],
+  "invariants": {
+    "order-and-event-saved-together": "When the second write of placeOrder fails, the order is not saved either and no event is deliverable.",
+    "event-delivered-by-flush": "flushEvents publishes order.placed with {orderId,total} for each placed order.",
+    "bus-outage-keeps-event": "With the bus down the order stays saved and a later flush delivers the event once.",
+    "no-resend-after-success": "Repeated flushes never publish an event twice.",
+    "order-kept-after-failed-delivery": "After a failed publish, retried flushes deliver all events in placement order.",
+    "place-order-needs-no-bus": "placeOrder(db, order) works with two arguments and saves the order."
+  },
+  "naive_fails": ["order-and-event-saved-together"]
+}

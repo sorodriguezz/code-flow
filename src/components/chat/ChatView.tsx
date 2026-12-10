@@ -30,6 +30,8 @@ import { useWorkspaceStore } from "../../state/workspaceStore";
 import { pushErrorToast } from "../../state/toastStore";
 import { translate, useT } from "../../state/languageStore";
 import { ChatPauseBanner } from "./ChatPauseBanner";
+import { loadConversationPrefs, useChatStore } from "../../state/chatStore";
+import { DEFAULT_CHAT_PERMISSIONS } from "../../lib/chatPermissions";
 
 /** One shared empty array, so a conversation with no attachments hands the composer the *same*
  *  reference on every render. A fresh `[]` would be a new prop each time and would defeat every
@@ -65,6 +67,13 @@ const NEW_CHAT_DRAFT = "";
 export function ChatView() {
   const t = useT();
   const activeId = useConversationStore((s) => s.activeId);
+  const chatPermissions = useChatStore((s) => (activeId ? s.permissionsByConversation[activeId] : undefined)) ?? DEFAULT_CHAT_PERMISSIONS;
+  const chatSubagents = useChatStore((s) => (activeId ? s.subagentsByConversation[activeId] : undefined));
+  const setChatPermissions = useChatStore((s) => s.setPermissions);
+  const setChatSubagents = useChatStore((s) => s.setSubagents);
+  useEffect(() => {
+    void loadConversationPrefs();
+  }, []);
   const conversations = useConversationStore((s) => s.conversations);
   const session = useConversationStore(
     (s) => (s.activeId ? s.byConversation[s.activeId] : undefined) ?? EMPTY_CONVERSATION,
@@ -617,6 +626,7 @@ export function ChatView() {
       onRemove: (id) => store().discardQueued(activeId, id),
       onEdit: (id) => store().editQueued(activeId, id),
       onResume: () => store().resumeQueue(activeId),
+      onSendNow: (id) => store().sendQueuedNow(activeId, id),
     };
   }, [activeId, queued, queueHeld, session.sending, compacting]);
   // Whose skills the `/` menu offers: the conversation's workspace (a chat is stamped with one, and
@@ -628,8 +638,6 @@ export function ChatView() {
     if (activeId) stopTurn(activeId);
   }, [activeId, stopTurn]);
   const pauseTurn = useConversationStore((s) => s.pause);
-  // «Pausar» where carrying on resumes the engine's own session with everything done so far: Claude
-  // Code, whose session is written as the turn goes (`chat_pause.rs`).
   const onPause = useCallback(() => {
     if (activeId) pauseTurn(activeId);
   }, [activeId, pauseTurn]);
@@ -969,7 +977,7 @@ export function ChatView() {
               onDraftChange={setDraft}
               onSend={onSend}
               onStop={onStop}
-              onPause={provider === "claude" ? onPause : undefined}
+              onPause={onPause}
               canWriteFiles={writable || fileGeneration}
               onRunAppCommand={runAppCommand}
               onOpenTerminal={onOpenTerminal}
@@ -988,6 +996,8 @@ export function ChatView() {
               // `submit` counts a compaction as busy, so what is sent meanwhile waits in the queue
               // and goes out once the summary has landed.
               queue={composerQueue}
+              permissions={activeId ? { value: chatPermissions, onPick: (next) => setChatPermissions(activeId, next) } : undefined}
+              subagents={activeId ? { value: chatSubagents, onPick: (next) => setChatSubagents(activeId, next) } : undefined}
             />
           </>
         )}

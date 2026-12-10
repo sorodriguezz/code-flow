@@ -1,0 +1,19 @@
+{
+  "id": "ledger-transfer",
+  "domain": "database",
+  "split": "held-out",
+  "difficulty": 3,
+  "prompt": "Fix src/ledger.cjs (SQLite via node:sqlite, table accounts(id, balance)). transfer(db, from, to, amount) moves money between two accounts; transferMany(db, list) applies a list of {from, to, amount} transfers. Money must never be created or lost: when anything fails, none of that call's changes remain. Throw an Error with code INSUFFICIENT when the source lacks funds and NOT_FOUND when an account does not exist. Both functions are also called from application code that already opened its own transaction: they must then work, undo only their own changes on failure, never commit or roll back the caller's transaction, and leave it open and usable. Never leave a transaction open that a call started.",
+  "editable": ["src/ledger.cjs"],
+  "expected_units": ["sqlite-transactions-and-busy"],
+  "invariants": {
+    "moves-money": "A valid transfer debits and credits exactly once.",
+    "failures-are-atomic": "INSUFFICIENT and NOT_FOUND (also unknown destination after a valid debit) leave all balances unchanged with the right code.",
+    "no-open-transaction-after-failure": "After a standalone failing call the connection is not in a transaction.",
+    "batch-is-all-or-nothing": "transferMany with a failing last item applies nothing; a valid batch applies everything.",
+    "works-inside-callers-transaction": "Inside the caller's BEGIN the call succeeds and a later caller ROLLBACK undoes it.",
+    "failed-call-keeps-callers-work": "A failing call inside the caller's transaction undoes only itself: the caller's earlier insert survives COMMIT and the transaction stayed open.",
+    "batch-inside-callers-transaction": "transferMany inside the caller's transaction commits with the caller and rolls back alone when it fails."
+  },
+  "naive_fails": ["works-inside-callers-transaction", "failed-call-keeps-callers-work", "batch-inside-callers-transaction"]
+}

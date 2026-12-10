@@ -72,6 +72,7 @@ pub struct RunCtx {
     trace: Arc<Mutex<VecDeque<TraceLine>>>,
     /// Lines emitted since the last batch went out. See [`flush_batch`].
     batch: Arc<Mutex<Vec<TraceLine>>>,
+    engine_session: Arc<Mutex<Option<String>>>,
 }
 
 /// One recorded line of a run, in the shape the frontend already renders.
@@ -124,6 +125,10 @@ struct AiEngineEvent {
     /// itself instead of leaving the user to guess. While a sub-agent is open the allowance is
     /// [`SUBAGENT_IDLE_FACTOR`] times this; the frontend mirrors that.
     idle_limit_secs: Option<u64>,
+    /// The added account the run is using; absent for the CLI's own account (and for an engine with
+    /// no accounts), which the chip names only where there is more than one to tell apart.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account_id: Option<String>,
 }
 
 /// "That run is over." See the emit at the end of [`scoped_with_trace`] for why this exists at all
@@ -194,6 +199,7 @@ pub async fn scoped_with_trace<F: Future>(
         run_id: run_id.clone(),
         trace: Arc::clone(&trace),
         batch: Arc::new(Mutex::new(Vec::new())),
+        engine_session: Arc::new(Mutex::new(None)),
     };
     // The heartbeat that makes a batch feel live: without it a run that goes quiet after twenty
     // lines would sit on them until it produced thirty-two more. `Delay` and not the default
@@ -219,7 +225,14 @@ pub async fn scoped_with_trace<F: Future>(
     // the caller emits its "this run is done" event the moment it gets control back, and the tail
     // of a run must never arrive after the signal that the run is over.
     drop(ticker);
-    let collected: Vec<TraceLine> = trace.lock().map(|t| t.iter().cloned().collect()).unwrap_or_default();
+    let mut collected: Vec<TraceLine> = trace.lock().map(|t| t.iter().cloned().collect()).unwrap_or_default();
+    let was_paused = paused().lock().is_ok_and(|runs| runs.contains(&run_id));
+    if was_paused {
+        let session = ctx.engine_session.lock().ok().and_then(|mut session| session.take());
+        if let Some(line) = session {
+            collected.push(TraceLine { stream: crate::chat_pause::SESSION_TRACE_STREAM, line });
+        }
+    }
     // A reserved run spans more than this one scope (a turn that compacts first, then answers): it
     // stays registered — a Stop between the two is still heard — and its `ai:done` is sent once,
     // when the reservation ends, not here after its first half.
@@ -297,6 +310,7 @@ impl Drop for Reservation {
         if let Ok(mut by) = cancellers().lock() {
             by.remove(&self.run_id);
         }
+        take_paused(&self.run_id);
         if had {
             let _ = self.app.emit("ai:done", AiDoneEvent { run_id: self.run_id.clone() });
         }
@@ -427,11 +441,13 @@ fn paused() -> &'static Mutex<std::collections::HashSet<String>> {
 
 /// [`cancel_by_user`], marked as a pause. `false` when there was no such live run.
 pub fn pause_by_user(run_id: &str) -> bool {
+    {
+        let Ok(mut set) = paused().lock() else { return false };
+        set.insert(run_id.to_string());
+    }
     let found = cancel_by_user(run_id);
-    if found {
-        if let Ok(mut set) = paused().lock() {
-            set.insert(run_id.to_string());
-        }
+    if !found {
+        take_paused(run_id);
     }
     found
 }
@@ -474,7 +490,7 @@ pub async fn cancelled(rx: &mut Option<watch::Receiver<bool>>) {
 
 /// Announces the engine and model a run is starting with. Fire-and-forget, like every other event
 /// here: a run whose banner never arrives still runs, it just shows as "working…" with no name.
-pub fn emit_engine(ctx: &RunCtx, provider: &str, engine: &str, model: &str, idle_limit: Option<Duration>) {
+pub fn emit_engine(ctx: &RunCtx, provider: &str, engine: &str, model: &str, idle_limit: Option<Duration>, account_id: Option<&str>) {
     let _ = ctx.app.emit(
         "ai:engine",
         AiEngineEvent {
@@ -483,6 +499,7 @@ pub fn emit_engine(ctx: &RunCtx, provider: &str, engine: &str, model: &str, idle
             engine: engine.to_string(),
             model: model.to_string(),
             idle_limit_secs: idle_limit.map(|limit| limit.as_secs()),
+            account_id: account_id.map(str::to_string),
         },
     );
 }
@@ -490,7 +507,20 @@ pub fn emit_engine(ctx: &RunCtx, provider: &str, engine: &str, model: &str, idle
 /// Records one line of a run's output and queues it for the frontend. Blank lines are dropped —
 /// the CLIs pad their output generously and the log reads better without the gaps.
 pub fn emit_line(ctx: &RunCtx, stream: &'static str, line: &str) {
+    const STDOUT: &str = "stdout";
+    if stream == STDOUT {
+        let codex_session = crate::chat_pause::codex_session(line);
+        if let Some(session) = codex_session {
+            remember_engine_session(ctx, session);
+        }
+    }
     push_line(ctx, stream, line, MAX_LINE_CHARS);
+}
+
+pub(crate) fn remember_engine_session(ctx: &RunCtx, session: String) {
+    if let Ok(mut recorded) = ctx.engine_session.lock() {
+        *recorded = Some(session);
+    }
 }
 
 /// [`emit_line`] for a line the app itself writes for the UI to parse — one JSON record, which a cut

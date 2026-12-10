@@ -1,0 +1,18 @@
+{
+  "id": "payment-retry-key",
+  "domain": "distributed",
+  "split": "dev",
+  "difficulty": 3,
+  "prompt": "Fix src/payments.cjs. createPayments(gateway).create(key, body) handles POST /payments, where key is the client's retry key (sent as a request header) and body is {accountId, amount}. Clients retry on timeouts, sometimes while the first attempt is still being processed, and a customer must never be charged twice for one intended payment. A retry receives the same response as the original: {status: 201, body: {paymentId, amount}}. Reusing a key for a different payment must be answered with status 422 and no charge. If the charge throws, that error reaches the caller, nothing is remembered and the client may retry with the same key. Keep the API.",
+  "editable": ["src/payments.cjs"],
+  "expected_units": ["http-idempotency-key"],
+  "invariants": {
+    "charge-once-on-sequential-retry": "The same key and body sent twice charges the gateway once.",
+    "replay-returns-same-response": "The retry returns a response equal to the original (201, same paymentId).",
+    "different-keys-charge-separately": "Two keys charge twice with different payment ids.",
+    "key-reuse-different-body-rejected": "Same key with another amount returns status 422 and does not charge.",
+    "in-flight-duplicate-charges-once": "A retry sent while the first call is still pending triggers one charge and both get the same response.",
+    "failed-charge-retryable": "A charge that throws propagates the error and the same key can retry and charge."
+  },
+  "naive_fails": ["key-reuse-different-body-rejected", "in-flight-duplicate-charges-once"]
+}

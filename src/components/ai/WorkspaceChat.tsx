@@ -692,6 +692,8 @@ export function WorkspaceChat({
           onPlan={(on) => useWorkspaceChatStore.getState().setPlan(conversationId, on)}
           permissions={session.permissions}
           onPermissions={(next) => useWorkspaceChatStore.getState().setPermissions(conversationId, next)}
+          subagents={session.subagents}
+          onSubagents={(next) => useWorkspaceChatStore.getState().setSubagents(conversationId, next)}
           contextReading={contextReading}
           extra={
             <CavemanChip

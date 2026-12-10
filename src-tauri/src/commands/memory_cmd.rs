@@ -38,6 +38,39 @@ pub fn ai_memory_create(db: State<'_, Db>, input: NewMemory) -> Result<Created, 
     changed(Ok(Created { memory, outcome }))
 }
 
+/// The workspaces a global or workspace memory holds in: one or several, the first its own. Empty
+/// `workspaces` makes it global again.
+#[tauri::command]
+pub fn ai_memory_set_workspaces(db: State<'_, Db>, id: String, workspaces: Vec<String>) -> Result<Memory, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    changed(if workspaces.is_empty() {
+        ai_memory::set_global(&conn, &id, ai_memory::By::USER)
+    } else {
+        ai_memory::set_workspaces(&conn, &id, &workspaces, ai_memory::By::USER)
+    })
+}
+
+/// Makes a global or workspace memory hold in every workspace of `group` («Trabajo», «Personal»).
+#[tauri::command]
+pub fn ai_memory_set_group(db: State<'_, Db>, id: String, group: String) -> Result<Memory, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    changed(ai_memory::set_group(&conn, &id, &group, ai_memory::By::USER))
+}
+
+/// Every workspace and the group of memories it is in.
+#[tauri::command]
+pub fn ai_memory_workspace_groups(db: State<'_, Db>) -> Result<Vec<ai_memory::WorkspaceGroup>, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    ai_memory::workspace_groups(&conn).map_err(|e| e.to_string())
+}
+
+/// Puts a workspace in a group of memories; empty `group` takes it out of any.
+#[tauri::command]
+pub fn ai_memory_set_workspace_group(db: State<'_, Db>, workspace_id: String, group: String) -> Result<(), String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    changed(ai_memory::set_workspace_group(&conn, &workspace_id, &group))
+}
+
 #[tauri::command]
 pub fn ai_memory_edit(db: State<'_, Db>, id: String, patch: Patch) -> Result<Memory, String> {
     let conn = db.0.lock().map_err(|e| e.to_string())?;

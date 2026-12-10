@@ -167,7 +167,21 @@ fn clip(text: &str, limit: usize) -> String {
 
 /// What `verify_changes` answers: the verdict and what to fix, small enough to read.
 pub fn summarize(report: &Report) -> Value {
+    const PASSED: &str = "passed";
+    const FAILED: &str = "failed";
+    const NOT_APPLICABLE: &str = "not-applicable";
+    const UNVERIFIED: &str = "unverified";
     let count = |status: &str| report.results.iter().filter(|r| r.status == status).count();
+    let checks: Vec<_> = report.results.iter().map(|result| {
+        let status = match result.status.as_str() {
+            PASSED => PASSED,
+            FAILED => FAILED,
+            NOT_APPLICABLE => NOT_APPLICABLE,
+            _ => UNVERIFIED,
+        };
+        json!({ "check": result.policy, "repository": result.repository, "status": status,
+            "mandatory": result.mandatory, "reason": result.reason, "coverage": result.metrics })
+    }).collect();
     let not_passed: Vec<Value> = report
         .results
         .iter()
@@ -194,7 +208,8 @@ pub fn summarize(report: &Report) -> Value {
         .collect();
     json!({
         "verdict": report.status.to_uppercase(),
-        "checks": { "passed": count("passed"), "failed": not_passed, "notApplicable": count("not-applicable") },
+        "checks": { "passed": count(PASSED), "failed": not_passed, "notApplicable": count(NOT_APPLICABLE), "results": checks },
+        "candidates": report.candidates,
         "findings": shown,
         "next": match report.status.as_str() {
             "passed" => "the checks pass on the files as they are now",
@@ -218,12 +233,34 @@ pub struct TurnCheck {
     /// New files out of the repository's layout.
     pub layout: Vec<crate::standards::structure::Finding>,
     pub at: String,
+    /// The digest of the files the check ran on ([`super::candidate::digest`]): what the verdict is
+    /// about, so a later edit is told apart from the files it judged. Not sent to the frontend.
+    #[serde(skip)]
+    pub digest: String,
+    /// The HDP rules that applied to the change, each with what could be said of it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rules: Option<crate::standards::verifiers::RuleReport>,
 }
 
 impl TurnCheck {
     pub fn has_problems(&self) -> bool {
-        self.checks == "failed" || self.checks == "error" || !self.layout.is_empty()
+        let rules_found = self.rules.as_ref().is_some_and(|report| !crate::standards::verifiers::summary(report).is_empty());
+        self.checks == "failed" || self.checks == "error" || !self.layout.is_empty() || rules_found
     }
+}
+
+/// The HDP rules of `project` held against the change of a turn: `before` is the state it started
+/// from, `now` the frozen candidate. Its findings stay with that candidate.
+fn rule_report(conversation: &str, project: &Project, root: &Path, before: &str, now: &str, report: Option<&Report>) -> Option<crate::standards::verifiers::RuleReport> {
+    let inputs = crate::ai_usage::with_conn(|conn| crate::standards::active::Inputs::load(conn, &project.workspace_id, conversation, project, Some(&project.local_path))).flatten()?;
+    let profile_hash = crate::standards::active::last_turn(conversation).map(|turn| turn.content_hash).unwrap_or_default();
+    let approved = crate::ai_usage::with_conn(|conn| store::approval(conn, &project.id).ok().flatten().map(|approval| approval.digest)).flatten().unwrap_or_default();
+    let repository = super::repository_id(project);
+    let candidate = crate::standards::verifiers::Candidate { root, base: before, tree: now, repository_id: &repository, approved_profile_digest: &approved, profile_hash: &profile_hash };
+    let stack = crate::standards::stack_tags(root);
+    let packages = crate::standards::active::declared_packages(&inputs.standards, root, None);
+    let verify_inputs = crate::standards::verifiers::Inputs { standards: &inputs.standards, exceptions: &inputs.exceptions, stack, packages, question: "", report };
+    Some(crate::standards::verifiers::verify(&candidate, &verify_inputs))
 }
 
 /// The state of the files when a conversation's turn started, by conversation: a turn that ends
@@ -234,7 +271,7 @@ static LAST: LazyLock<Mutex<HashMap<String, TurnCheck>>> = LazyLock::new(Default
 /// Checks already told to the agent, so each is said once.
 static TOLD: LazyLock<Mutex<std::collections::HashSet<String>>> = LazyLock::new(Default::default);
 
-fn project_for(root: &str) -> Option<Project> {
+pub(crate) fn project_for(root: &str) -> Option<Project> {
     let app = crate::ai_usage::app()?;
     let place = crate::agentcli::place::of(app, root, "");
     let project = place.project?;
@@ -282,6 +319,14 @@ pub fn after_turn(conversation: &str) {
                 tokio::task::spawn_blocking(move || architecture_alone(&p4, &r4)).await.ok().flatten()
             }
         };
+        let (c2, p5, r5, b5, n5, report5) = (conversation.clone(), project.clone(), path.clone(), before.clone(), now.clone(), report.clone());
+        let rules = tokio::task::spawn_blocking(move || {
+            crate::standards::active::record_change(&c2, &r5, &b5, &n5);
+            rule_report(&c2, &p5, &r5, &b5, &n5, report5.as_ref())
+        })
+        .await
+        .ok()
+        .flatten();
         let (checks, failures_text) = match report {
             Some(report) => {
                 keep(&project, &path, &report, &layout);
@@ -290,7 +335,7 @@ pub fn after_turn(conversation: &str) {
             }
             None => ("none".to_string(), String::new()),
         };
-        let check = TurnCheck { repository: project.name.clone(), checks, failures: failures_text, layout, at: super::now() };
+        let check = TurnCheck { repository: project.name.clone(), checks, failures: failures_text, layout, at: super::now(), digest: now, rules };
         if let Ok(mut last) = LAST.lock() {
             last.insert(conversation.clone(), check);
         }
@@ -299,6 +344,12 @@ pub fn after_turn(conversation: &str) {
             let _ = app.emit("harness:changed", json!({ "workspaceId": project.workspace_id, "conversationId": conversation }));
         }
     });
+}
+
+/// The last check of a conversation's change, whatever it found — for a session that takes the work
+/// over (`context::handoff`). In memory: gone with the app, and then there is none on record.
+pub fn last_check(conversation: &str) -> Option<TurnCheck> {
+    LAST.lock().ok()?.get(conversation).cloned()
 }
 
 /// The last check of a conversation's change, when it found something.
@@ -330,6 +381,10 @@ pub fn turn_note(conversation: &str) -> Option<String> {
     }
     if check.checks == "failed" || check.checks == "error" {
         parts.push(format!("The repository's approved checks: {}.\n{}", check.checks.to_uppercase(), check.failures));
+    }
+    let rules = check.rules.as_ref().map(crate::standards::verifiers::summary).unwrap_or_default();
+    if !rules.is_empty() {
+        parts.push(format!("HDP rules this change may break (a possible violation is a match to read, not a verdict):\n{rules}"));
     }
     Some(format!(
         "\n\n[Estándares de CodeFlow] After your last turn CodeFlow checked the change:\n{}\nFix it if it is part of what was asked (or say why not); never weaken a test or a check to pass.",

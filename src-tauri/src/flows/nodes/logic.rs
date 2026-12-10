@@ -267,6 +267,7 @@ fn hours(params: &Value, name: &str) -> Option<Duration> {
 
 /// Parks the run at this node until the wait is decided.
 async fn park(ctx: &NodeCtx, kind: &str, message: String, timeout: Option<Duration>, links: bool) -> Result<WaitAnswer, NodeError> {
+    ctx.run.release_db_sessions();
     let request = WaitRequest {
         node_id: ctx.node.id.clone(),
         node_name: ctx.node.name.clone(),

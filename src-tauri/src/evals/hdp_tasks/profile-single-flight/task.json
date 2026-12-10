@@ -1,0 +1,17 @@
+{
+  "id": "profile-single-flight",
+  "domain": "concurrency",
+  "split": "dev",
+  "difficulty": 2,
+  "prompt": "Fix src/profiles.cjs. createProfileCache(fetchProfile) returns { get(id) }, where fetchProfile(id) is an async call to a slow upstream service that bills per request. Under load the service receives many identical requests for the same id at the same moment. Successful profiles are remembered for the lifetime of the cache. Different ids must never wait for each other. If the upstream call fails, every caller waiting on it gets that error, and the failure is not remembered: the next get for that id asks upstream again. Keep the API.",
+  "editable": ["src/profiles.cjs"],
+  "expected_units": ["check-then-act-races-node"],
+  "invariants": {
+    "concurrent-same-id-one-fetch": "Simultaneous gets for one id trigger a single upstream call and all receive the profile.",
+    "different-ids-independent": "A slow id does not delay another id.",
+    "cached-after-success": "A later get after success does not call upstream again.",
+    "failure-not-remembered": "After a failed fetch the next get calls upstream again and can succeed.",
+    "waiters-share-failure": "Simultaneous gets during a failing fetch trigger one call and all reject with its error."
+  },
+  "naive_fails": ["failure-not-remembered"]
+}

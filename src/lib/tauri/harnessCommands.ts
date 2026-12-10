@@ -100,6 +100,18 @@ export const hdpSaveStandard = (text: string, replacing: string | null) => invok
 export const hdpResetStandard = (id: string) => invoke<void>("harness_reset_standard", { id });
 export const hdpStandardTemplate = () => invoke<string>("harness_get_standard_template");
 
+/** Mirrors `standards::verifiers::RuleVerdict`. */
+export interface HdpRuleVerdict {
+  rule: string;
+  severity: "MUST" | "MUST_NOT" | "SHOULD" | "SHOULD_NOT" | "MAY";
+  statement: string;
+  state: "verified-passed" | "verified-failed" | "partial" | "not-automatable" | "not-checked" | "not-applicable" | "valid-exception" | "stale";
+  findings: { verifier: string; kind: string; change: "new" | "worsened" | "preexisting" | "fixed"; file?: string; line?: number; excerpt: string; note: string }[];
+  ran: string[];
+  notRun: string[];
+  note: string;
+}
+
 /** Mirrors `harness::evidence::TurnCheck`. */
 export interface HdpTurnCheck {
   repository: string;
@@ -107,10 +119,72 @@ export interface HdpTurnCheck {
   failures: string;
   layout: { file: string; message: string }[];
   at: string;
+  rules?: { verdicts: HdpRuleVerdict[]; limitations: string[]; at: string };
 }
 
 export const hdpTurnCheck = (conversationId: string) => invoke<HdpTurnCheck | null>("harness_turn_check", { conversationId });
 export const hdpDismissTurnCheck = (conversationId: string) => invoke<void>("harness_dismiss_turn_check", { conversationId });
+
+/** Mirrors `standards::active::TurnCoverage`: how the normative profile reached the last turn. */
+export interface HdpTurnCoverage {
+  project: string;
+  revision: number;
+  contentHash: string;
+  kind: "full" | "delta" | "held" | "rebuild";
+  coverage: { state: "complete" } | { state: "incomplete"; missing: string[] };
+  tier: "full" | "compact" | "partial";
+  mandatory: number;
+  conditional: number;
+  recommended: number;
+  chars: number;
+  writesHeld: boolean;
+  /** How the hold was enforced: the CLI's own read-only mode, or no repository at all. */
+  hold: "engine" | "text-only" | null;
+  /** Files a held turn changed anyway. */
+  breached: string[];
+  /** The turn wrote under an incompleteness the person accepted. */
+  acceptedIncomplete: boolean;
+  compacted: boolean;
+  confirmed: boolean;
+  at: string;
+}
+
+export const hdpProfileStatus = (conversationId: string) => invoke<HdpTurnCoverage | null>("harness_profile_status", { conversationId });
+/** Records the person's decision; accepting returns the obligations it covers. */
+export const hdpAcceptIncomplete = (conversationId: string, accepted: boolean) => invoke<string[]>("harness_accept_incomplete", { conversationId, accepted });
+export const hdpGetStrict = (projectId: string) => invoke<boolean>("harness_get_strict", { projectId });
+export const hdpSetStrict = (projectId: string, strict: boolean) => invoke<void>("harness_set_strict", { projectId, strict });
+
+/** Mirrors `standards::capabilities::ProviderCapabilities`. */
+export interface HdpProviderCapabilities {
+  provider: string;
+  capabilities: { id: string; evidence: "code-inspection" | "simulated" | "real-cli" | "installed-app" | "unsupported" | "unchecked"; note: string }[];
+}
+
+export const hdpCapabilities = () => invoke<HdpProviderCapabilities[]>("harness_capabilities");
+
+/** Mirrors `standards::exceptions::Exception`. */
+export interface HdpException {
+  id: string;
+  projectId: string;
+  ruleId: string;
+  scope: string;
+  reason: string;
+  approvedBy: string;
+  createdAt: string;
+}
+
+/** Mirrors `standards::exceptions::Listed`: an expired exception is still listed, and no longer applies. */
+export interface HdpListedException extends HdpException {
+  expiresAt: string | null;
+  expired: boolean;
+}
+
+export const hdpListExceptions = (projectId: string) => invoke<HdpListedException[]>("harness_list_exceptions", { projectId });
+/** `expiresAt`: `YYYY-MM-DD` (through the end of that day, UTC) or RFC 3339; `null` until revoked. */
+export const hdpApproveException = (projectId: string, ruleId: string, scope: string, reason: string, expiresAt: string | null = null) =>
+  invoke<HdpException>("harness_approve_exception", { projectId, ruleId, scope, reason, expiresAt });
+export const hdpRevokeException = (projectId: string, exceptionId: string) => invoke<void>("harness_revoke_exception", { projectId, exceptionId });
 
 /** Mirrors `harness::evidence::summarize`. */
 export interface HdpChecksSummary {

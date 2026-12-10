@@ -122,6 +122,7 @@ impl Host for AppHost {
             Some(false),
             None,
             turn.full_access.then(|| crate::commands::chat_cmd::FULL_PERMISSIONS.to_string()),
+            None,
         )
         .await?;
         Ok(TurnReply { model: reply.model.clone(), text: reply.text })

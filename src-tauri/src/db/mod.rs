@@ -24,6 +24,7 @@ pub mod queries;
 pub mod remote_queries;
 pub mod scope_shares;
 pub mod service_queries;
+pub mod steer_queries;
 pub mod mock_queries;
 
 use rusqlite::Connection;

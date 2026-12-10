@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { DiffEditor as MonacoDiffEditor, type DiffEditorProps, type DiffOnMount } from "@monaco-editor/react";
 import type { editor } from "monaco-editor";
+import { BouncingDots } from "./BouncingDots";
 
 /**
  * `@monaco-editor/react`'s `DiffEditor`, unmounted in the right order.
@@ -31,7 +32,7 @@ export function DiffEditor({ onMount, ...props }: DiffEditorProps) {
     },
     [],
   );
-  return <MonacoDiffEditor {...props} keepCurrentOriginalModel keepCurrentModifiedModel onMount={mounted} />;
+  return <MonacoDiffEditor loading={<BouncingDots />} {...props} keepCurrentOriginalModel keepCurrentModifiedModel onMount={mounted} />;
 }
 
 export type { DiffOnMount };

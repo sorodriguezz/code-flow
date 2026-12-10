@@ -19,6 +19,15 @@ export function markersIn(text: string): Set<number> {
   return found;
 }
 
+/** `text` with each marker of a file in `files` written as that file's name, for plain-text places
+ *  such as a tooltip; a marker with no file behind it stays as it is. */
+export function markersAsNames(text: string, files: readonly { name: string }[]): string {
+  return text.replace(ANY_MARKER, (whole, digits: string) => {
+    const file = files[Number(digits) - 1];
+    return file ? `[${file.name}]` : whole;
+  });
+}
+
 /**
  * `text` with the marker of attachment `n` put at `at`, spaced from the words around it, and where
  * the caret goes: right after it, ready for the next word or the next marker.

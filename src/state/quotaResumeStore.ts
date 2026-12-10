@@ -117,6 +117,12 @@ export function resumeQuotaNow(queueKey: string): boolean {
   return true;
 }
 
+/** Whether `queueKey` is waiting for its plan's limit to reopen: what is written meanwhile queues
+ *  behind the failed message instead of being sent into the same limit. */
+export function hasQuotaResume(queueKey: string): boolean {
+  return queueKey in useQuotaResumeStore.getState().entries;
+}
+
 export function useQuotaResumeAt(queueKey: string | null): number | null {
   return useQuotaResumeStore((state) => (queueKey ? (state.entries[queueKey]?.at ?? null) : null));
 }

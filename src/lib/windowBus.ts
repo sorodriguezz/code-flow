@@ -8,6 +8,7 @@ import type { UnsavedItem } from "./unsavedWork";
 import type { IslandTab } from "./editorIslands";
 import type { ExplorerClipboardSnapshot } from "../state/explorerClipboardStore";
 import type { SettingsSectionId } from "../state/uiStore";
+import type { NotificationInput } from "../state/notificationStore";
 
 /**
  * How the windows tell each other things.
@@ -214,6 +215,12 @@ export type WindowMessage =
    */
   | { kind: "panel-open"; to: string; target: PanelTarget }
   /**
+   * A workspace chat island asking to show another of its workspace's chats in its own window — a
+   * pick from its history. The main window knows whether that conversation is running or held by
+   * another island, so it decides: the island is turned to it, or it opens as it did before.
+   */
+  | { kind: "island-turn"; to: string; from: string; workspaceId: string; conversationId: string }
+  /**
    * Something asked of the floating conversations and the call from a window that is not the main
    * one — their own window folding or closing itself, a chat started from an island. The main
    * window holds which of them exist and which are folded to its shelf (`teamChatWindowStore`,
@@ -238,7 +245,13 @@ export type WindowMessage =
   /** An app island closing, giving its snapshots back before it goes. */
   | { kind: "app-return"; requestId: string; refId: string; data: Record<string, unknown> }
   /** The main window has them — only then may the island close. */
-  | { kind: "app-returned"; requestId: string };
+  | { kind: "app-returned"; requestId: string }
+  /**
+   * Something finished in a floating window, for the main window to announce: the bell, its sound
+   * and the system notification are the main window's, so a row filed in a satellite was silent and
+   * never reached the bell (`notificationStore.notify`).
+   */
+  | { kind: "notification"; input: NotificationInput };
 
 /** What a window that is not the main one asks about a floating conversation or the call. */
 export type FloatAction =

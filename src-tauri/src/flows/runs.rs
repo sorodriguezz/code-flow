@@ -1381,6 +1381,7 @@ pub(super) fn launch(app: &AppHandle, launch: Launch) -> Option<tokio::sync::one
         respond: Mutex::new(respond),
         depth,
         ai_per_hour: ai_per_hour(&parsed),
+        db_sessions: Default::default(),
     });
 
     let (done_tx, done_rx) = if wait {

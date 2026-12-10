@@ -1,7 +1,8 @@
 import { create } from "zustand";
-import { getSetting, setSetting } from "../lib/tauri/commands";
-import { withThemeTransition } from "../lib/themeTransition";
+import { getSettings, setSetting } from "../lib/tauri/commands";
+import { withAccentTransition } from "../lib/themeTransition";
 import { watchSettings } from "../lib/settingsSync";
+import { isMac } from "../lib/platform";
 
 export interface AccentOption {
   id: string;
@@ -43,12 +44,49 @@ export const ACCENT_OPTIONS: AccentOption[] = [
 const KEY = "accent_color";
 const DEFAULT_ID = "indigo";
 
+// The neon glow (SynthWave '84's, in VS Code): a halo around every place the accent lands, and only
+// there. macOS only and dark mode only — on Papel a glow is a smudge — so the switch is kept as the
+// user left it and simply not painted where it can't look right.
+const NEON_KEY = "accent_neon";
+const NEON_LEVEL_KEY = "accent_neon_level";
+export const DEFAULT_NEON_LEVEL = 60;
+
+function clampNeonLevel(value: unknown): number {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return DEFAULT_NEON_LEVEL;
+  return Math.min(100, Math.max(0, Math.round(n)));
+}
+
+function currentResolved(): "light" | "dark" {
+  return document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+}
+
+/** Writes (or clears) `data-neon` and `--cf-neon` on `<html>`; the CSS does the rest. */
+function paintNeon(enabled: boolean, level: number, resolvedTheme: "light" | "dark"): void {
+  const root = document.documentElement;
+  if (enabled && level > 0 && resolvedTheme === "dark" && isMac()) {
+    root.dataset.neon = "";
+    root.style.setProperty("--cf-neon", String(level / 100));
+  } else {
+    delete root.dataset.neon;
+    root.style.removeProperty("--cf-neon");
+  }
+}
+
 function findOption(id: string): AccentOption {
   return ACCENT_OPTIONS.find((o) => o.id === id) ?? ACCENT_OPTIONS[0];
 }
 
 interface AccentState {
   accentId: string;
+  /** Neon glow on the accent. Off unless asked for; only painted on macOS in dark mode. */
+  neon: boolean;
+  /** 0–100, how bright the glow is. Kept while off. */
+  neonLevel: number;
+  setNeon: (enabled: boolean) => Promise<void>;
+  setNeonLevel: (level: number) => Promise<void>;
+  /** Paints a level without saving it: the slider while it is dragged. */
+  previewNeon: (level: number) => void;
   init: () => Promise<void>;
   /** Re-reads the row after another window wrote it — see `lib/settingsSync`. */
   sync: () => Promise<void>;
@@ -58,24 +96,55 @@ interface AccentState {
 
 export const useAccentStore = create<AccentState>((set, get) => ({
   accentId: DEFAULT_ID,
+  neon: false,
+  neonLevel: DEFAULT_NEON_LEVEL,
 
   init: async () => {
-    const stored = await getSetting(KEY).catch(() => null);
+    const rows = await getSettings([KEY, NEON_KEY, NEON_LEVEL_KEY]).catch(() => ({}) as Record<string, string>);
+    const stored = rows[KEY];
     if (stored && ACCENT_OPTIONS.some((o) => o.id === stored)) {
       set({ accentId: stored });
     }
+    set({
+      neon: rows[NEON_KEY] === "1",
+      neonLevel: rows[NEON_LEVEL_KEY] !== undefined ? clampNeonLevel(rows[NEON_LEVEL_KEY]) : DEFAULT_NEON_LEVEL,
+    });
+  },
+
+  setNeon: async (enabled) => {
+    set({ neon: enabled });
+    paintNeon(enabled, get().neonLevel, currentResolved());
+    await setSetting(NEON_KEY, enabled ? "1" : "0");
+  },
+
+  setNeonLevel: async (level) => {
+    const value = clampNeonLevel(level);
+    set({ neonLevel: value });
+    paintNeon(get().neon, value, currentResolved());
+    await setSetting(NEON_LEVEL_KEY, String(value));
+  },
+
+  previewNeon: (level) => {
+    paintNeon(get().neon, clampNeonLevel(level), currentResolved());
   },
 
   sync: async () => {
-    const stored = await getSetting(KEY).catch(() => undefined);
-    if (stored === undefined) return;
+    const rows = await getSettings([KEY, NEON_KEY, NEON_LEVEL_KEY]).catch(() => undefined);
+    if (rows === undefined) return;
+    const neon = rows[NEON_KEY] === "1";
+    const neonLevel = rows[NEON_LEVEL_KEY] !== undefined ? clampNeonLevel(rows[NEON_LEVEL_KEY]) : DEFAULT_NEON_LEVEL;
+    if (neon !== get().neon || neonLevel !== get().neonLevel) {
+      set({ neon, neonLevel });
+      paintNeon(neon, neonLevel, currentResolved());
+    }
+    const stored = rows[KEY] ?? null;
     const id = stored && ACCENT_OPTIONS.some((o) => o.id === stored) ? stored : DEFAULT_ID;
     if (id === get().accentId) return;
     // The mode this window is painted in, read off the document rather than the theme store: that
     // store imports this one, and `data-theme` is what `applyToDocument` writes it to anyway.
     const resolved = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
     // The same curtain the main window drew for the same change — see `setAccent`.
-    withThemeTransition(() => {
+    withAccentTransition(() => {
       set({ accentId: id });
       get().apply(resolved);
     });
@@ -94,7 +163,7 @@ export const useAccentStore = create<AccentState>((set, get) => ({
       return;
     }
 
-    withThemeTransition(() => {
+    withAccentTransition(() => {
       set({ accentId: id });
       get().apply(resolvedTheme);
     });
@@ -105,8 +174,9 @@ export const useAccentStore = create<AccentState>((set, get) => ({
     const option = findOption(get().accentId);
     const hex = resolvedTheme === "dark" ? option.dark : option.light;
     document.documentElement.style.setProperty("--cf-accent", hex);
+    paintNeon(get().neon, get().neonLevel, resolvedTheme);
   },
 }));
 
 // Picked in Settings, which only the main window has. See `lib/settingsSync`.
-watchSettings([KEY], () => useAccentStore.getState().sync());
+watchSettings([KEY, NEON_KEY, NEON_LEVEL_KEY], () => useAccentStore.getState().sync());

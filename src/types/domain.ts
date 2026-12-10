@@ -2328,6 +2328,12 @@ export interface SystemLoad {
   app_mem: number;
   /** `app_mem` as a share of `mem_total` — us against everything else on the machine. */
   app_mem_percent: number;
+  /** The part of `app_mem` the app launched — agents, terminals, local engines and what they ran —
+   * rather than the app and its windows. */
+  app_launched_mem: number;
+  /** The processes are billed more than the machine has in use (macOS counts compressed and
+   * swapped pages too), so `app_mem` is held at `mem_used`: a ceiling, not a reading. */
+  app_mem_capped: boolean;
   /** How many processes that tree came to — the line that explains the two figures above it. */
   app_processes: number;
   /**

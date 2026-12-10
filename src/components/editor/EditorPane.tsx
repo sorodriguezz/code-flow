@@ -3009,6 +3009,7 @@ export function EditorPane({
     activeTab && !activeTab.loading && !activeTab.notice ? (
       <Editor
         height="100%"
+        loading={<BouncingDots />}
         path={modelPathFor(project, activeTab.path)}
         language={editorLanguage}
         value={content}

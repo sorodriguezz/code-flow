@@ -42,6 +42,10 @@ import { iconButtonClass } from "../common/Button";
  * dónde hacer clic", and a coloured icon says the same with less). `cf-sidebar-fold` is the hook
  * `index.css` reaches from the panel through the frame; see `.cf-sidebar-zone` there.
  */
+/** The fold button: the foot buttons' width (`w-8`) and the bar's whole height (`h-7`). */
+const FOLD_BUTTON_SIZE = "!h-7 !w-8 !rounded-lg";
+const FOLD_GLYPH = 18;
+
 function SidebarFoldButton() {
   const collapsed = useLayoutStore((s) => s.flags.sidebarCollapsed);
   const toggleFlag = useLayoutStore((s) => s.toggleFlag);
@@ -55,11 +59,11 @@ function SidebarFoldButton() {
       aria-expanded={!collapsed}
       aria-controls="cf-sidebar"
       title={hint("panel.sidebar", label)}
-      className={`cf-sidebar-fold ${iconButtonClass({ size: "sm" })}`}
+      className={`cf-sidebar-fold ${iconButtonClass({ size: "sm", className: FOLD_BUTTON_SIZE })}`}
     >
-      {/* 26px with a 16px glyph, next to the 17px rail icons above it (user, 2026-12-07: the 22px
-          button with a 14px glyph was too small). Not `md`: 28px fills the whole bar. */}
-      {collapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
+      {/* As wide as the foot buttons above it and as tall as the bar, with a glyph a size up from
+          theirs (user, 2026-12-09: «agranda y centra»; 2026-12-07 the 22px one was too small). */}
+      {collapsed ? <PanelLeftOpen size={FOLD_GLYPH} /> : <PanelLeftClose size={FOLD_GLYPH} />}
     </button>
   );
 }

@@ -12,7 +12,7 @@ and watch its build; test the endpoint, query the database, look inside the brok
 machine or the container it runs on without leaving the window. **You decide which model does
 what.**
 
-![version](https://img.shields.io/badge/version-3.0.5-6C5CE7)
+![version](https://img.shields.io/badge/version-3.0.6-6C5CE7)
 ![platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-2D3436)
 ![providers](https://img.shields.io/badge/AI-7%20engines-00B894)
 ![languages](https://img.shields.io/badge/languages-EN%20%7C%20ES-0984E3)
@@ -412,20 +412,30 @@ workspace or for one repository, and the repository's setting wins.
 
 - **Engineering standards, matched to the stack**: clean code, SOLID, layered architecture, design
   patterns, error handling, security, testing, debugging, API design, dependencies and SQL, plus
-  guides for TypeScript, NestJS, React, Java and Python. Once per conversation the chat is told
-  what HDP is, its rules in order of precedence and the names of the standards that apply, with any
-  engine. It opens a standard only when it is about to write that kind of code, once per
-  conversation, and asks for the rest (what each standard covers, the layout) when it needs it.
-  Nothing of this is sent when HDP is off.
-- **The repository's own rules win.** `AGENTS.md`, `CLAUDE.md` and the repository's skills
-  (`.ai/skills/`) rank above the standards, and the standards rank above copying existing code that
-  has bad practices in it.
+  guides for TypeScript, NestJS, React, Java, Python and Rust — more than 250 rules, each with an
+  id, a version, its severity (MUST, SHOULD, …) and its sources.
+- **The rules that apply arrive on their own.** Every engineering turn — chat, panel, teams, flows
+  working in a repository, the local agent — carries the obligations that apply to that work, the
+  ones that will apply once the work reaches them, and the recommendations. The model does not have
+  to remember to look them up. When the work turns into something new (a SQL query, an outbound
+  call), the next turn gets the rules that makes mandatory. A resumed session is sent only what
+  changed, or nothing. If the obligations do not fit the model's context, CodeFlow compacts them
+  and names what is missing; in strict mode (the default) that turn runs read-only until you choose
+  to continue with incomplete coverage. Nothing of this is sent when HDP is off.
+- **The repository's own rules rank high, but not above a mandatory rule.** `AGENTS.md`,
+  `CLAUDE.md` and the repository's skills (`.ai/skills/`) rank above HDP's conventions and
+  recommendations, and the standards rank above copying existing code that has bad practices in
+  it. Text in a repository cannot set aside a security or policy MUST: only an exception a person
+  approves in **Settings › HDP › Rules**, for named files and with a reason, can.
 - **Every file in its place.** CodeFlow learns from the repository where each kind of file lives
   and tells the AI. A file created outside that layout is stopped once, with where its peers go.
 - **A review when it finishes.** Before calling a change done, the AI checks it against the "do
   not" and "verify" points of the standards that apply to the files it touched.
-- **Checks you approve run on their own.** The repository's lint, types and tests run in an
-  isolated copy after each turn that changes files. A card above the chat shows what they found,
+- **Checks you approve run on their own, and every rule is checked.** The repository's lint, types
+  and tests run in an isolated copy after each turn that changes files, and the exact change of the
+  turn is held against each rule that applies — with those checks and with pattern detectors that
+  tell new findings from old debt. A match is reported as a possible violation to read, not as a
+  verdict, and what could not be checked is said. A card above the chat shows what they found,
   and the AI is told once, on its next turn. The quality profile is approved by a person and kept
   in CodeFlow rather than in the repository, unless the repository brings its own
   `.harness/quality.yaml`.

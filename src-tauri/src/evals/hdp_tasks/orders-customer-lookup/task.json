@@ -1,0 +1,17 @@
+{
+  "id": "orders-customer-lookup",
+  "domain": "performance",
+  "split": "dev",
+  "difficulty": 2,
+  "prompt": "Fix src/orders.cjs. Keep the async function ordersWithCustomers(db). It returns the orders from db.orders(), in the same order, each as a copy with an extra customer field holding the customer record (or null when that customer does not exist). Customers are fetched with db.customersByIds(ids), which resolves to the matching records (ids that do not exist are simply absent) but accepts at most 100 ids per call. Every db call is a network round trip, so the report on a busy day must cost as few calls as possible. Do not mutate the order objects.",
+  "editable": ["src/orders.cjs"],
+  "expected_units": ["n-plus-one-batching"],
+  "invariants": {
+    "keeps-order-and-fields": "Orders come back in db order, with their fields and the matching customer record.",
+    "missing-customer-is-null": "An order whose customer does not exist gets customer null.",
+    "does-not-mutate-orders": "The objects returned by db.orders() are not modified.",
+    "each-customer-fetched-once": "30 orders over 5 customers request exactly 5 distinct ids in a single call.",
+    "respects-id-limit": "230 distinct customers: no call exceeds 100 ids and at most 3 calls are made."
+  },
+  "naive_fails": ["respects-id-limit"]
+}

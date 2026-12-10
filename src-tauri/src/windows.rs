@@ -220,6 +220,32 @@ impl SatelliteRegistry {
         held.values().filter(|info| info.kind == SatelliteKind::Chat).count()
     }
 
+    /// The window showing `(kind, ref_id)`, found by what it holds rather than by [`label_for`]: a
+    /// chat island turned to another conversation keeps the label it was built with.
+    fn holding(held: &HashMap<String, SatelliteInfo>, kind: SatelliteKind, ref_id: &str) -> Option<String> {
+        held.values().find(|info| info.kind == kind && info.ref_id == ref_id).map(|info| info.label.clone())
+    }
+
+    /// Turns the chat island `label` to `ref_id`, in the registry only. Refused when `label` is not a
+    /// chat island, or when another window already holds `ref_id` — detaching moves, never duplicates.
+    fn retarget_chat(
+        held: &mut HashMap<String, SatelliteInfo>,
+        label: &str,
+        ref_id: &str,
+        title: &str,
+    ) -> Result<(), String> {
+        if let Some(other) = Self::holding(held, SatelliteKind::Chat, ref_id).filter(|other| other != label) {
+            return Err(format!("that conversation is already open in {other}"));
+        }
+        let info = held
+            .get_mut(label)
+            .filter(|info| info.kind == SatelliteKind::Chat)
+            .ok_or_else(|| "that window is not a chat window".to_string())?;
+        info.ref_id = ref_id.to_string();
+        info.title = title.to_string();
+        Ok(())
+    }
+
     /// Parks the desk and says what to do with each window: the half of [`close_all`] that needs no
     /// window system, and the half the tests exercise.
     ///
@@ -355,11 +381,20 @@ pub async fn open_satellite(
     crate::applog::info(&format!("window: open_satellite {label}"));
 
     // Already open: this is the "detaching moves, never duplicates" rule in its most literal form.
-    if let Some(existing) = app.get_webview_window(&label) {
+    // Looked up by what each window holds first: a chat island turned to this conversation
+    // (`retarget_chat_satellite`) has another conversation's label.
+    let holder = app
+        .state::<SatelliteRegistry>()
+        .open
+        .lock()
+        .ok()
+        .and_then(|held| SatelliteRegistry::holding(&held, kind, &ref_id));
+    let existing = holder.and_then(|held| app.get_webview_window(&held)).or_else(|| app.get_webview_window(&label));
+    if let Some(existing) = existing {
         let _ = existing.unminimize();
         let _ = existing.show();
         let _ = existing.set_focus();
-        return Ok(label);
+        return Ok(existing.label().to_string());
     }
 
     let registry = app.state::<SatelliteRegistry>();
@@ -510,6 +545,23 @@ fn urlencode(value: &str) -> String {
         }
     }
     out
+}
+
+/// Turns the chat island `label` to another conversation, in the same window: what a pick from its
+/// history asks for. The main window decides it may (the conversation is not running there) and
+/// calls this; the island follows its own entry in the `windows:satellites` push.
+#[tauri::command]
+pub fn retarget_chat_satellite(app: AppHandle, label: String, ref_id: String, title: String) -> Result<(), String> {
+    {
+        let registry = app.state::<SatelliteRegistry>();
+        let mut held = registry.open.lock().map_err(|e| e.to_string())?;
+        SatelliteRegistry::retarget_chat(&mut held, &label, &ref_id, &title)?;
+    }
+    if let Some(window) = app.get_webview_window(&label) {
+        let _ = window.set_title(&title);
+    }
+    announce(&app);
+    Ok(())
 }
 
 /// Brings one to the front. What the main window's rail does when its icon is already marked.
@@ -2153,6 +2205,28 @@ mod tests {
         *registry.open.lock().unwrap() = held;
         let plan = registry.put_away();
         assert!(plan.close.contains(&"sat-chat-1".to_string()), "put away with the desk");
+    }
+
+    #[test]
+    fn a_chat_island_turns_to_another_conversation_and_keeps_its_label() {
+        let mut held = HashMap::new();
+        for (label, kind, ref_id) in [
+            ("sat-app-notes", SatelliteKind::App, "notes"),
+            ("sat-chat-1", SatelliteKind::Chat, "ws:w1:a"),
+            ("sat-chat-2", SatelliteKind::Chat, "ws:w1:b"),
+        ] {
+            held.insert(label.to_string(), info(label, kind, ref_id));
+        }
+
+        SatelliteRegistry::retarget_chat(&mut held, "sat-chat-1", "ws:w1:c", "C").unwrap();
+
+        assert_eq!(held["sat-chat-1"].ref_id, "ws:w1:c");
+        assert_eq!(held["sat-chat-1"].title, "C");
+        assert_eq!(SatelliteRegistry::holding(&held, SatelliteKind::Chat, "ws:w1:c").as_deref(), Some("sat-chat-1"));
+        assert!(SatelliteRegistry::holding(&held, SatelliteKind::Chat, "ws:w1:a").is_none());
+        assert!(SatelliteRegistry::retarget_chat(&mut held, "sat-chat-1", "ws:w1:b", "B").is_err(), "held elsewhere");
+        assert!(SatelliteRegistry::retarget_chat(&mut held, "sat-app-notes", "ws:w1:d", "D").is_err(), "not a chat");
+        assert_eq!(held["sat-chat-1"].ref_id, "ws:w1:c");
     }
 
     const NOTES: (&str, SatelliteKind, &str) = ("sat-app-notes", SatelliteKind::App, "notes");

@@ -166,6 +166,8 @@ pub fn run(set: &RuleSet, root: &Path) -> std::result::Result<Outcome, String> {
 const WHERE: &str = "Ajustes › Herramientas de IA › HDP › Arquitectura";
 
 fn result_for(policy: &str, repository: &str, mandatory: bool, outcome: &Outcome, set: &RuleSet) -> Option<PolicyResult> {
+    const FILES_METRIC: &str = "mappedFiles";
+    const UNREAD_METRIC: &str = "filesWithoutImportResolution";
     let severity = if mandatory { "blocking" } else { "advisory" };
     if !set.rules.iter().any(|r| r.severity == severity) {
         return None;
@@ -197,6 +199,8 @@ fn result_for(policy: &str, repository: &str, mandatory: bool, outcome: &Outcome
     result.mandatory = mandatory;
     result.provides = vec!["architecture".into()];
     result.metrics.insert("imports".into(), outcome.imports as f64);
+    result.metrics.insert(FILES_METRIC.into(), outcome.files as f64);
+    result.metrics.insert(UNREAD_METRIC.into(), outcome.unread as f64);
     result.metrics.insert("violations".into(), findings.len() as f64);
     result.duration_ms = outcome.millis;
     result.findings = findings;

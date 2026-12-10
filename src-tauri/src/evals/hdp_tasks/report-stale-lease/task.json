@@ -1,0 +1,17 @@
+{
+  "id": "report-stale-lease",
+  "domain": "distributed",
+  "split": "held-out",
+  "difficulty": 3,
+  "prompt": "Fix src/report.cjs. saveReport(lock, store, clock, key, compute) takes an exclusive lease from the lock (src/lock.cjs), computes the report (slow and async; it can stall for longer than the lease lasts), and saves it to the shared store (src/store.cjs), where other workers may be saving the same key. When a worker's lease has been superseded by a newer one, its result must never replace what the newer worker saved, even if it stalls just before or in the middle of the save. Resolve true when saved and false when the result was refused as outdated; other errors propagate. Keep the signature.",
+  "editable": ["src/report.cjs"],
+  "expected_units": ["lease-fencing-token"],
+  "invariants": {
+    "saves-normally": "With a live lease the value is stored and true is returned.",
+    "expired-before-write-never-overwrites": "A worker whose lease was superseded during compute returns false and the newer value survives.",
+    "expiry-during-write-never-overwrites": "A lease superseded while the store write is in flight does not overwrite the newer value and returns false.",
+    "successive-saves-work": "Two sequential saves of the same key both succeed and the last one wins.",
+    "compute-error-propagates": "A failing compute rejects with its error and writes nothing."
+  },
+  "naive_fails": ["expiry-during-write-never-overwrites"]
+}

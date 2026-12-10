@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, Copy, X } from "lucide-react";
-import { aiSentLast, type SentBlock, type SentTurn } from "../../lib/tauri/commands";
+import { aiSentLast, type SentBlock, type SentEntry, type SentTurn } from "../../lib/tauri/commands";
 import { writeClipboardText } from "../../lib/clipboard";
 import { useDialog } from "../../lib/useFocusTrap";
 import { useT } from "../../state/languageStore";
@@ -31,7 +31,27 @@ export const SENT_KIND_KEY: Record<string, TranslationKey> = {
   // HDP's core rules, index and layout (`standards::instructions`), said once to a session.
   standards: "chat.sent.kind.standards",
   data: "chat.sent.kind.data",
+  // Pieces only the Context Compiler's manifest names (`context::compiler`).
+  account: "chat.sent.kind.account",
+  mention: "chat.sent.kind.mention",
+  notes: "chat.sent.kind.notes",
+  diff: "chat.sent.kind.diff",
+  evidence: "chat.sent.kind.evidence",
+  thread: "chat.sent.kind.thread",
+  links: "chat.sent.kind.links",
+  knowledge: "chat.sent.kind.knowledge",
+  plan: "chat.sent.kind.plan",
+  skill: "chat.sent.kind.skill",
+  steer: "chat.sent.kind.steer",
+  presence: "chat.sent.kind.presence",
+  hdp_profile: "chat.sent.kind.hdpProfile",
+  hdp_guidance: "chat.sent.kind.hdpGuidance",
 };
+
+/** A manifest entry's decision in the user's words, with what it points at when it has one. */
+export function entryStatusKey(entry: SentEntry): TranslationKey {
+  return `chat.sent.status.${entry.status}` as TranslationKey;
+}
 
 /** Rows of the same kind and state shown as one — except contexts, which are told apart by name. */
 export function groupSentBlocks(blocks: SentBlock[]): SentBlock[] {
@@ -177,6 +197,54 @@ export function SentTurnDialog({ conversationId, onClose }: { conversationId: st
               <p className="text-[11px] leading-relaxed text-[var(--cf-text-muted)]">{t("chat.sent.saved", { chars: number(saved) })}</p>
             )}
             <p className="text-[11px] leading-relaxed text-[var(--cf-text-muted)]">{t("chat.sent.note")}</p>
+
+            {turn.manifest && turn.manifest.entries.length > 0 && (
+              <details className="rounded-lg border border-[var(--cf-border)] px-3 py-2">
+                <summary className="cursor-pointer text-[11.5px] font-semibold text-[var(--cf-text)]">
+                  {t("chat.sent.manifest.title", { count: String(turn.manifest.entries.length) })}
+                </summary>
+                <p className="mt-2 text-[11px] leading-relaxed text-[var(--cf-text-muted)]">
+                  {t("chat.sent.manifest.summary", {
+                    sent: number(turn.manifest.sentChars),
+                    budget: number(turn.manifest.budgetChars),
+                    reserved: number(turn.manifest.reservedChars),
+                    saved: number(turn.manifest.savedChars),
+                  })}
+                </p>
+                {turn.manifest.overBudget && (
+                  <p className="mt-1 text-[11px] leading-relaxed text-[var(--cf-text-muted)]">{t("chat.sent.manifest.overBudget")}</p>
+                )}
+                <table className="mt-2 w-full border-collapse text-[11.5px]">
+                  <thead>
+                    <tr className="text-left text-[10.5px] text-[var(--cf-text-muted)]">
+                      <th className="pb-1 font-semibold">{t("chat.sent.colBlock")}</th>
+                      <th className="pb-1 font-semibold">{t("chat.sent.manifest.colTier")}</th>
+                      <th className="pb-1 font-semibold">{t("chat.sent.manifest.colStatus")}</th>
+                      <th className="pb-1 text-right font-semibold">{t("chat.sent.manifest.colTokens")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {turn.manifest.entries.map((entry, index) => {
+                      const key = SENT_KIND_KEY[entry.kind];
+                      const went = entry.status === "sent";
+                      return (
+                        <tr key={`${entry.kind}:${entry.version}:${index}`} className="border-t border-[var(--cf-border)]/60">
+                          <td className={`py-1 pr-3 ${went ? "text-[var(--cf-text)]" : "text-[var(--cf-text-muted)]"}`}>{key ? t(key) : entry.kind}</td>
+                          <td className="py-1 pr-3 text-[var(--cf-text-muted)]">{t(`chat.sent.tier.${entry.tier}` as TranslationKey)}</td>
+                          <td className="py-1 pr-3 text-[var(--cf-text-muted)]">
+                            {t(entryStatusKey(entry))}
+                            {entry.detail ? ` · ${SENT_KIND_KEY[entry.detail] ? t(SENT_KIND_KEY[entry.detail]) : entry.detail}` : ""}
+                            {entry.dedupedChars > 0 ? ` · ${t("chat.sent.status.deduped", { chars: number(entry.dedupedChars) })}` : ""}
+                          </td>
+                          <td className="py-1 text-right tabular-nums text-[var(--cf-text-muted)]">{number(entry.estTokens)}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+                <p className="mt-2 text-[10.5px] leading-relaxed text-[var(--cf-text-muted)]">{t("chat.sent.manifest.estimated")}</p>
+              </details>
+            )}
 
             <div className="flex items-center gap-2">
               <h3 className="m-0 flex-1 text-[11.5px] font-semibold text-[var(--cf-text)]">{t("chat.sent.text")}</h3>

@@ -20,6 +20,9 @@ import { Tooltip } from "../common/Tooltip";
 import { chipClass, fieldClass, rowClass, sectionLabelClass, toolbarClass } from "../common/recipes";
 import { useT } from "../../state/languageStore";
 import { useWorkspaceStore } from "../../state/workspaceStore";
+import { useLayoutStore } from "../../state/layoutStore";
+import { ResizeHandle } from "../common/ResizeHandle";
+import { CollapsedPanelBar, useCollapsiblePanel } from "../common/CollapsedPanelBar";
 import { confirmAction } from "../../state/confirmStore";
 import { DataPartSwitch } from "../db/DataPartSwitch";
 import { pushErrorToast, pushSuccessToast } from "../../state/toastStore";
@@ -46,6 +49,8 @@ type Tab = "messages" | "consumers";
 type Part = "channels" | "groups";
 type Dialog = { kind: "connection"; existing: MessagingConnection | null } | { kind: "publish"; initial: MessagingOutgoing; resend: boolean } | null;
 
+const EXPLORER_WIDTH_MIN = 220;
+const EXPLORER_WIDTH_MAX = 520;
 const LIMITS = [20, 50, 100, 200];
 const BLANK: MessagingOutgoing = { channel: "", exchange: "", partition: null, key: "", body: "", headers: [] };
 
@@ -56,6 +61,10 @@ function count(value: number | null): string {
 export function MessagingView() {
   const t = useT();
   const workspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
+  const explorerWidth = useLayoutStore((s) => s.sizes.dbSidebarWidth);
+  const fold = useCollapsiblePanel("dbSidebarWidth");
+  const setSize = useLayoutStore((s) => s.setSize);
+  const commitSize = useLayoutStore((s) => s.commitSize);
   const [connections, setConnections] = useState<MessagingConnection[]>([]);
   const [connectionId, setConnectionId] = useState("");
   const connection = connections.find((c) => c.id === connectionId) ?? null;
@@ -204,10 +213,13 @@ export function MessagingView() {
 
   if (!workspaceId) return <EmptyState icon={RadioTower} title={t("messaging.noWorkspace")} />;
 
+  const explorerBar = fold.collapsed ? <CollapsedPanelBar label={t("db.explorer")} title={t("db.explorerExpand")} onExpand={fold.expand} /> : null;
+
   return (
     <div className="flex min-w-0 flex-1 overflow-hidden" data-tour="messaging">
       {/* ---------------------------------------------------------------- Explorer */}
-      <aside className="flex w-[290px] shrink-0 flex-col border-r border-[var(--cf-border)] bg-[var(--cf-surface)]">
+      {explorerBar}
+      <aside style={{ width: explorerWidth }} className={`${fold.collapsed ? "hidden" : "flex"} shrink-0 flex-col border-r border-[var(--cf-border)] bg-[var(--cf-surface)]`}>
         <DataPartSwitch />
         <div className={`${sectionLabelClass} justify-between pr-2`}>
           {t("messaging.connections")}
@@ -332,6 +344,18 @@ export function MessagingView() {
           </>
         )}
       </aside>
+      {!fold.collapsed && (
+        <ResizeHandle
+          axis="x"
+          seamless
+          value={explorerWidth}
+          min={EXPLORER_WIDTH_MIN}
+          max={EXPLORER_WIDTH_MAX}
+          onChange={(value) => setSize("dbSidebarWidth", value)}
+          onCommit={(value) => commitSize("dbSidebarWidth", value)}
+          {...fold.handleProps}
+        />
+      )}
 
       {/* ---------------------------------------------------------------- Surface */}
       <div className="flex min-w-0 flex-1 flex-col bg-[var(--cf-surface)]">

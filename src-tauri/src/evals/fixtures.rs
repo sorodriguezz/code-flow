@@ -62,7 +62,7 @@ impl Fixture {
     }
 }
 
-fn write(dir: &Path, rel: &str, text: &str) {
+pub(super) fn write(dir: &Path, rel: &str, text: &str) {
     let path = dir.join(rel);
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);

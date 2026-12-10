@@ -70,6 +70,7 @@ import { sqlKindOf, sqlPagingOf, useDriverStore } from "../../state/driverStore"
 import { effectiveObjectFilter, schemaIsNarrowed } from "../../lib/db/objectFilter";
 import { scopeMenuItems } from "../../lib/scopeMenu";
 import {
+  byEnvironment,
   describeConnection,
   groupConnections,
   nodeKey,
@@ -79,7 +80,7 @@ import {
   type DbSidebarSection,
 } from "../../state/dbStore";
 import { sessionDialect } from "../../lib/db/sessionQueries";
-import { AiAccessMark, EnvironmentChip, useConnectionAiAccess, useConnectionEnvironment } from "./EnvironmentChip";
+import { AiAccessMark, EnvironmentChip, useConnectionAiAccess, useConnectionEnvironment, useConnectionMarkColumns } from "./EnvironmentChip";
 import { backupSupported } from "../../lib/db/backup";
 import { useDbModalStore } from "../../state/dbModalStore";
 import { useDbDragStore } from "../../state/dbDragStore";
@@ -102,6 +103,7 @@ import {
   type SqlTemplate,
 } from "../../lib/db/sqlTemplates";
 import {
+  ENVIRONMENT_COLOR,
   engineInfo,
   nodeRefOf,
   type DbConnectionRow,
@@ -1064,6 +1066,48 @@ function selectStarFor(connectionId: string, node: DbNode): string {
 }
 
 // ---------------------------------------------------------------------------
+// Environment sections
+// ---------------------------------------------------------------------------
+
+/**
+ * One list of connections drawn by environment: Sin entorno, DEV, TEST, PROD — see `byEnvironment`.
+ *
+ * The headings only appear when the list spans more than one environment: over a list that is all
+ * one kind (or that nobody has marked) a heading says nothing, and the tree stays the flat list it
+ * was. `index` and `total` are the row's place in its own section, because that is where «Subir» and
+ * «Bajar» move it (`swapWithNeighbour`).
+ */
+function EnvironmentSections({ rows }: { rows: DbConnectionRow[] }) {
+  const t = useT();
+  const sections = useMemo(() => byEnvironment(rows), [rows]);
+  const headed = sections.length > 1;
+  return (
+    <>
+      {sections.map(([environment, members]) => (
+        <div key={environment || "none"}>
+          {headed && (
+            <div className="flex items-center gap-1.5 px-2 pb-0.5 pt-2 text-[10px] font-semibold uppercase tracking-wide text-[var(--cf-text-faint)]">
+              <span
+                aria-hidden
+                className="h-1.5 w-1.5 shrink-0 rounded-full"
+                style={{ background: environment ? ENVIRONMENT_COLOR[environment] : "var(--cf-border)" }}
+              />
+              <span className="min-w-0 flex-1 truncate">
+                {environment ? t(`db.env.${environment}`) : t("db.envSection.none")}
+              </span>
+              <span className="shrink-0 font-medium tracking-normal tabular-nums">{members.length}</span>
+            </div>
+          )}
+          {members.map((row, index) => (
+            <ConnectionBranch key={row.id} row={row} index={index} total={members.length} />
+          ))}
+        </div>
+      ))}
+    </>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // One connection
 // ---------------------------------------------------------------------------
 
@@ -1265,6 +1309,7 @@ function ConnectionBranch({
   const driver = effectiveDriver(rowDriverId(row), driverSettings);
   const environment = useConnectionEnvironment(row.id);
   const aiAccess = useConnectionAiAccess(row.id);
+  const markColumns = useConnectionMarkColumns();
   const engineLabel = driverEngineInfo(driver, row.kind).label;
 
   return (
@@ -1302,18 +1347,34 @@ function ConnectionBranch({
         // The same mark the notes shelf and the collection tree use, in the slot that already
         // exists for it — so "this one is on every workspace's shelf" reads identically in all
         // three trees.
+        // One fixed-width column per mark that any connection carries, empty where this one has
+        // none, so the marks line up down the tree rather than each row packing its own rightwards.
+        // The environment comes first: a row without one leaves its gap beside the name, and the
+        // AI mark stays against the edge where every row has it.
         badge={
-          environment || aiAccess || row.scope !== "workspace" ? (
+          markColumns.ai || markColumns.environment || markColumns.scope ? (
             <span className="flex shrink-0 items-center gap-1">
-              <AiAccessMark access={aiAccess} />
-              <EnvironmentChip environment={environment} />
-              {row.scope !== "workspace" && (
-                <span
-                  title={t(row.scope === "shared" ? "scope.sharedBadge" : "scope.globalBadge")}
-                  aria-label={t(row.scope === "shared" ? "scope.sharedBadge" : "scope.globalBadge")}
-                  className="flex shrink-0 items-center text-[var(--cf-text-faint)]"
-                >
-                  {row.scope === "shared" ? <Layers size={12} /> : <Globe size={12} />}
+              {markColumns.environment && (
+                <span className={MARK_ENVIRONMENT_COLUMN}>
+                  <EnvironmentChip environment={environment} />
+                </span>
+              )}
+              {markColumns.ai && (
+                <span className={MARK_ICON_COLUMN}>
+                  <AiAccessMark access={aiAccess} />
+                </span>
+              )}
+              {markColumns.scope && (
+                <span className={MARK_ICON_COLUMN}>
+                  {row.scope !== "workspace" && (
+                    <span
+                      title={t(row.scope === "shared" ? "scope.sharedBadge" : "scope.globalBadge")}
+                      aria-label={t(row.scope === "shared" ? "scope.sharedBadge" : "scope.globalBadge")}
+                      className="flex shrink-0 items-center text-[var(--cf-text-faint)]"
+                    >
+                      {row.scope === "shared" ? <Layers size={12} /> : <Globe size={12} />}
+                    </span>
+                  )}
                 </span>
               )}
             </span>
@@ -1799,9 +1860,7 @@ function GroupSection({
 
       {!collapsed && (
         <div>
-          {members.map((row, index) => (
-            <ConnectionBranch key={row.id} row={row} index={index} total={members.length} />
-          ))}
+          <EnvironmentSections rows={members} />
         </div>
       )}
 
@@ -2071,6 +2130,12 @@ function DataFilesHead({ onBack }: { onBack: () => void }) {
   );
 }
 
+
+/** The connection rows' trailing mark columns: an icon's, and the environment pill's — wide enough
+ *  for the longest label, with the pill stretched to fill it so DEV, TEST and PROD are one size. */
+const MARK_ICON_COLUMN = "flex w-3 shrink-0 items-center justify-center";
+const MARK_ENVIRONMENT_COLUMN = "flex w-[46px] shrink-0 items-center [&>span]:w-full [&>span]:text-center";
+
 export function DbExplorer() {
   const t = useT();
   const chord = useShortcutChord();
@@ -2327,9 +2392,7 @@ export function DbExplorer() {
                   ungroupTarget ? "bg-[var(--cf-accent-soft)] ring-1 ring-[var(--cf-accent)]" : ""
                 }`}
               >
-                {loose.map((row, index) => (
-                  <ConnectionBranch key={row.id} row={row} index={index} total={loose.length} />
-                ))}
+                <EnvironmentSections rows={loose} />
                 {dragging && loose.length === 0 && (
                   <p className="px-2 py-3 text-center text-[12px] text-[var(--cf-text-faint)]">
                     {t("db.dropToUngroup")}

@@ -220,6 +220,7 @@ async fn a_retry_reuses_what_succeeded_and_runs_the_rest() {
         respond: Mutex::new(None),
         depth: 0,
         ai_per_hour: 0,
+        db_sessions: Default::default(),
     });
     let outcome = execute(Arc::new(spec), plan, run).await;
     let _ = std::fs::remove_dir_all(&dir);

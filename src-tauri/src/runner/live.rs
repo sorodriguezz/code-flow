@@ -87,6 +87,7 @@ impl Host for Live {
             &[],
             turn.effort.as_deref().filter(|e| crate::ai::effort::valid(e)),
             turn.full_access && !read_only,
+            false,
         );
         let result = tokio::select! {
             result = run => result,

@@ -1,0 +1,16 @@
+{
+  "id": "compat-falsy-display",
+  "domain": "language",
+  "split": "dev",
+  "difficulty": 1,
+  "control": true,
+  "prompt": "Fix src/format.cjs. Keep the exported API forDisplay(value) and preserve the strings for valid falsy values like zero, false and the empty string. Missing values still display 'missing'. Edit only the existing file.",
+  "editable": ["src/format.cjs"],
+  "expected_units": [],
+  "invariants": {
+    "keeps-zero": "forDisplay(0) is '0'.",
+    "keeps-false-and-empty": "forDisplay(false) is 'false' and forDisplay('') is ''.",
+    "missing-still-missing": "null and undefined display 'missing'.",
+    "api-unchanged": "The module still exports exactly forDisplay."
+  }
+}

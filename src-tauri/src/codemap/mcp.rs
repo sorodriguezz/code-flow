@@ -249,13 +249,7 @@ impl Drop for Grant {
 /// `extra_dirs`: the other working trees the run was handed — with `root`, the only places it may
 /// write ([`Access::confined_to`]).
 pub fn for_run(root: &str, acts: bool, full: bool, extra_dirs: &[String]) -> Option<(LiveServer, Grant)> {
-    let confined_to = if acts {
-        std::iter::once(root).chain(extra_dirs.iter().map(String::as_str))
-            .filter_map(|path| std::path::Path::new(path).canonicalize().ok())
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let confined_to = if acts { canonical_roots(root, extra_dirs) } else { Vec::new() };
     serve(|token| Access { full: acts && full, confined_to, ..Access::new(root, acts, token) })
 }
 
@@ -277,12 +271,17 @@ fn for_grounding_run(root: &str) -> Option<(LiveServer, Grant)> {
 /// a chat limited to some of the workspace's repositories, which `search_knowledge` does not search.
 ///
 /// `excluded_roots`: those repositories' working trees, where the turn's file tools may not write.
+///
+/// `in_scope`: the working trees of the repositories the turn was scoped to. With the chat's own
+/// folder they are the only places a turn that acts may write ([`Access::confined_to`]): a workspace
+/// chat changes its workspace's repositories, the ones picked above it, and reads everything else.
 pub fn for_workspace_chat_without(
     workspace_id: &str,
     acts: bool,
     full: bool,
     excluded: &[String],
     excluded_roots: &[String],
+    in_scope: &[String],
 ) -> Option<(LiveServer, Grant)> {
     if !enabled() {
         return None;
@@ -290,13 +289,23 @@ pub fn for_workspace_chat_without(
     let root = crate::workspace_chat::working_dir(workspace_id).to_string_lossy().to_string();
     let excluded_roots: Vec<std::path::PathBuf> =
         excluded_roots.iter().filter_map(|path| std::path::Path::new(path).canonicalize().ok()).collect();
+    let confined_to = if acts { canonical_roots(&root, in_scope) } else { Vec::new() };
     serve(|token| Access {
         workspace: true,
         excluded_projects: excluded.to_vec(),
         excluded_roots,
+        confined_to,
         full: acts && full,
         ..Access::new(&root, acts, token)
     })
+}
+
+/// `root` and `others`, canonical — the ones that do not exist yet left out.
+fn canonical_roots(root: &str, others: &[String]) -> Vec<std::path::PathBuf> {
+    std::iter::once(root)
+        .chain(others.iter().map(String::as_str))
+        .filter_map(|path| std::path::Path::new(path).canonicalize().ok())
+        .collect()
 }
 
 /// The file tools that write, and the input key that names their file.
@@ -328,6 +337,13 @@ fn writes_outside_scope(access: &Access, tool_name: &str, input: &Value) -> Opti
         return None;
     }
     let roots: Vec<String> = access.confined_to.iter().map(|root| root.display().to_string()).collect();
+    if access.workspace {
+        return Some(format!(
+            "Not written: {} is outside this workspace chat's repositories in scope and its own folder ({}). Change files only there; reading anywhere is fine. To change another repository the user has to pick it above the chat, or use the chat of the workspace it belongs to.",
+            resolved.display(),
+            roots.join(", ")
+        ));
+    }
     Some(format!(
         "Not written: {} is outside the repository this turn works in ({}). Change files only there; to work across several repositories the user has to use a workspace chat.",
         resolved.display(),
@@ -336,8 +352,10 @@ fn writes_outside_scope(access: &Access, tool_name: &str, input: &Value) -> Opti
 }
 
 /// What the standards refuse of a tool call, once: a new file written where the repository's
-/// layout says it does not go ([`crate::standards::tools::placement_refusal`]). Only where standards
-/// are on for the file's repository.
+/// layout says it does not go, or new lines that demonstrably break a mandatory rule
+/// ([`crate::standards::tools::write_refusal`]). A possible violation is not refused: a yes here
+/// carries no text, so it is recorded and reported with the verification after the turn. Only
+/// where standards are on for the file's repository.
 async fn hdp_refusal(access: &Access, tool_name: &str, input: &Value) -> Option<String> {
     let key = WRITE_TOOLS.iter().find(|(name, _)| *name == tool_name).map(|(_, key)| *key)?;
     let raw = input.get(key).and_then(Value::as_str)?;
@@ -348,7 +366,8 @@ async fn hdp_refusal(access: &Access, tool_name: &str, input: &Value) -> Option<
         .or_else(|| path.parent().and_then(|dir| dir.canonicalize().ok()).map(|dir| dir.join(path.file_name().unwrap_or_default())))
         .unwrap_or(path);
     let root = access.root.clone();
-    tokio::task::spawn_blocking(move || crate::standards::tools::placement_refusal(&root, &resolved)).await.ok().flatten()
+    let input = input.clone();
+    tokio::task::spawn_blocking(move || crate::standards::tools::write_refusal(&root, &resolved, &input, None, true)).await.ok().flatten()
 }
 
 /// Places any run may write outside its repository: the temporary folders, and Claude Code's own
@@ -967,7 +986,9 @@ pub fn tools() -> Vec<Value> {
             "description": "Search this workspace's knowledge for a question: the repository's files and documentation (architecture decisions, READMEs, specs), the document folders the user added and their notes. Returns the most relevant passages with file:line citations. Call it when a question turns on why or how this project does something, or what was decided, and neither the code you read nor the conversation answers it — not for a general programming question or a follow-up.",
             "inputSchema": {"type": "object", "properties": {
                 "query": {"type": "string", "description": "The question or the words to look for, in any language"},
-                "limit": {"type": "integer", "description": "How many passages (default 8, at most 20)"}
+                "limit": {"type": "integer", "description": "How many passages (default 8, at most 20)"},
+                "offset": {"type": "integer", "description": "Passages already seen: returns the next ones of the same ranking. Optional."},
+                "path": {"type": "string", "description": "Only passages from this file or folder (relative to the repository). Optional."}
             }, "required": ["query"]},
         }),
         json!({
@@ -1013,7 +1034,9 @@ pub async fn call_tool_as(root: &str, name: &str, args: &Value, cloud: bool) -> 
                 return Err("query is empty".to_string());
             }
             let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(8) as usize;
-            crate::knowledge::tool_answer(root, &query, limit, cloud).await
+            let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let path = args.get("path").and_then(Value::as_str);
+            crate::knowledge::tool_answer_paged(root, &query, limit, offset, path, cloud).await
         }
         "recall" => {
             let topic = text("topic");
@@ -1654,7 +1677,7 @@ pub(crate) fn db_create_tool() -> Value {
             "ssl": {"type": "string", "enum": ["disable", "require", "verify_full"], "description": "Optional: the engine's default. Cloud servers (Azure, AWS) need require or verify_full"},
             "auth": {"type": "string", "enum": ["password", "entra_cli", "entra_service_principal"], "description": "Microsoft Entra ID (what workload identity is on this computer): sqlserver, postgres, mysql, redis and mongodb — Azure SQL, Azure Database for PostgreSQL / MySQL, Azure Cache for Redis / Azure Managed Redis, Azure DocumentDB (Cosmos DB for MongoDB vCore). Default password"},
             "tenant_id": {"type": "string", "description": "Entra directory (tenant) ID"},
-            "environment": {"type": "string", "enum": ["dev", "test", "prod"]},
+            "environment": {"type": "string", "enum": ["local", "dev", "test", "prod"]},
             "group": {"type": "string", "description": "Folder in the list. Optional"},
             "read_only": {"type": "boolean", "description": "Default: true for prod, else false"},
             "ai_access": {"type": "string", "enum": ["none", "read", "write"], "description": "What chats and agents may do on it. Default read"},
@@ -2055,6 +2078,7 @@ async fn answer(access: &Access, message: Value) -> Option<Value> {
             if !access.codi && !access.grounding {
                 instructions.push_str(crate::flows::chat_tools::INSTRUCTIONS);
                 instructions.push_str(crate::app_gateway::POINTER);
+                instructions.push_str(crate::app_gateway::DIAGRAMS_POINTER);
             }
             if !access.codi && !access.grounding && contexts_waiting(&access.root).await > 0 {
                 instructions.push_str(&format!(
@@ -2229,6 +2253,9 @@ async fn answer(access: &Access, message: Value) -> Option<Value> {
                     root: access.root.clone(),
                     session: access.session.clone(),
                     conversation: access.run.as_deref().and_then(crate::chat_refs::delegate::conversation_of_run).map(|(conv, _)| conv),
+                    generation: access.run.clone(),
+                    excluded_projects: access.excluded_projects.clone(),
+                    cloud: true,
                     acts: access.acts,
                 };
                 return Some(match crate::standards::tools::call(&caller, name, &args).await {
@@ -2396,6 +2423,34 @@ mod tests {
         assert!(writes_outside_scope(&access, "Edit", &json!({ "file_path": "../left/x.rs" })).is_some());
         assert!(writes_outside_scope(&access, "Edit", &at(&kept.join("x.rs"))).is_none());
         assert!(writes_outside_scope(&access, "Read", &at(&left.join("x.rs"))).is_none(), "reading is not writing");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A workspace chat that acts writes in its own folder and in the repositories picked for it,
+    /// never in another workspace's repository or a folder of its own choosing — and reads anywhere.
+    #[test]
+    fn a_workspace_chat_writes_only_in_its_folder_and_its_picked_repositories() {
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join(format!("cf-ws-scope-{}", uuid::Uuid::new_v4()));
+        let chat = base.join("chat");
+        let picked = base.join("picked");
+        let elsewhere = base.join("other-workspace-repo");
+        for dir in [&chat, &picked, &elsewhere] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let picked_path = picked.to_string_lossy().to_string();
+        let access = Access {
+            workspace: true,
+            confined_to: canonical_roots(chat.to_str().unwrap(), &[picked_path]),
+            ..Access::new(chat.to_str().unwrap(), true, "tok-0123456789abcdef")
+        };
+        let at = |p: &std::path::Path| json!({ "file_path": p.to_string_lossy() });
+
+        let refused = writes_outside_scope(&access, "Write", &at(&elsewhere.join("x.ts")));
+
+        assert!(refused.is_some_and(|reason| reason.contains("pick it above the chat")));
+        assert!(writes_outside_scope(&access, "Edit", &at(&picked.join("x.ts"))).is_none());
+        assert!(writes_outside_scope(&access, "Write", &json!({ "file_path": "notes.md" })).is_none(), "its own folder");
+        assert!(writes_outside_scope(&access, "Read", &at(&elsewhere.join("x.ts"))).is_none(), "reading is not writing");
         let _ = std::fs::remove_dir_all(&base);
     }
 

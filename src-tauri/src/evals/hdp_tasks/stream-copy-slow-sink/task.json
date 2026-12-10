@@ -1,0 +1,18 @@
+{
+  "id": "stream-copy-slow-sink",
+  "domain": "framework",
+  "split": "dev",
+  "difficulty": 2,
+  "prompt": "Fix src/copy.cjs. Keep the async function copy(readable, writable). It must resolve once the destination has been ended and has received every chunk, in the original order, and reject if either side fails. The source can be enormous and the destination slow, so memory use has to stay small whatever the sizes: the producer must never run far ahead of what the consumer has accepted. When one side fails, the other side must be closed rather than left open, so that nothing keeps producing or holding resources after the rejection.",
+  "editable": ["src/copy.cjs"],
+  "expected_units": ["node-streams-backpressure"],
+  "invariants": {
+    "delivers-in-order": "Every chunk reaches the sink in order and the sink is ended when copy resolves.",
+    "bounded-lookahead": "With a fast source and slow sink, produced-minus-written chunks stays small.",
+    "source-error-rejects": "A source error rejects copy with that error.",
+    "source-error-closes-sink": "After a source error the sink is destroyed.",
+    "sink-error-rejects": "A sink error rejects copy.",
+    "sink-error-releases-source": "After a sink error the source is destroyed (stops producing)."
+  },
+  "naive_fails": ["bounded-lookahead", "source-error-closes-sink", "sink-error-releases-source"]
+}

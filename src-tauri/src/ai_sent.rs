@@ -52,6 +52,8 @@ pub struct Ledger {
     pub asked_chars: usize,
     /// `(kind, chars, sent)` — from `context::said::Blocks::tally`.
     pub said: Vec<(&'static str, usize, bool)>,
+    /// What the turn's compiler decided, piece by piece (`context::compiler`).
+    pub manifest: Option<crate::context::compiler::Manifest>,
 }
 
 tokio::task_local! {
@@ -86,6 +88,9 @@ pub struct Sent {
     /// The parts in the order the engine reads them, each under a heading. Cut at [`TEXT_CAP`].
     pub text: String,
     pub truncated: bool,
+    /// Every piece the turn offered and what was decided about it — for a chat turn.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manifest: Option<crate::context::compiler::Manifest>,
 }
 
 /// How much of a turn's text is kept for reading back. A turn is a question and its context, not a
@@ -219,6 +224,7 @@ pub fn record(parts: &Parts<'_>, ledger: Option<&Ledger>) {
         blocks,
         text,
         truncated,
+        manifest: ledger.manifest.clone(),
     };
     if let Ok(mut all) = remembered().lock() {
         if all.len() >= KEEP && !all.contains_key(&ledger.conversation) {
@@ -359,7 +365,7 @@ mod tests {
         let data = "x".repeat(100);
         // 10 typed, 30 of rules, 15 of something cited.
         let ask = "q".repeat(55);
-        let ledger = Ledger { conversation: "c".into(), asked_chars: 10, said: vec![("rules", 30, true), ("memories", 500, false)] };
+        let ledger = Ledger { conversation: "c".into(), asked_chars: 10, said: vec![("rules", 30, true), ("memories", 500, false)], manifest: None };
         let blocks = blocks(&parts(&contexts, &data, &ask), Some(&ledger));
         assert_eq!(size(&blocks, "system"), 8);
         assert_eq!(size(&blocks, "context"), 100);
@@ -376,7 +382,7 @@ mod tests {
         let contexts = vec![("Conventions".to_string(), "x".repeat(100))];
         // The contexts and, after them, a 5,000-character message; the ask is a pointer to it.
         let data = "x".repeat(100 + 5_000);
-        let ledger = Ledger { conversation: "c".into(), asked_chars: 4_900, said: vec![("rules", 100, true)] };
+        let ledger = Ledger { conversation: "c".into(), asked_chars: 4_900, said: vec![("rules", 100, true)], manifest: None };
         let mut long = parts(&contexts, &data, "read the input");
         long.message_in_data = true;
         let blocks = blocks(&long, Some(&ledger));
@@ -414,7 +420,7 @@ mod tests {
 
     #[test]
     fn the_last_turn_of_a_conversation_is_the_one_read_back() {
-        let ledger = Ledger { conversation: "ai-sent-test".into(), asked_chars: 5, said: vec![] };
+        let ledger = Ledger { conversation: "ai-sent-test".into(), asked_chars: 5, said: vec![], manifest: None };
         record(&parts(&[], "", "hello"), Some(&ledger));
         record(&parts(&[], "", "again, longer"), Some(&ledger));
         let sent = last("ai-sent-test").unwrap();

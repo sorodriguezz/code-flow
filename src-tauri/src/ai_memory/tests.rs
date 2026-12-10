@@ -688,3 +688,75 @@ fn a_memory_with_a_secret_or_personal_data_is_never_written() {
     assert!(edit(&conn, &kept.id, patch, By::USER).unwrap_err().contains("Not saved"));
     assert_eq!(get(&conn, &kept.id).unwrap().unwrap().body, "Se despliega con make deploy");
 }
+
+/// One memory for workspaces 1 and 2 and not for 3: each of them sees it, in the turn and in the
+/// pane; the third does not; deleting its own workspace moves it to the other instead of losing it.
+#[test]
+fn a_workspace_memory_holds_in_the_workspaces_chosen_and_no_other() {
+    let conn = db();
+    conn.execute_batch("ALTER TABLE workspaces ADD COLUMN name TEXT; INSERT INTO workspaces (id, name) VALUES ('w3', 'Tres'); UPDATE workspaces SET name = 'Uno' WHERE id = 'w1'; UPDATE workspaces SET name = 'Dos' WHERE id = 'w2';").unwrap();
+    let (memory, _) = remember(&conn, NewMemory { scope: Some(Scope::Workspace), workspace_id: Some("w1".into()), kind: Some(Kind::Preference), title: "Capa de abstracción sobre librerías".into(), ..Default::default() }).unwrap();
+    let moved = set_workspaces(&conn, &memory.id, &["w1".into(), "w2".into(), "w1".into()], By::USER).unwrap();
+    assert_eq!((moved.scope.as_str(), moved.workspace_id.as_deref(), moved.also_in.clone()), ("workspace", Some("w1"), vec!["w2".to_string()]));
+
+    let sees = |ws: &str| relevant(&conn, Some(ws), None, "librerías", true, 4_000).unwrap().iter().any(|m| m.id == memory.id);
+    assert!(sees("w1") && sees("w2") && !sees("w3"));
+    let listed = |ws: &str| list(&conn, &Filter { workspace_id: Some(ws.into()), include_global: true, ..Default::default() }).unwrap().iter().any(|m| m.id == memory.id);
+    assert!(listed("w2") && !listed("w3"));
+    let tool_sees = |ws: &str| tools::run(&conn, Some(ws), None, true, false, "memory_list", &serde_json::json!({})).unwrap().contains(&memory.id);
+    assert!(tool_sees("w2") && !tool_sees("w3"));
+
+    // The model moves it only when the user asked, and by the workspaces' names.
+    let refused = tools::run(&conn, Some("w1"), None, true, true, tools::WRITE, &serde_json::json!({"action": "set_workspaces", "user_requested": false, "id": memory.id, "workspaces": ["Tres"]}));
+    assert!(refused.is_err());
+    tools::run(&conn, Some("w1"), None, true, true, tools::WRITE, &serde_json::json!({"action": "set_workspaces", "user_requested": true, "id": memory.id, "workspaces": ["Uno", "Tres"]})).unwrap();
+    assert!(sees("w3") && !sees("w2"));
+
+    // Its own workspace goes: it stays, in the other.
+    rehome_before_workspace_delete(&conn, "w1").unwrap();
+    conn.execute("DELETE FROM workspaces WHERE id = 'w1'", []).unwrap();
+    let kept = get(&conn, &memory.id).unwrap().expect("not lost with its first workspace");
+    assert_eq!((kept.workspace_id.as_deref(), kept.also_in.len()), (Some("w3"), 0));
+
+    // Empty: global again; a repository's memory cannot be moved.
+    assert_eq!(set_global(&conn, &memory.id, By::USER).unwrap().scope, "global");
+    let (project, _) = remember(&conn, NewMemory { scope: Some(Scope::Project), workspace_id: Some("w2".into()), project_id: Some("p1".into()), title: "Del repo".into(), ..Default::default() }).unwrap();
+    assert!(set_workspaces(&conn, &project.id, &["w2".into()], By::USER).is_err());
+    assert!(set_workspaces(&conn, &memory.id, &["nope".into()], By::USER).is_err());
+}
+
+/// A memory of the group «Trabajo» holds in every workspace of that group — one put in it later
+/// included — and in none of «Personal»; the model moves memories and workspaces between groups
+/// only when the user asked, and a repository's memory stays its repository's.
+#[test]
+fn a_group_memory_holds_in_every_workspace_of_its_group_and_no_other() {
+    let conn = db();
+    conn.execute_batch("ALTER TABLE workspaces ADD COLUMN name TEXT; ALTER TABLE workspaces ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0; INSERT INTO workspaces (id, name) VALUES ('w3', 'Casa'); UPDATE workspaces SET name = 'Uno' WHERE id = 'w1'; UPDATE workspaces SET name = 'Dos' WHERE id = 'w2';").unwrap();
+    set_workspace_group(&conn, "w1", " Trabajo ").unwrap();
+    set_workspace_group(&conn, "w3", "Personal").unwrap();
+    let (memory, _) = remember(&conn, NewMemory { scope: Some(Scope::Workspace), workspace_id: Some("w1".into()), kind: Some(Kind::Preference), title: "Commits en inglés".into(), ..Default::default() }).unwrap();
+
+    let moved = set_group(&conn, &memory.id, "Trabajo", By::USER).unwrap();
+
+    assert_eq!((moved.scope.as_str(), moved.group_name.as_deref(), moved.workspace_id.as_deref()), (GROUP_SCOPE, Some("Trabajo"), None));
+    let sees = |ws: &str| relevant(&conn, Some(ws), None, "commits", true, 4_000).unwrap().iter().any(|m| m.id == memory.id);
+    assert!(sees("w1") && !sees("w2") && !sees("w3"));
+    set_workspace_group(&conn, "w2", "Trabajo").unwrap();
+    assert!(sees("w2"), "a workspace put in the group later gets its memories");
+    let listed = |ws: &str| list(&conn, &Filter { workspace_id: Some(ws.into()), include_global: true, ..Default::default() }).unwrap().iter().any(|m| m.id == memory.id);
+    assert!(listed("w2") && !listed("w3"));
+    let tool_reads = |ws: &str| tools::run(&conn, Some(ws), None, true, false, "read_memory", &serde_json::json!({"id": memory.id})).is_ok();
+    assert!(tool_reads("w1") && !tool_reads("w3"));
+
+    let refused = tools::run(&conn, Some("w3"), None, true, true, tools::WRITE, &serde_json::json!({"action": "set_workspace_group", "user_requested": false, "group": "Trabajo"}));
+    assert!(refused.is_err());
+    tools::run(&conn, Some("w3"), None, true, true, tools::WRITE, &serde_json::json!({"action": "set_workspace_group", "user_requested": true, "workspace": "Dos", "group": ""})).unwrap();
+    assert!(!sees("w2"), "taken out of the group, it stops seeing its memories");
+    assert_eq!(workspace_groups(&conn).unwrap().iter().find(|row| row.workspace_id == "w1").and_then(|row| row.group.clone()).as_deref(), Some("Trabajo"));
+
+    assert_eq!(set_global(&conn, &memory.id, By::USER).unwrap().group_name, None);
+    let (project, _) = remember(&conn, NewMemory { scope: Some(Scope::Project), workspace_id: Some("w1".into()), project_id: Some("p1".into()), title: "Del repo".into(), ..Default::default() }).unwrap();
+    assert!(set_group(&conn, &project.id, "Trabajo", By::USER).is_err());
+    assert!(set_group(&conn, &memory.id, "   ", By::USER).is_err(), "a group needs a name");
+    assert!(set_workspace_group(&conn, "nope", "Trabajo").is_err());
+}

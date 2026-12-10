@@ -1037,8 +1037,13 @@ mod tests {
 
         // An execution: its outputs arrive on iopub under the id the caller chose, its reply on shell.
         kernel.execute("cell-1", "print(1)", true).await.unwrap();
+        // The reply and the output travel on different sockets: neither order is guaranteed.
         events
-            .wait_for(|all| all.iter().any(|(ch, m)| *ch == Channel::Shell && m.msg_type() == "execute_reply"))
+            .wait_for(|all| {
+                let replied = all.iter().any(|(ch, m)| *ch == Channel::Shell && m.msg_type() == "execute_reply");
+                let printed = all.iter().any(|(ch, m)| *ch == Channel::Iopub && m.msg_type() == "stream" && m.parent_msg_id() == Some("cell-1"));
+                replied && printed
+            })
             .await;
         {
             let all = events.messages.lock().unwrap();

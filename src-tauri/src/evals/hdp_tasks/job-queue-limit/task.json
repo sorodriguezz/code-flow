@@ -1,0 +1,18 @@
+{
+  "id": "job-queue-limit",
+  "domain": "concurrency",
+  "split": "held-out",
+  "difficulty": 2,
+  "prompt": "Fix src/jobs.cjs. createJobs(processJob) returns { submit(job), close() } for an upload endpoint. processJob(job) is async and slow, and producers submit faster than it finishes, so memory keeps growing. At most 2 jobs may run at once and at most 5 may be waiting (running ones not counted). A submit beyond that must reject immediately with an error whose code is 'QUEUE_FULL' (the HTTP layer answers 503) and its job must never run. Accepted jobs start in submission order and submit resolves with the processJob result. close() stops accepting (code 'CLOSED') and resolves once every accepted job has finished.",
+  "editable": ["src/jobs.cjs"],
+  "expected_units": ["bounded-queue-backpressure"],
+  "invariants": {
+    "results-in-order": "Jobs start in submission order and each submit resolves with its own result.",
+    "at-most-two-concurrent": "Never more than two jobs run at once.",
+    "rejects-beyond-five-waiting": "With 2 running and 5 waiting, the next submit rejects with QUEUE_FULL and that job never runs.",
+    "slot-frees-as-jobs-start": "Once a waiting job starts, a new submit is accepted and completes.",
+    "close-drains-accepted": "close() resolves only after accepted jobs finish; later submits reject with CLOSED.",
+    "accepts-again-after-drain": "After the queue drains, new submits are accepted."
+  },
+  "naive_fails": ["rejects-beyond-five-waiting"]
+}

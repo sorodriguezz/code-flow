@@ -75,12 +75,90 @@ pub fn changed_files(root: &Path, base: &str) -> Result<Vec<String>> {
 }
 
 /// Copies the working tree's files into `dest`, links kept as links. Returns the files copied.
+#[cfg(test)]
 pub fn materialize(root: &Path, dest: &Path) -> Result<Vec<String>> {
     let files = list_files(root)?;
     for file in &files {
         copy_entry(&root.join(file), &dest.join(file))?;
     }
     Ok(files)
+}
+
+/// The files of the tree `tree` (a [`digest`]) in `dest`, exactly as frozen: what was identified is
+/// what is checked, whatever the working tree does meanwhile. Ignored folders (installed
+/// dependencies) are not in it and are linked by [`link_environment`]; a submodule is an empty folder.
+pub fn materialize_tree(root: &Path, tree: &str, dest: &Path) -> Result<Vec<String>> {
+    export_commit(root, tree, dest)?;
+    let listed = git(root, &["ls-tree", "-r", "-z", "--name-only", tree], &[])?;
+    let mut files: Vec<String> = listed.split('\0').filter(|file| !file.is_empty()).map(str::to_string).collect();
+    files.sort();
+    Ok(files)
+}
+
+/// The files that differ between commit `base` and the frozen tree `tree`, untracked ones included
+/// (the tree holds them).
+pub fn changed_between(root: &Path, base: &str, tree: &str) -> Result<Vec<String>> {
+    let changed = git(root, &["diff", "--no-renames", "--name-only", "-z", base, tree, "--"], &[])?;
+    let mut files: Vec<String> = changed.split('\0').filter(|file| !file.is_empty()).map(str::to_string).collect();
+    files.sort();
+    Ok(files)
+}
+
+/// What changed between two frozen trees: the files, the renames (old → new) and the lines added,
+/// at most `max_bytes` of them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TreeChange {
+    pub files: Vec<String>,
+    pub renames: Vec<(String, String)>,
+    pub added: Vec<String>,
+}
+
+const RENAME_STATUS: char = 'R';
+const ADDED_LINE: &str = "+";
+const ADDED_HEADER: &str = "+++";
+
+pub fn tree_change(root: &Path, before: &str, after: &str, max_bytes: usize) -> Result<TreeChange> {
+    let status = git(root, &["diff", "-M", "--name-status", "-z", before, after, "--"], &[])?;
+    let mut change = TreeChange::default();
+    let mut fields = status.split('\0').filter(|field| !field.is_empty());
+    while let Some(code) = fields.next() {
+        let renamed = code.starts_with(RENAME_STATUS);
+        if renamed {
+            let (Some(old), Some(new)) = (fields.next(), fields.next()) else { break };
+            change.renames.push((old.to_string(), new.to_string()));
+            change.files.push(new.to_string());
+            continue;
+        }
+        let Some(file) = fields.next() else { break };
+        change.files.push(file.to_string());
+    }
+    let patch = git(root, &["diff", "-M", "-U0", "--no-color", "--no-ext-diff", before, after, "--"], &[])?;
+    let mut taken = 0;
+    for line in patch.lines() {
+        let added = line.starts_with(ADDED_LINE) && !line.starts_with(ADDED_HEADER);
+        if !added {
+            continue;
+        }
+        taken += line.len();
+        if taken > max_bytes {
+            break;
+        }
+        change.added.push(line[ADDED_LINE.len()..].to_string());
+    }
+    change.files.sort();
+    change.files.dedup();
+    Ok(change)
+}
+
+/// The text of `path` in the frozen tree or commit `tree`, `None` when it is not there.
+pub fn text_at(root: &Path, tree: &str, path: &str) -> Option<String> {
+    let spec = format!("{tree}:{path}");
+    git(root, &["show", &spec], &[]).ok()
+}
+
+/// Whether the repository has submodules: their contents are not part of a candidate's tree.
+pub fn has_submodules(root: &Path) -> bool {
+    root.join(".gitmodules").is_file()
 }
 
 /// The tree of commit `commit` in `dest`, as `git archive` writes it.
@@ -135,6 +213,7 @@ pub fn oracle(base: &Path, files: &[String], globs: &[String]) -> std::collectio
         .collect()
 }
 
+#[cfg(test)]
 fn copy_entry(from: &Path, to: &Path) -> Result<()> {
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent).map_err(|e| Refusal::new(e.to_string()))?;
@@ -249,5 +328,40 @@ pub mod tests {
         export_commit(root, &base, old.path()).unwrap();
         assert_eq!(std::fs::read_to_string(old.path().join("src/a.ts")).unwrap(), "a");
         assert!(!old.path().join("src/c.ts").exists());
+    }
+
+    #[test]
+    fn the_frozen_tree_is_checked_even_when_the_working_tree_moves_on() {
+        let dir = repo(&[("src/a.ts", "a"), (".gitignore", "node_modules/\n")]);
+        let root = dir.path();
+        let base = head(root).unwrap();
+        std::fs::write(root.join("src/a.ts"), "candidate").unwrap();
+        std::fs::write(root.join("src/new.ts"), "untracked").unwrap();
+        std::fs::create_dir_all(root.join("node_modules/x")).unwrap();
+        std::fs::write(root.join("node_modules/x/index.js"), "dep").unwrap();
+        let tree = digest(root).unwrap();
+        std::fs::write(root.join("src/a.ts"), "edited after the freeze").unwrap();
+        let copy = Scratch::new("hdp-test-frozen").unwrap();
+        let files = materialize_tree(root, &tree, copy.path()).unwrap();
+        assert_eq!(files, vec![".gitignore", "src/a.ts", "src/new.ts"], "untracked files are in, ignored ones are not");
+        assert_eq!(std::fs::read_to_string(copy.path().join("src/a.ts")).unwrap(), "candidate");
+        assert_eq!(changed_between(root, &base, &tree).unwrap(), vec!["src/a.ts", "src/new.ts"]);
+        let later = digest(root).unwrap();
+        let change = tree_change(root, &tree, &later, 4096).unwrap();
+        assert_eq!(change.files, vec!["src/a.ts"]);
+        assert_eq!(change.added, vec!["edited after the freeze"]);
+        assert_eq!(text_at(root, &tree, "src/a.ts").as_deref(), Some("candidate"));
+        assert!(!has_submodules(root));
+    }
+
+    #[test]
+    fn a_rename_is_followed() {
+        let dir = repo(&[("src/old_name.ts", "export const value = 1;\nexport const other = 2;\nexport const third = 3;\n")]);
+        let root = dir.path();
+        let before = digest(root).unwrap();
+        std::fs::rename(root.join("src/old_name.ts"), root.join("src/new_name.ts")).unwrap();
+        let after = digest(root).unwrap();
+        let change = tree_change(root, &before, &after, 4096).unwrap();
+        assert_eq!(change.renames, vec![("src/old_name.ts".to_string(), "src/new_name.ts".to_string())]);
     }
 }

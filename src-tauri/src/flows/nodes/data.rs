@@ -16,7 +16,7 @@ use serde_json::{json, Map, Value};
 use super::files::{expand, write_whole};
 use super::formats::{cell_text, columns_of, parse_csv, rows_to_objects, write_csv};
 use super::{flag, number, text, NodeCtx, NodeError};
-use crate::datasource::{DbExecContext, DbKind, DbStatementResult, Session, SqlDialect};
+use crate::datasource::{next_transaction_state, DbExecContext, DbKind, DbStatementResult, DbTransactionState, Session, SqlDialect};
 use crate::flows::engine::LogStream;
 use crate::flows::run::{Item, Ports};
 
@@ -38,10 +38,9 @@ pub async fn query_rows(ctx: &NodeCtx, connection: &str, statement: &str) -> Res
     }
     let config = ctx.run.host.db_connection(connection.trim()).map_err(NodeError::Failed)?;
     let tag = format!("flow-{}-{}-check", ctx.run.run_id, ctx.node.id);
-    let session = tokio::select! {
-        session = Session::open_tagged(&config, None, &tag) => session.map_err(NodeError::Failed)?,
-        _ = ctx.cancel.cancelled() => return Err(NodeError::Cancelled),
-    };
+    // Kept between checks (`NodeCtx::db_session`): «until the query returns rows» asks again and
+    // again, and each ask used to be a new login on the server.
+    let session = ctx.db_session(&config, None, &tag).await?;
     let exec = DbExecContext { database: None, schema: None, max_rows: 100 };
     let result = tokio::select! {
         result = session.execute(statement, &exec) => result.map_err(NodeError::Failed)?,
@@ -57,6 +56,10 @@ pub async fn query_rows(ctx: &NodeCtx, connection: &str, statement: &str) -> Res
         }
         rows = rows_of(statement_result);
     }
+    // Every statement went through (a failed one returned above, closing the session); whether it
+    // goes back to the run is the transaction left open — see `keeps_session`.
+    let left = next_transaction_state(config.kind, DbTransactionState::None, &result.results);
+    session.finish(true, left);
     Ok(rows)
 }
 
@@ -711,10 +714,8 @@ async fn query(ctx: &NodeCtx) -> Result<Ports, NodeError> {
     let database = Some(ctx.param_str("database")).filter(|d| !d.trim().is_empty());
     let schema = Some(ctx.param_str("schema")).filter(|s| !s.trim().is_empty());
     let tag = format!("flow-{}-{}", ctx.run.run_id, ctx.node.id);
-    let session = tokio::select! {
-        session = Session::open_tagged(&config, database.as_deref(), &tag) => session.map_err(NodeError::Failed)?,
-        _ = ctx.cancel.cancelled() => return Err(NodeError::Cancelled),
-    };
+    let session = ctx.db_session(&config, database.as_deref(), &tag).await?;
+    let mut transaction = DbTransactionState::None;
     let exec = DbExecContext {
         database: database.clone(),
         schema,
@@ -757,6 +758,9 @@ async fn query(ctx: &NodeCtx) -> Result<Ports, NodeError> {
                 return Err(NodeError::Cancelled);
             }
         };
+        // Followed across the items, for the same reason as in `query_rows`: the session goes back
+        // to the run only if the last statement left no transaction open.
+        transaction = next_transaction_state(config.kind, transaction, &result.results);
         for statement_result in result.results.iter_mut() {
             retype(&session, statement_result).await;
         }
@@ -780,6 +784,7 @@ async fn query(ctx: &NodeCtx) -> Result<Ports, NodeError> {
             }
         }
     }
+    session.finish(true, transaction);
     Ok(vec![out])
 }
 

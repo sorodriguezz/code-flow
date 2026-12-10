@@ -96,6 +96,47 @@ fn server_overrides(shape: &ExecShape, declared: &[String]) -> Vec<String> {
 }
 
 /// One app-server item as the `codex exec --json` item it is. `None` for what `exec` does not print.
+/// The reply as it is typed live. Codex says one `agentMessage` item per stretch of text — a note
+/// before a command, another after it, the answer — and the saved reply joins them with a blank line
+/// (`codex::parse_events`); typed live they ran into each other ("…plan.Encontré…"), and what was
+/// shown while writing differed from what was kept. A message that follows another, or a tool, opens a
+/// paragraph of its own.
+#[derive(Default)]
+struct LiveReply {
+    /// Text has been typed this turn — a break before the very first would be a blank opening line.
+    typed: bool,
+    /// The item the last chunk belonged to.
+    item: Option<String>,
+    /// A tool ran since the last chunk.
+    after_tool: bool,
+}
+
+impl LiveReply {
+    fn tool_started(&mut self) {
+        self.after_tool = true;
+    }
+
+    fn text(&mut self, item: Option<&str>, delta: &str) -> String {
+        let new_item = item.is_some() && self.item.as_deref() != item;
+        let breaks = self.typed && (new_item || self.after_tool);
+        self.after_tool = false;
+        if let Some(item) = item {
+            self.item = Some(item.to_string());
+        }
+        if delta.trim().is_empty() && !breaks {
+            return delta.to_string();
+        }
+        if !delta.trim().is_empty() {
+            self.typed = true;
+        }
+        if breaks {
+            format!("\n\n{}", delta.trim_start())
+        } else {
+            delta.to_string()
+        }
+    }
+}
+
 fn exec_item(item: &Value) -> Option<Value> {
     let id = item.get("id").cloned().unwrap_or(Value::Null);
     let status = |value: &Value| {
@@ -297,6 +338,9 @@ async fn turn(
     let Some(thread) = opened.pointer("/thread/id").and_then(Value::as_str).map(str::to_string) else {
         return Outcome::Unavailable("thread/start answered no thread id".into());
     };
+    if let Some(ctx) = ctx {
+        ai_runs::remember_engine_session(ctx, thread.clone());
+    }
     let model = opened.get("model").and_then(Value::as_str).map(str::to_string);
 
     let mut events = connection.events().await;
@@ -332,6 +376,7 @@ async fn turn(
         stdout.push_str(&text);
         stdout.push('\n');
     };
+    let mut live = LiveReply::default();
     let mut stdout = String::new();
     emit(&json!({"type": "thread.started", "thread_id": thread}), &mut stdout);
     emit(&json!({"type": "turn.started"}), &mut stdout);
@@ -362,6 +407,9 @@ async fn turn(
                                 let Some(item) = params.get("item") else { continue };
                                 if let Some(exec) = exec_item(item) {
                                     let kind = if method == "item/started" { "item.started" } else { "item.completed" };
+                                    if kind == "item.started" && exec["type"] != "agent_message" {
+                                        live.tool_started();
+                                    }
                                     // `exec` prints a message once, whole.
                                     if !(kind == "item.started" && exec["type"] == "agent_message") {
                                         emit(&json!({"type": kind, "item": exec}), &mut stdout);
@@ -370,7 +418,8 @@ async fn turn(
                             }
                             "item/agentMessage/delta" => {
                                 if let (Some(ctx), Some(sink), Some(delta)) = (ctx, inv.stream_deltas.as_ref(), params.get("delta").and_then(Value::as_str)) {
-                                    ai_runs::emit_delta(ctx, &sink.conversation_id, &sink.message_id, "text", delta);
+                                    let text = live.text(params.get("itemId").and_then(Value::as_str), delta);
+                                    ai_runs::emit_delta(ctx, &sink.conversation_id, &sink.message_id, "text", &text);
                                 }
                             }
                             "thread/tokenUsage/updated" => {
@@ -466,6 +515,17 @@ mod tests {
 
     fn strings(args: &[&str]) -> Vec<String> {
         args.iter().map(|a| a.to_string()).collect()
+    }
+
+    #[test]
+    fn live_messages_are_set_apart_like_the_saved_reply() {
+        let mut live = LiveReply::default();
+        assert_eq!(live.text(Some("m1"), "Voy a "), "Voy a ", "no blank opening line");
+        assert_eq!(live.text(Some("m1"), "mirar."), "mirar.", "one message is one run of text");
+        assert_eq!(live.text(Some("m2"), "Encontré 20"), "\n\nEncontré 20", "the next message is a paragraph");
+        live.tool_started();
+        assert_eq!(live.text(Some("m2"), " más"), "\n\n más".replace("\n\n ", "\n\n"), "text after a tool is a paragraph even in the same item");
+        assert_eq!(live.text(None, "x"), "x");
     }
 
     #[test]

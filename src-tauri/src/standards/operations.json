@@ -1,0 +1,308 @@
+{
+  "sql": {
+    "label": "SQL queries",
+    "terms": [
+      "sql",
+      "query sql",
+      "consulta sql",
+      "select from",
+      "insert into",
+      "where clause",
+      "order by"
+    ],
+    "paths": [
+      "*.sql",
+      "**/repositories/**",
+      "**/repository/**"
+    ],
+    "content": [
+      "(?i)\\b(select\\s+[^;]{1,200}?\\s+from|insert\\s+into|update\\s+\\w+\\s+set|delete\\s+from)\\b"
+    ]
+  },
+  "shell-command": {
+    "label": "shell or process execution",
+    "terms": [
+      "shell",
+      "exec",
+      "child_process",
+      "subprocess",
+      "std::process::command",
+      "comando del sistema"
+    ],
+    "paths": [],
+    "content": [
+      "\\bchild_process\\b",
+      "\\bexecSync\\s*\\(",
+      "\\bsubprocess\\.(run|call|Popen)\\b",
+      "\\bos\\.system\\s*\\(",
+      "\\bCommand::new\\s*\\("
+    ]
+  },
+  "html-rendering": {
+    "label": "rendering HTML from data",
+    "terms": [
+      "innerhtml",
+      "dangerouslysetinnerhtml",
+      "html template",
+      "render html",
+      "v-html"
+    ],
+    "paths": [],
+    "content": [
+      "dangerouslySetInnerHTML",
+      "\\.innerHTML\\s*=",
+      "\\bv-html\\b",
+      "\\|\\s*safe\\b"
+    ]
+  },
+  "file-path-access": {
+    "label": "file access by a path built from input",
+    "terms": [
+      "path traversal",
+      "upload",
+      "download",
+      "descarga",
+      "read file",
+      "leer archivo",
+      "sendfile"
+    ],
+    "paths": [],
+    "content": [
+      "\\bfs\\.(readFile|createReadStream|writeFile|readFileSync)\\s*\\(",
+      "\\bres\\.sendFile\\s*\\(",
+      "\\bFile::open\\s*\\(",
+      "\\bopen\\s*\\(\\s*os\\.path\\.join"
+    ]
+  },
+  "outbound-http": {
+    "label": "outbound HTTP requests",
+    "terms": [
+      "fetch url",
+      "http client",
+      "webhook",
+      "link preview",
+      "outbound request",
+      "reqwest",
+      "axios"
+    ],
+    "paths": [],
+    "content": [
+      "\\bfetch\\s*\\(",
+      "\\baxios\\b",
+      "\\breqwest::",
+      "\\brequests\\.(get|post)\\s*\\(",
+      "\\bHttpClient\\b"
+    ]
+  },
+  "external-input": {
+    "label": "data from outside the program",
+    "terms": [
+      "request body",
+      "json parse",
+      "payload",
+      "form data",
+      "query params",
+      "api response",
+      "webhook payload",
+      "deserialize",
+      "env var"
+    ],
+    "paths": [
+      "**/controllers/**",
+      "**/routes/**",
+      "**/handlers/**",
+      "**/api/**",
+      "*.controller.ts"
+    ],
+    "content": [
+      "\\bJSON\\.parse\\s*\\(",
+      "\\breq\\.(body|query|params)\\b",
+      "@Body\\s*\\(",
+      "\\bserde_json::from_",
+      "\\brequest\\.json\\b",
+      "\\bprocess\\.env\\."
+    ]
+  },
+  "http-handler": {
+    "label": "HTTP endpoints",
+    "terms": [
+      "endpoint",
+      "controller",
+      "route",
+      "handler http",
+      "rest api",
+      "api route"
+    ],
+    "paths": [
+      "**/controllers/**",
+      "**/routes/**",
+      "*.controller.ts",
+      "**/handlers/**"
+    ],
+    "content": [
+      "@(Get|Post|Put|Patch|Delete)\\s*\\(",
+      "\\bapp\\.(get|post|put|patch|delete)\\s*\\(",
+      "\\brouter\\.(get|post|put|patch|delete)\\s*\\(",
+      "#\\[(get|post|put|patch|delete)\\("
+    ]
+  },
+  "logging": {
+    "label": "logging",
+    "terms": [
+      "logger",
+      "logging",
+      "logs",
+      "registro de logs"
+    ],
+    "paths": [],
+    "content": [
+      "\\bconsole\\.(log|info|warn|error)\\s*\\(",
+      "\\blogger\\.(info|warn|error|debug)\\s*\\(",
+      "\\b(tracing::)?(info|warn|error|debug)!\\s*\\(",
+      "\\blogging\\.(info|warning|error)\\s*\\("
+    ]
+  },
+  "error-handling": {
+    "label": "error handling",
+    "terms": [
+      "error",
+      "exception",
+      "catch",
+      "throw",
+      "retry",
+      "fallback",
+      "manejo de errores",
+      "excepción"
+    ],
+    "paths": [],
+    "content": [
+      "\\bcatch\\s*[({]",
+      "\\bthrow\\s+new\\b",
+      "\\bexcept\\b",
+      "\\bResult<",
+      "\\.unwrap\\s*\\(\\)",
+      "\\.expect\\s*\\("
+    ]
+  },
+  "resource-management": {
+    "label": "files, connections, locks or other resources",
+    "terms": [
+      "connection",
+      "file handle",
+      "stream",
+      "lock",
+      "pool",
+      "conexión",
+      "recurso"
+    ],
+    "paths": [],
+    "content": [
+      "\\bcreateConnection\\s*\\(",
+      "\\bfs\\.open\\s*\\(",
+      "\\.lock\\s*\\(\\)",
+      "\\bnew\\s+FileInputStream\\b",
+      "\\bwith\\s+open\\s*\\("
+    ]
+  },
+  "tests": {
+    "label": "tests",
+    "terms": [
+      "test",
+      "tests",
+      "prueba",
+      "pruebas",
+      "spec",
+      "assert",
+      "coverage"
+    ],
+    "paths": [
+      "*.test.*",
+      "*.spec.*",
+      "*_test.*",
+      "**/tests/**",
+      "**/test/**",
+      "**/__tests__/**"
+    ],
+    "content": [
+      "\\b(describe|it|test)\\s*\\(",
+      "#\\[test\\]",
+      "\\bdef\\s+test_",
+      "@Test\\b"
+    ]
+  },
+  "typescript-types": {
+    "label": "TypeScript types",
+    "terms": [
+      "typescript",
+      "interface",
+      "generics",
+      "type assertion",
+      "any type",
+      "tipos typescript"
+    ],
+    "paths": [
+      "*.ts",
+      "*.tsx"
+    ],
+    "content": [
+      "\\binterface\\s+\\w+",
+      "\\btype\\s+\\w+\\s*=",
+      ":\\s*any\\b",
+      "\\bas\\s+\\w+"
+    ]
+  },
+  "async-blocking": {
+    "label": "blocking or CPU-heavy work inside async code",
+    "terms": [
+      "spawn_blocking",
+      "blocking",
+      "bloqueante",
+      "std::fs in async",
+      "block_on",
+      "cpu heavy"
+    ],
+    "paths": [],
+    "content": [
+      "\\bstd::fs::",
+      "\\bstd::thread::sleep\\b",
+      "\\bblock_on\\s*\\(",
+      "\\bspawn_blocking\\s*\\(",
+      "\\bstd::sync::Mutex\\b"
+    ]
+  },
+  "unsafe-code": {
+    "label": "unsafe Rust",
+    "terms": [
+      "unsafe",
+      "ffi",
+      "raw pointer",
+      "puntero"
+    ],
+    "paths": [],
+    "content": [
+      "\\bunsafe\\s*\\{",
+      "\\bunsafe\\s+fn\\b",
+      "\\bunsafe\\s+impl\\b"
+    ]
+  },
+  "secrets": {
+    "label": "credentials, tokens or keys",
+    "terms": [
+      "secret",
+      "password",
+      "token",
+      "api key",
+      "credential",
+      "contraseña",
+      "credencial",
+      "clave"
+    ],
+    "paths": [
+      "*.env",
+      "**/config/**"
+    ],
+    "content": [
+      "(?i)(api[_-]?key|password|passwd|secret|token|connection[_-]?string)\\s*[:=]"
+    ]
+  }
+}

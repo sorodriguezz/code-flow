@@ -78,6 +78,13 @@ static CATALOG: LazyLock<Vec<Command>> = LazyLock::new(|| serde_json::from_str(i
 pub const POINTER: &str = " The rest of CodeFlow (notes, boards, pull requests, remote hosts…) is in app_commands and \
 app_call: look there before saying something in the app cannot be done.";
 
+/// Said beside [`POINTER`]: a model asked for «un diagrama» or «una pizarra» reached for an outside
+/// draw.io connector it could not use, not knowing the app draws them (2026-12-09). Names each
+/// format the way `diagrams_create_diagram` takes it, and the words a user says for each.
+pub const DIAGRAMS_POINTER: &str = " Diagrams are CodeFlow's own diagrams app (app_commands area diagrams), never an outside \
+connector: draw.io (format mxgraph) for «diagrama», flowcharts and architecture; mermaid as its text form; dbml for a \
+database or ER diagram («diagrama de BD»); excalidraw for a whiteboard («pizarra»).";
+
 pub const LIST_TOOL: &str = "app_commands";
 pub const CALL_TOOL: &str = "app_call";
 /// The script — see `crate::app_script`. Offered only where the run's provider has scripts on
@@ -1073,6 +1080,15 @@ mod tests {
     fn the_pointer_names_the_app_tools_and_stays_short() {
         assert!(POINTER.contains(LIST_TOOL) && POINTER.contains(CALL_TOOL));
         assert!(POINTER.len() < 360, "{}", POINTER.len());
+    }
+
+    #[test]
+    fn the_diagrams_pointer_names_every_format_a_model_can_create() {
+        use crate::db::diagram_queries::{FORMAT_DBML, FORMAT_EXCALIDRAW, FORMAT_MERMAID, FORMAT_MXGRAPH};
+        let formats = [FORMAT_MXGRAPH, FORMAT_MERMAID, FORMAT_DBML, FORMAT_EXCALIDRAW];
+        assert!(formats.iter().all(|format| DIAGRAMS_POINTER.contains(format)), "{DIAGRAMS_POINTER}");
+        assert!(DIAGRAMS_POINTER.contains(LIST_TOOL));
+        assert!(DIAGRAMS_POINTER.len() < 360, "{}", DIAGRAMS_POINTER.len());
     }
 
     #[test]

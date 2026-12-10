@@ -2,7 +2,9 @@ import { invoke } from "./invoke";
 
 /** The Memory Engine. Mirrors `src-tauri/src/ai_memory/mod.rs` and `commands/memory_cmd.rs`. */
 
-export type MemoryScope = "global" | "workspace" | "project" | "task";
+export type MemoryScope = "global" | "workspace" | "group" | "project" | "task";
+/** Where a new memory is written; a group's is a workspace's moved there (`aiMemorySetGroup`). */
+export type NewMemoryScope = Exclude<MemoryScope, "group">;
 export type MemoryKind = "preference" | "convention" | "decision" | "fact";
 export type MemoryStatus = "candidate" | "approved" | "revoked";
 /** What a create did — `ai_memory::Remembered`. */
@@ -77,10 +79,14 @@ export interface Memory {
   confirmedAt: number | null;
   /** Approved and waiting for review: stale, code changed, contradicted or clashing. */
   needsReview: boolean;
+  /** A workspace memory's other workspaces, besides `workspaceId`: it holds in each of them and no other. */
+  alsoIn: string[];
+  /** A `group` memory's group: it holds in every workspace of that group. */
+  groupName: string | null;
 }
 
 export interface NewMemory {
-  scope: MemoryScope;
+  scope: NewMemoryScope;
   workspaceId?: string | null;
   projectId?: string | null;
   kind: MemoryKind;
@@ -142,6 +148,19 @@ export interface MemoryRevision {
 export const aiMemoryList = (filter?: MemoryFilter) => invoke<MemoryPage>("ai_memory_list", { filter: filter ?? null });
 export const aiMemoryCreate = (input: NewMemory) => invoke<{ memory: Memory; outcome: MemoryOutcome }>("ai_memory_create", { input });
 export const aiMemoryEdit = (id: string, patch: MemoryPatch) => invoke<Memory>("ai_memory_edit", { id, patch });
+/** The workspaces a global or workspace memory holds in, its own first; empty makes it global again. */
+export const aiMemorySetWorkspaces = (id: string, workspaces: string[]) => invoke<Memory>("ai_memory_set_workspaces", { id, workspaces });
+/** Makes a global or workspace memory hold in every workspace of `group`. */
+export const aiMemorySetGroup = (id: string, group: string) => invoke<Memory>("ai_memory_set_group", { id, group });
+/** One workspace and the group of memories it is in. */
+export interface WorkspaceGroup {
+  workspaceId: string;
+  group: string | null;
+}
+export const aiMemoryWorkspaceGroups = () => invoke<WorkspaceGroup[]>("ai_memory_workspace_groups");
+/** Puts a workspace in a group of memories; empty takes it out of any. */
+export const aiMemorySetWorkspaceGroup = (workspaceId: string, group: string) =>
+  invoke<void>("ai_memory_set_workspace_group", { workspaceId, group });
 /** `kind`, with `approved`: what the user approves it as. */
 export const aiMemorySetStatus = (id: string, status: MemoryStatus, kind?: MemoryKind) =>
   invoke<void>("ai_memory_set_status", { id, status, kind: kind ?? null });

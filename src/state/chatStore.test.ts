@@ -258,6 +258,28 @@ describe("messages sent while a turn runs", () => {
     expect(queueHold(KEY)).toBe("stopped");
   });
 
+  it("sends the chosen message first when the current answer lands before the pause", async () => {
+    const projectId = "p-1";
+    const id = "conv-1";
+    const store = useChatStore.getState();
+    store.submit(projectId, id, "running");
+    store.submit(projectId, id, "older");
+    store.submit(projectId, id, "send now");
+    const [, chosen] = queuedMessages(KEY);
+    store.sendQueuedNow(projectId, id, chosen.id);
+    await flush();
+
+    answer(id);
+    await flush();
+    expect(backend.asked).toEqual(["running", "send now"]);
+    expect(queued()).toEqual(["older"]);
+
+    answer(id);
+    await flush();
+    answer(id);
+    await flush();
+  });
+
   it("keeps each conversation's queue to itself", async () => {
     const store = useChatStore.getState();
     store.submit("p-1", "conv-1", "one");

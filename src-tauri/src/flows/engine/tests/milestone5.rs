@@ -297,6 +297,7 @@ async fn a_picked_up_run_runs_only_what_follows_the_wait() {
         respond: Mutex::new(None),
         depth: 0,
         ai_per_hour: 0,
+        db_sessions: Default::default(),
     });
     let outcome = execute(Arc::new(spec), plan, context).await;
     assert_eq!(outcome.status, RunStatus::Success, "{:?}", outcome.error);

@@ -193,6 +193,53 @@ pub enum MemoryUse {
     Ignore,
 }
 
+/// Where a node's session is kept in its run: the node's own tag (run and node), the connection and
+/// the database — so a node pointed at another database by an expression gets another session.
+fn run_session_key(tag: &str, connection_id: &str, database: Option<&str>) -> String {
+    format!("{tag}|{connection_id}|{}", database.unwrap_or(""))
+}
+
+/// A session a node holds for one execution — see [`NodeCtx::db_session`]. Dropped, it closes.
+pub struct RunSession {
+    key: String,
+    session: Option<crate::datasource::Session>,
+    run: Arc<RunContext>,
+}
+
+/// Whether a node's session goes back to the run after an execution: only one that went through
+/// and left no transaction open. A failure or a Stop closes it, which is what rolls back whatever it
+/// was in the middle of; a `BEGIN` with no `COMMIT` would otherwise be carried into the node's next
+/// execution, where closing the session used to roll it back.
+pub fn keeps_session(succeeded: bool, left: crate::datasource::DbTransactionState) -> bool {
+    succeeded && left == crate::datasource::DbTransactionState::None
+}
+
+impl RunSession {
+    /// Ends one execution: the session goes back to the run when [`keeps_session`] says so, and is
+    /// closed otherwise.
+    pub fn finish(self, succeeded: bool, left: crate::datasource::DbTransactionState) {
+        if keeps_session(succeeded, left) {
+            self.keep();
+        }
+    }
+
+    /// Hands the session back to the run for the node's next execution. Only after one that left
+    /// it clean: the caller decides that, since only it knows whether what ran opened a transaction.
+    pub fn keep(mut self) {
+        let Some(session) = self.session.take().filter(|session| session.is_alive()) else { return };
+        if let Ok(mut kept) = self.run.db_sessions.lock() {
+            kept.insert(self.key.clone(), session);
+        }
+    }
+}
+
+impl std::ops::Deref for RunSession {
+    type Target = crate::datasource::Session;
+    fn deref(&self) -> &Self::Target {
+        self.session.as_ref().expect("a RunSession holds its session until keep")
+    }
+}
+
 /// One node, about to run.
 pub struct NodeCtx {
     pub node: FlowNode,
@@ -300,6 +347,30 @@ impl NodeCtx {
             // manual, partial, step: shows what a real run would do now, and leaves the memory as it was.
             _ => MemoryUse::Read,
         }
+    }
+
+    /// A database session for this node, the one it kept from its last execution in this run when
+    /// there is one still alive — else a new one, which the run's Stop interrupts while it dials.
+    ///
+    /// A node in a loop, or the «until the query returns rows» check, used to connect afresh every
+    /// time it ran: a loop over five hundred items was five hundred logins on the server. The
+    /// session goes back to the run only through [`RunSession::keep`], which the node calls after an
+    /// execution that left it clean; any other way out (an error, a Stop, a transaction left open)
+    /// closes it as before, which is also what rolls back whatever it was in the middle of.
+    ///
+    /// Per node, not per connection: two nodes of one run run side by side, and sharing a session
+    /// would put one's statements between the other's.
+    pub async fn db_session(&self, config: &crate::datasource::DbConnectionConfig, database: Option<&str>, tag: &str) -> Result<RunSession, NodeError> {
+        let key = run_session_key(tag, &config.id, database);
+        let kept = self.run.db_sessions.lock().ok().and_then(|mut kept| kept.remove(&key)).filter(|session| session.is_alive());
+        let session = match kept {
+            Some(session) => session,
+            None => tokio::select! {
+                session = crate::datasource::Session::open_tagged(config, database, tag) => session.map_err(NodeError::Failed)?,
+                _ = self.cancel.cancelled() => return Err(NodeError::Cancelled),
+            },
+        };
+        Ok(RunSession { key, session: Some(session), run: self.run.clone() })
     }
 
     /// A credential as a node sends it: an `oauth2` one comes back as a `bearer` holding a fresh
@@ -630,4 +701,21 @@ pub(crate) async fn run_code(ctx: &NodeCtx, mode: &str, source: &str) -> Result<
         })
         .unwrap_or_default();
     Ok(vec![items])
+}
+
+#[cfg(test)]
+mod session_tests {
+    use super::keeps_session;
+    use crate::datasource::DbTransactionState::{Aborted, None as Clean, Open};
+
+    /// A session goes back to the run only after an execution that went through and left nothing
+    /// open; every other way out closes it.
+    #[test]
+    fn a_session_is_kept_only_after_a_clean_execution() {
+        assert!(keeps_session(true, Clean));
+        assert!(!keeps_session(true, Open), "a BEGIN with no COMMIT would reach the next execution");
+        assert!(!keeps_session(true, Aborted), "an aborted transaction only answers ROLLBACK");
+        assert!(!keeps_session(false, Clean), "a failure or a Stop closes it, rolling back");
+        assert!(!keeps_session(false, Open));
+    }
 }

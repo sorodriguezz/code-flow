@@ -489,6 +489,27 @@ pub struct RunContext {
     pub depth: u32,
     /// The flow's cap on AI calls an hour (`settings.aiPerHour`); `0` is no cap.
     pub ai_per_hour: u32,
+    /// The database sessions this run's nodes keep between their executions, by node, connection
+    /// and database — see `NodeCtx::db_session`. They close with the run, or when it parks.
+    pub db_sessions: std::sync::Mutex<std::collections::HashMap<String, crate::datasource::Session>>,
+}
+
+impl RunContext {
+    /// Closes the database sessions the run's nodes are keeping, for a run about to park.
+    ///
+    /// A parked run waits for a person or a clock — an approval, a form, a webhook's call, a wait of
+    /// a minute or more (`nodes::logic::park`) — and that can be hours: every node's kept session
+    /// would be an idle connection held on the server all that time, for a run that may never come
+    /// back (it can be decided after a restart, in another `RunContext`). Only the kept ones go: a
+    /// session a node is using right now is out of the map, in its `RunSession`. The next execution
+    /// after the wait opens again, which is one connect per node against hours of a held one.
+    pub fn release_db_sessions(&self) {
+        let released: Vec<crate::datasource::Session> = match self.db_sessions.lock() {
+            Ok(mut kept) => kept.drain().map(|(_, session)| session).collect(),
+            Err(_) => Vec::new(),
+        };
+        drop(released);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

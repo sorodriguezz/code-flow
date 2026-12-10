@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, ShieldAlert, ShieldCheck } from "lucide-react";
 import type { TranslationKey } from "../../lib/i18n/translations";
 import type { ChatPermissions } from "../../lib/chatPermissions";
 import { useT } from "../../state/languageStore";
+import { ComposerMenu } from "./ComposerMenu";
+import { COMPOSER_CHIP_LABEL } from "./composerChip";
 
 const OPTIONS: ChatPermissions[] = ["restricted", "full"];
 
@@ -37,24 +39,10 @@ export function PermissionsPicker({
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
-  const boxRef = useRef<HTMLDivElement>(null);
+  const anchorRef = useRef<HTMLButtonElement>(null);
+  const close = useCallback(() => setOpen(false), []);
   const full = value === "full";
 
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (!boxRef.current?.contains(e.target as Node)) setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    window.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
 
   useEffect(() => {
     if (planMode) setOpen(false);
@@ -66,8 +54,9 @@ export function PermissionsPicker({
     : `${t("assistant.permissions.title")}: ${t(LABEL[value])} — ${t(HINT[value])}`;
 
   return (
-    <div ref={boxRef} className="relative shrink-0">
+    <div className="relative shrink-0">
       <button
+        ref={anchorRef}
         type="button"
         disabled={planMode}
         onClick={() => setOpen((was) => !was)}
@@ -83,14 +72,10 @@ export function PermissionsPicker({
       >
         <Icon size={13} />
         {/* The label gives way when the panel is narrow, like «Plan»'s: the icon and title stay. */}
-        <span className="hidden @[26rem]:inline">{t(LABEL[value])}</span>
+        <span className={COMPOSER_CHIP_LABEL}>{t(LABEL[value])}</span>
       </button>
 
-      {open && (
-        <div
-          role="menu"
-          className="absolute bottom-[calc(100%+6px)] left-0 z-30 w-[280px] overflow-hidden rounded-lg border border-[var(--cf-border)] bg-[var(--cf-surface)] py-1 shadow-[var(--cf-shadow)]"
-        >
+      <ComposerMenu anchor={anchorRef} open={open} onClose={close} width={280}>
           <p className="px-2.5 pb-1 pt-1 text-[10.5px] uppercase tracking-wide text-[var(--cf-text-muted)]">{t("assistant.permissions.title")}</p>
           {OPTIONS.map((option) => {
             const OptionIcon = option === "full" ? ShieldAlert : ShieldCheck;
@@ -119,8 +104,7 @@ export function PermissionsPicker({
               </button>
             );
           })}
-        </div>
-      )}
+      </ComposerMenu>
     </div>
   );
 }

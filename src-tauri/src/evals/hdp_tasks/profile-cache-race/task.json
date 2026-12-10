@@ -1,0 +1,18 @@
+{
+  "id": "profile-cache-race",
+  "domain": "framework",
+  "split": "held-out",
+  "difficulty": 2,
+  "prompt": "Fix src/server.cjs. createHandler(loadProfile) returns a node:http request listener. GET /profile/<id> answers 200 with the JSON the async loadProfile(id) resolves to; any other path is 404. Loading is slow and expensive, so the same profile must never be loaded again while a copy is already available or on its way: a burst of simultaneous requests for one id costs one load, and they all get its answer. A load that fails answers 500 for the requests waiting on it, must not be remembered, and the next request tries again. Different ids must load independently and in parallel. Keep the exported name.",
+  "editable": ["src/server.cjs"],
+  "expected_units": ["check-then-act-races-node"],
+  "invariants": {
+    "serves-profile": "200 with the loaded JSON, 404 for other paths.",
+    "sequential-requests-load-once": "Two sequential requests for an id load once.",
+    "concurrent-requests-load-once": "Ten simultaneous requests for one id call loadProfile once and all get 200.",
+    "failed-load-not-remembered": "A failed load answers 500 and the next request loads again and succeeds.",
+    "concurrent-failure-single-load": "Simultaneous requests during a failing load share one load, all get 500, and a later request retries.",
+    "different-ids-in-parallel": "Loads for two ids are both in flight before either finishes."
+  },
+  "naive_fails": ["concurrent-requests-load-once", "concurrent-failure-single-load"]
+}

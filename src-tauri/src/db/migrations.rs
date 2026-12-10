@@ -1811,6 +1811,21 @@ pub fn run(conn: &Connection) -> rusqlite::Result<()> {
             created_at  TEXT NOT NULL
         );
 
+        -- Every message the user wrote while a turn ran and that was offered to it (`steer.rs`),
+        -- by the id the queue gave it: written before the engine is handed it, and moved forward as
+        -- it is handed over and confirmed. The in-memory mailbox is lost with the process; this is
+        -- what lets a later session still know the instruction.
+        CREATE TABLE IF NOT EXISTS steer_ledger (
+            id              TEXT PRIMARY KEY,
+            conversation_id TEXT NOT NULL,
+            run_id          TEXT NOT NULL,
+            text            TEXT NOT NULL,
+            state           TEXT NOT NULL,
+            created_at      TEXT NOT NULL,
+            updated_at      TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_steer_ledger_conversation ON steer_ledger (conversation_id, created_at);
+
         CREATE TABLE IF NOT EXISTS chat_conversations (
             id            TEXT PRIMARY KEY,
             -- The conversation is *stamped* with a workspace and not filtered by one. The sidebar
@@ -5820,6 +5835,24 @@ pub(crate) fn add_ai_platform_tables(conn: &Connection) -> rusqlite::Result<()> 
     }
     if !has_column(conn, "ai_memory_revisions", "on_request")? {
         conn.execute_batch("ALTER TABLE ai_memory_revisions ADD COLUMN on_request INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    // The other workspaces a workspace memory holds in, besides its own `workspace_id`
+    // (`ai_memory::set_workspaces`): one memory for workspaces 1, 2 and 3, not for all of them.
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS ai_memory_workspaces (
+            memory_id    TEXT NOT NULL REFERENCES ai_memories(id) ON DELETE CASCADE,
+            workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+            PRIMARY KEY (memory_id, workspace_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_ai_memory_workspaces_ws ON ai_memory_workspaces(workspace_id);",
+    )?;
+    // Groups of workspaces — «Trabajo», «Personal» — and the memories that hold in every workspace
+    // of one (`ai_memory::set_group`), the ones added to it later included.
+    if table_exists(conn, "workspaces")? && !has_column(conn, "workspaces", "memory_group")? {
+        conn.execute_batch("ALTER TABLE workspaces ADD COLUMN memory_group TEXT;")?;
+    }
+    if !has_column(conn, "ai_memories", "group_name")? {
+        conn.execute_batch("ALTER TABLE ai_memories ADD COLUMN group_name TEXT;")?;
     }
     Ok(())
 }

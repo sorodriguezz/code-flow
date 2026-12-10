@@ -73,6 +73,7 @@ import {
   DEFAULT_MAX_ROWS,
   DEFAULT_PAGE_SIZE,
   EMPTY_QUERY_OPTIONS,
+  ENVIRONMENT_ORDER,
   defaultConnectionConfig,
   engineInfo,
   nodeRefOf,
@@ -81,6 +82,7 @@ import {
   type DbForeignKey,
   type DbConnectionRow,
   type DbConsole,
+  type DbEnvironment,
   type DbExecuteResult,
   type DbGroupRow,
   type DbKind,
@@ -866,6 +868,25 @@ export function groupConnections(
   });
 }
 
+/** The environment a connection is marked as, from its spec; `""` when it is marked as none, or
+ *  as something this version does not know. */
+export function connectionEnvironment(row: DbConnectionRow): DbEnvironment {
+  const marked = parseSpec(row)?.environment ?? "";
+  return ENVIRONMENT_ORDER.includes(marked) ? marked : "";
+}
+
+/**
+ * One list of connections — a folder's members or the loose ones — split by environment, in
+ * `ENVIRONMENT_ORDER`, so DEV, TEST and PROD stop being interleaved in whatever order they were
+ * created in (user's ask, 2026-12-09). Within a section the list keeps its own order, which is the
+ * one the user drags into. Only the sections that hold something are returned.
+ */
+export function byEnvironment(rows: DbConnectionRow[]): [DbEnvironment, DbConnectionRow[]][] {
+  const sections = new Map<DbEnvironment, DbConnectionRow[]>(ENVIRONMENT_ORDER.map((environment) => [environment, []]));
+  for (const row of rows) sections.get(connectionEnvironment(row))?.push(row);
+  return [...sections.entries()].filter(([, members]) => members.length > 0);
+}
+
 /**
  * The full order with one connection and the neighbour it would trade places with swapped, or
  * `null` when there is no such neighbour — the first row of a group asked to go up, an id that is
@@ -884,7 +905,12 @@ function swapWithNeighbour(
 ): string[] | null {
   const row = connections.find((c) => c.id === id);
   if (!row) return null;
-  const siblings = connections.filter((c) => c.group_name.trim() === row.group_name.trim());
+  // And in the same environment section (`byEnvironment`): a swap across sections would change the
+  // stored order and nothing on screen.
+  const environment = connectionEnvironment(row);
+  const siblings = connections.filter(
+    (c) => c.group_name.trim() === row.group_name.trim() && connectionEnvironment(c) === environment,
+  );
   const neighbour = siblings[siblings.findIndex((c) => c.id === id) + direction];
   if (!neighbour) return null;
   const ids = connections.map((c) => c.id);
@@ -1249,7 +1275,7 @@ export const useDbStore = create<DbState>((set, get) => ({
         ...new Set(s.collapsedGroups.map((name) => (name === from ? target : name))),
       ],
     }));
-    if (!(await guarded(() => dbRenameGroup(workspaceId, from, target)))) void get().init(workspaceId);
+    if (!(await succeeded(() => dbRenameGroup(workspaceId, from, target)))) void get().init(workspaceId);
   },
 
   deleteGroup: async (name) => {
@@ -1264,7 +1290,7 @@ export const useDbStore = create<DbState>((set, get) => ({
       groups: s.groups.filter((group) => group.name !== name),
       collapsedGroups: s.collapsedGroups.filter((entry) => entry !== name),
     }));
-    if (!(await guarded(() => dbDeleteGroup(workspaceId, name)))) void get().init(workspaceId);
+    if (!(await succeeded(() => dbDeleteGroup(workspaceId, name)))) void get().init(workspaceId);
   },
 
   setConnectionScope: async (id, global, workspaces = null) => {
@@ -1274,13 +1300,13 @@ export const useDbStore = create<DbState>((set, get) => ({
         c.id === id ? { ...c, scope: scopeAfter(global, workspaces, c.workspace_id) } : c,
       ),
     });
-    if (!(await guarded(() => dbSetConnectionScope(id, global, workspaces)))) set({ connections: previous });
+    if (!(await succeeded(() => dbSetConnectionScope(id, global, workspaces)))) set({ connections: previous });
   },
 
   moveConnectionToWorkspace: async (id, workspaceId) => {
     const from = get().workspaceId;
     if (!from) return;
-    if (!(await guarded(() => dbMoveConnectionToWorkspace(id, workspaceId)))) return;
+    if (!(await succeeded(() => dbMoveConnectionToWorkspace(id, workspaceId)))) return;
     // The connection leaves this workspace's tree entirely, taking its consoles with it, so the
     // honest move is to reload rather than to patch a row out of three lists.
     void get().init(from);
@@ -1302,7 +1328,7 @@ export const useDbStore = create<DbState>((set, get) => ({
         c.group_name === name ? { ...c, scope } : c,
       ),
     });
-    if (!(await guarded(() => dbSetGroupScope(workspaceId, name, global, workspaces)))) {
+    if (!(await succeeded(() => dbSetGroupScope(workspaceId, name, global, workspaces)))) {
       set({ groups: previousGroups, connections: previousConnections });
     }
   },
@@ -1310,7 +1336,7 @@ export const useDbStore = create<DbState>((set, get) => ({
   moveGroupToWorkspace: async (name, workspaceId) => {
     const from = get().workspaceId;
     if (!from || name === UNGROUPED) return;
-    if (!(await guarded(() => dbMoveGroupToWorkspace(from, name, workspaceId)))) return;
+    if (!(await succeeded(() => dbMoveGroupToWorkspace(from, name, workspaceId)))) return;
     void get().init(from);
   },
 
@@ -3504,6 +3530,23 @@ async function guarded<T>(fn: () => Promise<T>): Promise<T | null> {
   } catch (e) {
     reportError(e);
     return null;
+  }
+}
+
+/**
+ * Whether a command that answers nothing went through, reporting it if it did not.
+ *
+ * Not `guarded`: a Rust `()` arrives as `null`, which is exactly what `guarded` returns for a
+ * failure, so `!(await guarded(...))` read every success of these as one — a share put back the
+ * moment it was drawn, a moved connection left on the shelf it had just left.
+ */
+async function succeeded(fn: () => Promise<void>): Promise<boolean> {
+  try {
+    await fn();
+    return true;
+  } catch (e) {
+    reportError(e);
+    return false;
   }
 }
 

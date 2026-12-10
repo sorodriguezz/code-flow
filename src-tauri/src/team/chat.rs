@@ -746,6 +746,7 @@ pub(in crate::team) async fn turn(
         Some(false),
         None,
         full_access.then(|| crate::commands::chat_cmd::FULL_PERMISSIONS.to_string()),
+        None,
     );
     tokio::pin!(reply_future);
     let mut retry_cancel = tokio::time::interval(std::time::Duration::from_millis(50));

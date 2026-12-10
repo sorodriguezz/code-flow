@@ -37,7 +37,42 @@ const chatParser = new Marked({
   },
 });
 
+/**
+ * How much rendered HTML is kept, counted in characters of source plus output — a few long
+ * transcripts' worth. Past it the entries used longest ago go first.
+ */
+const RENDERED_BUDGET = 4_000_000;
+
+/**
+ * Sanitised HTML by Markdown source, most recently used last (a `Map` keeps insertion order).
+ *
+ * Every bubble renders its answer through here when it mounts, and bubbles mount far more often
+ * than answers change: opening a chat, coming back to one, a tab put back in the assistant panel,
+ * a workspace switch that remounts the panel's chats (`AiPanel` keeps only the current
+ * workspace's alive). `marked` plus DOMPurify is a few hundred microseconds per answer — measured
+ * 2026-12-09 at ~30 ms per 120 answers for `marked` alone, before the sanitiser's DOM parse — and a
+ * long chat paid all of it again on every one of those mounts, on the main thread, in the click
+ * that opened it. The output is a pure function of the source (the parser and the sanitiser's
+ * options are fixed at module load, and nothing adds hooks), so the second render of the same text
+ * is the first one's string.
+ */
+const rendered = new Map<string, string>();
+let renderedSize = 0;
+
 export function renderChatMarkdown(source: string): string {
-  const html = chatParser.parse(source, { async: false });
-  return DOMPurify.sanitize(html, SANITIZE_OPTIONS);
+  const kept = rendered.get(source);
+  if (kept !== undefined) {
+    rendered.delete(source);
+    rendered.set(source, kept);
+    return kept;
+  }
+  const html = DOMPurify.sanitize(chatParser.parse(source, { async: false }), SANITIZE_OPTIONS);
+  rendered.set(source, html);
+  renderedSize += source.length + html.length;
+  for (const [oldest, output] of rendered) {
+    if (renderedSize <= RENDERED_BUDGET) break;
+    rendered.delete(oldest);
+    renderedSize -= oldest.length + output.length;
+  }
+  return html;
 }

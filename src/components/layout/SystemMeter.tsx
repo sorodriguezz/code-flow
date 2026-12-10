@@ -87,6 +87,7 @@ export function SystemMeter() {
   useEffect(() => clearTimer, []);
 
   if (!load) return null;
+  const appOwnMem = Math.max(0, load.app_mem - (load.app_launched_mem ?? 0));
 
   const enter = () => {
     clearTimer();
@@ -157,9 +158,15 @@ export function SystemMeter() {
               <Row
                 label={t("sysload.memory")}
                 percent={load.app_mem_percent}
-                detail={formatBytes(load.app_mem)}
+                detail={load.app_mem_capped ? `≤ ${formatBytes(load.app_mem)}` : formatBytes(load.app_mem)}
               />
             </div>
+            {/* Split, because a build an agent started can be most of the figure, and «CodeFlow»
+                beside the machine's own number read as the app taking all of it. */}
+            <MemorySplit own={appOwnMem} launched={load.app_launched_mem ?? 0} />
+            {load.app_mem_capped && (
+              <p className="mt-1 text-[10.5px] leading-snug text-[var(--cf-warning)]">{t("sysload.appCapped")}</p>
+            )}
             {/* Said plainly, because the number is otherwise surprising: an idle app reads 1% and an
                 agent run reads 300%, and the difference is the CLI subprocesses this launched. */}
             <p className="mt-1.5 text-[10.5px] leading-snug text-[var(--cf-text-muted)]">
@@ -262,6 +269,23 @@ function Pill({
  * having it here rather than as a bare "180 MB". A size alone answers "how much" and the question
  * this panel is open for is "how much **of it**".
  */
+/** The app's memory in its two halves: the app and its windows, and what it launched. */
+function MemorySplit({ own, launched }: { own: number; launched: number }) {
+  const t = useT();
+  return (
+    <div className="mt-1 space-y-0.5 text-[10.5px] text-[var(--cf-text-muted)]">
+      <div className="flex justify-between gap-2">
+        <span>{t("sysload.appOwn")}</span>
+        <span className="tabular-nums">{formatBytes(own)}</span>
+      </div>
+      <div className="flex justify-between gap-2">
+        <span>{t("sysload.appLaunched")}</span>
+        <span className="tabular-nums">{formatBytes(launched)}</span>
+      </div>
+    </div>
+  );
+}
+
 function Row({ label, percent, detail }: { label: string; percent: number; detail?: string }) {
   const severity = loadSeverity(percent);
   return (

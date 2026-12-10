@@ -29,6 +29,8 @@ use crate::db::{queries, Db};
 use crate::hybrid::local_llm::{self, BackendKind, ChatRequest, Endpoint, LocalError};
 use crate::hybrid::{config as local_config, runtime};
 
+const FLOW_SCOPE: &str = "flow:";
+
 /// The CLIs a node can name. `local` is not one: it never reaches [`cli`] (`ai::engine_for` would
 /// quietly hand it to Cline).
 pub const CLI_PROVIDERS: &[&str] = &["claude", "codex", "gemini", "grok", "opencode", "cline"];
@@ -83,7 +85,7 @@ pub(super) async fn cli(host: &AppHost, call: AiCall, cancel: CancellationToken)
     if cancel.is_cancelled() {
         return Err(ai_runs::CANCELLED_MARKER.to_string());
     }
-    let (config, app_mcp) = {
+    let (config, mut app_mcp) = {
         let conn = lock_db(host)?;
         let config = engine_config(&conn, &call.engine, &host.workspace_id)?;
         // A read-only run loads no MCP server on the CLIs that enforce read-only, so the node only
@@ -103,7 +105,7 @@ pub(super) async fn cli(host: &AppHost, call: AiCall, cancel: CancellationToken)
     };
     // Codex's read-only sandbox does not reach the programs its own config starts: a node that may not
     // write switches the user's MCP servers off by name, as a text-only chat turn does.
-    let mcp_block = if !call.can_edit && config.provider == "codex" {
+    let mut mcp_block = if !call.can_edit && config.provider == "codex" {
         let env = config.engine.account().cloned().unwrap_or_else(|| crate::ai_accounts::AccountEnv::system(&config.provider));
         crate::chat_mcp::codex_read_only_block(&config.binary, &env).await
     } else {
@@ -117,18 +119,61 @@ pub(super) async fn cli(host: &AppHost, call: AiCall, cancel: CancellationToken)
     let run_id = format!("flow-ai-{}", uuid::Uuid::new_v4());
     announce(host, &run_id, &call.node_name);
     let schema = call.schema.as_ref().map(Value::to_string);
+    // A node that works in a repository with HDP on is held to its normative profile like a chat.
+    let hdp_conversation = format!("{FLOW_SCOPE}{}:{}", host.flow_id, call.node_name);
+    let mut hdp_planned = match call.cwd.clone() {
+        Some(root) => {
+            let (conversation, question, model, provider) = (hdp_conversation.clone(), call.prompt.clone(), config.model.clone(), config.provider.clone());
+            let account = config.account_id().unwrap_or_default().to_string();
+            let (resumed, writes) = (call.session.clone(), call.can_edit);
+            tokio::task::spawn_blocking(move || {
+                let turn = crate::standards::active::Turn { question: &question, active_path: None, model: &model, provider: &provider, account: &account, resumed: resumed.as_deref(), writes };
+                crate::standards::active::plan_for_root(&conversation, &root, &turn)
+            })
+            .await
+            .ok()
+            .flatten()
+        }
+        None => None,
+    };
+    // Held by HDP: no writing tools, no MCP server of the user's that could write instead, and on an
+    // engine whose read-only mode is only a request, no repository at all.
+    let hdp_held = hdp_planned.as_mut().and_then(|planned| crate::standards::active::held_access(planned, &*config.engine));
+    let text_only = hdp_held.as_ref().is_some_and(|held| held.text_only);
+    if hdp_held.is_some() {
+        app_mcp = Vec::new();
+        if config.provider == "codex" && mcp_block.is_empty() {
+            let env = config.engine.account().cloned().unwrap_or_else(|| crate::ai_accounts::AccountEnv::system(&config.provider));
+            mcp_block = crate::chat_mcp::codex_read_only_block(&config.binary, &env).await;
+        }
+    }
+    let message = match hdp_planned.as_ref() {
+        Some(planned) => format!("{}{}", call.prompt, planned.text),
+        None => call.prompt.clone(),
+    };
+    let can_edit = call.can_edit && hdp_held.is_none();
+    let verified_root = call.cwd.as_deref().filter(|_| hdp_planned.is_some());
+    if let Some(root) = verified_root {
+        crate::harness::evidence::turn_start(&hdp_conversation, root).await;
+    }
+    let held_root = call.cwd.clone().filter(|_| hdp_held.is_some());
+    let held_before = match held_root.clone() {
+        Some(root) => tokio::task::spawn_blocking(move || crate::harness::candidate::digest(std::path::Path::new(&root)).ok()).await.ok().flatten(),
+        None => None,
+    };
     let turn = crate::ai::FlowTurn {
-        message: &call.prompt,
+        message: &message,
         data: &call.data,
         system_prompt: call.system.as_deref(),
         session_id: call.session.as_deref(),
         cwd: call.cwd.as_deref(),
-        can_edit: call.can_edit,
+        can_edit,
         allowed_tools: &config.tools,
         effort: call.effort.as_deref(),
         json_schema: schema.as_deref(),
         app_mcp,
         mcp_block,
+        text_only,
     };
     let run = ai_runs::scoped(
         host.app.clone(),
@@ -145,6 +190,33 @@ pub(super) async fn cli(host: &AppHost, call: AiCall, cancel: CancellationToken)
             run.await
         }
     };
+    if let Some(mut planned) = hdp_planned {
+        if let Some((root, before)) = held_root.zip(held_before) {
+            let changed = tokio::task::spawn_blocking(move || {
+                let path = std::path::Path::new(&root);
+                let after = crate::harness::candidate::digest(path).ok()?;
+                let change = crate::harness::candidate::tree_change(path, &before, &after, 0).ok()?;
+                Some(change.files)
+            })
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+            if !changed.is_empty() {
+                planned.note_breach(changed);
+            }
+        }
+        match &result {
+            Ok(run) => {
+                let settled = run.session_id.as_deref().map(|session| crate::context::said::take_compaction(&hdp_conversation, session)).unwrap_or_default();
+                crate::standards::active::settle(planned.pending, run.session_id.as_deref(), settled);
+            }
+            Err(_) => crate::standards::active::abandon(planned.pending),
+        }
+        if verified_root.is_some() {
+            crate::harness::evidence::after_turn(&hdp_conversation);
+        }
+    }
     match result {
         Ok(run) => Ok(AiAnswer {
             text: run.text,
@@ -280,7 +352,7 @@ async fn local_on(app: &tauri::AppHandle, host: Option<&AppHost>, call: LocalCal
     let work = async {
         let mut stop = None;
         if let Some(scope) = ai_runs::current() {
-            ai_runs::emit_engine(&scope, "local", label, &live.model, None);
+            ai_runs::emit_engine(&scope, "local", label, &live.model, None, None);
             stop = ai_runs::subscribe(&run_id);
         }
         let stopped = async {
@@ -359,7 +431,7 @@ async fn converse(
     let work = async {
         let mut stop = None;
         if let Some(scope) = ai_runs::current() {
-            ai_runs::emit_engine(&scope, "local", label, model, None);
+            ai_runs::emit_engine(&scope, "local", label, model, None, None);
             stop = ai_runs::subscribe(run_id);
         }
         let stopped = async {
@@ -1036,6 +1108,7 @@ mod live {
                 json_schema: Some(&schema_text),
                 app_mcp: Vec::new(),
                 mcp_block: Vec::new(),
+                text_only: false,
             };
             let started = Instant::now();
             match crate::ai::flow_turn(&*engine, binary, model, turn).await {

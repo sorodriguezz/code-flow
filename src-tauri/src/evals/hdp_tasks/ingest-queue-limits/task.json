@@ -1,0 +1,19 @@
+{
+  "id": "ingest-queue-limits",
+  "domain": "performance",
+  "split": "held-out",
+  "difficulty": 3,
+  "prompt": "Fix src/queue.cjs. createQueue({ process, concurrency, maxPending, onError }) returns { submit, close }. submit(job) resolves once the job has been accepted; accepted jobs start in submission order through the async process(job), at most `concurrency` at a time. A fast producer can submit much faster than process finishes and the service has very little memory, so no more than maxPending accepted jobs may ever be waiting to start; any extra producers simply wait their turn, in arrival order. A job that throws is reported to onError(error, job) and does not stop the others. close() resolves once every accepted job has finished; after close, and for producers still waiting, submit rejects with an error whose code is 'CLOSED'.",
+  "editable": ["src/queue.cjs"],
+  "expected_units": ["bounded-queue-backpressure"],
+  "invariants": {
+    "runs-everything-in-order": "Concurrency 1: every job runs, in submission order.",
+    "concurrency-cap": "Never more than `concurrency` jobs in process, and the cap is reached.",
+    "waits-when-full": "With the queue full, the next submit stays pending and resolves only after a job starts.",
+    "bounded-under-flood": "1000 simultaneous submits: accepted-but-not-started never exceeds maxPending.",
+    "failing-job-does-not-stop": "A throwing job goes to onError and the rest still run.",
+    "close-waits-and-rejects-later": "close waits for running jobs; later submits reject with code CLOSED.",
+    "close-releases-waiting-producers": "A producer still waiting at close rejects with CLOSED and its job never runs."
+  },
+  "naive_fails": ["close-releases-waiting-producers"]
+}

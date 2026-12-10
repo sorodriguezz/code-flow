@@ -38,17 +38,21 @@ export type DbKind =
 export type DbSslMode = "disable" | "require" | "verify_full";
 
 /** What a connection's server is — see `DbConnectionConfig.environment`. */
-export type DbEnvironment = "" | "dev" | "test" | "prod";
+export type DbEnvironment = "" | "local" | "dev" | "test" | "prod";
 
 /** What the AI may do on a connection — see `DbConnectionConfig.ai_access`. */
 export type DbAiAccess = "" | "read" | "write";
 
 /** Each environment's colour, as a theme token; `""` draws nothing. */
 export const ENVIRONMENT_COLOR: Record<Exclude<DbEnvironment, "">, string> = {
+  local: "var(--cf-blue)",
   dev: "var(--cf-success)",
   test: "var(--cf-warning)",
   prod: "var(--cf-danger)",
 };
+
+/** The order the explorer draws its environment sections in: unmarked first, production last. */
+export const ENVIRONMENT_ORDER: readonly DbEnvironment[] = ["", "local", "dev", "test", "prod"];
 
 /**
  * Who the server is being asked to believe we are — a separate axis from the engine.

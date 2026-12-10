@@ -1,4 +1,5 @@
 import { DEFAULT_CHAT_PERMISSIONS, permissionsArg, type ChatPermissions } from "../lib/chatPermissions";
+import { hasChoice, parseChatSubagents, subagentsArg, type ChatSubagents } from "../lib/chatSubagents";
 import { create } from "zustand";
 import { speakAnswer } from "../lib/speech/speakAnswer";
 import { getSetting, isRepoBusy, setSetting } from "../lib/tauri/commands";
@@ -87,6 +88,7 @@ import { usePreferencesStore } from "./preferencesStore";
 import { useChatLineageStore } from "./chatLineageStore";
 import {
   cancelQuotaResume,
+  hasQuotaResume,
   registerQuotaResumeHandler,
   scheduleQuotaResumeIfLimited,
   type QuotaResumeEntry,
@@ -152,6 +154,8 @@ export interface WsChatSession {
   /** The permissions selector beside «Plan» — see `lib/chatPermissions`. Kept in memory with
    *  plan mode, and «Restringido» on every session that starts. */
   permissions: ChatPermissions;
+  /** «Subagentes» — see `lib/chatSubagents`. Absent is «Como en Ajustes». */
+  subagents?: ChatSubagents;
   /**
    * What the engine said it was holding at the end of its last turn, or `null` when none has said.
    *
@@ -223,8 +227,9 @@ interface WsChatState {
   setCaveman: (conversationId: string, level: string) => Promise<void>;
   setPlan: (conversationId: string, on: boolean) => void;
   setPermissions: (conversationId: string, permissions: ChatPermissions) => void;
-  /** Starts a blank chat on what `parentId` runs on — engine, account, reasoning level, plan mode
-   *  and permissions. For a subchat; a chat that already has a row is left as it is. */
+  setSubagents: (conversationId: string, subagents: ChatSubagents) => void;
+  /** Starts a blank chat on what `parentId` runs on — engine, account, reasoning level, plan mode,
+   *  permissions and sub-agents. For a subchat; a chat that already has a row is left as it is. */
   inherit: (conversationId: string, workspaceId: string, parentId: string) => void;
   /** Conversations whose summary is being written right now — the meter's spinner. */
   compacting: Record<string, boolean>;
@@ -584,6 +589,7 @@ export function pruneSessions(max = MAX_LIVE_SESSIONS): void {
       session.persisted &&
       !session.plan &&
       session.permissions === DEFAULT_CHAT_PERMISSIONS &&
+      !hasChoice(session.subagents) &&
       !session.messages.some((m) => m.isCancelled || m.isError) &&
       queuedMessages(wsChatQueueKey(id)).length === 0
     );
@@ -652,6 +658,7 @@ interface WsPrefs {
   plan?: true;
   permissions?: "full";
   scope?: string[];
+  subagents?: ChatSubagents;
 }
 let wsPrefs: Record<string, WsPrefs> = {};
 let wsPrefsLoad: Promise<void> | null = null;
@@ -671,6 +678,8 @@ function parseWsPrefs(raw: string | null): Record<string, WsPrefs> {
       if (v.plan === true) prefs.plan = true;
       if (v.permissions === "full") prefs.permissions = "full";
       if (Array.isArray(v.scope) && v.scope.every((x) => typeof x === "string") && v.scope.length > 0) prefs.scope = v.scope as string[];
+      const subagents = parseChatSubagents(v.subagents);
+      if (subagents) prefs.subagents = subagents;
       if (Object.keys(prefs).length > 0) out[id] = prefs;
     }
   } catch {
@@ -704,6 +713,7 @@ function applyWsPrefs(conversationId: string): void {
           ...session,
           plan: session.plan || prefs.plan === true,
           permissions: prefs.permissions === "full" ? "full" : session.permissions,
+          subagents: prefs.subagents ?? session.subagents,
         },
       },
       scopeRepos:
@@ -719,6 +729,8 @@ function rememberWsPrefs(conversationId: string): void {
   const prefs: WsPrefs = {};
   if (session?.plan) prefs.plan = true;
   if (session?.permissions === "full") prefs.permissions = "full";
+  const subagents = subagentsArg(session?.subagents);
+  if (subagents) prefs.subagents = subagents;
   const scope = s.scopeRepos[conversationId];
   if (scope && scope.length > 0) prefs.scope = scope;
   const { [conversationId]: _old, ...rest } = wsPrefs;
@@ -993,6 +1005,7 @@ export const useWorkspaceChatStore = create<WsChatState>((set, get) => {
                 : (live?.messages ?? []),
               plan: live?.plan ?? false,
               permissions: live?.permissions ?? DEFAULT_CHAT_PERMISSIONS,
+              subagents: live?.subagents,
               loaded: true,
               ...(running
                 ? { sending: true, adopted: true, runId: running.runId, runStartedAt: running.startedAtMs }
@@ -1102,12 +1115,17 @@ export const useWorkspaceChatStore = create<WsChatState>((set, get) => {
               effort: parent.effort,
               plan: parent.plan,
               permissions: parent.permissions,
+              subagents: parent.subagents,
             },
       );
       rememberWsPrefs(conversationId);
     },
     setPermissions: (conversationId, permissions) => {
       patch(conversationId, (s) => ({ ...s, permissions }));
+      rememberWsPrefs(conversationId);
+    },
+    setSubagents: (conversationId, subagents) => {
+      patch(conversationId, (s) => ({ ...s, subagents }));
       rememberWsPrefs(conversationId);
     },
 
@@ -1296,7 +1314,7 @@ export const useWorkspaceChatStore = create<WsChatState>((set, get) => {
       // A compaction holds the conversation's lease: a question sent beside it would be refused as
       // busy and held. It waits in the queue instead and goes when the summary is done.
       const busy = session.sending || Boolean(get().compacting[conversationId]);
-      if (!busy && queuedMessages(key).length === 0) {
+      if (!busy && queuedMessages(key).length === 0 && !hasQuotaResume(key)) {
         get().send(conversationId, trimmed, opts?.files, skill);
         return;
       }
@@ -1524,6 +1542,7 @@ export const useWorkspaceChatStore = create<WsChatState>((set, get) => {
               scope,
               permissionsArg(get().byConversation[conversationId]?.permissions, plan),
               editorState,
+              subagentsArg(get().byConversation[conversationId]?.subagents),
             );
           } catch (e) {
             if (!String(e).includes(WRITER_BUSY_MARKER)) throw e;

@@ -2,6 +2,7 @@ import { create } from "zustand";
 import type { ChatAttachment, SkillPick } from "../lib/tauri/chatCommands";
 import { chatSteer, chatUnsteer, getSetting, setSetting } from "../lib/tauri/commands";
 import { onAiSteer } from "../lib/tauri/events";
+import { hasQuotaResume } from "./quotaResumeStore";
 
 /**
  * Messages written while a conversation was still answering, waiting their turn.
@@ -33,10 +34,11 @@ import { onAiSteer } from "../lib/tauri/events";
  *
  * # Persisted, but never resumed by itself
  *
- * Like the composer's drafts, the two panel chats' queues survive a restart (see
- * {@link loadChatQueues}); the chat app's do not. Nothing here has been sent to anyone, so there
- * is nothing a restart could leave half-done — but a restart is an interruption, so what comes
- * back is held ({@link QueueHold} `"restored"`) until the user sends or discards it.
+ * Like the composer's drafts, every chat's queue survives a restart (see {@link loadChatQueues}).
+ * What is still here has not been sent to anyone — a message the engine read mid-turn leaves the
+ * queue only once the backend has it on file (`steer_ledger`, written before the engine is handed
+ * it) — but a restart is an interruption, so what comes back is held ({@link QueueHold}
+ * `"restored"`) until the user sends or discards it.
  */
 
 /** Which chat a queue belongs to. The two key their conversations with ids that cannot collide,
@@ -74,6 +76,10 @@ export interface QueuedChatMessage {
   /** The run this message was offered to mid-turn (`steer.rs`) — the model may read it in that
    *  turn. Window-lived: never persisted, and cleared when that turn stops listening. */
   steeredTo?: string;
+  /** Handed to an engine mid-turn that never confirmed reading it, and put back here: it may have
+   *  it already. Kept — and sent as the next turn, which is told so — rather than assumed read or
+   *  unread. Persisted with the message. */
+  delivery?: "uncertain";
 }
 
 /** Why a queue has stopped moving: the turn ahead of it failed, the user stopped it, or the app
@@ -92,6 +98,11 @@ export const useChatQueueStore = create<ChatQueueState>(() => ({ items: {}, held
 /** One shared empty list, so a conversation with nothing queued hands every subscriber the same
  *  reference and a selector does not re-render on each store write. */
 export const EMPTY_QUEUE: QueuedChatMessage[] = [];
+
+/** The conversation a queue key belongs to — the part after the surface. */
+function conversationOfKey(key: string): string {
+  return key.slice(key.indexOf(":") + 1);
+}
 
 export function chatQueueKey(surface: ChatQueueSurface, conversationId: string): string {
   return `${surface}:${conversationId}`;
@@ -152,7 +163,9 @@ export function requeueChatMessageFirst(
  */
 export function shiftChatQueue(key: string): QueuedChatMessage | null {
   const { items, held } = useChatQueueStore.getState();
-  if (held[key]) return null;
+  // Held, or waiting for a plan limit to reopen (`quotaResumeStore`): the failed message goes
+  // first when it does, and these follow it in the order they were written.
+  if (held[key] || hasQuotaResume(key)) return null;
   const list = items[key];
   if (!list || list.length === 0) return null;
   const [head, ...rest] = list;
@@ -271,7 +284,8 @@ export async function offerQueueToTurn(key: string, runId: string, files?: Steer
         chatSteer(runId, next.id, next.text, {
           files: attached,
           filesIn: where?.filesIn,
-          conversationId: where?.conversationId,
+          // The backend files the message under its conversation before the engine is handed it.
+          conversationId: where?.conversationId ?? conversationOfKey(key),
           skill: next.skill ?? null,
         }),
       ).catch(() => false);
@@ -358,6 +372,7 @@ export function ensureSteerListener(): void {
             if (event.text) surface.onAbsorbed(event.run_id, event.text);
           } else if (event.status === "closed") {
             forgetOffers(key, event.run_id);
+            for (const id of event.uncertain ?? []) patchItem(key, id, { delivery: "uncertain" });
           }
         }
       }),
@@ -370,17 +385,22 @@ export function ensureSteerListener(): void {
 // --- Persistence ------------------------------------------------------------------------------
 
 const QUEUES_KEY = "chat_queues";
-/** Caps: a queue is a handful of messages, and only the freshest conversations' are worth keeping. */
-export const MAX_QUEUED_PER_CHAT = 20;
-export const MAX_QUEUED_CHATS = 30;
-/** Only the panel chats (repo + workspace) persist; the chat app's queue is window-lived. */
-const PERSISTED_PREFIX = "panel:";
+/** Caps against a runaway, not a working limit: a queue is a handful of messages. Past them the
+ *  oldest conversations' queues go first. */
+export const MAX_QUEUED_PER_CHAT = 200;
+export const MAX_QUEUED_CHATS = 200;
+/** Every chat's queue persists — a message written and not yet sent is the user's work. */
+const PERSISTED_PREFIXES = ["panel:", "chat:"];
+const isPersistedKey = (key: string) => PERSISTED_PREFIXES.some((prefix) => key.startsWith(prefix));
 
 let queuesLoad: Promise<void> | null = null;
 let queuesTimer: ReturnType<typeof setTimeout> | null = null;
 let applyingLoad = false;
 /** Keys that came off disk and have not had their attachments checked against the staged files. */
 const unvalidated = new Set<string>();
+/** Queues this window changed since its last write: only those are written over what the disk
+ *  holds, so a window never clobbers another window's queue for a conversation it did not touch. */
+const dirty = new Set<string>();
 
 function isQueued(value: unknown): value is QueuedChatMessage {
   if (!value || typeof value !== "object") return false;
@@ -397,7 +417,7 @@ function isAttachment(value: unknown): value is ChatAttachment {
 /** What goes to disk: the panel chats' queues, newest conversations kept, each capped. */
 export function serializeChatQueues(items: Record<string, QueuedChatMessage[]>): string {
   const entries = Object.entries(items)
-    .filter(([key, list]) => key.startsWith(PERSISTED_PREFIX) && list.length > 0)
+    .filter(([key, list]) => isPersistedKey(key) && list.length > 0)
     .sort((a, b) => (a[1][a[1].length - 1]?.queuedAt ?? 0) - (b[1][b[1].length - 1]?.queuedAt ?? 0))
     .slice(-MAX_QUEUED_CHATS)
     .map(([key, list]) => [key, list.slice(0, MAX_QUEUED_PER_CHAT).map(({ steeredTo: _run, ...item }) => item)] as const);
@@ -410,12 +430,13 @@ function parseChatQueues(raw: string | null): Record<string, QueuedChatMessage[]
     const parsed: unknown = raw ? JSON.parse(raw) : {};
     if (!parsed || typeof parsed !== "object") return out;
     for (const [key, list] of Object.entries(parsed as Record<string, unknown>)) {
-      if (!key.startsWith(PERSISTED_PREFIX) || !Array.isArray(list)) continue;
+      if (!isPersistedKey(key) || !Array.isArray(list)) continue;
       const kept = list
         .filter(isQueued)
         .slice(0, MAX_QUEUED_PER_CHAT)
         .map(({ steeredTo: _run, ...item }) => ({
           ...item,
+          delivery: item.delivery === "uncertain" ? ("uncertain" as const) : undefined,
           attachments: Array.isArray(item.attachments) ? item.attachments.filter(isAttachment) : undefined,
         }));
       if (kept.length > 0) out[key] = kept;
@@ -485,19 +506,44 @@ export async function restoreChatQueue(key: string, staged: ChatAttachment[] | n
   });
 }
 
-function persistChatQueues(): void {
+function persistChatQueues(now: boolean): void {
+  if (queuesTimer && !now) return;
   if (queuesTimer) clearTimeout(queuesTimer);
-  queuesTimer = setTimeout(() => {
-    queuesTimer = null;
-    void (async () => {
-      // After the read, so a write can never clobber what the disk still holds.
-      await loadChatQueues();
-      await setSetting(QUEUES_KEY, serializeChatQueues(useChatQueueStore.getState().items));
-    })().catch(() => {});
-  }, 400);
+  queuesTimer = setTimeout(
+    () => {
+      queuesTimer = null;
+      void (async () => {
+        // After the read, so a write can never clobber what the disk still holds.
+        await loadChatQueues();
+        const mine = [...dirty];
+        dirty.clear();
+        try {
+          // Read again right before writing: another window may have queued since this one loaded.
+          const onDisk = parseChatQueues((await Promise.resolve(getSetting(QUEUES_KEY)).catch(() => null)) ?? null);
+          const items = useChatQueueStore.getState().items;
+          for (const key of mine) {
+            if (items[key]?.length) onDisk[key] = items[key];
+            else delete onDisk[key];
+          }
+          await setSetting(QUEUES_KEY, serializeChatQueues(onDisk));
+        } catch {
+          // Not written: keep them marked so the next change tries again.
+          for (const key of mine) dirty.add(key);
+        }
+      })();
+    },
+    now ? 0 : 400,
+  );
 }
 
 useChatQueueStore.subscribe((state, prev) => {
   if (applyingLoad || state.items === prev.items) return;
-  persistChatQueues();
+  let added = false;
+  for (const key of new Set([...Object.keys(state.items), ...Object.keys(prev.items)])) {
+    if (state.items[key] === prev.items[key]) continue;
+    dirty.add(key);
+    if ((state.items[key]?.length ?? 0) > (prev.items[key]?.length ?? 0)) added = true;
+  }
+  // A new message is on disk at once; the other changes (a removal, a hold) can wait a moment.
+  persistChatQueues(added);
 });

@@ -27,8 +27,24 @@
 //! The deny comes back to the model as the call's error (`PreToolUse:Agent hook error: …`), which it
 //! read and reported in the probe. A hook that cannot reach the app lets the call through: the
 //! limit is a saving, not a lock.
+//!
+//! # The sub-agents' model, as a default
+//!
+//! The same hook gives a sub-agent CodeFlow's model («Modelo de los subagentes») when nothing else
+//! named one: it answers `allow` with the call's input plus `model` (`updatedInput`). A call that
+//! already says `model`, or whose agent definition names one (`model:` in its frontmatter, or a
+//! built-in that runs on its own, like `Explore`), goes as it was asked. `CLAUDE_CODE_SUBAGENT_MODEL`
+//! is not used for it: per Claude Code's docs it outranks both, so it overrode what the model or an
+//! agent chose.
+//!
+//! # Per conversation
+//!
+//! A chat turn may choose both for itself in its composer ([`TurnChoice`], scoped with
+//! [`within`]); what it leaves unchosen is the setting's.
 
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 /// Where the limit is stored: a whole number of sub-agents; unset, `0` or anything else is no limit.
@@ -51,6 +67,46 @@ fn parse_limit(raw: &str) -> Option<usize> {
     raw.trim().parse::<usize>().ok().filter(|n| (1..=MAX_LIMIT).contains(n))
 }
 
+/// What one chat turn chose in its composer. `None` is «as in Settings»; `max: Some(0)` is no limit
+/// and `model: Some("inherit")` the main agent's model, both whatever Settings say.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct TurnChoice {
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub max: Option<usize>,
+}
+
+/// The turn's choice for the main agent's model: no default model for its sub-agents.
+const INHERIT: &str = "inherit";
+
+tokio::task_local! {
+    static TURN: TurnChoice;
+}
+
+/// Runs `work` with the sub-agent choice of the chat turn it is: the run it starts reads it.
+pub async fn within<F: Future>(choice: Option<TurnChoice>, work: F) -> F::Output {
+    match choice {
+        Some(choice) => TURN.scope(choice, work).await,
+        None => work.await,
+    }
+}
+
+/// The limit and the default model a run goes with: the turn's choice over the stored settings.
+fn resolve(turn: &TurnChoice, stored_limit: Option<usize>, stored_model: Option<&'static str>) -> (Option<usize>, Option<&'static str>) {
+    let limit = match turn.max {
+        Some(0) => None,
+        Some(n) => Some(n).filter(|n| *n <= MAX_LIMIT).or(stored_limit),
+        None => stored_limit,
+    };
+    let model = match turn.model.as_deref().map(str::trim) {
+        Some(INHERIT) => None,
+        Some(raw) => crate::claude::parse_subagent_model(raw).or(stored_model),
+        None => stored_model,
+    };
+    (limit, model)
+}
+
 /// What the model reads when a call is held back.
 pub fn deny_reason(limit: usize) -> String {
     format!(
@@ -68,7 +124,10 @@ pub fn prompt_note(limit: usize) -> String {
 /// One run's count. Pure: the registry below holds one per run, and the tests drive it directly.
 #[derive(Debug)]
 pub struct Gate {
-    limit: usize,
+    /// `None`: no limit — the gate is open for its default model alone.
+    limit: Option<usize>,
+    /// The model a sub-agent gets when nothing else named one.
+    model: Option<&'static str>,
     /// Calls let through that have not ended.
     live: HashSet<String>,
     /// Of those, the ones that have started (`task_started`).
@@ -80,18 +139,19 @@ pub struct Gate {
 }
 
 impl Gate {
-    pub fn new(limit: usize) -> Self {
-        Gate { limit, live: HashSet::new(), started: HashSet::new(), background: HashSet::new(), call_of_task: HashMap::new() }
+    pub fn new(limit: Option<usize>, model: Option<&'static str>) -> Self {
+        Gate { limit, model, live: HashSet::new(), started: HashSet::new(), background: HashSet::new(), call_of_task: HashMap::new() }
     }
 
     /// The hook's question for `call`: `Ok` takes a slot, `Err` is the reason it may not. Asked twice
     /// for one call (a retried hook), the second answer is the first.
     pub fn admit(&mut self, call: &str) -> Result<(), String> {
+        let Some(limit) = self.limit else { return Ok(()) };
         if call.is_empty() || self.live.contains(call) {
             return Ok(());
         }
-        if self.live.len() >= self.limit {
-            return Err(deny_reason(self.limit));
+        if self.live.len() >= limit {
+            return Err(deny_reason(limit));
         }
         self.live.insert(call.to_string());
         Ok(())
@@ -182,6 +242,76 @@ fn content(event: &serde_json::Value) -> impl Iterator<Item = &serde_json::Value
     event.get("message").and_then(|m| m.get("content")).and_then(serde_json::Value::as_array).into_iter().flatten()
 }
 
+// ------------------------------------------------------------------------------- default model
+
+/// Built-in agents that run on a model of their own (`Explore` on Haiku), or always on the main
+/// agent's (`fork`): CodeFlow's default does not replace it.
+const OWN_MODEL_BUILTINS: [&str; 4] = ["Explore", "statusline-setup", "claude-code-guide", "fork"];
+
+/// The call's input with `model` added, when nothing named one for this sub-agent — `None` when
+/// the call says `model` or its agent does. `agent_dirs` are the `agents` folders to read
+/// definitions from, the project's first: it is the one Claude Code takes when both define a name.
+pub fn with_default_model(input: &serde_json::Value, model: &str, agent_dirs: &[PathBuf]) -> Option<serde_json::Value> {
+    let object = input.as_object()?;
+    let asked = object.get("model").and_then(serde_json::Value::as_str).is_some_and(|named| !named.trim().is_empty());
+    if asked {
+        return None;
+    }
+    let agent = object.get("subagent_type").and_then(serde_json::Value::as_str).map(str::trim).filter(|name| !name.is_empty());
+    // A plugin's agent (`plugin:agent`): its definition is not read here, so it is left as defined.
+    let own = match agent {
+        None | Some("general-purpose") => false,
+        Some(name) => name.contains(':') || OWN_MODEL_BUILTINS.contains(&name) || defines_model(name, agent_dirs),
+    };
+    if own {
+        return None;
+    }
+    let mut updated = object.clone();
+    updated.insert("model".to_string(), serde_json::Value::String(model.to_string()));
+    Some(serde_json::Value::Object(updated))
+}
+
+/// The folders a run's agent definitions live in: the project's, then the account's Claude folder
+/// (`CLAUDE_CONFIG_DIR` of the run, as the hook saw it, or `~/.claude`).
+pub fn agent_dirs(project: &Path, claude_dir: Option<&Path>) -> Vec<PathBuf> {
+    let user = claude_dir.map(Path::to_path_buf).or_else(|| dirs::home_dir().map(|home| home.join(".claude")));
+    std::iter::once(project.join(".claude").join("agents")).chain(user.map(|dir| dir.join("agents"))).collect()
+}
+
+/// Whether the definition of `agent` (its frontmatter `name`, or its file name) names a `model`.
+fn defines_model(agent: &str, dirs: &[PathBuf]) -> bool {
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else { continue };
+        for path in entries.flatten().map(|entry| entry.path()) {
+            if path.extension().is_none_or(|ext| ext != "md") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            let stem = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default();
+            let front = frontmatter(&text);
+            if front_field(front, "name").unwrap_or(stem) == agent {
+                return front_field(front, "model").is_some();
+            }
+        }
+    }
+    false
+}
+
+fn frontmatter(text: &str) -> &str {
+    let Some(rest) = text.trim_start_matches('\u{feff}').strip_prefix("---") else { return "" };
+    rest.find("\n---").map_or("", |end| &rest[..end])
+}
+
+fn front_field<'a>(front: &'a str, key: &str) -> Option<&'a str> {
+    front
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            (name.trim() == key).then(|| value.trim().trim_matches(['"', '\'']))
+        })
+        .filter(|value| !value.is_empty())
+}
+
 // ------------------------------------------------------------------------------------ registry
 
 fn gates() -> &'static Mutex<HashMap<String, Gate>> {
@@ -193,7 +323,8 @@ fn gates() -> &'static Mutex<HashMap<String, Gate>> {
 #[derive(Debug, Clone)]
 pub struct Hook {
     pub id: String,
-    pub limit: usize,
+    /// `None` when the gate only gives the default model.
+    pub limit: Option<usize>,
     /// `<cf> subagents`, quoted for the shell Claude Code runs it in.
     pub command: String,
     /// `CODEFLOW_PORT`, `CODEFLOW_TOKEN` and [`GATE_ENV`].
@@ -213,29 +344,41 @@ impl Drop for Open {
     }
 }
 
-/// Opens a gate for a run when a limit is set and the hook can reach the app — `None` otherwise,
-/// and the run goes as it always did, with no hook at all.
+/// Opens a gate for a run when a limit or a default model applies to it — the chat turn's choice
+/// ([`within`]) over the settings — and the hook can reach the app. `None` otherwise, and the run
+/// goes as it always did, with no hook at all.
 pub fn open() -> Option<(Open, Hook)> {
-    let limit = limit()?;
+    let turn = TURN.try_with(Clone::clone).unwrap_or_default();
+    let (limit, model) = resolve(&turn, limit(), crate::claude::subagent_model());
+    if limit.is_none() && model.is_none() {
+        return None;
+    }
     let endpoint = crate::agentcli::shell_env();
     if endpoint.is_empty() {
         return None;
     }
+    let command = cf_hook_command("subagents")?;
+    let id = uuid::Uuid::new_v4().to_string();
+    gates().lock().ok()?.insert(id.clone(), Gate::new(limit, model));
+    let mut env = endpoint;
+    env.push((GATE_ENV.to_string(), id.clone()));
+    Some((Open { id: id.clone() }, Hook { id, limit, command, env }))
+}
+
+/// `<cf> <verb>`, quoted for the shell Claude Code runs a hook in. `None` while the app (and so the
+/// bundled `cf`) is not known.
+pub fn cf_hook_command(verb: &str) -> Option<String> {
     let cf = crate::ai_usage::app().and_then(crate::terminal::cf_binary)?;
     let path = cf.display().to_string();
     let quoted = if cfg!(windows) { format!("\"{path}\"") } else { format!("'{}'", path.replace('\'', "'\\''")) };
-    let id = uuid::Uuid::new_v4().to_string();
-    gates().lock().ok()?.insert(id.clone(), Gate::new(limit));
-    let mut env = endpoint;
-    env.push((GATE_ENV.to_string(), id.clone()));
-    Some((Open { id: id.clone() }, Hook { id, limit, command: format!("{quoted} subagents"), env }))
+    Some(format!("{quoted} {verb}"))
 }
 
 /// A fresh count for a gate, at the start of each spawn: a retried run starts with nothing going.
 pub fn reset(id: &str) {
     if let Ok(mut map) = gates().lock() {
         if let Some(gate) = map.get_mut(id) {
-            *gate = Gate::new(gate.limit);
+            *gate = Gate::new(gate.limit, gate.model);
         }
     }
 }
@@ -249,13 +392,17 @@ pub fn observe(id: &str, line: &[u8]) {
     }
 }
 
-/// The hook's question (`cf subagents`). A gate that is gone (the run ended) lets it through.
-pub fn admit(id: &str, call: &str) -> Result<(), String> {
-    let Ok(mut map) = gates().lock() else { return Ok(()) };
-    match map.get_mut(id) {
-        Some(gate) => gate.admit(call),
-        None => Ok(()),
-    }
+/// The hook's question (`cf subagents`): `Err` is the reason the call may not start, `Ok(Some)` the
+/// input it starts with instead (the default model added), `Ok(None)` the call as it is. A gate
+/// that is gone (the run ended) lets it through untouched.
+pub fn admit(id: &str, call: &str, input: Option<&serde_json::Value>, agent_dirs: &[PathBuf]) -> Result<Option<serde_json::Value>, String> {
+    let model = {
+        let Ok(mut map) = gates().lock() else { return Ok(None) };
+        let Some(gate) = map.get_mut(id) else { return Ok(None) };
+        gate.admit(call)?;
+        gate.model
+    };
+    Ok(model.zip(input).and_then(|(model, input)| with_default_model(input, model, agent_dirs)))
 }
 
 #[cfg(test)]
@@ -274,7 +421,7 @@ mod tests {
 
     #[test]
     fn several_calls_together_take_only_the_slots_there_are() {
-        let mut gate = Gate::new(2);
+        let mut gate = Gate::new(Some(2), None);
         // One message, three calls: their hooks arrive before any of them has started.
         assert!(gate.admit("a").is_ok());
         assert!(gate.admit("b").is_ok());
@@ -287,7 +434,7 @@ mod tests {
 
     #[test]
     fn a_finished_sub_agent_frees_its_slot() {
-        let mut gate = Gate::new(1);
+        let mut gate = Gate::new(Some(1), None);
         gate.admit("toolu_1").unwrap();
         // Captured shape (2.1.339): started in the background, its result at once, its end later.
         gate.observe(&started("t1", "toolu_1", true));
@@ -301,7 +448,7 @@ mod tests {
 
     #[test]
     fn ends_by_task_update_or_failure_and_a_foreground_result() {
-        let mut gate = Gate::new(3);
+        let mut gate = Gate::new(Some(3), None);
         for call in ["a", "b", "c"] {
             gate.admit(call).unwrap();
         }
@@ -317,7 +464,7 @@ mod tests {
 
     #[test]
     fn a_background_call_keeps_its_slot_when_its_result_comes_before_its_start() {
-        let mut gate = Gate::new(1);
+        let mut gate = Gate::new(Some(1), None);
         gate.admit("bg").unwrap();
         gate.observe(br#"{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"bg","name":"Agent","input":{"run_in_background":true}}]}}"#);
         gate.observe(&result("bg", false, "started"));
@@ -329,7 +476,7 @@ mod tests {
 
     #[test]
     fn tasks_it_never_let_through_change_nothing() {
-        let mut gate = Gate::new(1);
+        let mut gate = Gate::new(Some(1), None);
         // A long Bash is a task too; a stale one from a resumed session ends.
         gate.observe(&started("sh", "toolu_bash", true));
         gate.observe(&notified("sh", "stopped"));
@@ -351,6 +498,45 @@ mod tests {
 
     #[test]
     fn a_gate_that_is_gone_lets_calls_through() {
-        assert!(admit("no-such-gate", "a").is_ok());
+        assert_eq!(admit("no-such-gate", "a", None, &[]), Ok(None));
+    }
+
+    #[test]
+    fn a_gate_with_no_limit_admits_every_call() {
+        let mut gate = Gate::new(None, Some("haiku"));
+        for call in ["a", "b", "c"] {
+            assert!(gate.admit(call).is_ok());
+        }
+    }
+
+    #[test]
+    fn the_default_model_goes_only_where_nothing_named_one() {
+        let dir = std::env::temp_dir().join(format!("cf-subagent-gate-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("reviewer.md"), "---\nname: reviewer\nmodel: opus\n---\nRevisa.").unwrap();
+        std::fs::write(dir.join("helper.md"), "---\nname: helper\ndescription: x\n---\nAyuda.").unwrap();
+        let dirs = [dir.clone()];
+        let given = |input: serde_json::Value| with_default_model(&input, "haiku", &dirs).map(|updated| updated["model"].clone());
+
+        assert_eq!(given(serde_json::json!({"prompt": "p"})), Some(serde_json::json!("haiku")));
+        assert_eq!(given(serde_json::json!({"prompt": "p", "subagent_type": "general-purpose"})), Some(serde_json::json!("haiku")));
+        assert_eq!(given(serde_json::json!({"prompt": "p", "subagent_type": "helper"})), Some(serde_json::json!("haiku")));
+        assert_eq!(given(serde_json::json!({"prompt": "p", "model": "opus"})), None, "the call named one");
+        assert_eq!(given(serde_json::json!({"prompt": "p", "subagent_type": "reviewer"})), None, "its definition names one");
+        assert_eq!(given(serde_json::json!({"prompt": "p", "subagent_type": "Explore"})), None, "a built-in on its own model");
+        assert_eq!(given(serde_json::json!({"prompt": "p", "subagent_type": "plugin:agent"})), None, "a plugin's agent is left as defined");
+
+        let updated = with_default_model(&serde_json::json!({"prompt": "p", "description": "d"}), "sonnet", &dirs).unwrap();
+        assert_eq!(updated, serde_json::json!({"prompt": "p", "description": "d", "model": "sonnet"}), "the rest of the input is kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_turn_choice_wins_over_the_settings_and_falls_back_to_them() {
+        let choice = |model: Option<&str>, max: Option<usize>| TurnChoice { model: model.map(str::to_string), max };
+        assert_eq!(resolve(&TurnChoice::default(), Some(4), Some("sonnet")), (Some(4), Some("sonnet")));
+        assert_eq!(resolve(&choice(Some("haiku"), Some(2)), Some(4), Some("sonnet")), (Some(2), Some("haiku")));
+        assert_eq!(resolve(&choice(Some("inherit"), Some(0)), Some(4), Some("sonnet")), (None, None), "explicitly none");
+        assert_eq!(resolve(&choice(Some("gpt"), Some(500)), Some(4), Some("sonnet")), (Some(4), Some("sonnet")), "a stale value is the setting");
     }
 }

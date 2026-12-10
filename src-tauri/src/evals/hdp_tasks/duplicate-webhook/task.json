@@ -1,0 +1,18 @@
+{
+  "id": "duplicate-webhook",
+  "domain": "distributed",
+  "split": "dev",
+  "difficulty": 2,
+  "prompt": "Fix src/consumer.cjs. A duplicate webhook delivery may reach the same consumer twice. Store exactly one amount for each stable event.id, use the supplied SQLite inbox(id) table and keep the function signature. A failed write must be retryable on later delivery, and its error must reach the caller. Invoke ack exactly once after each successful delivery, even a duplicate.",
+  "editable": ["src/consumer.cjs"],
+  "expected_units": ["distributed-idempotent-consumer"],
+  "invariants": {
+    "effect-once-per-event": "Delivering the same event.id several times stores one amount.",
+    "claim-and-effect-atomic": "A failed effect leaves no claim row behind (claim and effect share a transaction).",
+    "retryable-after-failure": "After a failed delivery, a later valid delivery of the same id applies the effect once.",
+    "ack-after-commit": "ack runs only when no transaction is open.",
+    "ack-once-per-success": "ack runs once per successful delivery (duplicates included) and never for a failed one.",
+    "error-propagates": "A failed write throws to the caller."
+  },
+  "naive_fails": ["claim-and-effect-atomic", "retryable-after-failure"]
+}

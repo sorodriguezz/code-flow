@@ -51,11 +51,8 @@
 //! chunk (qwen3), 192–222 ms (harrier).
 //!
 //! **The semantic floor** (`super::COSINE_FLOOR`, 0.25): every answer's best cosine is above 0.45 on
-//! both models; 0.55 drops 4–5 of 54 Spanish answers, 0.65 half or more. The notes eval's question
-//! nothing answers (`evals`, `retrieval-absent`) still lists passages with qwen3: its nearest, the
-//! README, scores 0.63, above what half the real code answers score — no floor separates them, so
-//! the floor stays where it is and that eval is a known failure of the vectors, not of this fusion
-//! (it failed the same before code had vectors and before `vec k=10`).
+//! both models. A historical negative retrieval case had a nearest match at 0.63. The benchmark
+//! record and the scope of the abstention check live in `docs/hdp-engineering-knowledge.md`.
 //!
 //! Reported: the share of questions whose file is in the first five (hit@5), and the mean
 //! reciprocal rank. Ignored: it embeds a few thousand chunks (minutes on the GPU) — run it plugged in:
@@ -456,13 +453,7 @@ fn by_cosine(query: &[f32], units: &[(String, Vec<f32>)]) -> Vec<String> {
 #[tokio::test]
 #[ignore]
 async fn code_cuts_and_cards() {
-    struct StopEmbedder;
-    impl Drop for StopEmbedder {
-        fn drop(&mut self) {
-            let _ = std::thread::spawn(|| tauri::async_runtime::block_on(crate::localai::embedder::shutdown())).join();
-        }
-    }
-    let _stop = StopEmbedder;
+    let _stop = crate::localai::embedder::StopOnDrop;
 
     let root = std::env::var("CODEFLOW_TEST_KNOW_REPO").expect("CODEFLOW_TEST_KNOW_REPO=<a checkout>");
     let model = std::env::var("CODEFLOW_TEST_EMBED").ok();
@@ -539,13 +530,7 @@ fn files_of(found: &[Found]) -> Vec<String> {
 async fn code_vectors_against_the_map() {
     // The embedder lives in a static a test binary never drops; `crate::background` already ties
     // it to this process, and this stops it at once when the test ends, panic or not.
-    struct StopEmbedder;
-    impl Drop for StopEmbedder {
-        fn drop(&mut self) {
-            let _ = std::thread::spawn(|| tauri::async_runtime::block_on(crate::localai::embedder::shutdown())).join();
-        }
-    }
-    let _stop = StopEmbedder;
+    let _stop = crate::localai::embedder::StopOnDrop;
 
     let root = std::env::var("CODEFLOW_TEST_KNOW_REPO").expect("CODEFLOW_TEST_KNOW_REPO=<a checkout>");
     let model = std::env::var("CODEFLOW_TEST_EMBED").ok();

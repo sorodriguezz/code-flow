@@ -52,6 +52,7 @@ fn main() {
         "hook" => hook(&rest),
         "guard" => guard::run(),
         "subagents" => guard::subagents(),
+        "scope" => guard::scope(),
         // From outside the app: a script or a CI job starting a saved plan (see `outside`).
         "templates" | "run" | "status" if std::env::var("CODEFLOW_PORT").is_err() || verb != "status" => outside(&verb, &rest),
         "" => {

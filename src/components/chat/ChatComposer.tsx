@@ -14,6 +14,10 @@ import { ComposerNotice } from "./ComposerNotice";
 import { ChatCapabilities } from "./ChatCapabilities";
 import { ContextMeter, type ContextReading } from "./ContextMeter";
 import { AnswerLengthPicker } from "./AnswerLengthPicker";
+import { PermissionsPicker } from "./PermissionsPicker";
+import { SubagentsPicker } from "./SubagentsPicker";
+import type { ChatPermissions } from "../../lib/chatPermissions";
+import { SUBAGENTS_PROVIDER, type ChatSubagents } from "../../lib/chatSubagents";
 import { CavemanChip } from "./CavemanChip";
 import { McpMenu } from "./McpMenu";
 import type { ChatAttachment, SkillPick } from "../../lib/tauri/chatCommands";
@@ -94,7 +98,14 @@ export function ChatComposer({
   skillScope,
   mcpHeld,
   queue,
+  permissions,
+  subagents,
 }: {
+  /** «Restringido» or «Completo» for this conversation's turns (`lib/chatPermissions`). Absent
+   *  where there is no conversation to hold the choice yet, and on the ask box. */
+  permissions?: { value: ChatPermissions; onPick: (next: ChatPermissions) => void };
+  /** Claude's sub-agents for this conversation (`lib/chatSubagents`); drawn only on Claude. */
+  subagents?: { value: ChatSubagents | undefined; onPick: (next: ChatSubagents) => void };
   provider: string;
   /** The model this conversation runs on. Its own prop rather than read from the workspace routing:
    *  `chat_send` uses the conversation's row, so a chip sourced from the routing names one engine
@@ -489,7 +500,7 @@ export function ChatComposer({
               <DictationBar />
             </div>
           ) : (
-          <div className="flex items-center gap-1.5 px-0.5">
+          <div className="@container flex items-center gap-1.5 px-0.5">
             {/* `bound` is what makes this chip tell the truth: the conversation's engine, not the
                 workspace's chat routing. Without it the padlock lands on the provider the thread is
                 actually running on, because "locked" is computed against the routing. */}
@@ -560,6 +571,9 @@ export function ChatComposer({
                 held={mcpHeld}
               />
             )}
+
+            {permissions && <PermissionsPicker value={permissions.value} planMode={false} onPick={permissions.onPick} />}
+            {subagents && provider === SUBAGENTS_PROVIDER && <SubagentsPicker value={subagents.value} onPick={subagents.onPick} />}
 
             {/* Last of the four, and deliberately the one nearest the send button: it is the only
                 control here that describes what the *next* press will cost rather than how it will

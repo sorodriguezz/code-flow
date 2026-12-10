@@ -175,6 +175,11 @@ pub struct Memory {
     pub confirmed_at: Option<i64>,
     /// Approved and waiting for the user for any of the reasons above — the pane's «para revisar».
     pub needs_review: bool,
+    /// A workspace memory's other workspaces, besides `workspace_id`: it holds in each of them and
+    /// in no other ([`set_workspaces`]).
+    pub also_in: Vec<String>,
+    /// A `group` memory's group: it holds in every workspace of that group ([`set_group`]).
+    pub group_name: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -218,7 +223,8 @@ fn select_sql() -> String {
     format!(
         "SELECT {columns}, CASE WHEN m.status = 'approved' THEN COALESCE({VOUCHED_AT}, m.created_at) END, \
          (SELECT o.title FROM ai_memories o WHERE o.id = m.supersedes), \
-         (SELECT o.title FROM ai_memories o WHERE o.id = m.conflicts_with AND o.status != 'revoked') FROM ai_memories m"
+         (SELECT o.title FROM ai_memories o WHERE o.id = m.conflicts_with AND o.status != 'revoked'), \
+         (SELECT group_concat(w.workspace_id, ',') FROM ai_memory_workspaces w WHERE w.memory_id = m.id), m.group_name FROM ai_memories m"
     )
 }
 
@@ -245,6 +251,8 @@ fn row_to_memory(r: &rusqlite::Row<'_>) -> rusqlite::Result<Memory> {
     let on_request: bool = r.get(24)?;
     let approved_at: Option<i64> = r.get(25)?;
     let conflicts_with_title: Option<String> = r.get(27)?;
+    let also_in: Option<String> = r.get(28)?;
+    let group_name: Option<String> = r.get(29)?;
     let stale = is_stale(&status, &kind, approved_at, confirmed_at, created_at, now());
     // A clash with a memory since revoked is no clash: the title only comes back while it is live.
     let conflicts_with = conflicts_with.filter(|_| conflicts_with_title.is_some());
@@ -280,6 +288,8 @@ fn row_to_memory(r: &rusqlite::Row<'_>) -> rusqlite::Result<Memory> {
         conflicts_with_title,
         confirmed_at,
         needs_review,
+        also_in: also_in.map(|ids| ids.split(',').filter(|id| !id.is_empty()).map(str::to_string).collect()).unwrap_or_default(),
+        group_name,
     })
 }
 
@@ -657,7 +667,7 @@ pub fn propose(conn: &Connection, input: NewMemory) -> Result<(Memory, Remembere
 /// seems to say something else about the same thing is recorded as `conflicts_with`, for the user to
 /// settle («¿reemplaza a …?») rather than leave both riding along ([`review::clash`]).
 fn mark_clash(conn: &Connection, memory: Memory) -> Result<Memory, String> {
-    if memory.supersedes.is_some() {
+    if memory.supersedes.is_some() || memory.scope == GROUP_SCOPE {
         return Ok(memory);
     }
     let place = Place {
@@ -768,7 +778,12 @@ fn where_of(filter: &Filter, values: &mut Vec<SqlValue>) -> String {
     for (column, value) in [("workspace_id", &filter.workspace_id), ("project_id", &filter.project_id)] {
         if let Some(value) = value.as_ref().filter(|v| !v.is_empty()) {
             let n = push(values, SqlValue::Text(value.clone()));
-            place.push(format!("m.{column} = ?{n}"));
+            // A workspace memory shared with this workspace is one of its memories too.
+            place.push(if column == "workspace_id" && filter.project_id.as_deref().is_none_or(str::is_empty) {
+                format!("(m.workspace_id = ?{n} OR (m.scope = 'workspace' AND EXISTS (SELECT 1 FROM ai_memory_workspaces w WHERE w.memory_id = m.id AND w.workspace_id = ?{n})) OR (m.scope = 'group' AND m.group_name = (SELECT g.memory_group FROM workspaces g WHERE g.id = ?{n})))")
+            } else {
+                format!("m.{column} = ?{n}")
+            });
         }
     }
     if !place.is_empty() {
@@ -886,6 +901,141 @@ pub fn edit(conn: &Connection, id: &str, patch: Patch, by: By) -> Result<Memory,
         supersede_older(conn, id).map_err(|e| e.to_string())?;
     }
     get(conn, id).map_err(|e| e.to_string())?.ok_or_else(|| "memory vanished".to_string())
+}
+
+/// Makes `id` a workspace memory that holds in exactly `workspaces` (the first is its own, the rest
+/// [`Memory::also_in`]) — one, two, several, never «all», which is what global is for. A global or
+/// workspace memory can be moved this way; a project's belongs to its repository and cannot. Every
+/// id must be a workspace that exists. Recorded in the memory's history.
+pub fn set_workspaces(conn: &Connection, id: &str, workspaces: &[String], by: By) -> Result<Memory, String> {
+    let current = get(conn, id).map_err(|e| e.to_string())?.ok_or("memory not found")?;
+    if !matches!(current.scope.as_str(), "global" | "workspace" | "group") {
+        return Err("a repository's memory belongs to its repository; only global and workspace memories choose their workspaces".to_string());
+    }
+    let mut chosen: Vec<String> = Vec::new();
+    for ws in workspaces.iter().map(|w| w.trim()).filter(|w| !w.is_empty()) {
+        if !chosen.iter().any(|c| c == ws) {
+            chosen.push(ws.to_string());
+        }
+    }
+    let Some(own) = chosen.first().cloned() else { return Err("choose at least one workspace".to_string()) };
+    for ws in &chosen {
+        let exists = conn.query_row("SELECT 1 FROM workspaces WHERE id = ?1", params![ws], |_| Ok(())).optional().map_err(|e| e.to_string())?.is_some();
+        if !exists {
+            return Err(format!("workspace {ws} does not exist"));
+        }
+    }
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    tx.execute("UPDATE ai_memories SET scope = 'workspace', workspace_id = ?1, project_id = NULL, group_name = NULL, updated_at = ?2 WHERE id = ?3", params![own, now(), id])
+        .map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM ai_memory_workspaces WHERE memory_id = ?1", params![id]).map_err(|e| e.to_string())?;
+    for ws in chosen.iter().skip(1) {
+        tx.execute("INSERT INTO ai_memory_workspaces (memory_id, workspace_id) VALUES (?1, ?2)", params![id, ws]).map_err(|e| e.to_string())?;
+    }
+    revise_as(&tx, id, "moved", &current.title, &current.body, by.actor, by.on_request).map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    get(conn, id).map_err(|e| e.to_string())?.ok_or_else(|| "memory vanished".to_string())
+}
+
+/// Makes `id` global again, dropping the workspaces it was shared with.
+pub fn set_global(conn: &Connection, id: &str, by: By) -> Result<Memory, String> {
+    let current = get(conn, id).map_err(|e| e.to_string())?.ok_or("memory not found")?;
+    if !matches!(current.scope.as_str(), "global" | "workspace" | "group") {
+        return Err("a repository's memory belongs to its repository".to_string());
+    }
+    conn.execute("UPDATE ai_memories SET scope = 'global', workspace_id = NULL, project_id = NULL, group_name = NULL, updated_at = ?1 WHERE id = ?2", params![now(), id]).map_err(|e| e.to_string())?;
+    conn.execute("DELETE FROM ai_memory_workspaces WHERE memory_id = ?1", params![id]).map_err(|e| e.to_string())?;
+    revise_as(conn, id, "moved", &current.title, &current.body, by.actor, by.on_request).map_err(|e| e.to_string())?;
+    get(conn, id).map_err(|e| e.to_string())?.ok_or_else(|| "memory vanished".to_string())
+}
+
+/// The scope of a memory that holds in every workspace of a group ([`set_group`]).
+pub const GROUP_SCOPE: &str = "group";
+
+/// The longest a group's name may be — a label such as «Trabajo», not a sentence.
+const MAX_GROUP_NAME_CHARS: usize = 60;
+
+/// A group's name as stored: trimmed, and `None` when nothing is left.
+fn group_name_of(raw: &str) -> Result<Option<String>, String> {
+    let name = raw.trim();
+    if name.chars().count() > MAX_GROUP_NAME_CHARS {
+        return Err(format!("a group's name is at most {MAX_GROUP_NAME_CHARS} characters"));
+    }
+    Ok((!name.is_empty()).then(|| name.to_string()))
+}
+
+/// Makes `id` hold in every workspace of `group` — «Trabajo», «Personal» — the ones added to it
+/// later included: what separates the rules of work from the ones of home, where
+/// [`set_workspaces`] names the workspaces one by one. A global, workspace or group memory can be
+/// moved this way; a repository's cannot. Recorded in the memory's history.
+pub fn set_group(conn: &Connection, id: &str, group: &str, by: By) -> Result<Memory, String> {
+    let current = get(conn, id).map_err(|e| e.to_string())?.ok_or("memory not found")?;
+    if !matches!(current.scope.as_str(), "global" | "workspace" | "group") {
+        return Err("a repository's memory belongs to its repository; only global and workspace memories move to a group".to_string());
+    }
+    let group = group_name_of(group)?.ok_or("name the group")?;
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    tx.execute(
+        "UPDATE ai_memories SET scope = ?1, workspace_id = NULL, project_id = NULL, group_name = ?2, updated_at = ?3 WHERE id = ?4",
+        params![GROUP_SCOPE, group, now(), id],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM ai_memory_workspaces WHERE memory_id = ?1", params![id]).map_err(|e| e.to_string())?;
+    revise_as(&tx, id, "moved", &current.title, &current.body, by.actor, by.on_request).map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    get(conn, id).map_err(|e| e.to_string())?.ok_or_else(|| "memory vanished".to_string())
+}
+
+/// One workspace and the group it is in, `None` when it is in none.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceGroup {
+    pub workspace_id: String,
+    pub group: Option<String>,
+}
+
+/// Every workspace and its group, in the order the workspaces are listed.
+pub fn workspace_groups(conn: &Connection) -> rusqlite::Result<Vec<WorkspaceGroup>> {
+    let mut stmt = conn.prepare("SELECT id, memory_group FROM workspaces ORDER BY sort_order, name")?;
+    let rows = stmt.query_map([], |r| Ok(WorkspaceGroup { workspace_id: r.get(0)?, group: r.get(1)? }))?.collect();
+    rows
+}
+
+/// The group `workspace` is in, if any.
+pub fn group_of_workspace(conn: &Connection, workspace: &str) -> rusqlite::Result<Option<String>> {
+    conn.query_row("SELECT memory_group FROM workspaces WHERE id = ?1", params![workspace], |r| r.get(0)).optional().map(Option::flatten)
+}
+
+/// Puts `workspace` in `group` (empty: in none). Its group's memories hold there from now on, and
+/// the ones of the group it left stop holding.
+pub fn set_workspace_group(conn: &Connection, workspace: &str, group: &str) -> Result<(), String> {
+    let group = group_name_of(group)?;
+    let changed = conn
+        .execute("UPDATE workspaces SET memory_group = ?1 WHERE id = ?2", params![group, workspace])
+        .map_err(|e| e.to_string())?;
+    if changed == 0 {
+        return Err(format!("workspace {workspace} does not exist"));
+    }
+    Ok(())
+}
+
+/// Before `workspace` is deleted: a workspace memory it owns that also holds elsewhere moves to the
+/// next of its workspaces instead of going with the cascade; the rest go, as before.
+pub fn rehome_before_workspace_delete(conn: &Connection, workspace: &str) -> rusqlite::Result<()> {
+    let ids: Vec<String> = conn
+        .prepare("SELECT m.id FROM ai_memories m WHERE m.scope = 'workspace' AND m.workspace_id = ?1 AND EXISTS (SELECT 1 FROM ai_memory_workspaces w WHERE w.memory_id = m.id AND w.workspace_id != ?1)")?
+        .query_map(params![workspace], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for id in ids {
+        let next: String = conn.query_row(
+            "SELECT workspace_id FROM ai_memory_workspaces WHERE memory_id = ?1 AND workspace_id != ?2 ORDER BY rowid LIMIT 1",
+            params![id, workspace],
+            |r| r.get(0),
+        )?;
+        conn.execute("UPDATE ai_memories SET workspace_id = ?1 WHERE id = ?2", params![next, id])?;
+        conn.execute("DELETE FROM ai_memory_workspaces WHERE memory_id = ?1 AND workspace_id = ?2", params![id, next])?;
+    }
+    Ok(())
 }
 
 /// `approved` | `revoked` | `candidate`.
@@ -1037,7 +1187,9 @@ pub fn expire(conn: &Connection) -> rusqlite::Result<()> {
 const IN_SCOPE: &str = "m.status = 'approved'
        AND (m.expires_at IS NULL OR m.expires_at >= ?4)
        AND (m.scope = 'global'
-            OR (m.scope = 'workspace' AND ?1 IS NOT NULL AND m.workspace_id = ?1)
+            OR (m.scope = 'workspace' AND ?1 IS NOT NULL AND (m.workspace_id = ?1
+                OR EXISTS (SELECT 1 FROM ai_memory_workspaces w WHERE w.memory_id = m.id AND w.workspace_id = ?1)))
+            OR (m.scope = 'group' AND ?1 IS NOT NULL AND m.group_name = (SELECT g.memory_group FROM workspaces g WHERE g.id = ?1))
             OR (m.scope IN ('project', 'task') AND ?2 IS NOT NULL AND m.project_id = ?2))
        AND (?3 = 0 OR m.local_only = 0)";
 
@@ -1104,7 +1256,8 @@ pub fn relevant_with(
             "task" => 0,
             "project" => 1,
             "workspace" => 2,
-            _ => 3,
+            GROUP_SCOPE => 3,
+            _ => 4,
         };
         // Preferences hold for every question; the rest earn their place by matching it.
         let preference = if m.kind == "preference" { 0 } else { 1 };

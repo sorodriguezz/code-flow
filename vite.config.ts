@@ -396,6 +396,7 @@ export default defineConfig(async () => ({
     //
     // The spread is not decoration: `exclude` replaces vitest's defaults rather than extending
     // them, so writing the pattern on its own would quietly put `node_modules` back in the scan.
-    exclude: [...configDefaults.exclude, "**/.claude/**"],
+    // The HDP lab's task fixtures run on `node:test`, by the lab's own runner — not vitest's.
+    exclude: [...configDefaults.exclude, "**/.claude/**", "src-tauri/src/evals/hdp_tasks/**"],
   },
 }));

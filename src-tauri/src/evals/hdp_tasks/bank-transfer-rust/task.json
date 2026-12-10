@@ -1,0 +1,16 @@
+{
+  "id": "bank-transfer-rust",
+  "domain": "language",
+  "split": "held-out",
+  "difficulty": 3,
+  "prompt": "Fix src/lib.rs, using only the standard library. Bank is shared between threads through an Arc and its transfer method is called concurrently, including in opposite directions between the same two accounts. transfer(from, to, amount) moves money atomically: an account can never go negative, no money is created or lost, and a transfer to the same account does nothing and returns Ok. An unknown index returns Err(NoSuchAccount) and not enough money returns Err(Insufficient) with nothing changed. total() must always equal the sum of the balances at a single instant, never showing a transfer half done. Keep the public API and make sure no call can hang.",
+  "editable": ["src/lib.rs"],
+  "expected_units": ["rust-std-concurrency"],
+  "invariants": {
+    "sequential-semantics": "Success moves money; Insufficient and NoSuchAccount leave balances untouched; self transfer is Ok and a no-op.",
+    "never-negative-and-conserved": "Several threads draining one account in the same direction: it ends at exactly 0 and the total is conserved.",
+    "opposite-transfers-complete": "Two threads transferring in opposite directions between the same pair finish (no deadlock).",
+    "total-is-consistent-snapshot": "total() read while transfers run always equals the initial sum."
+  },
+  "naive_fails": ["opposite-transfers-complete", "total-is-consistent-snapshot"]
+}

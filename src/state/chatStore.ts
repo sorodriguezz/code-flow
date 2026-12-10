@@ -1,4 +1,5 @@
 import { permissionsArg, type ChatPermissions } from "../lib/chatPermissions";
+import { parseChatSubagents, subagentsArg, type ChatSubagents } from "../lib/chatSubagents";
 import { parseTurnUsage } from "../lib/wsChatTurnNotes";
 import {
   collectEditorContext,
@@ -77,6 +78,7 @@ import {
 } from "./chatQueueStore";
 import {
   cancelQuotaResume,
+  hasQuotaResume,
   registerQuotaResumeHandler,
   scheduleQuotaResumeIfLimited,
   type QuotaResumeEntry,
@@ -100,6 +102,8 @@ const retryAfterStop = new Set<string>();
 
 /** Conversations whose running turn was paused rather than stopped — see `pause`. */
 const pausing = new Set<string>();
+/** «Enviar ahora»: the queued message to send the moment a pause lands, by conversation. */
+const sendNowAfterPause = new Map<string, { projectId: string; itemId: string }>();
 
 /** Puts images back on a conversation's composer — a question that never ran, or a queued one
  *  taken back into the box — without doubling one that is already there. */
@@ -647,6 +651,8 @@ interface ConversationPrefs {
   plan?: boolean;
   /** Only «Completo» is stored: «Restringido» is the default and needs no entry. */
   permissions?: ChatPermissions;
+  /** «Subagentes», when the conversation chose anything — see `lib/chatSubagents`. */
+  subagents?: ChatSubagents;
 }
 let prefsLoad: Promise<void> | null = null;
 let prefsTimer: ReturnType<typeof setTimeout> | null = null;
@@ -677,6 +683,8 @@ function parsePrefs(raw: string | null): Record<string, ConversationPrefs> {
       if (typeof v.effort === "string" && v.effort) prefs.effort = v.effort;
       if (v.plan === true) prefs.plan = true;
       if (v.permissions === "full") prefs.permissions = "full";
+      const subagents = parseChatSubagents(v.subagents);
+      if (subagents) prefs.subagents = subagents;
       out[id] = prefs;
     }
   } catch {
@@ -695,6 +703,7 @@ export function loadConversationPrefs(): Promise<void> {
         const effortByConversation = { ...s.effortByConversation };
         const planByConversation = { ...s.planByConversation };
         const permissionsByConversation = { ...s.permissionsByConversation };
+        const subagentsByConversation = { ...s.subagentsByConversation };
         for (const [id, prefs] of Object.entries(stored)) {
           if (prefs.engine && !(id in engineByConversation))
             engineByConversation[id] = prefs.engine;
@@ -704,12 +713,15 @@ export function loadConversationPrefs(): Promise<void> {
             planByConversation[id] = true;
           if (prefs.permissions && !(id in permissionsByConversation))
             permissionsByConversation[id] = prefs.permissions;
+          if (prefs.subagents && !(id in subagentsByConversation))
+            subagentsByConversation[id] = prefs.subagents;
         }
         return {
           engineByConversation,
           effortByConversation,
           planByConversation,
           permissionsByConversation,
+          subagentsByConversation,
         };
       });
     })();
@@ -742,6 +754,7 @@ async function writePrefs(): Promise<void> {
     ...Object.keys(s.effortByConversation),
     ...Object.keys(s.planByConversation),
     ...Object.keys(s.permissionsByConversation),
+    ...Object.keys(s.subagentsByConversation),
   ]);
   const entries: [string, ConversationPrefs][] = [];
   for (const id of ids) {
@@ -752,6 +765,8 @@ async function writePrefs(): Promise<void> {
       prefs.effort = s.effortByConversation[id];
     if (s.planByConversation[id]) prefs.plan = true;
     if (s.permissionsByConversation[id] === "full") prefs.permissions = "full";
+    const subagents = subagentsArg(s.subagentsByConversation[id]);
+    if (subagents) prefs.subagents = subagents;
     if (Object.keys(prefs).length > 0) entries.push([id, prefs]);
   }
   await setSetting(
@@ -769,6 +784,13 @@ interface ChatState {
   loadPause: (conversationId: string) => Promise<void>;
   /** «Pausar»: stops the running turn, keeping its session and what it left half done. */
   pause: (conversationId: string) => void;
+  /**
+   * «Enviar ahora» on a queued message: pauses the running turn and, once it has stopped, sends that
+   * message as the turn that carries on — the queue behind it follows. With nothing running it is
+   * just sent. A turn waiting on its sub-agents reads nothing until they finish, so this is how a
+   * message gets in front of it.
+   */
+  sendQueuedNow: (projectId: string, conversationId: string, itemId: string) => void;
   /** «Continuar»: the turn that carries on, told it was paused. The queue a pause held goes after it. */
   continuePaused: (projectId: string, conversationId: string) => Promise<void>;
   /** When a paused conversation carries on by itself (ms since the epoch), or `0` for never. */
@@ -795,6 +817,10 @@ interface ChatState {
    *  `lib/chatPermissions`. Rides every turn of that conversation that is not a plan turn. */
   permissionsByConversation: Record<string, ChatPermissions>;
   setPermissions: (conversationId: string, permissions: ChatPermissions) => void;
+  /** «Subagentes», per conversation — absent is «Como en Ajustes». See `lib/chatSubagents`. Rides
+   *  every turn of that conversation. */
+  subagentsByConversation: Record<string, ChatSubagents>;
+  setSubagents: (conversationId: string, subagents: ChatSubagents) => void;
   /**
    * Asks `message` in `conversationId` — the conversation the assistant tab names, created on its
    * first question.
@@ -946,6 +972,36 @@ export const useChatStore = create<ChatState>((set, get) => ({
     void useAiRunStore.getState().pause(runId);
   },
 
+  sendQueuedNow: (projectId, conversationId, itemId) => {
+    const session = get().byConversation[conversationId];
+    if (!session?.sending) {
+      const taken = takeQueuedChatMessage(queueOf(conversationId), itemId);
+      if (!taken) return;
+      releaseChatQueue(queueOf(conversationId));
+      get().send(projectId, conversationId, taken.text, taken.skill ?? null, taken.attachments ?? []);
+      return;
+    }
+    const runId = session.runId;
+    if (!runId || sendNowAfterPause.has(conversationId)) return;
+    const key = queueOf(conversationId);
+    const item = queuedMessages(key).find((queued) => queued.id === itemId);
+    if (!item) return;
+    void retractQueued(item).then((retracted) => {
+      if (!retracted) {
+        pushSuccessToast(translate("chat.queueSteerTooLate"));
+        return;
+      }
+      const live = get().byConversation[conversationId];
+      if (!live?.sending) {
+        get().sendQueuedNow(projectId, conversationId, itemId);
+        return;
+      }
+      if (live.runId !== runId || sendNowAfterPause.has(conversationId)) return;
+      sendNowAfterPause.set(conversationId, { projectId, itemId });
+      get().pause(conversationId);
+    });
+  },
+
   continuePaused: async (projectId, conversationId) => {
     await get().ensureLoaded(projectId, conversationId);
     const session = get().byConversation[conversationId];
@@ -972,6 +1028,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   effortByConversation: {},
   planByConversation: {},
   permissionsByConversation: {},
+  subagentsByConversation: {},
   attachments: {},
   editing: {},
 
@@ -1154,6 +1211,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         plan,
         collectEditorContext(projectId, trimmed),
         permissionsArg(get().permissionsByConversation[conversationId], plan),
+        subagentsArg(get().subagentsByConversation[conversationId]),
       ),
     )
       .then((reply) => {
@@ -1228,6 +1286,21 @@ export const useChatStore = create<ChatState>((set, get) => ({
         });
         // Read aloud when the user asked for answers to be (Settings › Voz y sonido).
         speakAnswer(reply.text, workspaceId ?? null);
+        const sendNow = sendNowAfterPause.get(conversationId);
+        sendNowAfterPause.delete(conversationId);
+        const waiting = queuedMessages(queueOf(conversationId));
+        const sendNowWaiting = waiting.some((item) => item.id === sendNow?.itemId);
+        if (sendNow && sendNowWaiting) {
+          get().sendQueuedNow(sendNow.projectId, conversationId, sendNow.itemId);
+          return;
+        }
+        // A pause can land as a normal answer rather than a cancellation (the CLI hands back what
+        // it had when its background work was stopped): the queue still waits, like after a Stop.
+        if (pausing.delete(conversationId)) {
+          holdChatQueue(queueOf(conversationId), "stopped");
+          void get().loadPause(conversationId);
+          return;
+        }
         // Past the user's own line (the threshold in the meter's card), Claude's own `/compact`
         // goes next, ahead of anything queued — the button's path, run by itself. Never after a
         // `/compact`: the session it leaves still carries the CLI's own prompt, and a line set
@@ -1297,6 +1370,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
             retry: { text: trimmed, attachments: files.length > 0 ? files : undefined, skill: skill ?? undefined },
           });
         }
+        const sendNow = sendNowAfterPause.get(conversationId);
+        sendNowAfterPause.delete(conversationId);
         const trace = snapshotTrace(runId);
         settle((session) => ({
           ...session,
@@ -1333,6 +1408,19 @@ export const useChatStore = create<ChatState>((set, get) => ({
           // must not be reconciled against the history list.
           persisted: session.persisted || !cancelled,
         }));
+        // «Enviar ahora»: the pause has landed, so the message that asked for it goes now, ahead of
+        // the rest of the queue. Not after a failure that was not the pause: the queue holds then.
+        if (sendNow && cancelled) {
+          void get()
+            .loadPause(conversationId)
+            .finally(() => {
+              const taken = takeQueuedChatMessage(queueOf(conversationId), sendNow.itemId);
+              if (!taken) return;
+              releaseChatQueue(queueOf(conversationId));
+              set((s) => ({ pauses: { ...s.pauses, [conversationId]: null } }));
+              get().send(sendNow.projectId, conversationId, taken.text, taken.skill ?? null, taken.attachments ?? []);
+            });
+        }
         // What the stopped or failed turn left changed on disk: attached to the bubble just filed, so
         // the review under it appears like a finished turn's, and keyed to the stored row so a
         // reload does not draw it twice. Best effort — no changes (or no answer) is no review.
@@ -1385,6 +1473,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       .finally(() => {
         // A retry asked for as the turn finished on its own is not a retry of the next Stop.
         retryAfterStop.delete(conversationId);
+        sendNowAfterPause.delete(conversationId);
         // Nor is a pause that came too late: the turn answered, and there is nothing to carry on.
         pausing.delete(conversationId);
         runToConversation.delete(runId);
@@ -1398,7 +1487,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     const key = queueOf(conversationId);
     const command = opts?.command;
     const busy = get().byConversation[conversationId]?.sending ?? false;
-    if (!busy && queuedMessages(key).length === 0) {
+    if (!busy && queuedMessages(key).length === 0 && !hasQuotaResume(key)) {
       if (command?.id === "clear") get().clearContext(conversationId);
       else get().send(projectId, conversationId, trimmed, opts?.skill ?? null, opts?.files);
       return;
@@ -1762,6 +1851,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
         s.planByConversation;
       const { [conversationId]: _permissions, ...permissionsByConversation } =
         s.permissionsByConversation;
+      const { [conversationId]: _subagents, ...subagentsByConversation } =
+        s.subagentsByConversation;
       const { [conversationId]: _editing, ...editing } = s.editing;
       return {
         byConversation,
@@ -1770,6 +1861,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         effortByConversation,
         planByConversation,
         permissionsByConversation,
+        subagentsByConversation,
         editing,
       };
     });
@@ -1810,6 +1902,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
   setPermissions: (conversationId, permissions) => {
     set((s) => ({
       permissionsByConversation: { ...s.permissionsByConversation, [conversationId]: permissions },
+    }));
+    persistPrefs();
+  },
+
+  setSubagents: (conversationId, subagents) => {
+    set((s) => ({
+      subagentsByConversation: { ...s.subagentsByConversation, [conversationId]: subagents },
     }));
     persistPrefs();
   },

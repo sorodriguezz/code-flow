@@ -235,7 +235,20 @@ async fn aborting_stops_the_turn_that_runs_and_the_one_that_queues_before_any_fo
             work.len() == 2 && work.iter().any(|i| i.intelligence.phase == "running") && work.iter().any(|i| i.intelligence.phase == "queued")
         })
         .await;
-    assert_eq!((host.slots().running(), host.slots().waiting()), (1, 1));
+    // The task's phase says "queued" a moment before its wait is registered with the slots.
+    const SETTLE: Duration = Duration::from_secs(5);
+    const POLL: Duration = Duration::from_millis(5);
+    let settled = tokio::time::timeout(SETTLE, async {
+        let mut now = (host.slots().running(), host.slots().waiting());
+        while now != (1, 1) {
+            tokio::time::sleep(POLL).await;
+            now = (host.slots().running(), host.slots().waiting());
+        }
+    })
+    .await;
+    let counts = (host.slots().running(), host.slots().waiting());
+    assert!(settled.is_ok(), "one turn runs and one waits: {counts:?}");
+    assert_eq!(counts, (1, 1));
     let folders: Vec<String> = state.items.iter().filter(|i| i.kind == "work").map(|i| i.worktree_path.clone()).collect();
     assert!(folders.iter().all(|f| Path::new(f).exists()));
 
