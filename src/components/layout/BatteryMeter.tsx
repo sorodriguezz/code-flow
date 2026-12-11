@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Battery, BatteryCharging, BatteryFull, BatteryLow, BatteryWarning, Leaf, Plug } from "lucide-react";
+import { Leaf, Plug, Zap } from "lucide-react";
 import { useT } from "../../state/languageStore";
 import { useDismissOnOutside } from "../../lib/useDismissOnOutside";
 import { batterySeverity, formatRunway, usePowerStore } from "../../state/powerStore";
@@ -108,7 +108,6 @@ export function BatteryMeter() {
   // Floored, not rounded: 99.6% reading as 100 would claim a full battery that is not, and the
   // direction that matters here is the one it is heading in.
   const percent = Math.floor(Math.max(0, Math.min(100, status.percent)));
-  const Icon = iconFor(status.charging, status.plugged_in, severity, percent);
   const motion = motionFor(status.charging, severity, justUnplugged);
 
   // "Plugged in" alone would leave the reader wondering why the number is not climbing. The OS says
@@ -140,8 +139,16 @@ export function BatteryMeter() {
           TINT[severity] ?? "text-[var(--cf-text-muted)]"
         }`}
       >
-        <Icon size={14} className={`shrink-0 ${motion}`} />
-        <span>{percent}%</span>
+        {/* The number lives inside the battery and the outline is the meter (user, 2026-12-10). */}
+        <BatteryGlyph percent={percent} severity={severity} className={`shrink-0 ${motion}`} />
+        <span className="sr-only">{percent}%</span>
+        {/* Three power states, three marks, none claiming the others: charging is the bolt, on mains
+            and holding is a plug, running down is the battery alone. */}
+        {status.charging ? (
+          <Zap size={11} aria-hidden className="shrink-0" style={{ color: "var(--cf-accent)" }} />
+        ) : (
+          status.plugged_in && percent < 99 && <Plug size={11} aria-hidden className="shrink-0" />
+        )}
         {/* Saving: a leaf, in the success green, so a slower app explains itself at a glance. */}
         {level > 0 && <Leaf size={12} aria-hidden className="shrink-0 text-[var(--cf-success)]" />}
       </button>
@@ -220,31 +227,86 @@ export function BatteryMeter() {
   );
 }
 
-/** Which glyph to draw.
- *
- * **Being on mains always changes the icon**, whether or not the battery is taking charge. That is
- * the whole job of this widget and it was got wrong first time round: plugged-in-but-not-charging
- * fell through to the plain battery, so plugging the cable in changed nothing on screen and the
- * widget looked broken. It is not a rare state either — macOS reports exactly it ("AC attached; not
- * charging") whenever optimised charging, a charge limit or an underpowered adapter is holding the
- * battery where it is.
- *
- * So the three power states get three different glyphs, and none of them claims the others:
- * charging is the bolt, on-mains-and-idle is a plug, and running down is a battery whose fill says
- * how far down. */
-function iconFor(
-  charging: boolean,
-  pluggedIn: boolean,
-  severity: ReturnType<typeof batterySeverity>,
-  percent: number,
-) {
-  if (charging) return BatteryCharging;
-  // Full is only drawn on mains, and only when it really is full: a machine plugged in at 80% is
-  // charging or holding, not full, and an icon that says otherwise is one people learn to distrust.
-  if (pluggedIn) return percent >= 99 ? BatteryFull : Plug;
-  if (severity === "critical") return BatteryWarning;
-  if (severity === "low") return BatteryLow;
-  return Battery;
+/** Half the height of a digit, as a share of the font size (the system UI fonts' cap height is ~0.7). */
+const DIGIT_HALF_CAP = 0.355;
+
+// The battery body, in a 30×16 box: a 26×14 rounded body with its nub on the right.
+const BODY = { x: 1, y: 1, w: 26, h: 14, r: 3.5 };
+
+/** The two halves of the outline, both from the middle of the left side to the middle of the right
+ *  one — one over the top, one under the bottom — so the stroke fills left to right on both edges
+ *  at once, the way the charge sits inside a battery. */
+function outlineHalves(): [string, string] {
+  const { x, y, w, h, r } = BODY;
+  const mid = y + h / 2;
+  return [
+    `M${x},${mid} V${y + r} A${r},${r} 0 0 1 ${x + r},${y} H${x + w - r} A${r},${r} 0 0 1 ${x + w},${y + r} V${mid}`,
+    `M${x},${mid} V${y + h - r} A${r},${r} 0 0 0 ${x + r},${y + h} H${x + w - r} A${r},${r} 0 0 0 ${x + w},${y + h - r} V${mid}`,
+  ];
+}
+const HALVES = outlineHalves();
+
+/** The meter's colour: the accent, unless the battery is low enough that the warning matters more. */
+const METER: Record<ReturnType<typeof batterySeverity>, string> = {
+  normal: "var(--cf-accent)",
+  low: "var(--cf-warning)",
+  critical: "var(--cf-danger)",
+};
+
+/**
+ * The battery with its percentage written inside, and the outline painted in the accent up to the
+ * same percentage; the rest of the outline stays as a grey track. At 99 % and over the nub lights
+ * too. `stroke="var(--cf-accent)"` is an attribute on purpose: it is what the neon rule matches.
+ */
+function BatteryGlyph({
+  percent,
+  severity,
+  className,
+}: {
+  percent: number;
+  severity: ReturnType<typeof batterySeverity>;
+  className?: string;
+}) {
+  const colour = METER[severity];
+  const full = percent >= 99;
+  const { x, y, w, h } = BODY;
+  const fontSize = percent === 100 ? 7.6 : 9;
+  return (
+    <svg width={30} height={16} viewBox="0 0 30 16" aria-hidden className={className} style={{ overflow: "visible" }}>
+      {HALVES.map((d) => (
+        <path key={`t${d}`} d={d} fill="none" stroke="var(--cf-border-strong)" strokeWidth={1.4} />
+      ))}
+      {percent > 0 &&
+        HALVES.map((d) => (
+          <path
+            key={`m${d}`}
+            d={d}
+            fill="none"
+            stroke={colour}
+            strokeWidth={1.6}
+            strokeLinecap="round"
+            pathLength={100}
+            strokeDasharray={`${percent} 100`}
+          />
+        ))}
+      <rect x={x + w + 1} y={y + 4.5} width={1.8} height={5} rx={0.9} fill={full ? colour : "var(--cf-border-strong)"} />
+      {/* Centred on the digits themselves: the baseline sits half a cap height below the middle
+          of the body. `dominant-baseline: central` centres the em box instead, which carries the
+          descender space and drew the number low; letter-spacing would leave a trailing gap and
+          push it sideways, so there is none — "100" gets a smaller size instead. */}
+      <text
+        x={x + w / 2}
+        y={y + h / 2 + DIGIT_HALF_CAP * fontSize}
+        textAnchor="middle"
+        fontSize={fontSize}
+        fontWeight={650}
+        fill="currentColor"
+        style={{ fontVariantNumeric: "tabular-nums" }}
+      >
+        {percent}
+      </text>
+    </svg>
+  );
 }
 
 /** Which of the four animations the icon is wearing, if any.

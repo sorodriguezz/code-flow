@@ -425,7 +425,10 @@ function EmbeddingStatus({ workspaceId, overview }: { workspaceId: string; overv
         {embeddingModel && <span className={chipClass(running ? "accent" : indexed > 0 ? "ok" : "neutral")}>{t(state)}</span>}
       </div>
       {vectorizing ? (
-        <VectorizingLine done={vectorizing.done} total={vectorizing.total} etaSecs={vectorizing.etaSecs} paused={vectorizing.paused} />
+        <>
+          {vectorizing.checking && <span className="text-[11px] text-[var(--cf-text-muted)]">{t("engines.vectorChecking")}</span>}
+          <VectorizingLine done={vectorizing.done} total={vectorizing.total} etaSecs={vectorizing.etaSecs} paused={vectorizing.paused} />
+        </>
       ) : embeddingModel ? (
         <span className="text-[11px] text-[var(--cf-text-muted)]">
           {t("knowledge.embeddingIndexed", { n: indexed })}

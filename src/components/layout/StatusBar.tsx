@@ -78,7 +78,9 @@ function SidebarFoldButton() {
  */
 function FoldSlot() {
   return (
-    <div className="flex w-14 shrink-0 justify-center">
+    // Two pixels up from the bar's centre line (user, 2026-12-10: «déjalo un poco más arriba»): the
+    // glyph sat low beside the repository's name.
+    <div className="relative -top-0.5 flex w-14 shrink-0 justify-center">
       <SidebarFoldButton />
     </div>
   );

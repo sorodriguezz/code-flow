@@ -688,11 +688,15 @@ function MeetingPanel({
         label: t("meetings.saveVoice"),
         icon: Mic,
         onClick: () => {},
+        // Saved voices pile up: past a handful, a search box and a list of bounded height instead
+        // of a menu as tall as the screen. The new-voice entries stay above it whatever is typed.
+        searchPlaceholder: voices.length > 6 ? t("meetings.searchVoice") : undefined,
         children: [
           ...(speaker.name.trim() || key === "me"
             ? [
                 {
                   label: key === "me" ? t("meetings.saveAsMe") : t("meetings.saveAsNew", { name }),
+                  pinned: true,
                   onClick: () =>
                     void meetingsSaveVoice({ meetingId: meeting.id, key, name: key === "me" ? t("meetings.speaker.me") : name, isMe: key === "me" })
                       .then(() => {
@@ -702,11 +706,12 @@ function MeetingPanel({
                       .catch((e) => pushErrorToast(String(e))),
                 },
               ]
-            : [{ label: t("meetings.nameFirst"), onClick: () => setRenaming(key) }]),
+            : [{ label: t("meetings.nameFirst"), pinned: true, onClick: () => setRenaming(key) }]),
           ...(key !== "me"
             ? [
                 {
                   label: t("meetings.thisIsMe"),
+                  pinned: true,
                   onClick: () =>
                     void meetingsSaveVoice({ meetingId: meeting.id, key, name: t("meetings.speaker.me"), isMe: true })
                       .then(reload)
@@ -714,8 +719,9 @@ function MeetingPanel({
                 },
               ]
             : []),
-          ...voices.map((voice) => ({
+          ...voices.map((voice, i) => ({
             label: t("meetings.addToVoice", { name: voice.name }),
+            separated: i === 0,
             onClick: () =>
               void meetingsSaveVoice({ meetingId: meeting.id, key, name: voice.name, isMe: voice.isMe, voiceId: voice.id })
                 .then(() => {

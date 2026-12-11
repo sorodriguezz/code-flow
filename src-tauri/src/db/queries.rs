@@ -1005,6 +1005,12 @@ pub fn link_project_bitbucket(
     Ok(())
 }
 
+/// Records the remote URL a project was last linked from (see `relink_renamed_repo`).
+pub fn set_project_remote_url(conn: &Connection, id: &str, remote_url: &str) -> rusqlite::Result<()> {
+    conn.execute("UPDATE projects SET remote_url = ?1 WHERE id = ?2", params![remote_url, id])?;
+    Ok(())
+}
+
 /// Clears every VCS link — Azure DevOps, GitHub, GitLab *and* Bitbucket — on a project. A project is linked
 /// to at most one host at a time, so "disconnect" wipes whichever one is set without the caller
 /// needing to know which provider it was.

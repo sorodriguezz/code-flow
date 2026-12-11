@@ -43,19 +43,51 @@ export function ToolInstallRow({ tool, highlighted }: { tool: ToolStatus; highli
       id={`cf-installation-${tool.id}`}
       className={`scroll-m-3 space-y-2 rounded-lg border bg-[var(--cf-surface)] px-3 py-2.5 ${highlighted ? "border-[var(--cf-accent)]" : "border-[var(--cf-border)]"}`}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
-          {/* A column of one width in every row, so the status chips line up down the list. */}
-          <h5 title={tool.label} className="w-44 shrink-0 truncate text-[13px] font-medium text-[var(--cf-text)]">{tool.label}</h5>
-          {running ? (
-            <span className={chipClass("neutral")}><Loader2 size={11} className="animate-spin" />{t("toolSetup.installing")}</span>
-          ) : tool.installed ? (
-            <span className={chipClass("ok")}><CircleCheck size={11} />{t("toolSetup.installed")}</span>
-          ) : (
-            <span className={chipClass("warn")}><CircleAlert size={11} />{t("toolSetup.missing")}</span>
+      {/* Name and state together; what was found or what installs it below; the actions close the
+          card at its bottom right, next to the path, instead of floating beside the name. */}
+      <div className="flex min-w-0 items-center gap-2">
+        <h5 title={tool.label} className="min-w-0 truncate text-[13px] font-medium text-[var(--cf-text)]">{tool.label}</h5>
+        {running ? (
+          <span className={chipClass("neutral")}><Loader2 size={11} className="animate-spin" />{t("toolSetup.installing")}</span>
+        ) : tool.installed ? (
+          <span className={chipClass("ok")}><CircleCheck size={11} />{t("toolSetup.installed")}</span>
+        ) : (
+          <span className={chipClass("warn")}><CircleAlert size={11} />{t("toolSetup.missing")}</span>
+        )}
+      </div>
+      {tool.manualPath && (
+        <p className="flex min-w-0 items-center gap-1.5 text-[11px] text-[var(--cf-text-muted)]">
+          <span className="shrink-0">{t("toolSetup.manualPath")}</span>
+          <code className="min-w-0 select-text truncate font-mono" title={tool.manualPath}>{tool.manualPath}</code>
+          <button type="button" onClick={() => void clearPath(tool.id)} title={t("toolSetup.clearPath")} aria-label={t("toolSetup.clearPath")} className="shrink-0 rounded p-0.5 hover:bg-[var(--cf-hover)]">
+            <X size={11} />
+          </button>
+        </p>
+      )}
+      {!tool.installed && (tool.command ? (
+        <code className="block select-text break-all rounded-md bg-[var(--cf-sunken)] px-2 py-1.5 font-mono text-[11px] text-[var(--cf-text-muted)]">
+          {tool.command}
+        </code>
+      ) : (
+        <p className="text-[12px] text-[var(--cf-text-muted)]">{t("toolSetup.noCommand")}</p>
+      ))}
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+        <div className="min-w-0 flex-1">
+          {tool.installed && tool.detail && (
+            <p className="select-text break-all font-mono text-[11px] text-[var(--cf-text-muted)]">{tool.detail}</p>
+          )}
+          {!tool.installed && prerequisite && (
+            <p className="flex flex-wrap gap-x-2 text-[11px] text-[var(--cf-warning)]">
+              {t("toolSetup.needs", { program: prerequisite })}
+              {prerequisiteId && canOpenPrerequisite && (
+                <button type="button" onClick={() => openToolInstallations(prerequisiteId)} className="text-[var(--cf-accent)] hover:underline">
+                  {t("installations.prerequisite")}
+                </button>
+              )}
+            </p>
           )}
         </div>
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
           {tool.url && (
             <Button size="sm" variant="ghost" onClick={() => void openExternalUrl(tool.url)}>
               <ExternalLink size={12} />{t("toolSetup.page")}
@@ -82,35 +114,6 @@ export function ToolInstallRow({ tool, highlighted }: { tool: ToolStatus; highli
           )}
         </div>
       </div>
-      {tool.manualPath && (
-        <p className="flex min-w-0 items-center gap-1.5 text-[11px] text-[var(--cf-text-muted)]">
-          <span className="shrink-0">{t("toolSetup.manualPath")}</span>
-          <code className="min-w-0 select-text truncate font-mono" title={tool.manualPath}>{tool.manualPath}</code>
-          <button type="button" onClick={() => void clearPath(tool.id)} title={t("toolSetup.clearPath")} aria-label={t("toolSetup.clearPath")} className="shrink-0 rounded p-0.5 hover:bg-[var(--cf-hover)]">
-            <X size={11} />
-          </button>
-        </p>
-      )}
-      {tool.installed && tool.detail && (
-        <p className="select-text break-all font-mono text-[11px] text-[var(--cf-text-muted)]">{tool.detail}</p>
-      )}
-      {!tool.installed && (tool.command ? (
-        <code className="block select-text break-all rounded-md bg-[var(--cf-sunken)] px-2 py-1.5 font-mono text-[11px] text-[var(--cf-text-muted)]">
-          {tool.command}
-        </code>
-      ) : (
-        <p className="text-[12px] text-[var(--cf-text-muted)]">{t("toolSetup.noCommand")}</p>
-      ))}
-      {!tool.installed && prerequisite && (
-        <p className="flex flex-wrap gap-x-2 text-[11px] text-[var(--cf-warning)]">
-          {t("toolSetup.needs", { program: prerequisite })}
-          {prerequisiteId && canOpenPrerequisite && (
-            <button type="button" onClick={() => openToolInstallations(prerequisiteId)} className="text-[var(--cf-accent)] hover:underline">
-              {t("installations.prerequisite")}
-            </button>
-          )}
-        </p>
-      )}
       {running && lastLine && <p className="truncate font-mono text-[11px] text-[var(--cf-text-muted)]">{lastLine}</p>}
       {!running && tool.installed && result?.outcome === "done" && (
         <p role="status" className="text-[11px] text-[var(--cf-text-muted)]">{t("installations.afterInstall")}</p>

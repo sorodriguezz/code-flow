@@ -199,7 +199,9 @@ function LimitRow({ limit, narrowed }: { limit: QuotaLimit; narrowed: Set<string
             // shrinking away from it. Not rounded like the label: a hairline is a truer picture of
             // 0.4% used than either an empty bar or a visible sliver.
             width: `${Math.min(100, Math.max(0, used))}%`,
-            backgroundColor: BAR_COLOUR[severityOf(used)],
+            // Calm, the session wears the accent and every other window its pair, as the rail's
+            // ring does (`lib/accentPair`); the warnings are the same for both.
+            backgroundColor: severityOf(used) === "normal" && limit.kind !== "session" ? "var(--cf-accent-pair)" : BAR_COLOUR[severityOf(used)],
           }}
         />
       </div>

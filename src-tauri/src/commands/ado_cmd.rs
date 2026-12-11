@@ -590,7 +590,98 @@ pub async fn list_pull_requests_page(
 ) -> Result<ado::PrPage, String> {
     let project = load_project(&db, &project_id)?;
     let link = linked_repo(&project)?;
-    fetch_pr_page(&link, ado::PrListScope::parse(scope.as_deref()), page.unwrap_or(1)).await
+    let (scope, page) = (ado::PrListScope::parse(scope.as_deref()), page.unwrap_or(1));
+    match fetch_pr_page(&link, scope, page).await {
+        // The linked repository is gone. When the repo's own remote now names another one on the
+        // same host (it was renamed or moved), follow it once instead of failing on every refresh.
+        Err(e) if is_not_found(&e) => match relink_renamed_repo(&db, &project_id) {
+            Ok(Some(fresh)) => fetch_pr_page(&fresh, scope, page).await,
+            _ => Err(e),
+        },
+        other => other,
+    }
+}
+
+/// A host's "this repository doesn't exist (for you)". Every provider's error starts
+/// `<Host> returned <status>`.
+fn is_not_found(error: &str) -> bool {
+    error.contains(" returned 404")
+}
+
+/// The repository the project's own remotes name now, on the same host and under the same
+/// credential as `current` — `origin` first, like auto-linking. `None` when no remote does.
+///
+/// Only the same host/org/workspace: following a remote to another one would need a credential the
+/// user never gave this project, and a link to a different host is a choice, not a rename.
+fn same_host_link_from_remotes(
+    current: &LinkedRepo,
+    urls: &[&str],
+    github_hosts: &[String],
+    gitlab_hosts: &[String],
+) -> Option<LinkedRepo> {
+    urls.iter().find_map(|url| match current {
+        LinkedRepo::Azure { org, .. } => ado::detect_from_remote_url(url)
+            .filter(|d| d.org.eq_ignore_ascii_case(org))
+            // The connected spelling of the org stays, as `auto_link_project` writes it.
+            .map(|d| LinkedRepo::Azure { org: org.clone(), project: d.project, repo_id: d.repo }),
+        LinkedRepo::GitHub { host, .. } => github::detect_from_remote_url(url, github_hosts)
+            .filter(|d| d.host.eq_ignore_ascii_case(host))
+            .map(|d| LinkedRepo::GitHub { host: host.clone(), owner: d.owner, repo: d.repo }),
+        LinkedRepo::GitLab { host, .. } => gitlab::detect_from_remote_url(url, gitlab_hosts)
+            .filter(|d| d.host.eq_ignore_ascii_case(host))
+            .map(|d| LinkedRepo::GitLab { host: host.clone(), project: d.project }),
+        LinkedRepo::Bitbucket { workspace, .. } => bitbucket::detect_from_remote_url(url)
+            .filter(|d| d.workspace.eq_ignore_ascii_case(workspace))
+            .map(|d| LinkedRepo::Bitbucket { workspace: workspace.clone(), repo: d.repo }),
+    })
+}
+
+/// Re-links a project whose linked repository no longer exists to the one its Git remote names
+/// now — a repository renamed or moved on its host after the project was linked. The link is
+/// written once, when the project is linked, and never read back from the remote, so a rename used
+/// to leave every pull-request call failing with a 404 until the user unlinked and linked again.
+///
+/// Runs only after the host said the linked repository doesn't exist, so a link the user chose by
+/// hand that still works is never touched. `Ok(None)` when the remote names the same repository
+/// (it really is gone, or the token can't see it) or none on this host.
+fn relink_renamed_repo(db: &State<'_, Db>, project_id: &str) -> Result<Option<LinkedRepo>, String> {
+    let project = load_project(db, project_id)?;
+    let current = linked_repo(&project)?;
+    let Ok(remotes) = git::remotes::list_remotes(&project.local_path) else { return Ok(None) };
+    let mut urls: Vec<&str> = remotes.iter().filter(|r| r.name == "origin").map(|r| r.url.as_str()).collect();
+    urls.extend(remotes.iter().filter(|r| r.name != "origin").map(|r| r.url.as_str()));
+    let (github_hosts, gitlab_hosts) = (github_known_hosts(db)?, gitlab_known_hosts(db)?);
+    let Some((fresh, remote_url)) = urls
+        .iter()
+        .find_map(|url| same_host_link_from_remotes(&current, &[url], &github_hosts, &gitlab_hosts).map(|link| (link, strip_userinfo(url))))
+    else {
+        return Ok(None);
+    };
+    if repo_key(&fresh) == repo_key(&current) {
+        return Ok(None);
+    }
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    match &fresh {
+        LinkedRepo::Azure { org, project, repo_id } => queries::link_project_ado(&conn, project_id, org, project, repo_id),
+        LinkedRepo::GitHub { host, owner, repo } => queries::link_project_github(&conn, project_id, owner, repo, host),
+        LinkedRepo::GitLab { host, project } => queries::link_project_gitlab(&conn, project_id, project, host),
+        LinkedRepo::Bitbucket { workspace, repo } => queries::link_project_bitbucket(&conn, project_id, workspace, repo),
+    }
+    .map_err(|e| e.to_string())?;
+    queries::set_project_remote_url(&conn, project_id, &remote_url).map_err(|e| e.to_string())?;
+    Ok(Some(fresh))
+}
+
+/// A remote URL without the `user@` (or `user:secret@`) an HTTPS remote may carry.
+fn strip_userinfo(url: &str) -> String {
+    for scheme in ["https://", "http://"] {
+        if let Some(rest) = url.strip_prefix(scheme) {
+            let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+            let host = authority.rsplit('@').next().unwrap_or(authority);
+            return format!("{scheme}{host}/{path}");
+        }
+    }
+    url.to_string()
 }
 
 /// One pull request, read directly from its host — what opens a PR that isn't on the loaded page
@@ -4826,5 +4917,38 @@ mod tests {
             landed.push(findings[k].id.clone());
         }
         assert_eq!(landed, vec!["F-002", "F-001"]);
+    }
+
+    #[test]
+    fn a_renamed_azure_repo_is_followed_on_the_same_org() {
+        let current = LinkedRepo::Azure { org: "MyOrg".into(), project: "Shop".into(), repo_id: "Old.Name".into() };
+        let urls = ["https://myorg@dev.azure.com/myorg/Shop/_git/New.Name"];
+        let fresh = same_host_link_from_remotes(&current, &urls, &[], &[]).expect("same org");
+        // The connected spelling of the org stays.
+        assert_eq!(repo_key(&fresh), "azure:myorg/shop/new.name");
+        assert!(matches!(fresh, LinkedRepo::Azure { ref org, .. } if org == "MyOrg"));
+    }
+
+    #[test]
+    fn a_remote_on_another_org_or_host_is_not_followed() {
+        let current = LinkedRepo::Azure { org: "myorg".into(), project: "Shop".into(), repo_id: "Old".into() };
+        assert!(same_host_link_from_remotes(&current, &["https://dev.azure.com/other/Shop/_git/New"], &[], &[]).is_none());
+        assert!(same_host_link_from_remotes(&current, &["https://github.com/acme/new"], &["github.com".into()], &[]).is_none());
+        let gh = LinkedRepo::GitHub { host: "github.com".into(), owner: "acme".into(), repo: "old".into() };
+        let fresh = same_host_link_from_remotes(&gh, &["git@github.com:acme/new.git"], &["github.com".into()], &[]).expect("same host");
+        assert_eq!(repo_key(&fresh), "github:github.com/acme/new");
+    }
+
+    #[test]
+    fn only_a_missing_repository_triggers_the_relink() {
+        assert!(is_not_found("Azure DevOps returned 404 Not Found: TF401019: The Git repository with name or identifier X does not exist"));
+        assert!(!is_not_found("Azure DevOps returned 401 Unauthorized"));
+    }
+
+    #[test]
+    fn the_saved_remote_url_carries_no_user() {
+        assert_eq!(strip_userinfo("https://me@dev.azure.com/o/p/_git/r"), "https://dev.azure.com/o/p/_git/r");
+        assert_eq!(strip_userinfo("https://me:tok@github.com/a/b.git"), "https://github.com/a/b.git");
+        assert_eq!(strip_userinfo("git@github.com:a/b.git"), "git@github.com:a/b.git");
     }
 }

@@ -3,6 +3,7 @@ import { getSettings, setSetting } from "../lib/tauri/commands";
 import { withAccentTransition } from "../lib/themeTransition";
 import { watchSettings } from "../lib/settingsSync";
 import { isMac } from "../lib/platform";
+import { accentPair } from "../lib/accentPair";
 
 export interface AccentOption {
   id: string;
@@ -174,6 +175,8 @@ export const useAccentStore = create<AccentState>((set, get) => ({
     const option = findOption(get().accentId);
     const hex = resolvedTheme === "dark" ? option.dark : option.light;
     document.documentElement.style.setProperty("--cf-accent", hex);
+    // The plan-limit rings' second colour, the weekly window's (`lib/accentPair`).
+    document.documentElement.style.setProperty("--cf-accent-pair", accentPair(hex));
     paintNeon(get().neon, get().neonLevel, resolvedTheme);
   },
 }));

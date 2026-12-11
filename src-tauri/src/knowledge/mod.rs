@@ -1125,21 +1125,39 @@ const GIVE_UP_AFTER: usize = 3;
 /// wholesale — a vector that is its text's is kept, one that is not is replaced. The lowest
 /// priority there is: it stops for the user's pause, battery saving or another model, and goes on
 /// at the next pass from where it was (what is checked stays checked).
-async fn verify_old_vectors(space: &embed::Space, keys: &[String]) {
+async fn verify_old_vectors(workspace_id: Option<&str>, space: &embed::Space, keys: &[String]) {
     let (mut checked, mut replaced) = (0usize, 0usize);
+    let started = std::time::Instant::now();
+    let mut released = false;
     loop {
         let switched = NEXT.lock().ok().is_some_and(|next| next.as_ref().is_some_and(|(_, wanted)| wanted.name != space.name));
-        if switched || PAUSED.load(Ordering::SeqCst) || (crate::power::saving(2) && !ASKED.load(Ordering::SeqCst)) {
+        if switched || (crate::power::saving(2) && !ASKED.load(Ordering::SeqCst)) {
             break;
         }
+        // Paused by the user: held here, its row and its «Reanudar» still on screen, like the pass
+        // before it. It used to end the pass instead — the row went away with the only button that
+        // could resume it, and the pause stayed on for the rest of the session (user, 2026-12-10).
+        if PAUSED.load(Ordering::SeqCst) {
+            if !released {
+                released = true;
+                crate::localai::embedder::shutdown().await;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            continue;
+        }
+        released = false;
         let policy = vector_policy();
-        let batch = match index::global() {
-            Ok(index) => index::unchecked_vectors(&index, &space.name, keys, 32, policy).unwrap_or_default(),
+        let (batch, left) = match index::global() {
+            Ok(index) => (
+                index::unchecked_vectors(&index, &space.name, keys, 32, policy).unwrap_or_default(),
+                index::count_unchecked_vectors(&index, &space.name, keys, policy).unwrap_or(0),
+            ),
             Err(_) => break,
         };
         if batch.is_empty() {
             break;
         }
+        set_progress(Some(Vectorizing { checking: true, ..Vectorizing::now(workspace_id, &space.name, checked, checked + left, started.elapsed()) }));
         let texts: Vec<String> = batch.iter().map(|(_, text, _)| text.clone()).collect();
         let fresh = match space.embed_documents(&texts).await {
             Ok(fresh) if fresh.len() == batch.len() => fresh,
@@ -1201,6 +1219,17 @@ async fn vectorize_pass(scope: &Scope, space: &embed::Space) {
                 released = true;
                 crate::localai::embedder::shutdown().await;
             }
+            // A pass that starts while paused has shown nothing yet: its row, held, so there is a
+            // «Reanudar» to press — without it the pass waited unseen for the rest of the session.
+            if vectorizing().is_none() {
+                let left = index::global()
+                    .ok()
+                    .and_then(|index| index::count_pending_vectors(&index, &space.name, &keys, vector_policy()).ok())
+                    .unwrap_or(0);
+                if left > 0 {
+                    set_progress(Some(Vectorizing::now(scope.workspace_id.as_deref(), &space.name, done, done + left, started.elapsed())));
+                }
+            }
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
             continue;
         }
@@ -1230,7 +1259,9 @@ async fn vectorize_pass(scope: &Scope, space: &embed::Space) {
             if !skipped.is_empty() {
                 crate::applog::warn(&format!("knowledge: vectorizing done; {skipped_chunks} passages the embedder refused were left without a vector"));
             }
-            verify_old_vectors(space, &keys).await;
+            // The last batch's count, which was only shown before it ran.
+            set_progress(Some(Vectorizing::now(scope.workspace_id.as_deref(), &space.name, done, done, started.elapsed())));
+            verify_old_vectors(scope.workspace_id.as_deref(), space, &keys).await;
             return;
         }
         set_progress(Some(Vectorizing::now(scope.workspace_id.as_deref(), &space.name, done, done + left.saturating_sub(skipped_chunks), started.elapsed())));
@@ -1323,12 +1354,16 @@ pub struct Vectorizing {
     pub eta_secs: Option<u64>,
     /// Held by the user ([`pause_vectorizing`]): no batch runs and the embedder is let go.
     pub paused: bool,
+    /// Past the new passages: checking the vectors stored before 3.0.5 ([`verify_old_vectors`]),
+    /// with `done`/`total` counting those. Shown as its own step — it used to run under the last
+    /// count of the pass, which sat at «768 / 775 · faltan ~3 s» for minutes (user, 2026-12-10).
+    pub checking: bool,
 }
 
 impl Vectorizing {
     fn now(workspace_id: Option<&str>, space: &str, done: usize, total: usize, elapsed: Duration) -> Self {
         let eta_secs = (done > 0).then(|| (elapsed.as_secs_f64() / done as f64 * total.saturating_sub(done) as f64).round() as u64);
-        Vectorizing { workspace_id: workspace_id.map(str::to_string), space: space.to_string(), done, total, eta_secs, paused: PAUSED.load(Ordering::SeqCst) }
+        Vectorizing { workspace_id: workspace_id.map(str::to_string), space: space.to_string(), done, total, eta_secs, paused: PAUSED.load(Ordering::SeqCst), checking: false }
     }
 }
 

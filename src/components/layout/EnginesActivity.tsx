@@ -166,7 +166,7 @@ export function EnginesActivity() {
             {vectorizing && (
               <>
                 <div className="mt-2 flex items-center gap-2 border-t border-[var(--cf-border)] pt-2">
-                  <p className="min-w-0 flex-1 text-[12px] font-semibold">{t("engines.vectorizing")}</p>
+                  <p className="min-w-0 flex-1 text-[12px] font-semibold">{t(vectorizing.checking ? "engines.vectorChecking" : "engines.vectorizing")}</p>
                   <Tooltip label={t(vectorizing.paused ? "engines.vectorizingResume" : "engines.vectorizingPause")}>
                     <button
                       type="button"

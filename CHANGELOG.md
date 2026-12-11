@@ -16,6 +16,24 @@ Cómo usarlo:
   y el workflow deja un aviso.
 -->
 
+## 3.0.10
+
+### 🐛 Corregido
+
+- **Los pull requests vuelven a cargar después de renombrar un repositorio.** Si un repositorio cambiaba de nombre (o de proyecto) en Azure DevOps, GitHub, GitLab o Bitbucket después de vincularlo, CodeFlow seguía pidiendo los pull requests con el nombre viejo, y cada actualización dejaba un error «404 Not Found» por repositorio en el registro de errores. Ahora, cuando el servicio dice que el repositorio ya no existe, CodeFlow mira el remoto de Git de tu copia local y, si apunta a otro repositorio de la misma organización, se vincula a ese solo y sigue cargando. Un vínculo que hiciste a mano y que funciona no se toca.
+- **Pausar la vectorización ya no la hace desaparecer.** Si la pausabas mientras se revisaban los vectores antiguos, la fila se iba del panel de motores junto con el botón «Reanudar», y la pausa seguía activa hasta reiniciar la app. Ahora la fila se queda en pausa con su botón para reanudar, también cuando una pasada empieza estando en pausa.
+
+### 🚀 Mejorado
+
+- **Nuevos indicadores de límites en la barra lateral.** Cada cuenta es ahora un solo anillo partido en dos: arriba la sesión (arco corto, en tu color de acento) y abajo la semana (arco largo, en un color pareja que se calcula a partir de tu acento y combina con él). Los arcos muestran lo que te queda y se vacían a medida que usas, y se ponen amarillos o rojos cuando te acercas al límite, cada uno por su cuenta. Al pasar el puntero por un arco, ese arco se ilumina apenas (el otro se atenúa) y aparece lo que queda de esa ventana («5 horas · 82 % restante»); al hacer clic se abre el detalle completo (con letra más compacta), que antes salía al pasar el puntero. Con el acento neón encendido, los dos arcos brillan, cada uno en su color. En Ajustes, las barras semanales también usan el color pareja.
+- **El planeta del Navegador toma tu color de acento.** Antes era una esfera azul fija. Ahora es un planeta de líneas en tu acento (el contorno y los meridianos que giran) sobre fondo oscuro, como los demás íconos de la barra lateral pero con color. Con el neón encendido, también brilla.
+- **Los botones de la barra lateral se tiñen con tu acento al pasar el puntero.** Antes el fondo se ponía gris. Ahora toma un tono suave de tu color de acento, y el ícono también.
+- **La batería muestra el porcentaje adentro y su borde es el medidor.** En la barra de estado, el número va dentro del ícono de la batería y el contorno se pinta con tu color de acento hasta el mismo porcentaje, de izquierda a derecha por arriba y por abajo; lo que falta queda en gris. Con poca batería el borde pasa a amarillo y con muy poca a rojo, como antes. Cargando aparece un rayo y enchufado sin cargar un enchufe al lado; la hoja del ahorro de batería sigue ahí. Con el neón encendido, el borde brilla.
+- **Las tarjetas de Instalaciones están más ordenadas.** El estado («Instalado» / «No instalado») va junto al nombre de la herramienta, y los botones («Página oficial», «Elegir ubicación…», «Instalar») quedan abajo a la derecha de la tarjeta, al lado de la ruta, en vez de flotar a la altura del nombre.
+- **«Recordar voz» ya no ocupa toda la pantalla cuando tienes muchas voces guardadas.** Con más de seis voces, el submenú trae un buscador y una lista de altura acotada con scroll. «Como mi voz» y «Es mi voz» quedan siempre visibles arriba, y Enter elige la voz que buscaste, no la primera opción fija.
+- **El acento neón (macOS, modo oscuro) ahora brilla en todas partes donde está el acento.** Antes se quedaban apagados los checks marcados, las barras de progreso y de límites, los bordes de las tarjetas seleccionadas, la línea de la pestaña activa, los íconos y gráficos dibujados en el acento, los enlaces de las notas y del markdown, y los anillos de límites del riel. Los tintes suaves del acento (fondos de selección) siguen sin brillo, como antes.
+- **La vectorización ya no parece pegada en el 99 %.** Al terminar los pasajes nuevos, CodeFlow revisa los vectores guardados antes de la 3.0.5, y eso puede tardar unos minutos. Mientras tanto, la barra se quedaba en el último número (por ejemplo «768 / 775 · faltan ~3 s»). Ahora llega al total y después muestra «Revisando vectores guardados antes» con su propio avance y tiempo restante.
+
 ## 3.0.9
 
 ### 🐛 Corregido

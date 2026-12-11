@@ -430,7 +430,8 @@ export function AppRail() {
                     : `text-[var(--cf-text-muted)] ${
                       lifted
                         ? "bg-[var(--cf-surface-raised)] text-[var(--cf-text)]"
-                        : "hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)]"
+                        // A light wash of the accent under the pointer (user, 2026-12-10), the glyph in it.
+                        : "hover:bg-[color-mix(in_oklab,var(--cf-accent)_12%,transparent)] hover:text-[var(--cf-accent)]"
                       }`
               }`}
             >
@@ -542,7 +543,7 @@ export function AppRail() {
                 const box = e.currentTarget.getBoundingClientRect();
                 setMenu({ x: box.left, y: box.top, heading: t("rail.more"), items: moreMenu() });
               }}
-              className="flex h-7 w-9 shrink-0 items-center justify-center rounded-lg text-[var(--cf-text-muted)] transition-colors hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)]"
+              className="flex h-7 w-9 shrink-0 items-center justify-center rounded-lg text-[var(--cf-text-muted)] transition-colors hover:bg-[color-mix(in_oklab,var(--cf-accent)_12%,transparent)] hover:text-[var(--cf-accent)]"
             >
               <Ellipsis size={16} />
             </button>
@@ -630,7 +631,7 @@ function BrowserButton() {
         type="button"
         onClick={() => showBrowser()}
         aria-label={t("browser.railButton")}
-        className="cf-browser-btn group flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-[var(--cf-hover)]"
+        className="cf-browser-btn group flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-[color-mix(in_oklab,var(--cf-accent)_12%,transparent)]"
       >
         <BrowserGlyph />
       </button>
@@ -646,7 +647,7 @@ const meridianValues = (offset: number) =>
 const MERIDIANS = [0, Math.PI / 3, (2 * Math.PI) / 3].map(meridianValues);
 
 /**
- * «Navegador»'s own mark: a small coloured globe that turns, in place of the grey outline it was
+ * «Navegador»'s own mark: a small globe drawn in the accent that turns, in place of the grey outline it was
  * (user, 2026-12-04: «se ve muy monótono en comparación al pensamiento y los de límites»). Next to
  * the assistant's animated mark and the quota rings, a flat glyph read as disabled. It turns slowly
  * at every motion level but `off`, and the hover lifts it with a glow (`.cf-browser-btn` in
@@ -657,22 +658,16 @@ function BrowserGlyph() {
   const turn = useMotionLevel() === "full" ? "9s" : "14s";
   return (
     <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden className="cf-browser-globe">
+      {/* Drawn in the accent, lines only (user, 2026-12-10: picked option «Contorno» of a mock-up
+          for «rediséñame el planeta con el color del acento»): a dark sphere, its outline and the
+          turning meridians in the accent — the rail's line icons, alive. */}
       <defs>
-        <linearGradient id="cf-globe-fill" x1="4" y1="3" x2="20" y2="21" gradientUnits="userSpaceOnUse">
-          <stop offset="0" stopColor="#38bdf8" />
-          <stop offset="0.55" stopColor="#3b82f6" />
-          <stop offset="1" stopColor="#6366f1" />
-        </linearGradient>
-        <radialGradient id="cf-globe-shine" cx="8.5" cy="7.5" r="9" gradientUnits="userSpaceOnUse">
-          <stop offset="0" stopColor="#fff" stopOpacity="0.55" />
-          <stop offset="1" stopColor="#fff" stopOpacity="0" />
-        </radialGradient>
         <clipPath id="cf-globe-clip">
           <circle cx="12" cy="12" r="8.5" />
         </clipPath>
       </defs>
-      <circle cx="12" cy="12" r="8.5" fill="url(#cf-globe-fill)" />
-      <g clipPath="url(#cf-globe-clip)" fill="none" stroke="#fff" strokeOpacity="0.75" strokeWidth="1.1">
+      <circle cx="12" cy="12" r="8.5" style={{ fill: "var(--cf-surface-raised)" }} />
+      <g clipPath="url(#cf-globe-clip)" fill="none" strokeWidth="1.1" style={{ stroke: "var(--cf-accent)" }}>
         <path d="M3.5 12h17M5 7.6h14M5 16.4h14" strokeOpacity="0.5" />
         {MERIDIANS.map((values, i) => (
           <ellipse key={i} cx="12" cy="12" rx={values.split(";")[0]} ry="8.5">
@@ -680,8 +675,7 @@ function BrowserGlyph() {
           </ellipse>
         ))}
       </g>
-      <circle cx="12" cy="12" r="8.5" fill="url(#cf-globe-shine)" />
-      <circle cx="12" cy="12" r="8.5" fill="none" stroke="#1e3a8a" strokeOpacity="0.35" strokeWidth="0.8" />
+      <circle cx="12" cy="12" r="8.5" fill="none" strokeWidth="1.2" style={{ stroke: "var(--cf-accent)" }} />
     </svg>
   );
 }

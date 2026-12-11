@@ -33,6 +33,7 @@
   --cf-text: #15161d;
   --cf-text-muted: #545767;
   --cf-accent: #5457e0;
+  --cf-accent-pair: #017c88; /* `lib/accentPair` of the accent; rewritten with it */
   /* Text on an accent (or danger) fill. White here and dark ink in the dark block: the dark-mode
      accents are the lifted 400 shades, and white on those measured 1.7–3.0:1 for all ten — every
      primary button in the app failed contrast in dark mode. See `accentStore`. */
@@ -239,6 +240,7 @@
   --cf-text: #e8e9f1;
   --cf-text-muted: #a1a4b5;
   --cf-accent: #818cf8;
+  --cf-accent-pair: #11acbc;
   --cf-on-accent: #0b0c11;
   --cf-accent-soft: color-mix(in oklab, var(--cf-accent) 15%, var(--cf-surface));
   --cf-field: var(--cf-sunken);
@@ -310,6 +312,7 @@
     --cf-text: #e8e9f1;
     --cf-text-muted: #a1a4b5;
     --cf-accent: #818cf8;
+    --cf-accent-pair: #11acbc;
     --cf-on-accent: #0b0c11;
     --cf-accent-soft: color-mix(in oklab, var(--cf-accent) 15%, var(--cf-surface));
     --cf-field: var(--cf-sunken);
@@ -4484,44 +4487,37 @@ html:has(.cf-round-shell) body {
   }
 }
 
-/* Plan quota orbits: finite arrival motion; hover reveals the fullest window's consumption.
-   The rings always keep their real values — they never spin like a busy indicator. */
+/* Plan quota tiles: finite arrival motion. Each arc has its own bubble on hover and the tile opens
+   the full card on a click (`RailQuotaRings`). The rings always keep their real values — they never
+   spin like a busy indicator. */
+/* No tile around the ring: no fill, no shadow, no outline on hover or while open (user,
+   2026-12-10: «quita el cuadrado que lo envuelve»). The ring alone is the control; the hover lifts
+   it and the arc under the pointer lightens (`RailQuotaRings`). */
 .cf-quota-orbit {
   isolation: isolate;
   color: var(--cf-text);
-  background: color-mix(in oklab, var(--cf-surface-raised) 65%, transparent);
-  box-shadow: 0 1px 3px color-mix(in oklab, var(--cf-text) 7%, transparent);
-  transition: background 180ms, box-shadow 180ms, scale 220ms cubic-bezier(.22, 1, .36, 1);
+  background: none;
+  transition: scale 220ms cubic-bezier(.22, 1, .36, 1);
   animation: cf-quota-arrive 400ms var(--cf-quota-delay) both;
 }
-.cf-quota-orbit::before {
-  content: "";
-  position: absolute;
-  inset: -3px;
-  z-index: -1;
-  border: 1px solid var(--cf-quota-color);
-  border-radius: inherit;
-  opacity: 0;
-  scale: .9;
-  transition: opacity 180ms, scale 220ms;
-}
 /* Everything the hover paints stays inside the rail's 48px column — the 36px orbit at 1.08 leaves
-   ~4.5px a side, so the lift's shadow reaches 3px and the focus ring sits 2px out. It used to be
+   ~4.5px a side even at the old 1.08, and the focus ring sits 2px out. It used to be
    `0 3px 10px` and a 4px ring offset, which bled ~5px into the AI panel beside the rail (user
    report, 2026-11-12: hovering the limits made the activity list's text "move or change
    brightness"). While the `scale` transition runs the orbit is a compositing layer, and WebKit
    promotes whatever later sibling overlaps one — here the AI panel's whole sheet — so its text was
    re-rasterised into a layer of its own (thinner, re-snapped) for the length of the transition,
    and back again when it ended. Kept in the column, nothing overlaps and nothing is promoted. */
-.cf-quota-orbit:is(:hover, :focus-visible) {
-  scale: 1.08;
-  background: var(--cf-surface-raised);
-  box-shadow: 0 2px 3px color-mix(in oklab, var(--cf-accent) 22%, transparent);
+/* Barely: the arc under the pointer is what lights up (`RailQuotaRings`), the ring only leans in. */
+.cf-quota-orbit:is(:hover, :focus-visible, [data-open]) {
+  scale: 1.03;
 }
-.cf-quota-orbit:is(:hover, :focus-visible)::before { opacity: .3; scale: 1; }
 .cf-quota-orbit:focus-visible { outline: 2px solid var(--cf-accent); outline-offset: 2px; }
 .cf-quota-orbit:active { scale: .96; }
 .cf-quota-core {
+  position: absolute;
+  inset: 0;
+  margin: auto;
   display: grid;
   place-items: center;
   width: 22px;
@@ -4529,16 +4525,14 @@ html:has(.cf-round-shell) body {
   border-radius: 50%;
   background: linear-gradient(145deg, var(--cf-surface-raised), var(--cf-surface));
 }
-.cf-quota-core > * { grid-area: 1 / 1; transition: opacity 160ms, scale 200ms; }
-.cf-quota-value { font-size: 9px; font-weight: 700; font-variant-numeric: tabular-nums; opacity: 0; scale: .8; }
-.cf-quota-orbit:is(:hover, :focus-visible) .cf-quota-logo { opacity: 0; scale: .7; }
-.cf-quota-orbit:is(:hover, :focus-visible) .cf-quota-value { opacity: 1; scale: 1; }
-.cf-quota-segment { transition: stroke-dasharray 600ms, stroke 300ms; animation: cf-quota-fill 650ms var(--cf-quota-delay) both; }
+/* `backwards`, not `both`: a fill-mode that held the last frame would pin the opacity at 1, and the
+   arc not under the pointer could not step back. */
+.cf-quota-segment { animation: cf-quota-fill 650ms var(--cf-quota-delay) backwards; }
 .cf-quota-plan { font-size: 9px; font-weight: 600; text-transform: uppercase; color: var(--cf-text-muted); border: 1px solid var(--cf-border); border-radius: 4px; padding: 2px 5px; }
 .cf-quota-details { display: block; width: 240px; max-width: 100%; padding-top: 10px; }
 .cf-quota-window { display: block; }
 .cf-quota-window + .cf-quota-window { margin-top: 14px; }
-.cf-quota-window-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; color: var(--cf-text); }
+.cf-quota-window-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; font-size: 12px; color: var(--cf-text); }
 .cf-quota-window-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cf-quota-value-text { flex-shrink: 0; font-variant-numeric: tabular-nums; color: var(--cf-text-muted); }
 .cf-quota-value-text > b { font-weight: 600; color: var(--cf-text); }
@@ -5635,12 +5629,19 @@ html[data-cf-resizing] * { transition: none !important; user-select: none !impor
    pointer, the way the assistant's mark beside it answers a hover. */
 .cf-browser-globe {
   transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), filter 0.2s ease;
-  filter: drop-shadow(0 1px 2px rgba(37, 99, 235, 0.25));
+  filter: drop-shadow(0 1px 2px color-mix(in oklab, var(--cf-accent) 30%, transparent));
 }
 .cf-browser-btn:hover .cf-browser-globe,
 .cf-browser-btn:focus-visible .cf-browser-globe {
   transform: scale(1.1);
-  filter: drop-shadow(0 0 6px rgba(59, 130, 246, 0.55));
+  filter: drop-shadow(0 0 6px color-mix(in oklab, var(--cf-accent) 60%, transparent));
+}
+/* With the neon accent on, the globe is one of its lights: at rest, and brighter under the pointer. */
+:root[data-neon] .cf-browser-globe {
+  filter: var(--cf-neon-icon);
+}
+:root[data-neon] :is(.cf-browser-btn:hover, .cf-browser-btn:focus-visible) .cf-browser-globe {
+  filter: var(--cf-neon-icon) drop-shadow(0 0 calc(4px + 6px * var(--cf-neon-r)) color-mix(in oklab, var(--cf-accent) 60%, transparent));
 }
 :root[data-motion="off"] .cf-browser-globe {
   transition: none;
@@ -5843,4 +5844,98 @@ html[data-cf-resizing] * { transition: none !important; user-select: none !impor
 /* The fold toggle's own accent halo, turned up with the rest. */
 :root[data-neon] .cf-fold-toggle::after {
   box-shadow: var(--cf-neon-box);
+}
+
+/* The accent where the class tokens above never see it (user, 2026-12-10: «no en todas partes
+   donde se ocupa el acento se vuelve neon… faltan checks, barras y detalles»). Checkboxes, meters
+   and bars paint it from an inline style, icons and charts from an SVG attribute, links and notes
+   from a class of this file, the active tab from a `before:` layer. Matched on the text the DOM
+   holds — `style="background: var(--cf-accent)"` — so a new bar is lit without being listed. The
+   closing parenthesis is part of every pattern: `--cf-accent-soft` and `-line` are tints, not
+   lights, and stay dark. */
+
+/* Text in the accent. */
+:root[data-neon] :is(
+    [class~="text-[var(--cf-accent-text)]"],
+    [class~="text-[var(--cf-accent-strong)]"],
+    [style^="color: var(--cf-accent)"],
+    [style*="; color: var(--cf-accent)"],
+    .cf-note-link,
+    .cf-note-link-token,
+    .cf-markdown-preview a,
+    .cf-markdown-preview .cf-local-file,
+    .cf-markdown-inline a,
+    .cf-frame .cf-sidebar-fold:hover,
+    .cf-markdown-preview code.cf-code-ref:hover
+  ) {
+  text-shadow: var(--cf-neon-text);
+}
+
+/* Lines and shapes drawn in the accent: icons, charts, the rail's quota rings at rest. */
+:root[data-neon] :is(
+    [stroke="var(--cf-accent)"],
+    [fill="var(--cf-accent)"],
+    [stroke="var(--cf-accent-fill)"],
+    [fill="var(--cf-accent-fill)"],
+    [style*="stroke: var(--cf-accent)"],
+    [style*="fill: var(--cf-accent)"],
+    [style^="color: var(--cf-accent)"] svg,
+    [style*="; color: var(--cf-accent)"] svg,
+    input[class~="accent-[var(--cf-accent)]"]:is(:checked, [type="range"])
+  ) {
+  filter: var(--cf-neon-icon);
+}
+:root[data-neon] .cf-step-ring::after {
+  filter: var(--cf-neon-icon);
+}
+
+/* Fills, borders and accent rings: checkboxes, meters, progress bars, selected cards. */
+:root[data-neon] :is(
+    [class~="bg-[var(--cf-accent-strong)]"],
+    [class~="border-[var(--cf-accent-strong)]"],
+    [class~="border-[var(--cf-accent)]/40"],
+    [class~="border-[var(--cf-accent)]/55"],
+    [class~="bg-[color-mix(in_oklab,var(--cf-accent-fill)_86%,var(--cf-text))]"],
+    [class~="shadow-[0_0_0_2px_var(--cf-accent)]"],
+    [class~="shadow-[inset_0_0_0_1px_var(--cf-accent)]"],
+    [class~="shadow-[inset_0_0_0_1.5px_var(--cf-accent)]"],
+    [class~="shadow-[inset_2px_0_0_var(--cf-accent)]"],
+    [class~="shadow-[inset_0_2px_0_var(--cf-accent)]"],
+    [class~="shadow-[0_2px_0_0_var(--cf-accent)]"],
+    [class~="focus:shadow-[inset_0_0_0_1px_var(--cf-accent)]"]:focus,
+    [class~="focus-visible:shadow-[0_0_0_2px_var(--cf-accent)]"]:focus-visible,
+    [class~="focus-visible:shadow-[inset_0_0_0_1px_var(--cf-accent)]"]:focus-visible,
+    .group:hover [class~="group-hover:bg-[var(--cf-accent-fill)]"],
+    .group:active [class~="group-active:bg-[var(--cf-accent-fill)]"],
+    [style*="background: var(--cf-accent)"],
+    [style*="background: var(--cf-accent-fill)"],
+    [style*="background-color: var(--cf-accent)"],
+    [style*="background-color: var(--cf-accent-fill)"],
+    [style*="border-color: var(--cf-accent)"],
+    [style*="background: var(--cf-accent-pair)"],
+    .cf-chain-seg-fill,
+    .cf-note-embed:hover,
+    .cf-code-copy:hover
+  ) {
+  box-shadow:
+    var(--tw-inset-shadow, 0 0 #0000), var(--tw-inset-ring-shadow, 0 0 #0000), var(--tw-ring-offset-shadow, 0 0 #0000),
+    var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow, 0 0 #0000), var(--cf-neon-box);
+}
+/* The plan-limit tiles' arcs, each in its own colour — the accent and its pair — from the SVG
+   filter every tile carries (`RailQuotaRings`). */
+:root[data-neon] .cf-quota-glow {
+  filter: var(--cf-quota-glow);
+}
+/* The active tab's top line is a `before:` layer of its own. */
+:root[data-neon] [class~="before:bg-[var(--cf-accent)]"]::before {
+  box-shadow: var(--cf-neon-box);
+}
+/* A filled box is not text: what it holds (a checkbox's tick, a bar's label) does not glow. */
+:root[data-neon] :is(
+    [style*="background: var(--cf-accent)"],
+    [style*="background: var(--cf-accent-fill)"],
+    [style*="background-color: var(--cf-accent)"],
+    [style*="background-color: var(--cf-accent-fill)"]
+  ) {
+  text-shadow: none;
 }

@@ -127,6 +127,8 @@ export interface KnowledgeVectorizing {
   etaSecs: number | null;
   /** Held by the user: no batch runs and the embedder is let go. */
   paused: boolean;
+  /** Checking the vectors stored before 3.0.5; `done`/`total` count those. */
+  checking: boolean;
 }
 /** Pauses or resumes vectorizing, for this session. */
 export const knowledgePauseVectorizing = (paused: boolean) => invoke<void>("knowledge_pause_vectorizing", { paused });

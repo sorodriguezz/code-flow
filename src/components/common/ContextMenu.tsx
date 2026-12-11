@@ -84,6 +84,14 @@ function filterItems(items: MenuItem[], query: string): MenuItem[] {
   });
 }
 
+/** What Enter takes: the first entry the typed words matched, and a pinned one only when nothing
+ * else did — a pinned entry ("new voice", "new person") sits in the list whatever is typed, so
+ * taking it first would answer every search with the same entry. */
+function firstMatch(shown: MenuItem[], query: string, usable: (item: MenuItem) => boolean): MenuItem | undefined {
+  const searched = query.trim() !== "";
+  return shown.find((item) => usable(item) && !(searched && item.pinned)) ?? shown.find(usable);
+}
+
 /** The box over a long list. Autofocused so typing starts at once; Enter takes the first match. */
 function MenuSearch({
   value,
@@ -327,7 +335,7 @@ export function ContextMenu({
           }}
           placeholder={searchPlaceholder}
           onEnter={() => {
-            const first = shown.find((item) => !item.disabled && !item.children);
+            const first = firstMatch(shown, query, (item) => !item.disabled && !item.children);
             if (!first) return;
             onClose();
             first.onClick();
@@ -491,7 +499,7 @@ function Submenu({
           onChange={setQuery}
           placeholder={searchPlaceholder}
           onEnter={() => {
-            const first = shown.find((item) => !item.disabled);
+            const first = firstMatch(shown, query, (item) => !item.disabled);
             if (!first) return;
             onPick();
             first.onClick();
