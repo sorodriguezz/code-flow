@@ -46,6 +46,10 @@ pub struct Pause {
     /// a repository's assistant, whose session the frontend hands in each turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
+    /// The session threshold (percent) it was paused at, for a pause the app made rather than the
+    /// user (`crate::session_guard`): the banner then offers a lighter model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<f64>,
 }
 
 impl Pause {
@@ -285,7 +289,7 @@ mod tests {
 
     #[test]
     fn the_note_names_what_was_left_and_the_mark_round_trips() {
-        let pause = Pause { at: "2026-12-08T11:42:00Z".into(), pending: vec!["revisar auth".into()], resume_at: 1_700_000_000_000, session: Some("s-9".into()) };
+        let pause = Pause { at: "2026-12-08T11:42:00Z".into(), pending: vec!["revisar auth".into()], resume_at: 1_700_000_000_000, session: Some("s-9".into()), limit: None };
         assert_eq!(Pause::parse(&pause.to_json()), Some(pause.clone()));
         assert_eq!(Pause::parse(""), None);
         assert_eq!(Pause::parse("not json"), None);

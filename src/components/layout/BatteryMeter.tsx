@@ -145,9 +145,9 @@ export function BatteryMeter() {
         {/* Three power states, three marks, none claiming the others: charging is the bolt, on mains
             and holding is a plug, running down is the battery alone. */}
         {status.charging ? (
-          <Zap size={11} aria-hidden className="shrink-0" style={{ color: "var(--cf-accent)" }} />
+          <Zap size={10} aria-hidden className="shrink-0" style={{ color: "var(--cf-accent)" }} />
         ) : (
-          status.plugged_in && percent < 99 && <Plug size={11} aria-hidden className="shrink-0" />
+          status.plugged_in && percent < 99 && <Plug size={10} aria-hidden className="shrink-0" />
         )}
         {/* Saving: a leaf, in the success green, so a slower app explains itself at a glance. */}
         {level > 0 && <Leaf size={12} aria-hidden className="shrink-0 text-[var(--cf-success)]" />}
@@ -272,7 +272,9 @@ function BatteryGlyph({
   const { x, y, w, h } = BODY;
   const fontSize = percent === 100 ? 7.6 : 9;
   return (
-    <svg width={30} height={16} viewBox="0 0 30 16" aria-hidden className={className} style={{ overflow: "visible" }}>
+    // Drawn at 80% of its 30×16 box (user, 2026-12-11: «el icono de carga es muy grande»): the
+    // viewBox keeps every proportion, the digits included (9 → 7.2px).
+    <svg width={24} height={12.8} viewBox="0 0 30 16" aria-hidden className={className} style={{ overflow: "visible" }}>
       {HALVES.map((d) => (
         <path key={`t${d}`} d={d} fill="none" stroke="var(--cf-border-strong)" strokeWidth={1.4} />
       ))}

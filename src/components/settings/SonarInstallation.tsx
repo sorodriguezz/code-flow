@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
-import { Check, Download, Loader2, Trash2, X } from "lucide-react";
+import { Check, CircleAlert, CircleCheck, Download, Loader2, Trash2, X } from "lucide-react";
 import { reviewerDiskUsed, type ReviewerComponent, type ReviewerInstallProgress } from "../../lib/tauri/reviewerCommands";
 import { chooseAction } from "../../state/confirmStore";
 import { useT, type Translate } from "../../state/languageStore";
 import { useReviewerStore } from "../../state/reviewerStore";
 import { pushErrorToast } from "../../state/toastStore";
-import { Actions, Note, Status } from "../api/settingsChrome";
+import { Note } from "../api/settingsChrome";
 import { Button, buttonClass } from "../common/Button";
+import { chipClass } from "../common/recipes";
 import { formatBytes } from "./localModelRow";
 
 const COMPONENT_LABEL: Record<ReviewerComponent["id"], "reviewer.componentJdk" | "reviewer.componentSonarqube" | "reviewer.componentScanner"> = {
@@ -72,9 +73,18 @@ export function SonarInstallation({ highlighted }: { highlighted: boolean }) {
       id="cf-installation-sonarqube"
       className={`scroll-m-3 space-y-2 rounded-lg border bg-[var(--cf-surface)] px-3 py-2.5 ${highlighted ? "border-[var(--cf-accent)]" : "border-[var(--cf-border)]"}`}
     >
-      <div className="flex flex-wrap items-center gap-2">
+      {/* State at the top right, as on every other card in Instalaciones (`ToolInstallRow`). */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h5 className="text-[13px] font-medium text-[var(--cf-text)]">SonarQube</h5>
-        {status && !installing && <Status tone={ready ? "success" : "warning"}>{t(ready ? "toolSetup.installed" : "toolSetup.missing")}</Status>}
+        {/* The same chip as the other cards, not a dot and a coloured word (user, 2026-12-11:
+            «homologa ese No instalado con el resto»). */}
+        {status && (installing ? (
+          <span className={`${chipClass("neutral")} shrink-0`}><Loader2 size={11} className="animate-spin" />{t("toolSetup.installing")}</span>
+        ) : ready ? (
+          <span className={`${chipClass("ok")} shrink-0`}><CircleCheck size={11} />{t("toolSetup.installed")}</span>
+        ) : (
+          <span className={`${chipClass("warn")} shrink-0`}><CircleAlert size={11} />{t("toolSetup.missing")}</span>
+        ))}
       </div>
       {!status ? (
         loadError ? (
@@ -90,7 +100,7 @@ export function SonarInstallation({ highlighted }: { highlighted: boolean }) {
         )
       ) : (
         <>
-          <ul className="mb-2.5 flex flex-col gap-1.5">
+          <ul className="flex flex-col gap-1.5">
             {status.install.components.map((component) => {
               const current = progress[component.id];
               const label = progressLabel(t, installing ? current : undefined);
@@ -123,33 +133,39 @@ export function SonarInstallation({ highlighted }: { highlighted: boolean }) {
               );
             })}
           </ul>
-          <Actions>
-            {!ready && !installing && (
-              <button type="button" onClick={() => void install()} className={buttonClass({ variant: "primary", size: "sm" })}>
-                <Download size={12} />
-                {t("reviewer.download", { size: formatBytes(status.install.pendingBytes) })}
-              </button>
-            )}
-            {installing && (
-              <button type="button" onClick={() => void cancelInstall()} className={buttonClass({ variant: "secondary", size: "sm" })}>
-                <X size={12} />
-                {t("common.cancel")}
-              </button>
-            )}
-            {ready && !installing && (
-              <button type="button" onClick={() => void remove()} className={buttonClass({ variant: "danger-ghost", size: "sm" })}>
-                <Trash2 size={12} />
-                {t("reviewer.remove")}
-              </button>
-            )}
-          </Actions>
           {installError && <Note tone="warning">{installError}</Note>}
-          <p className="mt-2 text-[11px] leading-snug text-[var(--cf-text-muted)]">{t("reviewer.license")}</p>
-          {ready && disk !== null && (
-            <p className="break-all text-[11px] text-[var(--cf-text-muted)]">
-              {t("reviewer.diskUsed", { size: formatBytes(disk), path: status.install.root })}
-            </p>
-          )}
+          {/* The licence on the left and the actions closing the card at its bottom right, as the
+              other cards in Instalaciones do (user, 2026-12-11). */}
+          <div className="flex flex-wrap items-end justify-between gap-x-3 gap-y-1.5">
+            <div className="min-w-0 flex-1 space-y-1">
+              <p className="text-[11px] leading-snug text-[var(--cf-text-muted)]">{t("reviewer.license")}</p>
+              {ready && disk !== null && (
+                <p className="break-all text-[11px] text-[var(--cf-text-muted)]">
+                  {t("reviewer.diskUsed", { size: formatBytes(disk), path: status.install.root })}
+                </p>
+              )}
+            </div>
+            <div className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+              {!ready && !installing && (
+                <button type="button" onClick={() => void install()} className={buttonClass({ variant: "primary", size: "sm" })}>
+                  <Download size={12} />
+                  {t("reviewer.download", { size: formatBytes(status.install.pendingBytes) })}
+                </button>
+              )}
+              {installing && (
+                <button type="button" onClick={() => void cancelInstall()} className={buttonClass({ variant: "secondary", size: "sm" })}>
+                  <X size={12} />
+                  {t("common.cancel")}
+                </button>
+              )}
+              {ready && !installing && (
+                <button type="button" onClick={() => void remove()} className={buttonClass({ variant: "danger-ghost", size: "sm" })}>
+                  <Trash2 size={12} />
+                  {t("reviewer.remove")}
+                </button>
+              )}
+            </div>
+          </div>
         </>
       )}
     </div>

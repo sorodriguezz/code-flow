@@ -117,6 +117,9 @@ export interface ChatPause {
   pending: string[];
   /** When to carry on by itself (ms since the epoch); `0` waits for the user. */
   resumeAt: number;
+  /** The session threshold (percent) the app paused it at — «Pausar antes de agotar la sesión»
+   *  (`session_guard.rs`). Absent for a pause the user asked for. */
+  limit?: number | null;
 }
 
 /**

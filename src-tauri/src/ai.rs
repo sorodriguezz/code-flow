@@ -3142,6 +3142,17 @@ async fn pump<R: tokio::io::AsyncRead + Unpin>(
             if let Some(key) = &rate_account {
                 if line.windows(18).any(|w| w == b"\"rate_limit_event\"") {
                     crate::claude::record_rate_limit(key, &String::from_utf8_lossy(&line));
+                } else if let Some(ctx) = &ctx {
+                    // A turn on the provider's default model: the session guard learns which one it
+                    // is from the CLI's `init` line (`crate::session_guard::saw_model`).
+                    if line.windows(16).any(|w| w == b"\"subtype\":\"init\"") {
+                        if let Some(model) = serde_json::from_slice::<serde_json::Value>(&line)
+                            .ok()
+                            .and_then(|event| event.get("model").and_then(serde_json::Value::as_str).map(str::to_string))
+                        {
+                            crate::session_guard::saw_model(&ctx.run_id, &model);
+                        }
+                    }
                 }
             }
             if let Some(id) = &gate {

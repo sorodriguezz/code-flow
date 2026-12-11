@@ -145,7 +145,7 @@ export function AppRail() {
     satellites.some((s) => s.kind === "app" && s.ref_id === appKey(app));
   const apps = everyApp.filter((app) => !away.has(appKey(app)) || inUse(app));
   const stowed = everyApp.filter((app) => away.has(appKey(app)) && !inUse(app));
-  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[]; heading?: string } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[]; heading?: string; endAtX?: boolean } | null>(null);
   // The gesture is shared with the sidebar's repositories; the preview below is not. This rail is
   // six identical squares, so it can afford to slide its neighbours out of the way to show where
   // the held one is going — which the sidebar, whose open repository is unfolded to a list of
@@ -540,8 +540,12 @@ export function AppRail() {
               aria-label={t("rail.more")}
               aria-haspopup="menu"
               onClick={(e) => {
+                // Off the rail's left side with a gap, never over it: from the button's own left edge
+                // it opened rightwards and was clamped back over the rail, or over the chat panel
+                // when that is open beside it (user report, 2026-12-11: «muy apegado a la barra»).
                 const box = e.currentTarget.getBoundingClientRect();
-                setMenu({ x: box.left, y: box.top, heading: t("rail.more"), items: moreMenu() });
+                const rail = e.currentTarget.closest("aside")?.getBoundingClientRect() ?? box;
+                setMenu({ x: rail.left - 8, y: box.top, heading: t("rail.more"), items: moreMenu(), endAtX: true });
               }}
               className="flex h-7 w-9 shrink-0 items-center justify-center rounded-lg text-[var(--cf-text-muted)] transition-colors hover:bg-[color-mix(in_oklab,var(--cf-accent)_12%,transparent)] hover:text-[var(--cf-accent)]"
             >
@@ -574,7 +578,7 @@ export function AppRail() {
         <TourLauncher />
       </div>
       {menu && (
-        <ContextMenu x={menu.x} y={menu.y} heading={menu.heading} items={menu.items} onClose={() => setMenu(null)} />
+        <ContextMenu x={menu.x} y={menu.y} endAtX={menu.endAtX} heading={menu.heading} items={menu.items} onClose={() => setMenu(null)} />
       )}
     </aside>
   );

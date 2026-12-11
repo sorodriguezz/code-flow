@@ -29,7 +29,8 @@ import { useWindowStore } from "../../state/windowStore";
 import { useWorkspaceStore } from "../../state/workspaceStore";
 import { pushErrorToast } from "../../state/toastStore";
 import { translate, useT } from "../../state/languageStore";
-import { ChatPauseBanner } from "./ChatPauseBanner";
+import { ChatPauseBanner, SessionGuardSwitchNote } from "./ChatPauseBanner";
+import { useSessionGuardStore } from "../../state/sessionGuardStore";
 import { loadConversationPrefs, useChatStore } from "../../state/chatStore";
 import { DEFAULT_CHAT_PERMISSIONS } from "../../lib/chatPermissions";
 
@@ -637,6 +638,8 @@ export function ChatView() {
   const onStop = useCallback(() => {
     if (activeId) stopTurn(activeId);
   }, [activeId, stopTurn]);
+  /** «Pausar antes de agotar la sesión»: the heavy model this conversation stepped down from. */
+  const switchedFrom = useSessionGuardStore((s) => (activeId ? (s.switched[activeId] ?? null) : null));
   const pauseTurn = useConversationStore((s) => s.pause);
   const onPause = useCallback(() => {
     if (activeId) pauseTurn(activeId);
@@ -941,10 +944,34 @@ export function ChatView() {
                 <ChatPauseBanner
                   pause={conversation.paused}
                   provider={provider}
+                  model={model}
                   accountId={session.accountId}
                   onContinue={() => void useConversationStore.getState().continuePaused(activeId)}
+                  onContinueWith={(lighter) => {
+                    const heavy = model;
+                    void (async () => {
+                      const store = useConversationStore.getState();
+                      await store.setEngine(activeId, provider, lighter, session.accountId);
+                      if (heavy) await useSessionGuardStore.getState().setSwitched(activeId, heavy);
+                      await store.continuePaused(activeId);
+                    })().catch(() => {});
+                  }}
                   onArm={(at) => useConversationStore.getState().armPause(activeId, at)}
                   onDismiss={() => useConversationStore.getState().dismissPause(activeId)}
+                />
+              </div>
+            )}
+            {activeId && switchedFrom && !session.sending && (
+              <div className={`${READING_COLUMN} ${COLUMN_GUTTER} shrink-0 pb-1`}>
+                <SessionGuardSwitchNote
+                  provider={provider}
+                  model={model}
+                  heavy={switchedFrom}
+                  onRevert={() => {
+                    void useConversationStore.getState().setEngine(activeId, provider, switchedFrom, session.accountId);
+                    void useSessionGuardStore.getState().setSwitched(activeId, null);
+                  }}
+                  onDismiss={() => void useSessionGuardStore.getState().setSwitched(activeId, null)}
                 />
               </div>
             )}

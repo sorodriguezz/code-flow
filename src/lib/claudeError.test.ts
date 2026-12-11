@@ -21,6 +21,12 @@ describe("setup problems", () => {
     expect(parseClaudeError(REAL.codex).setup).toEqual({ kind: "untrusted-directory" });
   });
 
+  it("reads claude's login that reached its time limit, and offers its own sign-in command", () => {
+    const message =
+      "Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again, or use `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN for unattended jobs";
+    expect(parseClaudeError(message).setup).toEqual({ kind: "not-signed-in", command: "claude auth login" });
+  });
+
   it("reads grok's sign-out and keeps the browserless variant of the command", () => {
     const setup = parseClaudeError(REAL.grok).setup;
     // `--device-code` is the half that matters: the app has no browser to hand back to, and the

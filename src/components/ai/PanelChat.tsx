@@ -13,7 +13,7 @@ import { moveChatToApp } from "../../lib/moveChatToApp";
 import { openTerminal } from "../../lib/tauri/commands";
 import { pushErrorToast } from "../../state/toastStore";
 import { useIsQueued, repoHolder } from "../../lib/repoQueue";
-import { resolveAccount } from "../../lib/aiAccounts";
+import { SYSTEM_ACCOUNT, resolveAccount } from "../../lib/aiAccounts";
 import { useScrollFade } from "../chat/useScrollFade";
 import { ChatMessageBubble, dayDivider, type ChatBubbleActions, type CodeBlockTarget } from "../chat/ChatMessageBubble";
 import { ChatFindBar, useChatFind } from "../chat/ChatFind";
@@ -46,7 +46,8 @@ import { useAccountName, useAiAccountsStore } from "../../state/aiAccountsStore"
 import { useWorkspaceStore } from "../../state/workspaceStore";
 import { useRemovedProjectsStore } from "../../state/removedProjectsStore";
 import { useLanguageStore, useT } from "../../state/languageStore";
-import { ChatPauseBanner } from "../chat/ChatPauseBanner";
+import { ChatPauseBanner, SessionGuardSwitchNote } from "../chat/ChatPauseBanner";
+import { useSessionGuardStore } from "../../state/sessionGuardStore";
 
 // Lazy, as the editor it diffs in is: a static import put all of Monaco on the boot path, since
 // the panel is part of the shell.
@@ -270,6 +271,9 @@ export function PanelChat({
   /** This conversation's queue — the same strip, and the same rules, as the chat workspace's. Its
    *  names say "message" on purpose: `queued` above is the repository wait, a different thing. */
   const queueKey = chatQueueKey("panel", conversationId);
+  /** «Pausar antes de agotar la sesión»: the heavy model this conversation stepped down from. */
+  const guardKey = `panel::${projectId}::${conversationId}`;
+  const switchedFrom = useSessionGuardStore((s) => s.switched[guardKey] ?? null);
   /** «Pausar»: this conversation's mark, when its last turn was paused (`chat_pause.rs`). */
   const pause = useChatStore((s) => s.pauses[conversationId] ?? null);
   const queuedMessages = useChatQueue(queueKey);
@@ -326,8 +330,8 @@ export function PanelChat({
   /** The handlers the bubbles' actions call — read through a ref, so the actions themselves can be
    *  memoised on the transcript: `ChatMessageBubble` compares its props by reference, and a fresh
    *  object per render would re-draw every turn on every token of the one being written. */
-  const handlers = useRef({ setDraft, pickEngine, answerQuestion, branchAt, provider });
-  handlers.current = { setDraft, pickEngine, answerQuestion, branchAt, provider };
+  const handlers = useRef({ setDraft, pickEngine, answerQuestion, branchAt, provider, model, account });
+  handlers.current = { setDraft, pickEngine, answerQuestion, branchAt, provider, model, account };
   const actions = useMemo(
     () => {
       // The answer whose questions are still open — past a `/compact`, which answers nothing.
@@ -336,20 +340,33 @@ export function PanelChat({
         const canAct = !session.sending;
         if (message.isError) {
           const asked = session.messages[index - 1];
+          // Asks the same question again, as «Regenerar» does on an answer: the failed turn stays
+          // in the transcript and the retry is an ordinary new turn.
+          const askAgain =
+            canAct && asked?.role === "user"
+              ? () => {
+                  // The question again with the files it was asked with — not whatever is staged now.
+                  // What the model read mid-turn was part of the question: asked again as one message.
+                  useChatStore.getState().submit(projectId, conversationId, flattenSteers(asked.content), { files: asked.attachments ?? [] });
+                  useAiPanelStore.getState().markChatStarted(tabKey);
+                  toBottom();
+                }
+              : undefined;
+          const { provider: runProvider, account: runAccount } = handlers.current;
           return {
             onPickModel: (next) => handlers.current.pickEngine(handlers.current.provider, next),
-            // Asks the same question again, as «Regenerar» does on an answer: the failed turn stays
-            // in the transcript and the retry is an ordinary new turn.
-            onRegenerate:
-              canAct && asked?.role === "user"
-                ? () => {
-                    // The question again with the files it was asked with — not whatever is staged now.
-                    // What the model read mid-turn was part of the question: asked again as one message.
-                    useChatStore.getState().submit(projectId, conversationId, flattenSteers(asked.content), { files: asked.attachments ?? [] });
-                    useAiPanelStore.getState().markChatStarted(tabKey);
-                    toBottom();
+            onRegenerate: askAgain,
+            signIn: {
+              provider: runProvider,
+              accountId: !runAccount || runAccount === SYSTEM_ACCOUNT ? null : runAccount,
+              // The engine is picked synchronously here, so the question asked next runs as it.
+              onUseAccount: askAgain
+                ? (next) => {
+                    handlers.current.pickEngine(handlers.current.provider, handlers.current.model, next ?? SYSTEM_ACCOUNT);
+                    askAgain();
                   }
                 : undefined,
+            },
           };
         }
         if (message.role === "user") {
@@ -695,13 +712,34 @@ export function PanelChat({
             <span className="min-w-0 truncate">{t("assistant.contextCleared")}</span>
           </p>
         )}
+        {switchedFrom && !session.sending && !removedRepo && (
+          <div className="mb-1.5">
+            <SessionGuardSwitchNote
+              provider={provider}
+              model={model}
+              heavy={switchedFrom}
+              onRevert={() => {
+                pickEngine(provider, switchedFrom, account ?? undefined);
+                void useSessionGuardStore.getState().setSwitched(guardKey, null);
+              }}
+              onDismiss={() => void useSessionGuardStore.getState().setSwitched(guardKey, null)}
+            />
+          </div>
+        )}
         {pause && !session.sending && !removedRepo && (
           <div className="mb-1.5">
             <ChatPauseBanner
               pause={pause}
               provider={provider}
+              model={model}
               accountId={account ?? null}
               onContinue={() => void useChatStore.getState().continuePaused(projectId, conversationId)}
+              onContinueWith={(lighter) => {
+                const heavy = model;
+                pickEngine(provider, lighter, account ?? undefined);
+                if (heavy) void useSessionGuardStore.getState().setSwitched(guardKey, heavy);
+                void useChatStore.getState().continuePaused(projectId, conversationId);
+              }}
               onArm={(at) => useChatStore.getState().armPause(conversationId, at)}
               onDismiss={() => useChatStore.getState().dismissPause(conversationId)}
             />

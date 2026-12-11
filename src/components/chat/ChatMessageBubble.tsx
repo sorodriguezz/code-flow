@@ -19,6 +19,7 @@ import type { AiRunLine } from "../../state/aiRunStore";
 import type { TurnUsage } from "../../types/domain";
 import { compactTokens, formatCost } from "../../lib/usageFormat";
 import { AiErrorBanner } from "../ai/AiErrorBanner";
+import { SignInCard, type SignInTarget } from "../ai/SignInCard";
 import { AiRunLog, turnSourceCounts } from "../ai/AiRunLog";
 import { changedFileMatcher, TurnSources } from "./TurnSources";
 import { AiSparkles } from "../common/AiGlyph";
@@ -121,6 +122,9 @@ export interface ChatBubbleActions {
   /** The user's message after this answer, for an earlier question card to show which of its
    *  options was chosen (`answersIn`). */
   answeredWith?: string;
+  /** Who a failed turn ran as, for a «sign in again and continue» card when the CLI's login
+   *  expired (`SignInCard`). Retrying is `onRegenerate`. */
+  signIn?: SignInTarget;
 }
 
 /**
@@ -495,6 +499,15 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
       </div>
     </div>
   );
+
+  if (parsedError?.setup?.kind === "not-signed-in" && actions?.signIn) {
+    return assistantTurn(
+      <>
+        <SignInCard target={actions.signIn} raw={message.content} onRetry={actions.onRegenerate} compact={!reading} />
+        {stampRow}
+      </>,
+    );
+  }
 
   if (parsedError) {
     return assistantTurn(

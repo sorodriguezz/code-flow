@@ -1384,7 +1384,7 @@ mod tests {
         let conn = seeded();
         use crate::db::queries::{panel_pause, panel_pauses_due, set_panel_pause};
         assert!(panel_pause(&conn, "conv-1").unwrap().is_none());
-        let pause = crate::chat_pause::Pause { at: "t".into(), pending: vec![], resume_at: 0, session: Some("s-1".into()) };
+        let pause = crate::chat_pause::Pause { at: "t".into(), pending: vec![], resume_at: 0, session: Some("s-1".into()), limit: None };
         set_panel_pause(&conn, "p1", "conv-1", Some(&pause)).unwrap();
         assert_eq!(panel_pause(&conn, "conv-1").unwrap(), Some(pause.clone()));
         assert!(panel_pauses_due(&conn, 1_000).unwrap().is_empty(), "not armed: waits for the user");
@@ -1401,7 +1401,7 @@ mod tests {
         let conn = seeded();
         let chat = create_conversation(&conn, "w1", None, "claude", None, "", "").unwrap();
         assert!(chat.paused.is_none(), "a new chat is not paused");
-        let pause = crate::chat_pause::Pause { at: "2026-12-08T11:42:00Z".into(), pending: vec!["revisar auth".into()], resume_at: 42, session: None };
+        let pause = crate::chat_pause::Pause { at: "2026-12-08T11:42:00Z".into(), pending: vec!["revisar auth".into()], resume_at: 42, session: None, limit: None };
         set_paused(&conn, &chat.id, Some(&pause)).unwrap();
         assert_eq!(get_conversation(&conn, &chat.id).unwrap().unwrap().paused, Some(pause));
         set_paused(&conn, &chat.id, None).unwrap();

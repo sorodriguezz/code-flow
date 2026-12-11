@@ -234,6 +234,16 @@ function QuotaTile({
                 <feMergeNode in="SourceGraphic" />
               </feMerge>
             </filter>
+            {/* The neon over the see-through window: the near blur alone. The wide one is a halo
+                that only reads as light on a dark ground; over the desktop showing through it read
+                as a smear, and the rings looked out of focus (user report, 2026-12-11). */}
+            <filter id={`${glowId}-soft`} x="-50%" y="-50%" width="200%" height="200%">
+              <feGaussianBlur in="SourceGraphic" stdDeviation="0.6" result="near" />
+              <feMerge>
+                <feMergeNode in="near" />
+                <feMergeNode in="SourceGraphic" />
+              </feMerge>
+            </filter>
             {/* The arc under the pointer: a soft halo of its own colour, much fainter than the neon. */}
             <filter id={`${glowId}-hot`} x="-50%" y="-50%" width="200%" height="200%">
               <feGaussianBlur in="SourceGraphic" stdDeviation="0.8" result="halo" />
@@ -245,7 +255,7 @@ function QuotaTile({
           </defs>
           <Arc d={arcs.session.track} color={hovered?.arc === "session" ? "var(--cf-border-strong)" : "var(--cf-border)"} faint={!session} />
           <Arc d={arcs.long.track} color={hovered?.arc === "long" ? "var(--cf-border-strong)" : "var(--cf-border)"} faint={!long} />
-          <g className="cf-quota-glow" style={{ "--cf-quota-glow": `url(#${glowId})` } as CSSProperties}>
+          <g className="cf-quota-glow" style={{ "--cf-quota-glow": `url(#${glowId})`, "--cf-quota-glow-soft": `url(#${glowId}-soft)` } as CSSProperties}>
             {session && arcs.session.fill && (
               <Arc d={arcs.session.fill} color={sessionColor} fill hot={hovered?.arc === "session"} dim={hovered?.arc === "long"} halo={`${glowId}-hot`} />
             )}

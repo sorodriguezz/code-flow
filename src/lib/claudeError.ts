@@ -103,6 +103,8 @@ const SIGNED_OUT = [
   /\bplease (?:run )?\/?login\b/i,
   /\byou must (?:sign|log) in\b/i,
   /\bauthentication (?:required|failed)\b/i,
+  /\bfailed to authenticate\b/i,
+  /\blogin (?:has )?(?:reached its time limit|expired)\b/i,
   /\b(?:session|token|credentials) (?:has )?expired\b/i,
   /\bunauthorized\b/i,
   /\binvalid api key\b/i,
@@ -116,7 +118,7 @@ const SIGNED_OUT = [
  * the app has no browser to hand back to. */
 function signInCommand(message: string): string | null {
   const match = message.match(
-    /\b((?:claude|codex|grok|agy|gemini|opencode|cline)\s+(?:auth\s+)?login[^\n.]*)/i,
+    /\b((?:claude|codex|grok|agy|gemini|opencode|cline)\s+(?:auth\s+)?login[^\n.`'"]*)/i,
   );
   return match ? match[1].trim().replace(/[`'"]+$/, "") : null;
 }

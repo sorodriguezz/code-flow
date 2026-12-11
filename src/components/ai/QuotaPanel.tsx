@@ -19,6 +19,8 @@ import { useUiStore } from "../../state/uiStore";
 import type { ProviderQuota, QuotaLimit } from "../../types/domain";
 import { buttonClass, iconButtonClass } from "../common/Button";
 import { Checkbox } from "../common/Checkbox";
+import { Tooltip } from "../common/Tooltip";
+import { GUARD_HEAVY_LABELS, guardModelLabel, isGuardProvider, useSessionGuardStore, type GuardProvider } from "../../state/sessionGuardStore";
 import { Select } from "../common/Select";
 import { ProviderGlyph } from "./ProviderGlyph";
 import { FromRunNote, MissingQuota, emptyMessage, isPending, limitLabel, narrowedKinds, quotaAccountLabel } from "./QuotaLimits";
@@ -159,7 +161,7 @@ function AccountRow({ account, name }: { account: AccountState; name: string }) 
   );
 }
 
-function Accounts({ providers, popupId }: { providers: ProviderQuota[]; popupId: string }) {
+function Accounts({ providers, popupId, onClose }: { providers: ProviderQuota[]; popupId: string; onClose: () => void }) {
   const t = useT();
   const names = useNaming();
   const byProvider = useMemo(() => {
@@ -309,11 +311,59 @@ function Accounts({ providers, popupId }: { providers: ProviderQuota[]; popupId:
                   {shown.map((account) => <AccountRow key={quotaKey(account.quota)} account={account} name={names.account(account.quota)} />)}
                 </ul>
               )}
+              {open && isGuardProvider(id) && <SessionGuardRow provider={id} onClose={onClose} />}
             </section>
           );
         })}
       </div>
     </>
+  );
+}
+
+/**
+ * «Pausar antes de agotar la sesión», inside Claude's and Codex's own section (user, 2026-12-11):
+ * one check to turn it on for that provider, what it does in its tooltip, and «Opciones…» to the
+ * card in Settings › Límites del plan where the threshold and the models are chosen.
+ */
+function SessionGuardRow({ provider, onClose }: { provider: GuardProvider; onClose: () => void }) {
+  const t = useT();
+  const options = useSessionGuardStore((s) => s.settings[provider]);
+  const loaded = useSessionGuardStore((s) => s.loaded);
+  useEffect(() => {
+    if (!loaded) void useSessionGuardStore.getState().load();
+  }, [loaded]);
+  const heavy = GUARD_HEAVY_LABELS[provider].join(provider === "claude" ? ` ${t("sessionGuard.or")} ` : ", ");
+  const light = guardModelLabel(provider, options.target);
+  const name = providerDisplayLabel(provider, t);
+  const percent = Math.round(options.threshold);
+  return (
+    <div className="mb-1.5 ml-9 mr-1 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5 rounded-lg border border-[var(--cf-border)] bg-[var(--cf-sunken)] px-2.5 py-2">
+      <Tooltip
+        side="left"
+        label={t("sessionGuard.tipTitle", { provider: name })}
+        description={t("sessionGuard.tipBody", { provider: name, percent, heavy, light })}
+      >
+        <label className="flex min-w-0 cursor-pointer items-center gap-2 text-[12px] text-[var(--cf-text)]">
+          <Checkbox checked={options.enabled} onChange={(on) => void useSessionGuardStore.getState().update(provider, { enabled: on })} />
+          <span className="min-w-0 truncate">{t("sessionGuard.check", { percent })}</span>
+        </label>
+      </Tooltip>
+      <button
+        type="button"
+        onClick={() => {
+          useSessionGuardStore.getState().setExpand(provider);
+          onClose();
+          useUiStore.getState().openSettingsAt("claude", "limits");
+        }}
+        className="shrink-0 text-[11.5px] text-[var(--cf-accent)] hover:underline"
+      >
+        {t("sessionGuard.options")}
+      </button>
+      {/* Under the text, not under the box: the two lines read as one control. */}
+      <span className="col-span-2 truncate pl-6 text-[11px] text-[var(--cf-text-muted)]">
+        {t("sessionGuard.swap", { heavy, light })}
+      </span>
+    </div>
   );
 }
 
@@ -426,7 +476,7 @@ export function QuotaPanel({ onClose, popupId }: { onClose: () => void; popupId:
         <p className="px-4 pb-4 text-[12px] text-[var(--cf-text-muted)]">{t("quota.none")}</p>
       ) : (
         <>
-          <Accounts providers={providers} popupId={popupId} />
+          <Accounts providers={providers} popupId={popupId} onClose={onClose} />
           <RailPicker providers={providers} />
         </>
       )}

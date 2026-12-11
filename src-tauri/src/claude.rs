@@ -785,6 +785,11 @@ fn record_run_meta(stdout: &str) {
 /// the end left its gauge frozen for the whole of a long turn — hours, with sub-agents running.
 pub fn record_rate_limit(account_key: &str, output: &str) {
     if let Some(limit) = parse_rate_limit(output) {
+        // The live reading, before it is merged with older ones: a turn at the session threshold is
+        // paused on this very event (`crate::session_guard`), not on the next poll.
+        if limit.five_hour_resets_at > 0 {
+            crate::session_guard::report(account_key, limit.five_hour_pct, limit.five_hour_resets_at);
+        }
         let previous = last_rate_limit(account_key).map(|(old, _)| old);
         let merged = merge_rate_limit(previous.as_ref(), limit, chrono::Utc::now().timestamp());
         let at = chrono::Utc::now().to_rfc3339();

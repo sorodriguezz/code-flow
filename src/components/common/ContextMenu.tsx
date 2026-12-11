@@ -148,10 +148,15 @@ export function ContextMenu({
   heading,
   searchPlaceholder,
   anchor,
+  endAtX = false,
   onClose,
 }: {
   x: number;
   y: number;
+  /** `x` is where the menu's right edge goes rather than its left: a menu opened from a column at
+   *  the window's right (the app rail) hangs off that column's left side, instead of opening over
+   *  it — or over the chat panel beside it — and being clamped back. */
+  endAtX?: boolean;
   items: MenuItem[];
   /** Puts a search box over the list and caps its height, scrolling the rest. */
   searchPlaceholder?: string;
@@ -218,7 +223,9 @@ export function ContextMenu({
       ? anchor.align === "end"
         ? anchor.right - rect.width
         : anchor.left
-      : x;
+      : endAtX
+        ? x - rect.width
+        : x;
 
     let wantTop: number;
     if (anchor) {

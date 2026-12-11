@@ -1,3 +1,4 @@
+import { listen } from "@tauri-apps/api/event";
 import { permissionsArg } from "../lib/chatPermissions";
 import { subagentsArg } from "../lib/chatSubagents";
 import { useChatStore } from "./chatStore";
@@ -2741,3 +2742,12 @@ registerSteerSurface({
   },
 })
 
+// «Pausar antes de agotar la sesión» (`session_guard.rs`): a turn the backend paused at the session
+// threshold lands as a cancellation like any other — marked here as a pause, exactly as a click on
+// «Pausar» marks it, so the mark is loaded and the queue held.
+if (typeof window !== "undefined") {
+  void listen<{ runId: string }>("ai-session-guard-paused", (event) => {
+    const conversationId = conversationOfRun(event.payload.runId);
+    if (conversationId) pausing.add(conversationId);
+  }).catch(() => undefined);
+}

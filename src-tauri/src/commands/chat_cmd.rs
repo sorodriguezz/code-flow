@@ -1698,6 +1698,8 @@ pub async fn chat_send(
         let conn = db.0.lock().map_err(|e| e.to_string())?;
         conversation_config(&conn, &conversation, provider.as_deref(), model.as_deref())?
     };
+    // «Pausar antes de agotar la sesión»: this turn is one the session guard may pause.
+    let _session_watch = crate::session_guard::watch(run_key.as_deref(), &conversation_id, &config.provider, &config.model, &config.account.key());
 
     // A resume token minted by a different engine — or by another account of the same one — is
     // not portable: see `claude_cmd::session_for_engine` for the full argument. Here the pair that
@@ -2683,6 +2685,7 @@ pub async fn chat_send(
                         resume_at: 0,
                         // The row's `engine_session_id` holds it here, below.
                         session: None,
+                        limit: run_key.as_deref().and_then(crate::session_guard::take_limit),
                     };
                     let _ = chat_queries::set_paused(&conn, &conversation_id, Some(&pause));
                     if let Some(session) = interrupted_session.filter(|_| config.engine.resumes_sessions()) {

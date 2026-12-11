@@ -2209,6 +2209,8 @@ pub async fn send_chat_message(
     // build each move is a copy on the stack — the unboxed turn overflowed a tokio worker's 2 MB.
     // Kept: what the turn took mid-run is looked up by it afterwards (`crate::steer`).
     let steer_key = run_id.clone();
+    // «Pausar antes de agotar la sesión»: this turn is one the session guard may pause.
+    let _session_watch = crate::session_guard::watch(steer_key.as_deref(), &format!("panel::{project_id}::{}", conversation_id.as_deref().unwrap_or("")), &config.provider, &config.model, &config.account.key());
     // What this turn carries besides the question, for «Ver lo enviado» (`ai_sent`).
     let ledger = crate::ai_sent::Ledger { conversation: said_key.clone(), asked_chars: asked.chars().count(), said: said.tally(), manifest: Some(manifest) };
     let (result, mut trace) = ai_runs::scoped_with_trace(app, run_id, crate::context::with_unsaved(unsaved, crate::context::need::within(turn, crate::standards::selection::within(protected_hdp, async {
@@ -2322,6 +2324,7 @@ pub async fn send_chat_message(
                         pending: crate::chat_pause::unfinished(&trace),
                         resume_at: 0,
                         session: paused_in.clone().filter(|_| config.engine.resumes_sessions()),
+                        limit: steer_key.as_deref().and_then(crate::session_guard::take_limit),
                     };
                     let _ = queries::set_panel_pause(&conn, &project_id, &conversation_id, Some(&pause));
                 }

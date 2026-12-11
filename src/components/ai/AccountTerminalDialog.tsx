@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { homeDir } from "@tauri-apps/api/path";
 import { KeyRound } from "lucide-react";
 import { closeTerminal, openTerminal, writeTerminal } from "../../lib/tauri/commands";
@@ -24,7 +24,9 @@ export function AccountTerminalDialog({
   accountId,
   command,
   hint,
+  footer,
   onClose,
+  onCancel,
 }: {
   title: string;
   provider: string;
@@ -34,14 +36,19 @@ export function AccountTerminalDialog({
   command: string | null;
   /** One line under the title, for a flow with a step the CLI will not say — Gemini's `/logout`. */
   hint?: string;
+  /** A row under the shell — the chat's «resend my question» check. */
+  footer?: ReactNode;
+  /** «Listo»: the user says the login is done. */
   onClose: () => void;
+  /** Given, the dialog also offers «Cancelar», and Escape means that rather than «Listo». */
+  onCancel?: () => void;
 }) {
   const t = useT();
   const panelRef = useRef<HTMLDivElement>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
+  const onCloseRef = useRef(onCancel ?? onClose);
+  onCloseRef.current = onCancel ?? onClose;
   // No `useFocusTrap` here, unlike the other dialogs: it takes Tab to cycle its controls, and in a
   // shell Tab is completion. The terminal takes focus itself (`autoFocus`) instead.
 
@@ -101,6 +108,11 @@ export function AccountTerminalDialog({
             <p className="truncate text-[13px] font-medium text-[var(--cf-text)]">{title}</p>
             {hint && <p className="text-[11px] leading-snug text-[var(--cf-text-muted)]">{hint}</p>}
           </div>
+          {onCancel && (
+            <button type="button" onClick={onCancel} className={buttonClass({ variant: "ghost" })}>
+              {t("common.cancel")}
+            </button>
+          )}
           <button
             type="button"
             onClick={onClose}
@@ -116,6 +128,7 @@ export function AccountTerminalDialog({
             <TerminalPane sessionId={sessionId} visible autoFocus />
           ) : null}
         </div>
+        {footer && <div className="mt-2 flex items-center">{footer}</div>}
       </div>
     </div>
   );

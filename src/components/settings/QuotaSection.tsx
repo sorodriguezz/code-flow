@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Gauge, Loader2, RefreshCw } from "lucide-react";
+import { ChevronDown, Gauge, Loader2, RefreshCw } from "lucide-react";
 import { buttonClass } from "../common/Button";
 import { useT } from "../../state/languageStore";
 import { ageOf, limitKey, useQuotaStore } from "../../state/quotaStore";
@@ -9,6 +9,16 @@ import { RailRingsToggle } from "../ai/RailRingsToggle";
 import { ProviderGlyph } from "../ai/ProviderGlyph";
 import { providerDisplayLabel } from "../../lib/aiProviders";
 import { Select, type SelectOption } from "../common/Select";
+import { Checkbox } from "../common/Checkbox";
+import {
+  GUARD_HEAVY_LABELS,
+  GUARD_PROVIDERS,
+  GUARD_TARGETS,
+  GUARD_THRESHOLDS,
+  guardModelLabel,
+  useSessionGuardStore,
+  type GuardProvider,
+} from "../../state/sessionGuardStore";
 
 /** How old the numbers are, beside the button that changes it.
  *
@@ -153,6 +163,98 @@ export function QuotaSection() {
       {/* Its own card under the pill's, not a fourth option in its dropdown: the pill is one
           limit picked from many, the rail draws every account at once. */}
       <RailRingsToggle />
+      {/* One card per provider, each folded to a line that says what is on (user, 2026-12-11). */}
+      {GUARD_PROVIDERS.map((provider) => (
+        <SessionGuardCard key={provider} provider={provider} />
+      ))}
     </section>
+  );
+}
+
+/**
+ * «Pausar antes de agotar la sesión» for one provider: folded to its check and a summary, with
+ * «Opciones» unfolding the threshold and the lighter model. The limits panel's «Opciones…» opens
+ * it already unfolded (`useSessionGuardStore.expand`). See `session_guard.rs`.
+ */
+function SessionGuardCard({ provider }: { provider: GuardProvider }) {
+  const t = useT();
+  const options = useSessionGuardStore((s) => s.settings[provider]);
+  const loaded = useSessionGuardStore((s) => s.loaded);
+  const expand = useSessionGuardStore((s) => s.expand);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!loaded) void useSessionGuardStore.getState().load();
+  }, [loaded]);
+  useEffect(() => {
+    if (expand !== provider) return;
+    setOpen(true);
+    useSessionGuardStore.getState().setExpand(null);
+  }, [expand, provider]);
+  const update = (patch: Parameters<ReturnType<typeof useSessionGuardStore.getState>["update"]>[1]) =>
+    void useSessionGuardStore.getState().update(provider, patch);
+  const name = providerDisplayLabel(provider, t);
+  const heavy = GUARD_HEAVY_LABELS[provider].join(provider === "claude" ? ` ${t("sessionGuard.or")} ` : ", ");
+  const light = guardModelLabel(provider, options.target);
+  const percent = Math.round(options.threshold);
+  return (
+    <div className="rounded-lg border border-[var(--cf-border)] p-3">
+      <div className="flex items-start gap-2">
+        <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2">
+          <Checkbox checked={options.enabled} onChange={(on) => update({ enabled: on })} className="mt-0.5" />
+          <span className="min-w-0">
+            <span className="flex items-center gap-1.5 text-[13px] font-medium text-[var(--cf-text)]">
+              <ProviderGlyph providerId={provider} size={13} />
+              {t("sessionGuard.cardTitle", { provider: name })}
+            </span>
+            <span className="block text-[11px] leading-snug text-[var(--cf-text-muted)]">
+              {t("sessionGuard.summary", { percent, heavy, light })}
+            </span>
+          </span>
+        </label>
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+          className="flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)]"
+        >
+          {t("sessionGuard.optionsShort")}
+          <ChevronDown size={12} aria-hidden className={`transition-transform ${open ? "rotate-180" : ""}`} />
+        </button>
+      </div>
+      {open && (
+        <div className="ml-6 mt-2.5 space-y-2 border-t border-[var(--cf-border)] pt-2.5 text-[12px] text-[var(--cf-text-muted)]">
+          <p className="text-[11px] leading-snug">{t("sessionGuard.cardHint", { provider: name })}</p>
+          <div className="flex flex-wrap items-center gap-2">
+            {t("sessionGuard.pauseAt")}
+            <Select
+              size="sm"
+              ariaLabel={t("sessionGuard.pauseAt")}
+              value={String(percent)}
+              onChange={(value) => update({ threshold: Number(value) })}
+              options={GUARD_THRESHOLDS.map((n) => ({ value: String(n), label: `${n} %` }))}
+            />
+            {t("sessionGuard.ofSession")}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {t("sessionGuard.with")}
+            {GUARD_HEAVY_LABELS[provider].map((label) => (
+              <span key={label} className="rounded-full border border-[var(--cf-border)] px-2 py-px text-[11.5px] text-[var(--cf-text)]">
+                {label}
+              </span>
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {t("sessionGuard.propose")}
+            <Select
+              size="sm"
+              ariaLabel={t("sessionGuard.propose")}
+              value={options.target}
+              onChange={(value) => update({ target: value })}
+              options={GUARD_TARGETS[provider].map((id) => ({ value: id, label: guardModelLabel(provider, id) }))}
+            />
+          </div>
+        </div>
+      )}
+    </div>
   );
 }

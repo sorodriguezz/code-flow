@@ -1,3 +1,4 @@
+import { listen } from "@tauri-apps/api/event";
 import { permissionsArg, type ChatPermissions } from "../lib/chatPermissions";
 import { parseChatSubagents, subagentsArg, type ChatSubagents } from "../lib/chatSubagents";
 import { parseTurnUsage } from "../lib/wsChatTurnNotes";
@@ -1975,3 +1976,14 @@ async function resumeRepoChatAfterQuota(entry: QuotaResumeEntry): Promise<void> 
 }
 
 registerQuotaResumeHandler(REPO_CHAT_RESUME_SURFACE, resumeRepoChatAfterQuota);
+
+// «Pausar antes de agotar la sesión» (`session_guard.rs`): a turn the backend paused at the session
+// threshold is marked as a pause here, as a click on «Pausar» marks it.
+if (typeof window !== "undefined") {
+  void listen<{ runId: string }>("ai-session-guard-paused", (event) => {
+    const conversationId = runToConversation.get(event.payload.runId);
+    if (conversationId && useChatStore.getState().byConversation[conversationId]?.runId === event.payload.runId) {
+      pausing.add(conversationId);
+    }
+  }).catch(() => undefined);
+}

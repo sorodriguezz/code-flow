@@ -42,6 +42,13 @@ import { iconButtonClass } from "../common/Button";
  * dónde hacer clic", and a coloured icon says the same with less). `cf-sidebar-fold` is the hook
  * `index.css` reaches from the panel through the frame; see `.cf-sidebar-zone` there.
  */
+/**
+ * The bar's row, lifted 3px (user, 2026-12-11: «todos los textos e iconos están muy abajo»). The
+ * column above ends in a 6px gap (`pb-1.5` in `App`), so the strip the eye reads as the bar is that
+ * gap plus these 28px, and centring in the 28px alone put everything ~3px under its middle.
+ */
+const BAR_CLASS = "relative -top-[3px] flex h-7 shrink-0 items-center text-[12px] text-[var(--cf-text-muted)]";
+
 /** The fold button: the foot buttons' width (`w-8`) and the bar's whole height (`h-7`). */
 const FOLD_BUTTON_SIZE = "!h-7 !w-8 !rounded-lg";
 const FOLD_GLYPH = 18;
@@ -78,9 +85,9 @@ function SidebarFoldButton() {
  */
 function FoldSlot() {
   return (
-    // Two pixels up from the bar's centre line (user, 2026-12-10: «déjalo un poco más arriba»): the
-    // glyph sat low beside the repository's name.
-    <div className="relative -top-0.5 flex w-14 shrink-0 justify-center">
+    // No nudge of its own: the whole bar is lifted now (`BAR_CLASS`), and the old 2px here would
+    // lift the glyph twice.
+    <div className="flex w-14 shrink-0 justify-center">
       <SidebarFoldButton />
     </div>
   );
@@ -96,7 +103,7 @@ export function StatusBar() {
 
   if (!project) {
     return (
-      <footer className="flex h-7 shrink-0 items-center text-[12px] text-[var(--cf-text-muted)]">
+      <footer className={BAR_CLASS}>
         <FoldSlot />
         <div className="flex min-w-0 flex-1 items-center gap-2">
           <span>{t("statusbar.openProject")}</span>
@@ -125,7 +132,7 @@ export function StatusBar() {
   const current = branches.find((b) => b.is_head);
 
   return (
-    <footer className="flex h-7 shrink-0 items-center text-[12px] text-[var(--cf-text-muted)]">
+    <footer className={BAR_CLASS}>
       {/* The fold button leads the row in its own column (`FoldSlot`), centred on the axis of the
           panel's foot. The rest sits in a wrapper of its own so the row's gap never falls between
           the slot and the repository: the dot starts exactly on the sheet's left edge. */}

@@ -1,3 +1,4 @@
+import { SYSTEM_ACCOUNT } from "../../lib/aiAccounts";
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flattenSteers } from "../../lib/chatSteer";
 import { ArrowDown, ArrowUpRight, ChevronDown, Eraser, Forward, MessageSquarePlus, MessageSquareShare, Quote, UsersRound } from "lucide-react";
@@ -467,6 +468,8 @@ const TranscriptTurn = memo(function TranscriptTurn({
   const branch = useConversationStore((s) => s.branch);
   const setEngine = useConversationStore((s) => s.setEngine);
   const sessionProvider = useConversationStore((s) => s.byConversation[conversationId]?.provider ?? null);
+  const sessionModel = useConversationStore((s) => s.byConversation[conversationId]?.model ?? "");
+  const sessionAccount = useConversationStore((s) => s.byConversation[conversationId]?.accountId ?? null);
   /**
    * The files this turn wrote, resolved against what the directory holds now.
    *
@@ -523,12 +526,26 @@ const TranscriptTurn = memo(function TranscriptTurn({
         message.isError && sessionProvider
           ? (model: string) => void setEngine(conversationId, sessionProvider, model)
           : undefined,
+      // The thread's own account: the login that expired is the one this conversation runs as.
+      signIn:
+        message.isError && sessionProvider
+          ? {
+              provider: sessionProvider,
+              accountId: sessionAccount,
+              onUseAccount: canAct
+                ? (account: string | null) =>
+                    void setEngine(conversationId, sessionProvider, sessionModel, account ?? SYSTEM_ACCOUNT).then(() =>
+                      regenerate(message.turn),
+                    )
+                : undefined,
+            }
+          : undefined,
       onAnswer:
         canAct && latest && message.role === "assistant"
           ? (text: string) => useConversationStore.getState().submit(conversationId, text)
           : undefined,
     }),
-    [canAct, latest, message, conversationId, regenerate, branch, onEditRequest, setEngine, sessionProvider],
+    [canAct, latest, message, conversationId, regenerate, branch, onEditRequest, setEngine, sessionProvider, sessionModel, sessionAccount],
   );
 
   const day = useMemo(() => dayDivider(bubble, previous && { role: previous.role, content: "", createdAt: previous.createdAt }, locale), [bubble, previous, locale]);

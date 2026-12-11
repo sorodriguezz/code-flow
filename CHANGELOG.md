@@ -16,6 +16,25 @@ Cómo usarlo:
   y el workflow deja un aviso.
 -->
 
+## 3.0.11
+
+### ✨ Nuevo
+
+- **Pausar antes de agotar la sesión (Claude y Codex).** Si la sesión de 5 horas llega al 90 % mientras responde un modelo pesado (Opus o Fable en Claude, GPT-5.6 Sol en Codex), la respuesta se pausa en ese momento sin perder lo hecho y te propone seguir con uno más liviano: Sonnet 5.5 en Claude y GPT-5.6 Terra en Codex. Puedes continuar con el liviano, seguir con el mismo o esperar a que se reinicie la sesión. Funciona en el Chat y en el asistente del repositorio; no afecta a equipos ni rutinas, y no vuelve a pausar la misma conversación hasta la sesión siguiente. Viene apagada: se activa por proveedor desde el panel de límites de la barra inferior, y el umbral y el modelo propuesto se eligen en Ajustes › Límites del plan.
+- **Volver a iniciar sesión desde el chat y seguir con la pregunta.** Cuando una respuesta falla porque venció el inicio de sesión del CLI (por ejemplo, «this login reached its time limit» de Claude), en vez del error rojo aparece una tarjeta con «Iniciar sesión y continuar». Abre una terminal dentro de la app con el inicio de sesión oficial del CLI para la cuenta de esa conversación (la app nunca toca el token), y al terminar reenvía tu pregunta sola. También puedes pasar la conversación a otra cuenta del mismo CLI o reintentar. Funciona en el Chat, en el asistente del repositorio y en el chat del espacio de trabajo.
+
+### 🚀 Mejorado
+
+- **Medidores del equipo renovados.** Al pasar el puntero sobre CPU, Memoria o Disco en la barra inferior aparece una burbuja con solo ese medidor (su porcentaje, el detalle y lo que usa CodeFlow), como en los límites de la barra lateral. Al hacer clic se abre el panel completo, que ahora se queda abierto hasta que haces clic afuera o pulsas Esc. El panel está rediseñado: un bloque por medidor con su barra, la parte que usa CodeFlow pintada dentro de la barra del equipo, la memoria de CodeFlow como barra partida entre la app y lo que lanzó (agentes, terminales y motores).
+- **Instalaciones más ordenado.** En cada herramienta, la etiqueta «Instalado» o «No instalado» pasa a la esquina superior derecha de la tarjeta, frente al nombre, alineada con los botones de abajo. SonarQube (en Análisis de código) ahora usa la misma etiqueta que el resto, y su botón para descargar, cancelar o quitar va abajo a la derecha, como en las demás tarjetas.
+
+### 🐛 Corregido
+
+- **El comando para iniciar sesión que se sugiere tras un error ya no arrastra el resto del mensaje.** Con Claude se copiaba «claude auth login` to sign in again, or use…» en lugar de solo `claude auth login`.
+- **El menú «Más apps» ya no tapa la barra lateral ni el chat.** Se abría encima de la barra de apps, o encima del chat cuando estaba abierto al lado. Ahora se abre a la izquierda de la barra, con un pequeño espacio.
+- **La barra de estado está centrada.** Los textos e íconos de la barra inferior quedaban unos píxeles más abajo del centro de la franja. Ahora están en el medio, y el ícono de la batería es un poco más chico.
+- **Los indicadores de límites ya no se ven borrosos con la transparencia.** Con la ventana transparente en macOS, los anillos de la barra lateral y sus logos se veían desenfocados. Ahora se ven nítidos. Con el acento neón, el brillo es más corto en modo transparente para que no manche sobre el escritorio.
+
 ## 3.0.10
 
 ### 🐛 Corregido

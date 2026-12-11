@@ -174,6 +174,8 @@ mod slow;
 mod steer;
 /// «Pausar» and «Continuar» on a chat turn.
 mod chat_pause;
+/// «Pausar antes de agotar la sesión»: pauses a heavy model's chat turn at the session threshold.
+mod session_guard;
 /// «Máximo de subagentes en paralelo»: the count a Claude run's `cf subagents` hook asks.
 mod subagent_gate;
 mod sourcemap;

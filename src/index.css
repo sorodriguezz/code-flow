@@ -4498,7 +4498,11 @@ html:has(.cf-round-shell) body {
   color: var(--cf-text);
   background: none;
   transition: scale 220ms cubic-bezier(.22, 1, .36, 1);
-  animation: cf-quota-arrive 400ms var(--cf-quota-delay) both;
+  /* `backwards`, not `both`: holding the last frame kept `translate` set for good, and with it the
+     ring (logo included) a compositing layer of its own for as long as it is on screen — drawn
+     soft in the see-through window (user report, 2026-12-11). The delay still needs the first
+     frame held, which `backwards` does. */
+  animation: cf-quota-arrive 400ms var(--cf-quota-delay) backwards;
 }
 /* Everything the hover paints stays inside the rail's 48px column — the 36px orbit at 1.08 leaves
    ~4.5px a side even at the old 1.08, and the focus ring sits 2px out. It used to be
@@ -5925,6 +5929,10 @@ html[data-cf-resizing] * { transition: none !important; user-select: none !impor
    filter every tile carries (`RailQuotaRings`). */
 :root[data-neon] .cf-quota-glow {
   filter: var(--cf-quota-glow);
+}
+/* See-through: the near blur only (`RailQuotaRings`, the `-soft` filter). */
+:root[data-neon][data-glass] .cf-quota-glow {
+  filter: var(--cf-quota-glow-soft);
 }
 /* The active tab's top line is a `before:` layer of its own. */
 :root[data-neon] [class~="before:bg-[var(--cf-accent)]"]::before {

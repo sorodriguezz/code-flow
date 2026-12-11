@@ -386,6 +386,14 @@ async fn turn(
     let mut spent = Spent::default();
     let mut failure: Option<String> = None;
     let mut interrupted_at: Option<std::time::Instant> = None;
+    // «Pausar antes de agotar la sesión» (`crate::session_guard`): a heavy model's turn reads its
+    // account's session on this same connection while it runs, so the pause lands at the threshold
+    // rather than on the app's next poll. Codex may also push the figure itself
+    // (`account/rateLimits/updated`, handled below); the read is what does not depend on that.
+    let guard_account = crate::session_guard::is_heavy("codex", inv.model)
+        .then(|| engine.account().map(|env| env.key()).unwrap_or_else(|| "codex".to_string()));
+    let mut limits_tick = tokio::time::interval(Duration::from_secs(20));
+    limits_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let status = loop {
         let grace = async {
             match interrupted_at {
@@ -420,6 +428,11 @@ async fn turn(
                                 if let (Some(ctx), Some(sink), Some(delta)) = (ctx, inv.stream_deltas.as_ref(), params.get("delta").and_then(Value::as_str)) {
                                     let text = live.text(params.get("itemId").and_then(Value::as_str), delta);
                                     ai_runs::emit_delta(ctx, &sink.conversation_id, &sink.message_id, "text", &text);
+                                }
+                            }
+                            "account/rateLimits/updated" => {
+                                if let (Some(account), Some((used, resets))) = (&guard_account, crate::session_guard::codex_session(&params)) {
+                                    crate::session_guard::report(account, used, resets);
                                 }
                             }
                             "thread/tokenUsage/updated" => {
@@ -474,6 +487,13 @@ async fn turn(
                 // Taken, or refused because the turn just ended — then it is still in the queue.
                 if steered.is_ok() {
                     inbox.absorbed(steer);
+                }
+            }
+            _ = limits_tick.tick(), if guard_account.is_some() && interrupted_at.is_none() => {
+                if let Ok(answer) = connection.request("account/rateLimits/read", json!({}), Duration::from_secs(5)).await {
+                    if let (Some(account), Some((used, resets))) = (&guard_account, crate::session_guard::codex_session(&answer)) {
+                        crate::session_guard::report(account, used, resets);
+                    }
                 }
             }
             _ = ai_runs::cancelled(cancel), if interrupted_at.is_none() => {

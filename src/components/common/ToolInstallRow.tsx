@@ -43,16 +43,17 @@ export function ToolInstallRow({ tool, highlighted }: { tool: ToolStatus; highli
       id={`cf-installation-${tool.id}`}
       className={`scroll-m-3 space-y-2 rounded-lg border bg-[var(--cf-surface)] px-3 py-2.5 ${highlighted ? "border-[var(--cf-accent)]" : "border-[var(--cf-border)]"}`}
     >
-      {/* Name and state together; what was found or what installs it below; the actions close the
-          card at its bottom right, next to the path, instead of floating beside the name. */}
-      <div className="flex min-w-0 items-center gap-2">
+      {/* The name at the top left and its state at the top right, mirroring the actions that close
+          the card at its bottom right (user, 2026-12-11: «para que se vea simétrico»); what was
+          found or what installs it below. */}
+      <div className="flex min-w-0 items-center justify-between gap-2">
         <h5 title={tool.label} className="min-w-0 truncate text-[13px] font-medium text-[var(--cf-text)]">{tool.label}</h5>
         {running ? (
-          <span className={chipClass("neutral")}><Loader2 size={11} className="animate-spin" />{t("toolSetup.installing")}</span>
+          <span className={`${chipClass("neutral")} shrink-0`}><Loader2 size={11} className="animate-spin" />{t("toolSetup.installing")}</span>
         ) : tool.installed ? (
-          <span className={chipClass("ok")}><CircleCheck size={11} />{t("toolSetup.installed")}</span>
+          <span className={`${chipClass("ok")} shrink-0`}><CircleCheck size={11} />{t("toolSetup.installed")}</span>
         ) : (
-          <span className={chipClass("warn")}><CircleAlert size={11} />{t("toolSetup.missing")}</span>
+          <span className={`${chipClass("warn")} shrink-0`}><CircleAlert size={11} />{t("toolSetup.missing")}</span>
         )}
       </div>
       {tool.manualPath && (

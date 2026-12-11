@@ -23,7 +23,7 @@ import { locateWorkspaceFile } from "../../lib/openRepoFile";
 import { popoverClass } from "../common/recipes";
 import { useTextMenu } from "../common/TextMenu";
 import { openWorkspaceChat, startPanelChatWith } from "../../lib/aiPanelNav";
-import { resolveAccount } from "../../lib/aiAccounts";
+import { SYSTEM_ACCOUNT, resolveAccount } from "../../lib/aiAccounts";
 import { providerCapabilities } from "../../lib/aiProviders";
 import { estimateTokens } from "../../lib/contextWindow";
 import { useEffortSupported } from "../../lib/useEffortSupport";
@@ -357,8 +357,8 @@ export function WorkspaceChat({
   /** The handlers the bubbles' actions call, read through a ref so the actions can be memoised on
    *  the transcript: `ChatMessageBubble` compares its props by reference, and a fresh object per
    *  render would re-draw every turn on every streamed token of the one being written. */
-  const handlers = useRef({ setDraft, pickEngine, answerQuestion, provider });
-  handlers.current = { setDraft, pickEngine, answerQuestion, provider };
+  const handlers = useRef({ setDraft, pickEngine, answerQuestion, provider, model, account });
+  handlers.current = { setDraft, pickEngine, answerQuestion, provider, model, account };
   const actionsByMessage = useMemo(
     () => {
       // The answer whose questions are still open — past a `/compact`, which answers nothing.
@@ -381,7 +381,22 @@ export function WorkspaceChat({
               }
             : undefined;
         if (message.isError) {
-          return { onPickModel: (next) => handlers.current.pickEngine(handlers.current.provider, next), onRegenerate: askAgain };
+          const { provider: runProvider, account: runAccount } = handlers.current;
+          return {
+            onPickModel: (next) => handlers.current.pickEngine(handlers.current.provider, next),
+            onRegenerate: askAgain,
+            signIn: {
+              provider: runProvider,
+              accountId: !runAccount || runAccount === SYSTEM_ACCOUNT ? null : runAccount,
+              onUseAccount: askAgain
+                ? (next) =>
+                    void useWorkspaceChatStore
+                      .getState()
+                      .setEngine(conversationId, handlers.current.provider, handlers.current.model, next ?? SYSTEM_ACCOUNT)
+                      .then(askAgain)
+                : undefined,
+            },
+          };
         }
         if (message.role === "user") {
           return canAct
