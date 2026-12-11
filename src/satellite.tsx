@@ -16,6 +16,8 @@ import { startContextMenuGuard } from "./lib/contextMenuGuard";
 import { startOverlayDragRegion } from "./lib/overlayDragRegion";
 import { startEscapeFullscreenGuard } from "./lib/escapeFullscreenGuard";
 import { startEnterAnimator } from "./lib/enterAnimator";
+// `<input list>` suggestions in the app's own menu, not the OS popup — see `lib/themedDatalist`.
+import { startThemedDatalists } from "./lib/themedDatalist";
 // Every way out of this window goes through one close: hidden, then destroyed — see `lib/windowClose.ts`.
 import { startWindowClose } from "./lib/windowClose";
 // Uncaught errors and unhandled rejections into `codeflow.log` — until this they reached the
@@ -42,6 +44,7 @@ startContextMenuGuard();
 startOverlayDragRegion();
 startEscapeFullscreenGuard();
 startEnterAnimator();
+startThemedDatalists();
 startWindowClose();
 installErrorReporting();
 

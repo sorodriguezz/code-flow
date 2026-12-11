@@ -444,10 +444,17 @@ fn window_blur(window: &WebviewWindow, radius: i32) -> bool {
 /// [`apply_native`]. `theme` is the stored preference as `themeStore` writes it.
 #[tauri::command]
 pub async fn set_window_glass(
-    window: WebviewWindow,
+    app: AppHandle,
+    webview: tauri::Webview,
     enabled: bool,
     theme: Option<String>,
 ) -> Result<(), String> {
+    // A webview that is one of several in its window — the browser's address bar — is not a
+    // `WebviewWindow`, and asking for one failed the call and wrote an ERROR on every open of the
+    // browser. The window's glass is its own page's to set, not the bar's: nothing to do here.
+    let Some(window) = app.get_webview_window(webview.label()) else {
+        return Ok(());
+    };
     apply_native(&window, enabled, parse_theme(theme.as_deref())).map_err(|e| e.to_string())
 }
 

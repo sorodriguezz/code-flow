@@ -238,7 +238,9 @@ export function ContextMenu({
     }
 
     const next = {
-      left: Math.max(4, Math.min(wantLeft, window.innerWidth - rect.width - 4)),
+      // 8px off the sides, not 4: at 4 a menu clamped to the right edge sat on the window's rounded
+      // rim (user report, 2026-12-11).
+      left: Math.max(8, Math.min(wantLeft, window.innerWidth - rect.width - 8)),
       top: Math.max(4, Math.min(wantTop, window.innerHeight - rect.height - 4)),
     };
     // Written straight back too: when `next` equals the current state React skips the render, and
@@ -264,6 +266,35 @@ export function ContextMenu({
   // on a canvas dismisses a right-click menu. There is no trigger ref to pass: a context menu has
   // no button to re-open it from, so the panel is the whole of "inside".
   useDismissOnOutside(true, onClose, [ref, subRef]);
+
+  // A second press on the button that opened the menu closes it, and stays closed (user report,
+  // 2026-12-11, the services group's «…»: «al hacer clic de nuevo debe cerrarse»). The press outside
+  // closes the menu on `pointerdown`, and the `click` that follows lands on the trigger, whose
+  // handler opened it again — so it looked as if it never closed. When the press falls on the
+  // anchor's rectangle, the click that completes it is swallowed before it reaches the trigger.
+  // On `document` rather than in this component: the menu is gone by the time the click arrives.
+  useEffect(() => {
+    if (!anchor) return;
+    const onPress = (event: PointerEvent) => {
+      const { clientX: px, clientY: py } = event;
+      if (ref.current?.contains(event.target as Node)) return;
+      if (px < anchor.left || px > anchor.right || py < anchor.top || py > anchor.bottom) return;
+      const swallow = (click: MouseEvent) => {
+        click.preventDefault();
+        click.stopPropagation();
+        done();
+      };
+      const done = () => {
+        document.removeEventListener("click", swallow, true);
+        clearTimeout(timer);
+      };
+      // A press held and released elsewhere never clicks the trigger: the guard expires.
+      const timer = setTimeout(done, 1000);
+      document.addEventListener("click", swallow, true);
+    };
+    document.addEventListener("pointerdown", onPress, true);
+    return () => document.removeEventListener("pointerdown", onPress, true);
+  }, [anchor?.left, anchor?.right, anchor?.top, anchor?.bottom]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** What the menu points at: the element the right-click landed on, or the middle of the trigger it
    *  hangs from. Found under the menu, before anything has had a chance to move. */

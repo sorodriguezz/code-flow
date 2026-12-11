@@ -221,8 +221,12 @@ function QuotaTile({
           style={{ left: (SIZE - RING_PX) / 2, top: (SIZE - RING_PX) / 2 }}
           aria-hidden
         >
-          {/* The neon glow, each arc in its own colour: a blur of the arcs themselves, laid under
-              them. Defined always, applied by the CSS only while the neon accent is on. */}
+          {/* The neon glow, each arc in its own colour: a blurred copy of the arcs, laid UNDER them.
+              The filters hold blurs only — never the arc itself. Merging `SourceGraphic` into the
+              blur (as it used to) put the arc through the filter's raster too, which WebKit draws
+              at a lower resolution than the screen: with the see-through window the rings looked
+              out of focus even at the lowest brightness (user report, 2026-12-11). The crisp arcs
+              are drawn after, with no filter at all. Hidden unless the neon accent is on. */}
           <defs>
             <filter id={glowId} x="-50%" y="-50%" width="200%" height="200%">
               <feGaussianBlur in="SourceGraphic" stdDeviation="0.9" result="near" />
@@ -231,38 +235,30 @@ function QuotaTile({
                 <feMergeNode in="far" />
                 <feMergeNode in="near" />
                 <feMergeNode in="near" />
-                <feMergeNode in="SourceGraphic" />
               </feMerge>
             </filter>
-            {/* The neon over the see-through window: the near blur alone. The wide one is a halo
-                that only reads as light on a dark ground; over the desktop showing through it read
-                as a smear, and the rings looked out of focus (user report, 2026-12-11). */}
+            {/* Over the see-through window: the near blur alone. The wide one is a halo that only
+                reads as light on a dark ground; over the desktop it read as a smear. */}
             <filter id={`${glowId}-soft`} x="-50%" y="-50%" width="200%" height="200%">
-              <feGaussianBlur in="SourceGraphic" stdDeviation="0.6" result="near" />
-              <feMerge>
-                <feMergeNode in="near" />
-                <feMergeNode in="SourceGraphic" />
-              </feMerge>
+              <feGaussianBlur in="SourceGraphic" stdDeviation="0.6" />
             </filter>
             {/* The arc under the pointer: a soft halo of its own colour, much fainter than the neon. */}
             <filter id={`${glowId}-hot`} x="-50%" y="-50%" width="200%" height="200%">
-              <feGaussianBlur in="SourceGraphic" stdDeviation="0.8" result="halo" />
-              <feMerge>
-                <feMergeNode in="halo" />
-                <feMergeNode in="SourceGraphic" />
-              </feMerge>
+              <feGaussianBlur in="SourceGraphic" stdDeviation="0.8" />
             </filter>
           </defs>
           <Arc d={arcs.session.track} color={hovered?.arc === "session" ? "var(--cf-border-strong)" : "var(--cf-border)"} faint={!session} />
           <Arc d={arcs.long.track} color={hovered?.arc === "long" ? "var(--cf-border-strong)" : "var(--cf-border)"} faint={!long} />
-          <g className="cf-quota-glow" style={{ "--cf-quota-glow": `url(#${glowId})`, "--cf-quota-glow-soft": `url(#${glowId}-soft)` } as CSSProperties}>
-            {session && arcs.session.fill && (
-              <Arc d={arcs.session.fill} color={sessionColor} fill hot={hovered?.arc === "session"} dim={hovered?.arc === "long"} halo={`${glowId}-hot`} />
-            )}
-            {long && arcs.long.fill && (
-              <Arc d={arcs.long.fill} color={longColor} fill hot={hovered?.arc === "long"} dim={hovered?.arc === "session"} halo={`${glowId}-hot`} />
-            )}
+          <g className="cf-quota-glow" aria-hidden style={{ "--cf-quota-glow": `url(#${glowId})`, "--cf-quota-glow-soft": `url(#${glowId}-soft)` } as CSSProperties}>
+            {session && arcs.session.fill && <Arc d={arcs.session.fill} color={sessionColor} fill dim={hovered?.arc === "long"} />}
+            {long && arcs.long.fill && <Arc d={arcs.long.fill} color={longColor} fill dim={hovered?.arc === "session"} />}
           </g>
+          {session && arcs.session.fill && (
+            <Arc d={arcs.session.fill} color={sessionColor} fill hot={hovered?.arc === "session"} dim={hovered?.arc === "long"} halo={`${glowId}-hot`} />
+          )}
+          {long && arcs.long.fill && (
+            <Arc d={arcs.long.fill} color={longColor} fill hot={hovered?.arc === "long"} dim={hovered?.arc === "session"} halo={`${glowId}-hot`} />
+          )}
         </svg>
         <span className="cf-quota-core" aria-hidden>
           <ProviderGlyph providerId={quota.provider} size={13} className="cf-quota-logo" />
@@ -309,17 +305,18 @@ function Arc({
   dim?: boolean;
   halo?: string;
 }) {
+  const width = hot ? HOT_STROKE : STROKE;
+  const opacity = faint ? 0.4 : dim ? DIM_OPACITY : 1;
+  const style = { stroke: color, transition: "stroke 300ms ease, stroke-width 160ms ease, opacity 160ms ease" };
+  const className = fill ? "cf-quota-segment" : undefined;
   return (
-    <path
-      d={d}
-      fill="none"
-      strokeWidth={hot ? HOT_STROKE : STROKE}
-      strokeLinecap="round"
-      opacity={faint ? 0.4 : dim ? DIM_OPACITY : 1}
-      filter={hot && halo ? `url(#${halo})` : undefined}
-      className={fill ? "cf-quota-segment" : undefined}
-      style={{ stroke: color, transition: "stroke 300ms ease, stroke-width 160ms ease, opacity 160ms ease" }}
-    />
+    <>
+      {/* The halo is a blurred copy under the arc, never the arc through a filter: see the glow. */}
+      {hot && halo && (
+        <path d={d} fill="none" strokeWidth={width} strokeLinecap="round" filter={`url(#${halo})`} className={className} style={style} aria-hidden />
+      )}
+      <path d={d} fill="none" strokeWidth={width} strokeLinecap="round" opacity={opacity} className={className} style={style} />
+    </>
   );
 }
 

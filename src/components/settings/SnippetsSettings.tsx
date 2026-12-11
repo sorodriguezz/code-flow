@@ -164,7 +164,13 @@ function LanguageChips({ value, onChange }: { value: string[]; onChange: (next: 
           value={pending}
           // A comma anywhere in the value commits, which covers a pasted "typescript, javascript"
           // as well as a typed one without intercepting the keystroke.
-          onChange={(e) => (e.target.value.includes(",") ? commit(e.target.value) : setPending(e.target.value))}
+          // A pick from the suggestions (`insertReplacementText`, see `lib/themedDatalist`) commits
+          // the chip at once: picking a language and then having to press ⏎ is one step too many.
+          onChange={(e) =>
+            e.target.value.includes(",") || (e.nativeEvent as InputEvent).inputType === "insertReplacementText"
+              ? commit(e.target.value)
+              : setPending(e.target.value)
+          }
           onKeyDown={(e) => {
             if (e.key === "Enter") {
               e.preventDefault();
@@ -177,9 +183,9 @@ function LanguageChips({ value, onChange }: { value: string[]; onChange: (next: 
           spellCheck={false}
           placeholder={value.length === 0 ? t("snippets.languagesPlaceholder") : t("snippets.addLanguage")}
           aria-label={t("snippets.languages")}
-          // The ids this app can actually give a file. A native `datalist` rather than a menu of our
-          // own: it filters as you type, it is reachable from the keyboard without any work, and it
-          // stays a text field for the case the list does not cover.
+          // The ids this app can actually give a file. A `datalist`, drawn in the app's own menu
+          // (`lib/themedDatalist`): it filters as you type and stays a text field for the case the
+          // list does not cover.
           list={LANGUAGE_OPTIONS_ID}
           className="min-w-[7rem] flex-1 bg-transparent py-0.5 font-mono text-[12px] text-[var(--cf-text)] outline-none placeholder:font-sans placeholder:text-[var(--cf-text-muted)]"
         />

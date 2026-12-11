@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { Leaf, Plug, Zap } from "lucide-react";
 import { useT } from "../../state/languageStore";
@@ -227,11 +227,18 @@ export function BatteryMeter() {
   );
 }
 
-/** Half the height of a digit, as a share of the font size (the system UI fonts' cap height is ~0.7). */
+/** Half the height of a digit, as a share of the font size (the system UI fonts' cap height is ~0.7).
+ *  Only the first frame's guess: `useInkBox` replaces it with the digits' measured ink. */
 const DIGIT_HALF_CAP = 0.355;
 
-// The battery body, in a 30×16 box: a 26×14 rounded body with its nub on the right.
-const BODY = { x: 1, y: 1, w: 26, h: 14, r: 3.5 };
+// The battery body, in a 31×16 box drawn at 1:1 (user, 2026-12-11, option A of the mock-up: «la
+// cápsula ajustada»): the outline hugs the number — wider than tall, a thin stroke, a short nub —
+// so the digits can be 11px, near their 12px neighbours, without the icon reading heavier.
+const BOX = { w: 31, h: 16 };
+const BODY = { x: 0.75, y: 0.75, w: 27, h: 14.5, r: 4.5 };
+const DIGITS_PX = 11;
+/** "100" is a digit wider than the body holds at 11px. */
+const DIGITS_PX_FULL = 9.5;
 
 /** The two halves of the outline, both from the middle of the left side to the middle of the right
  *  one — one over the top, one under the bottom — so the stroke fills left to right on both edges
@@ -253,6 +260,45 @@ const METER: Record<ReturnType<typeof batterySeverity>, string> = {
   critical: "var(--cf-danger)",
 };
 
+let measureCanvas: HTMLCanvasElement | null = null;
+
+/**
+ * Where to put the text so its INK — not its em box, not its advance — sits in the middle of the
+ * body (user, 2026-12-11: «que el número se vea centrado al icono»). `text-anchor: middle` centres
+ * the advance, which leaves a "1" visibly off to one side, and any baseline rule centres the em
+ * box, which carries the descender space and draws digits low. So the digits are measured in the
+ * face the page actually uses, at the size drawn, and placed from their own bounds; measured again
+ * once the webfonts have loaded, as the first pass may have seen the fallback face.
+ */
+function useInkBox(textRef: React.RefObject<SVGTextElement | null>, text: string, fontSize: number) {
+  const [ink, setInk] = useState<{ left: number; right: number; ascent: number; descent: number } | null>(null);
+  useLayoutEffect(() => {
+    let live = true;
+    const measure = () => {
+      const el = textRef.current;
+      if (!el || !live) return;
+      measureCanvas ??= document.createElement("canvas");
+      const ctx = measureCanvas.getContext("2d");
+      if (!ctx) return;
+      const style = getComputedStyle(el);
+      ctx.font = `${style.fontWeight} ${fontSize}px ${style.fontFamily}`;
+      const m = ctx.measureText(text);
+      setInk({
+        left: m.actualBoundingBoxLeft,
+        right: m.actualBoundingBoxRight,
+        ascent: m.actualBoundingBoxAscent,
+        descent: m.actualBoundingBoxDescent,
+      });
+    };
+    measure();
+    void document.fonts?.ready.then(measure);
+    return () => {
+      live = false;
+    };
+  }, [textRef, text, fontSize]);
+  return ink;
+}
+
 /**
  * The battery with its percentage written inside, and the outline painted in the accent up to the
  * same percentage; the rest of the outline stays as a grey track. At 99 % and over the nub lights
@@ -270,42 +316,86 @@ function BatteryGlyph({
   const colour = METER[severity];
   const full = percent >= 99;
   const { x, y, w, h } = BODY;
-  const fontSize = percent === 100 ? 7.6 : 9;
+  const fontSize = percent === 100 ? DIGITS_PX_FULL : DIGITS_PX;
+  const label = String(percent);
+  const textRef = useRef<SVGTextElement>(null);
+  const ink = useInkBox(textRef, label, fontSize);
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+  // Measured: the ink's own middle on the body's middle. Until then, the old estimate.
+  const tx = ink ? cx - (ink.right - ink.left) / 2 : cx;
+  const ty = ink ? cy + (ink.ascent - ink.descent) / 2 : cy + DIGIT_HALF_CAP * fontSize;
+  const glowId = `cf-battery-glow-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
+  const meter = (key: string) =>
+    percent > 0 &&
+    HALVES.map((d) => (
+      <path
+        key={`${key}${d}`}
+        d={d}
+        fill="none"
+        stroke={colour}
+        strokeWidth={1.3}
+        strokeLinecap="round"
+        pathLength={100}
+        strokeDasharray={`${percent} 100`}
+        className="cf-battery-meter"
+      />
+    ));
+  const nub = (key: string, lit: boolean) => (
+    <rect key={key} x={x + w + 1} y={cy - 2.6} width={1.8} height={5.2} rx={0.9} fill={lit ? colour : "var(--cf-border-strong)"} className="cf-battery-meter" />
+  );
   return (
-    // Drawn at 80% of its 30×16 box (user, 2026-12-11: «el icono de carga es muy grande»): the
-    // viewBox keeps every proportion, the digits included (9 → 7.2px).
-    <svg width={24} height={12.8} viewBox="0 0 30 16" aria-hidden className={className} style={{ overflow: "visible" }}>
+    <svg width={BOX.w} height={BOX.h} viewBox={`0 0 ${BOX.w} ${BOX.h}`} aria-hidden className={className} style={{ overflow: "visible" }}>
+      {/* The neon, as the rail's limit rings have it (user, 2026-12-11: «tengo el neón al máximo y no
+          le afecta tanto»): the generic icon drop-shadow is one short blur, next to nothing on a
+          1.3px line. A blurred copy of the meter — a near and a far blur, the near one twice — laid
+          under the crisp line, never the line through a filter (that drew it soft over the glass).
+          Hidden unless the neon accent is on; its strength follows the brightness slider. */}
+      <defs>
+        <filter id={glowId} x="-60%" y="-100%" width="220%" height="300%">
+          <feGaussianBlur in="SourceGraphic" stdDeviation="1" result="near" />
+          <feGaussianBlur in="SourceGraphic" stdDeviation="2.6" result="far" />
+          <feMerge>
+            <feMergeNode in="far" />
+            <feMergeNode in="near" />
+            <feMergeNode in="near" />
+          </feMerge>
+        </filter>
+        {/* Over the see-through window: no far halo (it smears over the desktop), the near blur
+            doubled instead, so the line still reads as lit. */}
+        <filter id={`${glowId}-soft`} x="-60%" y="-100%" width="220%" height="300%">
+          <feGaussianBlur in="SourceGraphic" stdDeviation="1" result="near" />
+          <feMerge>
+            <feMergeNode in="near" />
+            <feMergeNode in="near" />
+          </feMerge>
+        </filter>
+      </defs>
+      <g
+        className="cf-battery-glow"
+        style={{ "--cf-battery-glow": `url(#${glowId})`, "--cf-battery-glow-soft": `url(#${glowId}-soft)` } as CSSProperties}
+      >
+        {meter("g")}
+        {full && nub("gn", true)}
+      </g>
       {HALVES.map((d) => (
-        <path key={`t${d}`} d={d} fill="none" stroke="var(--cf-border-strong)" strokeWidth={1.4} />
+        <path key={`t${d}`} d={d} fill="none" stroke="var(--cf-border-strong)" strokeWidth={1.1} />
       ))}
-      {percent > 0 &&
-        HALVES.map((d) => (
-          <path
-            key={`m${d}`}
-            d={d}
-            fill="none"
-            stroke={colour}
-            strokeWidth={1.6}
-            strokeLinecap="round"
-            pathLength={100}
-            strokeDasharray={`${percent} 100`}
-          />
-        ))}
-      <rect x={x + w + 1} y={y + 4.5} width={1.8} height={5} rx={0.9} fill={full ? colour : "var(--cf-border-strong)"} />
-      {/* Centred on the digits themselves: the baseline sits half a cap height below the middle
-          of the body. `dominant-baseline: central` centres the em box instead, which carries the
-          descender space and drew the number low; letter-spacing would leave a trailing gap and
-          push it sideways, so there is none — "100" gets a smaller size instead. */}
+      {meter("m")}
+      {nub("n", full)}
+      {/* Proportional digits, as the canvas measured them: tabular figures would space them
+          differently from the measurement, and the width never moves the icon anyway — the ink is
+          centred, whatever the number. */}
       <text
-        x={x + w / 2}
-        y={y + h / 2 + DIGIT_HALF_CAP * fontSize}
-        textAnchor="middle"
+        ref={textRef}
+        x={tx}
+        y={ty}
+        textAnchor={ink ? "start" : "middle"}
         fontSize={fontSize}
         fontWeight={650}
         fill="currentColor"
-        style={{ fontVariantNumeric: "tabular-nums" }}
       >
-        {percent}
+        {label}
       </text>
     </svg>
   );

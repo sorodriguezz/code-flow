@@ -42,6 +42,8 @@ import { startOverlayDragRegion } from "./lib/overlayDragRegion";
 import { startEscapeFullscreenGuard } from "./lib/escapeFullscreenGuard";
 // At the full motion level, everything that appears fades up into place — see `lib/enterAnimator`.
 import { startEnterAnimator } from "./lib/enterAnimator";
+// `<input list>` suggestions in the app's own menu, not the OS popup — see `lib/themedDatalist`.
+import { startThemedDatalists } from "./lib/themedDatalist";
 // Uncaught errors and unhandled rejections into `codeflow.log` — until this they reached the
 // console and nowhere a user could send. See `lib/diagnostics.ts`.
 import { installErrorReporting } from "./lib/diagnostics";
@@ -65,6 +67,7 @@ startContextMenuGuard();
 startOverlayDragRegion();
 startEscapeFullscreenGuard();
 startEnterAnimator();
+startThemedDatalists();
 installErrorReporting();
 
 /**

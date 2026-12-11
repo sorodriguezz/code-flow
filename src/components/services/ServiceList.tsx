@@ -341,8 +341,16 @@ function GroupSection({
 
   return (
     <div className="mb-0.5">
+      {/* The whole row is the toggle, and looks it under the pointer (user, 2026-12-11: «debería
+          poder seleccionarse la fila y no solo el texto»): the name's button already runs to the
+          buttons on the right, and a press on the padding or the gaps between them toggles too. */}
       <div
-        className="group/section flex select-none items-center gap-1 px-2 pb-0.5 pt-1"
+        className={`group/section mx-1 flex cursor-pointer select-none items-center gap-1 rounded-md py-[3px] pl-1 pr-1 hover:bg-[var(--cf-hover)] ${
+          menu ? "bg-[var(--cf-hover)]" : ""
+        }`}
+        onClick={(e: MouseEvent) => {
+          if (e.target === e.currentTarget) onToggle();
+        }}
         onContextMenu={(e: MouseEvent) => {
           e.preventDefault();
           setMenu({ x: e.clientX, y: e.clientY });
@@ -548,9 +556,6 @@ export function ServiceRowItem({
           e.preventDefault();
           setMenu({ x: e.clientX, y: e.clientY });
         }}
-        // The glyph's shape says the state to someone who has learnt the shapes; this says it to
-        // everyone else, along with what the state is waiting on.
-        title={hint}
         className={`group/row mx-1 flex cursor-pointer select-none items-center gap-1.5 rounded-md py-[3px] pl-4 pr-1 text-[12px] ${
           selected
             ? "bg-[var(--cf-accent-soft)] text-[var(--cf-text)]"
@@ -559,7 +564,12 @@ export function ServiceRowItem({
               : "text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)]"
         }`}
       >
-        <StatusGlyph status={status} />
+        {/* The state in words, and what it waits on — on the dot alone, not the whole row: over the
+            row it rose on every pass down the list and covered the services below (user,
+            2026-12-11: «es útil pero ocupa mucho espacio»). */}
+        <span title={hint} className="flex shrink-0">
+          <StatusGlyph status={status} />
+        </span>
         <span className={`min-w-0 flex-1 truncate ${active || selected ? "text-[var(--cf-text)]" : ""}`}>{service.name}</span>
         <span className="sr-only">{statusLabel(status, t)}</span>
         {runsContainers(service.command) && (

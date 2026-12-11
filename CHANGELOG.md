@@ -16,6 +16,24 @@ Cómo usarlo:
   y el workflow deja un aviso.
 -->
 
+## 3.0.12
+
+### 🚀 Mejorado
+
+- **El porcentaje de la batería se lee mejor.** El número dentro del ícono de la barra inferior pasó de 7 a 11 px y queda centrado en la batería; el contorno ahora se ajusta al número con un trazo más fino, así que el ícono no se ve más pesado.
+- **Las sugerencias de los campos de texto usan el menú de la app.** Al escribir un lenguaje en Fragmentos (y en los demás campos que sugieren valores: grupos de memoria, servicios, tipos de columna, regiones, volúmenes, versiones de Helm, entre otros) aparecía la lista del sistema, sin el tema y tan ancha como la ventana. Ahora es un menú de CodeFlow que se abre al entrar al campo, filtra mientras escribes y se maneja con ↑ ↓, ⏎ y Esc. En Fragmentos, elegir un lenguaje lo agrega de inmediato.
+- **Todas las casillas de verificación tienen el estilo de la app.** Unas treinta casillas (por ejemplo «Solo errores» en Acerca de, borrador en Crear PR, recordar en los diálogos de git o las de Diseño y Arquitectura) se veían con el estilo del sistema. Ahora todas usan el color del acento y el mismo check que el resto de la app.
+- **Los grupos de Servicios se abren y cierran desde toda la fila.** La fila de cada grupo se ilumina al pasar el puntero y un clic en cualquier parte de ella (no solo en el nombre) la despliega o la pliega.
+- **La lista de Servicios ya no muestra una nota al pasar sobre cada servicio.** El aviso «Parado. Doble clic para arrancarlo.» tapaba los servicios de abajo; ahora solo aparece al pasar sobre el punto de estado.
+
+### 🐛 Corregido
+
+- **La batería brilla con el acento neón.** El borde de la batería en la barra inferior casi no cambiaba aunque el neón estuviera al máximo. Ahora brilla como los anillos de límites, con más fuerza mientras más alto esté el nivel de neón.
+- **Los indicadores de límites ya no se ven borrosos con transparencia y neón a la vez.** Con la ventana transparente en macOS y el acento neón encendido, los anillos de la barra lateral se veían desenfocados aunque el brillo estuviera al mínimo. Ahora el brillo va en una capa aparte, debajo, y los anillos quedan nítidos; en modo transparente el brillo además es más corto para que no manche sobre el escritorio.
+- **Los menús ya no quedan pegados al borde de la ventana.** El menú «…» de cada regla en Iconos de archivo se abre ahora bajo su botón, y cualquier menú que llegue al borde derecho deja un margen.
+- **El registro de la app ya no se llena de errores que no lo son.** Revisar si un servidor de lenguaje está instalado, buscar la configuración opcional de VS Code de un repositorio, abrir el navegador o mover el cursor en un archivo que está fuera del repositorio escribían líneas ERROR en cada ocasión. Ya no se registran, así que en el diagnóstico quedan solo los problemas reales.
+- **Los botones «…» abren y cierran su menú.** Un segundo clic en el botón que abrió un menú (por ejemplo, el «…» de un grupo en Servicios) lo volvía a abrir en vez de cerrarlo. Ahora lo cierra.
+
 ## 3.0.11
 
 ### ✨ Nuevo

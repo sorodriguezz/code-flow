@@ -1923,6 +1923,12 @@ export function EditorPane({
       clearBlame();
       return;
     }
+    // A file opened from outside the repository is held by its absolute path, and git has no history
+    // of it to tell: the backend refused it as a caller bug and wrote an ERROR for every such file the caret visited.
+    if (/^(\/|[A-Za-z]:[\\/]|\\\\|\.\.?([\\/]|$))/.test(path)) {
+      clearBlame();
+      return;
+    }
     const selections = ed.getSelections();
     const position = ed.getPosition();
     if (!selections || !position || selections.length > 1 || !selections[0].isEmpty()) {

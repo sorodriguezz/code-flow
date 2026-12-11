@@ -180,7 +180,7 @@ function RuleRow({
 }) {
   const t = useT();
   const [picking, setPicking] = useState(false);
-  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const [menu, setMenu] = useState<DOMRect | null>(null);
   /** The field is uncontrolled *while focused*: a pattern is edited a character at a time and
    * round-tripping every keystroke through parse-and-format would rewrite `*.spe` into `*.spe` on
    * the way past `*.sp`, moving the caret. Committed on change into the structured fields; the
@@ -249,7 +249,7 @@ function RuleRow({
         </span>
 
         <button
-          onClick={(e) => setMenu({ x: e.clientX, y: e.clientY })}
+          onClick={(e) => setMenu(e.currentTarget.getBoundingClientRect())}
           title={t("icons.more")}
           className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)]"
         >
@@ -270,7 +270,15 @@ function RuleRow({
         />
       )}
 
-      {menu && <ContextMenu x={menu.x} y={menu.y} items={items} onClose={() => setMenu(null)} />}
+      {menu && (
+        <ContextMenu
+          x={menu.right}
+          y={menu.bottom}
+          anchor={{ top: menu.top, bottom: menu.bottom, left: menu.left, right: menu.right, align: "end" }}
+          items={items}
+          onClose={() => setMenu(null)}
+        />
+      )}
     </div>
   );
 }
@@ -305,7 +313,7 @@ function ProfileBar({ onAddRule }: { onAddRule: () => void }) {
   /** Whether the profiles have actually been read yet. Both file actions hang off it — see
    * `runImport`, and the guard of the same name in the store. */
   const loaded = useIconRulesStore((s) => s.loaded);
-  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const [menu, setMenu] = useState<DOMRect | null>(null);
   /** The name being typed, or `null` when the row is showing the select. */
   const [naming, setNaming] = useState<{ mode: "add" | "duplicate" | "rename"; value: string } | null>(
     null,
@@ -525,13 +533,21 @@ function ProfileBar({ onAddRule }: { onAddRule: () => void }) {
         <RotateCcw size={12} />
       </button>
       <button
-        onClick={(e) => setMenu({ x: e.clientX, y: e.clientY })}
+        onClick={(e) => setMenu(e.currentTarget.getBoundingClientRect())}
         title={t("icons.more")}
         className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)]"
       >
         <MoreHorizontal size={13} />
       </button>
-      {menu && <ContextMenu x={menu.x} y={menu.y} items={items} onClose={() => setMenu(null)} />}
+      {menu && (
+        <ContextMenu
+          x={menu.right}
+          y={menu.bottom}
+          anchor={{ top: menu.top, bottom: menu.bottom, left: menu.left, right: menu.right, align: "end" }}
+          items={items}
+          onClose={() => setMenu(null)}
+        />
+      )}
 
       {/* Said once, here, rather than on every row: the selection belongs to the repository, the
           rules belong to everybody. Without it, editing a profile shared by three repos looks

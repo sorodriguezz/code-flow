@@ -129,14 +129,24 @@ export function traceProblem(kind: string, message: string, detail?: string | nu
   void invoke<void>("log_frontend_error", { kind, message, detail: detail ?? null }).catch(() => {});
 }
 
-/** Commands whose failure is the log's own, or says nothing went wrong. */
-const UNTRACED_COMMANDS = new Set(["log_frontend_error"]);
+/** Commands whose failure is the log's own, or says nothing went wrong. `lsp_probe` is a question —
+ *  "is this language server installed?" — and its rejection is the answer "no": every visit to
+ *  Ajustes › Servidores de lenguaje wrote some forty ERROR lines for servers nobody installed. */
+const UNTRACED_COMMANDS = new Set(["log_frontend_error", "lsp_probe"]);
 
 /** A failed command, written down with its name — never its arguments, which carry the user's data. */
 function traceFailedCommand(command: string, error: unknown): void {
   if (UNTRACED_COMMANDS.has(command)) return;
-  traceProblem("command", `${command}: ${describeThrown(error)}`);
+  const said = describeThrown(error);
+  // A file that is not there, read to find out whether it is: the repository's optional
+  // `.vscode/settings.json` and `extensions.json`, looked for on every project opened. The caller
+  // treats "missing" as "none"; the log wrote it as an ERROR each time.
+  if (command === "read_file_text" && MISSING_FILE.test(said)) return;
+  traceProblem("command", `${command}: ${said}`);
 }
+
+/** How the backend says a file does not exist, on macOS, Linux and Windows. */
+const MISSING_FILE = /os error 2\b|no longer exists|cannot find the (file|path) specified/i;
 
 /** `console.error` also reaches the log: libraries and our own `catch` blocks say there what they
  *  say nowhere else. Not in development, where React's warnings arrive the same way. */

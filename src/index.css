@@ -5877,11 +5877,13 @@ html[data-cf-resizing] * { transition: none !important; user-select: none !impor
 
 /* Lines and shapes drawn in the accent: icons, charts, the rail's quota rings at rest. */
 :root[data-neon] :is(
-    [stroke="var(--cf-accent)"],
-    [fill="var(--cf-accent)"],
+    [stroke="var(--cf-accent)"]:not(.cf-battery-meter),
+    [fill="var(--cf-accent)"]:not(.cf-battery-meter),
     [stroke="var(--cf-accent-fill)"],
     [fill="var(--cf-accent-fill)"],
-    [style*="stroke: var(--cf-accent)"],
+    /* Not the quota arcs: they carry a glow layer of their own, and a drop-shadow over the arc
+       itself rasterised it soft (`RailQuotaRings`). */
+    [style*="stroke: var(--cf-accent)"]:not(.cf-quota-segment),
     [style*="fill: var(--cf-accent)"],
     [style^="color: var(--cf-accent)"] svg,
     [style*="; color: var(--cf-accent)"] svg,
@@ -5926,13 +5928,31 @@ html[data-cf-resizing] * { transition: none !important; user-select: none !impor
     var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow, 0 0 #0000), var(--cf-neon-box);
 }
 /* The plan-limit tiles' arcs, each in its own colour — the accent and its pair — from the SVG
-   filter every tile carries (`RailQuotaRings`). */
+   filter every tile carries (`RailQuotaRings`): a blurred copy under the crisp arcs, which is not
+   drawn at all while the neon is off. */
+.cf-quota-glow {
+  display: none;
+}
 :root[data-neon] .cf-quota-glow {
+  display: inline;
   filter: var(--cf-quota-glow);
 }
 /* See-through: the near blur only (`RailQuotaRings`, the `-soft` filter). */
 :root[data-neon][data-glass] .cf-quota-glow {
   filter: var(--cf-quota-glow-soft);
+}
+/* The battery's meter, the same way: a blurred copy under the line (`BatteryMeter`), as strong as
+   the brightness slider says. Over the glass, the near blur only. */
+.cf-battery-glow {
+  display: none;
+}
+:root[data-neon] .cf-battery-glow {
+  display: inline;
+  filter: var(--cf-battery-glow);
+  opacity: calc(0.35 + 0.65 * var(--cf-neon-r));
+}
+:root[data-neon][data-glass] .cf-battery-glow {
+  filter: var(--cf-battery-glow-soft);
 }
 /* The active tab's top line is a `before:` layer of its own. */
 :root[data-neon] [class~="before:bg-[var(--cf-accent)]"]::before {
@@ -5946,4 +5966,107 @@ html[data-cf-resizing] * { transition: none !important; user-select: none !impor
     [style*="background-color: var(--cf-accent-fill)"]
   ) {
   text-shadow: none;
+}
+
+/* `<input list>` suggestions, drawn by the app instead of the OS (`lib/themedDatalist`): the same
+   box and rows as `Select`'s menu. */
+.cf-datalist-menu {
+  position: fixed;
+  z-index: 9999;
+  overflow: auto;
+  box-sizing: border-box;
+  padding: 5px;
+  border: 1px solid var(--cf-border);
+  border-radius: 8px;
+  background: var(--cf-surface-raised-solid, var(--cf-surface-raised));
+  box-shadow: var(--cf-shadow);
+  font-family: var(--font-sans);
+}
+.cf-datalist-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  font-size: 13px;
+  color: var(--cf-text);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.cf-datalist-row[aria-selected="true"] {
+  font-weight: 500;
+  color: var(--cf-accent);
+}
+.cf-datalist-row[data-active],
+.cf-datalist-row:hover {
+  background: color-mix(in oklab, var(--cf-accent) 16%, transparent);
+}
+.cf-datalist-value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cf-datalist-label {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--cf-text-muted);
+}
+
+/* Every plain `<input type="checkbox">` drawn as the app's own box (`common/Checkbox`), not the
+   system's (user, 2026-12-11: «ese check debería ser del color del acento y estilo de check de la
+   app»). Some thirty-five fields use the bare input; this styles them all without touching how any
+   of them behaves. `:where` keeps it at zero specificity, so a field's own size classes still win.
+   Left alone: `Checkbox`'s own input (`.peer`, invisible under its drawn box) and any input already
+   hidden on purpose. */
+:where(input[type="checkbox"]:not(.peer, .sr-only, [class*="opacity-0"])) {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-grid;
+  place-content: center;
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border: 1px solid var(--cf-field-border);
+  border-radius: 4px;
+  background-color: transparent;
+  vertical-align: middle;
+  cursor: pointer;
+  transition: background-color 100ms, border-color 100ms;
+}
+:where(input[type="checkbox"]:not(.peer, .sr-only, [class*="opacity-0"]))::before {
+  content: "";
+  width: 11px;
+  height: 11px;
+  background-color: var(--cf-on-accent);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E") center / contain no-repeat;
+  transform: scale(0);
+}
+:where(input[type="checkbox"]:not(.peer, .sr-only, [class*="opacity-0"])):is(:checked, :indeterminate) {
+  border-color: var(--cf-accent);
+  /* The fill alias, like `Checkbox`: a see-through window lets some backdrop through it. */
+  background-color: var(--cf-accent-fill);
+}
+:where(input[type="checkbox"]:not(.peer, .sr-only, [class*="opacity-0"])):is(:checked, :indeterminate)::before {
+  transform: scale(1);
+}
+:where(input[type="checkbox"]:not(.peer, .sr-only, [class*="opacity-0"])):indeterminate::before {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3' stroke-linecap='round'%3E%3Cpath d='M5 12h14'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3' stroke-linecap='round'%3E%3Cpath d='M5 12h14'/%3E%3C/svg%3E");
+}
+:where(input[type="checkbox"]:not(.peer, .sr-only, [class*="opacity-0"])):focus-visible {
+  outline: 2px solid var(--cf-accent);
+  outline-offset: 1px;
+}
+:where(input[type="checkbox"]:not(.peer, .sr-only, [class*="opacity-0"])):disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+/* A task list in rendered markdown is read, not edited: its boxes are disabled, but they are a
+   status ("done", "to do"), not a control that is off — drawn at full strength. */
+:is(.cf-markdown-preview, .cf-markdown-inline) input[type="checkbox"]:disabled {
+  opacity: 1;
+  cursor: default;
 }
