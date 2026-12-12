@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import { AzureSignInModal } from "./AzureSignInModal";
 import { AlertTriangle, Cloud, CornerDownLeft, Save, TerminalSquare } from "lucide-react";
 import { buttonClass, iconButtonClass, Kbd } from "../common/Button";
@@ -62,6 +63,17 @@ export function ConnectBar() {
   const [azure, setAzure] = useState<ParsedAzureConnection | null>(null);
   const [busy, setBusy] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
+  // ⌘L: the line, the way a browser's ⌘L is its address bar.
+  const lineRef = useRef<HTMLInputElement>(null);
+  useShortcutHandlers(
+    {
+      "remote.quickConnect": () => {
+        lineRef.current?.focus();
+        lineRef.current?.select();
+      },
+    },
+    { root: lineRef },
+  );
 
   // Debounced: the parse is an IPC round trip and this fires on every keystroke. 150ms is under
   // the threshold where the preview feels like it lags the typing.
@@ -145,6 +157,7 @@ export function ConnectBar() {
         <label className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md border border-[var(--cf-field-border)] bg-[var(--cf-field)] px-2.5 transition-[border-color,box-shadow] duration-100 focus-within:border-[var(--cf-accent)] focus-within:shadow-[0_0_0_3px_color-mix(in_oklab,var(--cf-accent)_20%,transparent)]">
           <TerminalSquare size={14} className="shrink-0 text-[var(--cf-text-faint)]" />
           <input
+            ref={lineRef}
             value={line}
             onChange={(e) => setLine(e.target.value)}
             onKeyDown={(e) => {

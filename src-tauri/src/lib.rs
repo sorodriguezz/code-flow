@@ -133,6 +133,7 @@ mod preview_server;
 mod pr_link;
 mod refrepos;
 mod prettier;
+mod eslint;
 mod proc;
 mod provider_skills;
 mod quit_guard;
@@ -799,7 +800,10 @@ pub fn run() {
                         // The app's own pages: no inspector outside debug builds (Tauri's `devtools` feature is for
                         // «Navegador»'s pages, `browser_window::open_in`).
                         .devtools(cfg!(debug_assertions))
-                        .enable_clipboard_access();
+                        .enable_clipboard_access()
+                        // WebView2's own keys off (Windows only; a no-op elsewhere): F5 and Ctrl+R reloaded the whole
+                        // app, Ctrl+F opened the browser's find bar and Ctrl+P its print dialog, ahead of the app's keys.
+                        .browser_accelerator_keys(false);
                     if let Some(script) = glass::init_script(&look) {
                         builder = builder.initialization_script(script);
                     }
@@ -1218,6 +1222,8 @@ sharded_invoke_handler! {
         tsserver::ts_request,
         tsserver::ts_notify,
         commands::editor_cmd::format_with_prettier,
+        eslint::eslint_lint,
+        eslint::eslint_fix,
         commands::editor_cmd::create_editor_checkpoint,
         commands::editor_cmd::json_schema_catalog,
         commands::editor_cmd::json_schema_fetch,
@@ -1317,6 +1323,7 @@ sharded_invoke_handler! {
         windows::register_quick_ask_shortcut,
         windows::unregister_quick_ask_shortcut,
         tray::system_locale,
+        macos_keys::detect_keyboard_layout,
         applog::log_frontend_error,
         applog::app_diagnostics,
         applog::diagnostics_report,
@@ -2169,6 +2176,7 @@ sharded_invoke_handler! {
         commands::bitbucket_cmd::delete_bitbucket_credential,
         commands::fs_cmd::list_dir,
         commands::fs_cmd::list_repo_files,
+        commands::fs_cmd::list_dependency_files,
         commands::fs_cmd::search_repo,
         commands::fs_cmd::replace_in_repo,
         commands::fs_cmd::read_file_text,
@@ -3003,6 +3011,7 @@ sharded_invoke_handler! {
         commands::lsp_cmd::lsp_stop_project,
         commands::lsp_cmd::lsp_request,
         commands::lsp_cmd::lsp_notify,
+        commands::lsp_cmd::lsp_respond,
         commands::lsp_cmd::lsp_capabilities,
         commands::lsp_cmd::lsp_probe,
         commands::watcher_cmd::start_watching,

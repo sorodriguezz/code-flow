@@ -57,6 +57,9 @@ import { DEFAULT_TAB_VIEW, useApiRuntimeStore } from "../../state/apiRuntimeStor
 import { useLayoutStore } from "../../state/layoutStore";
 import { useT } from "../../state/languageStore";
 import { pushErrorToast, useToastStore } from "../../state/toastStore";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
+import { writeClipboardText } from "../../lib/clipboard";
+import { defaultSnippetOptions, generateSnippet } from "../../lib/api/codegen";
 import { API_PROTOCOLS, emptyKeyValue, HTTP_METHODS, STREAMING_PROTOCOLS } from "../../types/api";
 import type {
   ApiCollection,
@@ -805,6 +808,39 @@ export function RequestBuilder({ tabId }: { tabId: string }) {
 
   const isStreaming = STREAMING_PROTOCOLS.includes(protocol);
   const isGrpc = protocol === "grpc";
+
+  /**
+   * Esc stops a send in flight (the button's Cancel/Stop), and ⌥⌘C copies the request as cURL —
+   * resolved the way Send resolves it, so variables and auth are in, exactly as the snippet panel
+   * shows it. Above the early return, like every hook here. Esc declines when nothing is being sent,
+   * so it still closes whatever popover or field it was meant for.
+   */
+  const builderRef = useRef<HTMLDivElement>(null);
+  useShortcutHandlers(
+    {
+      "api.cancel": () => {
+        if (!sending) return false;
+        cancelSend();
+      },
+      "api.copyCurl": () => {
+        const store = useApiStore.getState();
+        const current = store.openTabs.find((candidate) => candidate.id === tabId);
+        if (!current || (current.draft.protocol !== "http" && current.draft.protocol !== "graphql")) return false;
+        void resolveRequest(
+          current.draft,
+          store.variableContext(current.collectionId),
+          store.authChainForTab(tabId),
+          store.settings,
+          store.cookies,
+        )
+          .then((resolved) => writeClipboardText(generateSnippet("shell-curl", resolved, defaultSnippetOptions())))
+          .then(() => pushToast(t("common.copied"), "success"))
+          .catch((e: unknown) => pushErrorToast(String(e)));
+      },
+    },
+    { root: builderRef },
+  );
+
   // The section tabs only exist on the HTTP/GraphQL branch below, so that is when to watch them.
   // Above the early return: below it these two hooks were skipped while the tab had no spec, and
   // React threw "Rendered fewer hooks than expected" (#300) when it went from one to the other.
@@ -863,7 +899,7 @@ export function RequestBuilder({ tabId }: { tabId: string }) {
     t(id === "body" && protocol === "graphql" ? "api.tab.query" : PANEL_LABELS[id]);
 
   return (
-    <div data-tour="api-builder" className="flex h-full min-h-0 flex-col">
+    <div ref={builderRef} data-tour="api-builder" className="flex h-full min-h-0 flex-col">
       {/* Only ever shown for a tab with unsaved edits: a clean tab has already taken the incoming
           version, silently and correctly, because it had nothing of its own to lose. */}
       {tab.staleAgainst !== undefined && (
@@ -1135,6 +1171,8 @@ export function RequestBuilder({ tabId }: { tabId: string }) {
               if (importCurl(text)) e.preventDefault();
             }}
             onKeyDown={(e) => {
+              // An IME's Enter confirms the composition; it is not a send.
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === "Enter" && !isStreaming && !isGrpc && spec.url.trim() !== "") {
                 void runSend(false);
               }

@@ -444,11 +444,20 @@ export const onLspSlept = (handler: (event: { project_id: string }) => void) =>
 
 /**
  * A server saying something it drew is stale and should be asked for again — the
- * `workspace/<feature>/refresh` requests. Only inlay hints are acted on: rust-analyzer sends this one
- * once it has finished indexing, which is when its first real hints exist.
+ * `workspace/<feature>/refresh` requests: inlay hints (rust-analyzer sends this once it has finished
+ * indexing, which is when its first real hints exist), semantic tokens and code lenses.
  */
 export const onLspRefresh = (handler: (event: { session_id: string; what: string }) => void) =>
   listen<{ session_id: string; what: string }>("lsp:refresh", (e) => handler(e.payload));
+
+/** A server asking the editor to make an edit (`workspace/applyEdit`) — the answer goes back through
+ *  `lspRespond` with the same `id`. */
+export const onLspApplyEdit = (
+  handler: (event: { session_id: string; id: unknown; params: { label?: string; edit?: unknown } }) => void,
+) =>
+  listen<{ session_id: string; id: unknown; params: { label?: string; edit?: unknown } }>("lsp:applyEdit", (e) =>
+    handler(e.payload),
+  );
 
 /** A question `cf` is waiting on — see `src-tauri/src/agentcli.rs`. */
 export interface AgentCliAsk {

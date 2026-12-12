@@ -1,5 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import { beginEdgeResize } from "../../lib/useEdgeSlide";
+import { motionOff } from "../../lib/motion";
+
+/** How long the release fades the lit seam out for, in ms — `cf-seam-out` in `index.css`. */
+const RELEASE_MS = 360;
 
 /** How far the glow reaches along the seam before it has faded to nothing, in pixels. */
 const GLOW_REACH = 60;
@@ -92,6 +97,23 @@ export function ResizeHandle({
   /** Where the pointer is *along* the seam, in pixels from its start. `null` when it isn't on it. */
   const [glow, setGlow] = useState<number | null>(null);
   /**
+   * The press animation (user's pick, 2026-12-12: ignition + pulses + arrows, no ring). Set once on
+   * pointer-down and once on release — two renders of this small component per drag, never one per
+   * frame. Everything it draws moves by `scale`, `translate` and `opacity` from CSS keyframes
+   * (`.cf-seam-*` in `index.css`): nothing is laid out again and nothing is repainted per frame.
+   * `n` keys the elements, so a second press restarts the animation instead of finding it finished.
+   */
+  const [press, setPress] = useState<{ at: number; n: number } | null>(null);
+  const [released, setReleased] = useState<{ at: number; n: number } | null>(null);
+  /** Which way the drag last moved along the axis: −1 left/up, 1 right/down, 0 not yet. Changes
+   *  only when the direction flips, so it re-renders on a reversal, not on every movement. */
+  const [dir, setDir] = useState(0);
+  const pressRef = useRef<{ at: number; n: number } | null>(null);
+  const pressSeq = useRef(0);
+  const lastPos = useRef(0);
+  const dirRef = useRef(0);
+  const releaseTimer = useRef(0);
+  /**
    * The newest pointer reading, applied once per frame.
    *
    * A trackpad or a 120 Hz display delivers pointer events faster than frames, and each one used to
@@ -115,8 +137,33 @@ export function ResizeHandle({
   };
   useEffect(() => () => {
     cancelAnimationFrame(frame.current);
+    window.clearTimeout(releaseTimer.current);
     endDrag();
   }, []);
+
+  /** Lights the seam from where it was grabbed. Not for `quiet` column dividers, and not when the
+   *  motion level is off (which the system's reduce-motion setting forces). */
+  const ignite = (at: number, pos: number) => {
+    lastPos.current = pos;
+    dirRef.current = 0;
+    if (quiet || motionOff()) return;
+    window.clearTimeout(releaseTimer.current);
+    const next = { at, n: ++pressSeq.current };
+    pressRef.current = next;
+    setReleased(null);
+    setDir(0);
+    setPress(next);
+  };
+  /** Puts the light out: the lit seam fades, the grip settles back. */
+  const extinguish = () => {
+    const was = pressRef.current;
+    if (!was) return;
+    pressRef.current = null;
+    setPress(null);
+    setReleased(was);
+    window.clearTimeout(releaseTimer.current);
+    releaseTimer.current = window.setTimeout(() => setReleased(null), RELEASE_MS);
+  };
 
   const posOf = (e: React.PointerEvent) => (axis === "x" ? e.clientX : e.clientY);
 
@@ -152,6 +199,7 @@ export function ResizeHandle({
     land.current?.();
     land.current = beginEdgeResize();
     onDragChange?.(true);
+    ignite(glowOf(e), posOf(e));
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -159,7 +207,14 @@ export function ResizeHandle({
     // stays the only source of truth for where the glow belongs even once the pointer has left.
     let value: number | null = null;
     if (dragStart.current) {
-      let delta = posOf(e) - dragStart.current.pos;
+      const pos = posOf(e);
+      const step = Math.sign(pos - lastPos.current);
+      lastPos.current = pos;
+      if (step !== 0 && step !== dirRef.current && pressRef.current) {
+        dirRef.current = step;
+        setDir(step);
+      }
+      let delta = pos - dragStart.current.pos;
       if (invert) delta = -delta;
       const raw = dragStart.current.value + delta;
       if (onCollapse && collapseBeyond !== undefined && raw < min - collapseBeyond) {
@@ -176,6 +231,7 @@ export function ResizeHandle({
         endDrag();
         onDragChange?.(false);
         setGlow(null);
+        extinguish();
         onCollapse();
         return;
       }
@@ -200,7 +256,11 @@ export function ResizeHandle({
     onCommit(landed);
     // After the commit, so what waited for the edge measures the size it landed on.
     endDrag();
+    extinguish();
   };
+
+  const gripAt = gripOffset ? `calc(50% - ${gripOffset}px)` : "50%";
+  const lit = press ?? released;
 
   return (
     // The seam *is* the element: one pixel of layout, drawn in the border colour so the edge reads
@@ -280,6 +340,44 @@ export function ResizeHandle({
         />
       )}
 
+      {/* The press: the seam lights from the point it was grabbed towards both ends, with a pulse
+          running ahead of the light each way. On release the light fades out. */}
+      {lit && (
+        <span
+          key={(press ? "p" : "r") + lit.n}
+          aria-hidden
+          data-axis={axis}
+          className={`cf-seam-fx ${press ? "" : "cf-seam-fx-out"}`}
+          style={{ "--cf-seam-at": `${lit.at}px` } as CSSProperties}
+        >
+          <span className="cf-seam-halo" />
+          <span className="cf-seam-core" />
+          {press && (
+            <>
+              <span className="cf-seam-pulse cf-seam-pulse-a" />
+              <span className="cf-seam-pulse cf-seam-pulse-b" />
+            </>
+          )}
+        </span>
+      )}
+
+      {/* Two arrows beside the grip while it is held, in a small capsule of their own so they read
+          over whatever the panels either side are showing; the one pointing the way the drag is
+          going lights up. Before the grip in the markup, so the grip paints over the capsule's
+          middle. Rotated a quarter turn on a horizontal seam, so they point up and down. */}
+      {press && (
+        <span
+          aria-hidden
+          data-axis={axis}
+          data-dir={dir}
+          className="cf-seam-chevs"
+          style={axis === "x" ? { top: gripAt } : { left: gripAt }}
+        >
+          <ChevronLeft size={11} strokeWidth={3} className="cf-seam-chev cf-seam-chev-a" />
+          <ChevronRight size={11} strokeWidth={3} className="cf-seam-chev cf-seam-chev-b" />
+        </span>
+      )}
+
       {/* The grip. A line alone says "two panes meet here", not "and you can drag it" — this is
           the part that says the seam is a control.
 
@@ -292,13 +390,17 @@ export function ResizeHandle({
         <span
           aria-hidden
           style={gripOffset ? { [axis === "x" ? "top" : "left"]: `calc(50% - ${gripOffset}px)` } : undefined}
+          data-axis={axis}
           className={`pointer-events-none absolute rounded-full bg-[var(--cf-text-muted)]/20 transition-colors group-hover:bg-[var(--cf-accent-fill)] group-active:bg-[var(--cf-accent-fill)] ${
+            press ? "cf-seam-grip-stretch" : released ? "cf-seam-grip-settle" : ""
+          } ${
             axis === "x"
               ? "left-1/2 top-1/2 h-5 w-[2px] -translate-x-1/2 -translate-y-1/2"
               : "left-1/2 top-1/2 h-[2px] w-5 -translate-x-1/2 -translate-y-1/2"
           }`}
         />
       )}
+
     </div>
   );
 }

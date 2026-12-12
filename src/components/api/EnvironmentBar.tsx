@@ -7,6 +7,8 @@ import { iconButtonClass } from "../common/Button";
 import { useApiStore } from "../../state/apiStore";
 import { useApiModalStore } from "../../state/apiModalStore";
 import { useT } from "../../state/languageStore";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
+import { inMonaco } from "../db/shortcutTargets";
 import { lookupVariable } from "../../lib/api/variables";
 import type { VariableContext } from "../../lib/api/variables";
 import { VARIABLE_SCOPE_ORDER } from "../../types/api";
@@ -327,8 +329,25 @@ export function EnvironmentBar() {
     entityTabs.find((tab) => tab.id === activeTabId)?.collectionId ??
     null;
 
+  // ⌘E opens the picker, focused, so the arrows and Enter pick the environment without the mouse.
+  const barRef = useRef<HTMLDivElement>(null);
+  useShortcutHandlers(
+    {
+      "api.environment": (e) => {
+        // In a code editor ⌘E is Monaco's "find with the selection".
+        if (inMonaco(e)) return false;
+        const trigger = barRef.current?.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]');
+        if (!trigger || trigger.disabled) return false;
+        trigger.focus();
+        if (trigger.getAttribute("aria-expanded") !== "true") trigger.click();
+      },
+    },
+    { root: barRef },
+  );
+
   return (
     <div
+      ref={barRef}
       data-tour="api-env"
       className="flex shrink-0 items-center gap-1.5 border-t border-[var(--cf-border)] p-2"
     >

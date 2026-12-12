@@ -63,6 +63,7 @@ import type {
   DiagramNode,
 } from "../../lib/db/erLayout";
 import type { DbmlView } from "./DbmlMinimap";
+import { isModClick } from "../../lib/keys";
 
 /**
  * A DBML schema, drawn.
@@ -99,12 +100,46 @@ import type { DbmlView } from "./DbmlMinimap";
 const ZOOM_MIN = 0.15;
 const ZOOM_MAX = 2.5;
 const SELECTED_TABLE_GLOW = "url(#cf-dbml-glow)";
+/**
+ * How far the selection's halo shows past its box, in diagram units: three of the blur's standard
+ * deviations (`stdDeviation="9"` on `#cf-dbml-glow`), past which a Gaussian has nothing left to
+ * draw. Two boxes closer than this are painted in rank order — see `crowded`.
+ */
+const GLOW_REACH = 27;
 const TABLE_CORNER_RADIUS = 12;
 /** The scale a table found by searching is at least brought to. */
 const READABLE_ZOOM = 0.85;
 
 /** The id of the panned group, so `standaloneSvg` can put the export back to 1:1. */
 export const DBML_CANVAS_ID = "cf-dbml-canvas";
+
+/**
+ * An empty element that keeps the last place among its siblings, so that the element before it
+ * never becomes — and never stops being — its parent's last child.
+ *
+ * # Why a diagram cares which child is last
+ *
+ * Because WebKit restyles the **whole subtree** of an element whose last-child status changes, and
+ * in this app it does that for every element, not just the ones a `:last-child` rule is about.
+ * Tailwind writes `space-y-*` and `divide-*` as `:where(.space-y-2 > :not(:last-child))`. WebKit
+ * matches right to left and its ancestor filter cannot see inside `:where()`, so `:not(:last-child)`
+ * is tried against every element in the document, and trying it is what flags the parent as having
+ * children whose style depends on which one is last. From then on, appending or removing a sibling
+ * after an element that holds the canvas re-resolves the style of all of it.
+ *
+ * Measured in WebKit on a 34-table schema: about 5,000 SVG nodes, 30–40 ms of style for each flip,
+ * before any layout. It was most of what made folding the inspector slow (React removes the panel,
+ * which leaves the canvas column last for an instant, then appends the folded bar), and it was paid
+ * again by everything that appears over the drawing — the rename field, a comment's card, the laser
+ * — since each one is appended after the `<svg>`, which was otherwise its frame's only child.
+ *
+ * Put one of these *before* the conditional siblings, so they come and go in front of it and the
+ * element that holds the drawing keeps the same neighbours on both sides. `hidden` is
+ * `display: none`: it is no flex item and no box, only a node.
+ */
+export function LastChildGuard() {
+  return <span hidden aria-hidden />;
+}
 
 /**
  * The badge legend: five fixed hues that are not the accent.
@@ -854,27 +889,81 @@ export const DbmlCanvas = memo(forwardRef<
   const matchSink = useRef(onMatchCount);
   matchSink.current = onMatchCount;
 
+  /**
+   * Whether `data-cf-zooming` is on the `<svg>` — the scale has changed since the view was last
+   * committed. While it is, the selected box's blurred glow stands down for its ring (see
+   * `SchemaBox`), because a blur is redone from scratch at every new scale. A ref, and an attribute
+   * written by hand, for the same reason the transform is: a gesture must not render.
+   */
+  const zooming = useRef(false);
   const applyView = useCallback((next: { x: number; y: number; k: number }) => {
     const changed = viewRef.current.k !== next.k;
     viewRef.current = next;
     canvasRef.current?.setAttribute("transform", `translate(${next.x} ${next.y}) scale(${next.k})`);
-    if (changed) zoomSink.current?.(next.k);
+    if (changed) {
+      zoomSink.current?.(next.k);
+      if (!zooming.current) {
+        zooming.current = true;
+        svgRef.current?.setAttribute("data-cf-zooming", "");
+      }
+    }
     emitView();
   }, [emitView]);
 
-  // The frame changes size when a side pane folds — the minimap's window with it.
+  /**
+   * The `<svg>` is given its size in pixels, copied from the frame, rather than `100%` of it.
+   *
+   * # Why a percentage was the slowest thing on this canvas
+   *
+   * WebKit lays out again every element whose height is a percentage each time a block above it is
+   * laid out — whatever the reason and whether or not the size came out different — and to the
+   * legacy SVG engine a root that is laid out is a tree laid out: every box, every row, every label
+   * on the diagram. So with `h-full w-full` on the `<svg>`, anything at all that moved in a box
+   * around it paid for the whole drawing: the line and character counts under the editor on each
+   * keystroke and on the drop of a drag, the counts strip, a section of the inspector opening, the
+   * inspector filling in on a click. Measured in WebKit on a 34-table schema, one changed digit in
+   * those counts was a ~11 ms layout with nothing selected and ~40 ms with a table selected (its
+   * blurred halo doubles the cost of a pass); with the size in pixels it is ~1 ms either way.
+   *
+   * Pixels are not a percentage, so the drawing is laid out only when the frame really changes size
+   * — a pane folding, the window — and then once. Attributes rather than `style`, so `standaloneSvg`
+   * still decides the size of an export with its own `width` and `height`: a style would outrank
+   * them in the file. The observer fires after layout and before paint, so a resize never shows a
+   * frame drawn at the old size; the layout effect does the same for the first paint.
+   */
+  const sizeToFrame = useCallback(() => {
+    const frame = frameRef.current;
+    const svg = svgRef.current;
+    if (!frame || !svg) return;
+    const width = String(frame.clientWidth);
+    const height = String(frame.clientHeight);
+    if (svg.getAttribute("width") !== width) svg.setAttribute("width", width);
+    if (svg.getAttribute("height") !== height) svg.setAttribute("height", height);
+  }, []);
+  useLayoutEffect(sizeToFrame, [sizeToFrame]);
+
+  // The frame changes size when a side pane folds — the drawing's size and the minimap's window
+  // with it.
   useEffect(() => {
     const frame = frameRef.current;
     if (!frame || typeof ResizeObserver === "undefined") return;
-    const watch = new ResizeObserver(() => emitView());
+    const watch = new ResizeObserver(() => {
+      sizeToFrame();
+      emitView();
+    });
     watch.observe(frame);
     return () => watch.disconnect();
-  }, [emitView]);
+  }, [emitView, sizeToFrame]);
 
   const commitView = useCallback(() => {
     if (commitTimer.current !== null) {
       clearTimeout(commitTimer.current);
       commitTimer.current = null;
+    }
+    // The view has settled, so the glow comes back — drawn once, at the scale it settled on.
+    if (zooming.current) {
+      zooming.current = false;
+      svgRef.current?.removeAttribute("data-cf-zooming");
     }
     setView(viewRef.current);
   }, []);
@@ -1249,19 +1338,85 @@ export const DbmlCanvas = memo(forwardRef<
    * Four ranks rather than two, because "in front" has more than one degree here: the selection
    * outranks its neighbourhood, the neighbourhood outranks tables that are merely present, and
    * anything receded goes to the back where it belongs. `sort` is stable, so tables of equal rank
-   * keep the order the layout gave them and nothing shuffles as the pointer moves across the
-   * canvas.
+   * keep the order they were already painted in and nothing shuffles as the pointer moves across
+   * the canvas.
+   *
+   * **Only a box something could cover is re-ranked.** Moving a box in the document is not free:
+   * WebKit tears down and rebuilds the drawing of a moved `<g>` — ~120 nodes, 25 of them text — and
+   * a click used to move the selection and every neighbour to the end and the previous set back,
+   * ~4–8 ms a box, most of what was left of a click's cost once the rest was fixed. For a box that
+   * neither overlaps nor nearly touches another, its place in the order changes nothing on screen,
+   * so it keeps the layout's place and the DOM is left alone; on a diagram whose boxes stand apart,
+   * which is what the layout engine produces, a click moves nothing. "Nearly touches" is the reach
+   * of the selection's halo (`GLOW_REACH`), which is the one thing a selected box paints outside
+   * its own rectangle that a neighbour drawn after it would cut off.
+   *
+   * **Measured on the places as written, not on the drag.** A box being dragged sweeps past its
+   * neighbours, and measured on the live layout every one it came near and left joined and quit
+   * the crowd, and moved in the document each time: in WebKit a two-second drag on a 34-table
+   * schema moved 169 boxes instead of 39, frames of 40 ms and more mid-gesture, and the drop went
+   * from ~41 to ~85 ms. So `crowded` reads `settled`, which a drag does not touch, and whatever is
+   * being moved simply goes in front — the one box a drag can push over another — once, as the drag
+   * starts.
+   *
+   * **And nothing goes back.** The sort starts from the order the boxes were painted in last time
+   * (`paintOrder`), not from the layout's, so a box whose rank falls stays where it is among its
+   * equals instead of returning to the layout's place. That is the difference between one move
+   * and twenty: React reconciles a keyed list by walking the new order and moving every child
+   * whose old index is behind the last one it kept, so a box going back from the end to its
+   * place does not move — every box after that place does. Measured in WebKit on a 34-table
+   * schema, the drop of a drag moved 23 boxes and cost ~30 ms more than it needed to. Within a
+   * rank the order never mattered — the layout's was as arbitrary as any — so it now depends on
+   * what was raised before; the ranks themselves are kept exactly. A box new to the schema joins
+   * at the end of its rank.
    */
+  const crowded = useMemo(() => {
+    const nodes = settled.nodes;
+    const near = new Set<string>();
+    for (let i = 0; i < nodes.length; i++) {
+      const a = nodes[i];
+      for (let j = i + 1; j < nodes.length; j++) {
+        const b = nodes[j];
+        if (
+          a.x < b.x + b.width + GLOW_REACH &&
+          b.x < a.x + a.width + GLOW_REACH &&
+          a.y < b.y + b.height + GLOW_REACH &&
+          b.y < a.y + a.height + GLOW_REACH
+        ) {
+          near.add(a.id);
+          near.add(b.id);
+        }
+      }
+    }
+    return near;
+  }, [settled.nodes]);
+  // The ids in the order they were last painted. Written from inside the memo below on purpose: it
+  // is a cache of what the DOM already holds, and running the memo twice (strict mode) computes
+  // the same order the second time, since the sort is stable and the ranks have not changed.
+  const paintOrder = useRef<string[]>([]);
   const painted = useMemo(() => {
     const rank = (id: string) => {
+      if (live?.[id]) return 3;
+      if (!crowded.has(id)) return 1;
       if (selected === id) return 3;
       if (highlight?.tables.has(id)) return 2;
       const receded =
         (highlight !== null && !highlight.tables.has(id)) || (matches !== null && !matches.has(id));
       return receded ? 0 : 1;
     };
-    return [...layout.nodes].sort((a, b) => rank(a.id) - rank(b.id));
-  }, [layout.nodes, selected, highlight, matches]);
+    const order: string[] = [];
+    const seen = new Set<string>();
+    for (const id of paintOrder.current) {
+      if (nodeById.has(id) && !seen.has(id)) {
+        seen.add(id);
+        order.push(id);
+      }
+    }
+    for (const node of layout.nodes) if (!seen.has(node.id)) order.push(node.id);
+    const ranked = order.map((id) => ({ id, rank: rank(id) })).sort((a, b) => a.rank - b.rank);
+    paintOrder.current = ranked.map(({ id }) => id);
+    return ranked.map(({ id }) => nodeById.get(id)!);
+  }, [layout.nodes, nodeById, live, crowded, selected, highlight, matches]);
 
   // ---- stable handlers for the memoised boxes and lines -------------------------------------
   //
@@ -1469,7 +1624,8 @@ export const DbmlCanvas = memo(forwardRef<
         WebkitUserSelect: "none",
       }}
     >
-      <svg ref={svgRef} className="h-full w-full" role="img">
+      {/* `block`, and sized by `sizeToFrame` — never by a percentage, see there. */}
+      <svg ref={svgRef} className="block" role="img">
         <defs>
           {/* The ground. Inside the panned group, so it moves and scales with the schema — a grid
               that stays still while the diagram slides over it reads as a texture on the glass. */}
@@ -1669,6 +1825,10 @@ export const DbmlCanvas = memo(forwardRef<
           )}
         </g>
       </svg>
+      {/* Right behind the `<svg>`, so everything conditional below is appended after this and not
+          after the drawing — see `LastChildGuard`. Hovering a comment used to restyle the whole
+          schema twice: once when its card appeared and once when it went. */}
+      <LastChildGuard />
 
       {/* Over the drawing and under everything the workbench floats on it — no `z-index`, so it
           stacks by document order: after the `<svg>`, before the search box and the zoom cluster,
@@ -1748,7 +1908,7 @@ export const DbmlCanvas = memo(forwardRef<
           }}
           onKeyDown={(event) => {
             event.stopPropagation();
-            if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) event.currentTarget.blur();
+            if (event.key === "Enter" && isModClick(event)) event.currentTarget.blur();
             if (event.key === "Escape") {
               noteAbandoned.current = true;
               setNoteEditing(null);
@@ -2663,8 +2823,18 @@ const SchemaBox = memo(function SchemaBox({
           indistinguishable, and the ring costs nothing to repaint. */}
       {/* While it moves, the blur would be re-rasterised at every new position, a region almost
           twice the box's size per frame; the ring the neighbours use costs nothing to move. */}
+      {/* The same holds while the canvas *zooms*, and there it was measured: with the selected
+          box on screen at 160 %, a wheel zoom in WebKit went from 60 to 36 frames a second,
+          because a scale change throws the filter's cached result away and the blur is redone,
+          at the new size, every frame. A pan keeps the cache and costs nothing, so only the zoom
+          hands over to the ring — through `data-cf-zooming` on the `<svg>` (`applyView` sets it,
+          `commitView` clears it) and two rules in `index.css`, rather than a render per gesture.
+          The ring is mounted under every selected box for that reason, hidden by its own
+          attribute so the stylesheet can show it without React; an export, which has no
+          stylesheet, keeps it hidden. */}
       {selected && !moving && (
         <rect
+          className="cf-dbml-glow"
           width={node.width}
           height={node.height}
           rx={TABLE_CORNER_RADIUS}
@@ -2673,8 +2843,10 @@ const SchemaBox = memo(function SchemaBox({
           pointerEvents="none"
         />
       )}
-      {selected && moving && (
+      {selected && (
         <rect
+          className={moving ? undefined : "cf-dbml-glow-stand-in"}
+          visibility={moving ? undefined : "hidden"}
           x={-3}
           y={-3}
           width={node.width + 6}
@@ -3001,19 +3173,26 @@ const SchemaBox = memo(function SchemaBox({
           `1 - veil` over the surface — the same picture. But a group's opacity is drawn offscreen
           and composited again on every repaint that touches it, and with a table selected most of
           the diagram is receded: a drag that swept its lines across them recomposited dozens of
-          groups per frame. A translucent rect is one blend. */}
-      {veil > 0 && (
-        <rect
-          x={-1}
-          y={-1}
-          width={node.width + 2}
-          height={node.height + 2}
-          rx={13}
-          fill="var(--cf-surface)"
-          fillOpacity={veil}
-          pointerEvents="none"
-        />
-      )}
+          groups per frame. A translucent rect is one blend.
+
+          **Always there, hidden when it has nothing to do.** It used to be mounted only while it
+          had a veil to draw, so a click on a table inserted one into every box it receded — and
+          every box's last child, its whole printed content, stopped being last (see
+          `LastChildGuard`). In WebKit that was ~28 ms of style and layout per click for thirty
+          boxes, and the same again to put them back; flipping two attributes on thirty rects that
+          already exist measured ~1 ms. `visibility` and not a zero alpha, so a hidden veil is
+          skipped when painting rather than blended at nothing. */}
+      <rect
+        x={-1}
+        y={-1}
+        width={node.width + 2}
+        height={node.height + 2}
+        rx={13}
+        fill="var(--cf-surface)"
+        fillOpacity={veil}
+        visibility={veil > 0 ? undefined : "hidden"}
+        pointerEvents="none"
+      />
     </g>
   );
 });

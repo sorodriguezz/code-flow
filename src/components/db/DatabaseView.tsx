@@ -57,6 +57,8 @@ import { useUiStore } from "../../state/uiStore";
 import { DRAG_THRESHOLD, preventMiddleClickAutoscroll, setDragCursor } from "../../lib/pointerDrag";
 import { useRowHoverStore } from "../../state/rowHoverStore";
 import { useShortcutChord } from "../../lib/useShortcutHint";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
+import { cycleId } from "./shortcutTargets";
 import { confirmAction } from "../../state/confirmStore";
 import { translate, useT } from "../../state/languageStore";
 import { decodeBinary, extensionFor, hexDump, imageType, toBase64 } from "../../lib/db/binaryValue";
@@ -109,30 +111,46 @@ export function DatabaseView() {
 
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null;
 
-  // Scoped to this workspace: the API client's request builder binds the same keys, and an unscoped
-  // handler would run a SQL console while the user is looking at an HTTP request.
-  useEffect(() => {
-    if (activeView !== "api" || apiWorkspace !== "database") return;
-    const handler = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || !(e.metaKey || e.ctrlKey) || e.altKey) return;
-      if (useDbModalStore.getState().modal !== null) return;
-      const store = useDbStore.getState();
-      // While «Archivos de datos» has the screen the tabs are out of sight: ⌘W must not close one.
-      if (store.section === "files") return;
-      const tab = store.tabs.find((entry) => entry.id === store.activeTabId);
-      if (!tab) return;
-      if (e.key === "w") {
-        e.preventDefault();
+  /**
+   * ⌘W closes the tab on show, and ⌃Tab / ⌃⇧Tab walk the strip.
+   *
+   * ⌘W used to be a `window` listener here, and it never ran: `editor.closeTab` is a registered
+   * command bound ahead of this lazily-mounted view, and the listener bailed on the
+   * `defaultPrevented` the dispatcher left behind. A handler for the same command, tied to this
+   * view's element, is asked first whenever the database is what is on screen — and declines (the
+   * key goes on to the editor) when there is no tab to close or a dialog is in front of it.
+   */
+  const rootRef = useRef<HTMLDivElement>(null);
+  const activeDbTab = (): DbTab | null => {
+    if (useDbModalStore.getState().modal !== null) return null;
+    const store = useDbStore.getState();
+    // While «Archivos de datos» has the screen the tabs are out of sight: ⌘W must not close one.
+    if (store.section === "files") return null;
+    return store.tabs.find((entry) => entry.id === store.activeTabId) ?? null;
+  };
+  const cycleTab = (step: 1 | -1) => {
+    const store = useDbStore.getState();
+    if (store.section === "files") return false;
+    const next = cycleId(store.tabs.map((tab) => tab.id), store.activeTabId, step);
+    if (!next) return false;
+    store.setActiveTab(next);
+  };
+  useShortcutHandlers(
+    {
+      "editor.closeTab": () => {
+        const tab = activeDbTab();
+        if (!tab) return false;
         void closeTabSafely(tab);
-      }
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, [activeView, apiWorkspace]);
+      },
+      "db.nextTab": () => cycleTab(1),
+      "db.prevTab": () => cycleTab(-1),
+    },
+    { root: rootRef },
+  );
 
   return (
     <>
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div ref={rootRef} className="flex min-h-0 flex-1 overflow-hidden">
         <DbExplorer />
 
         <div className={`flex min-w-0 flex-1 flex-col overflow-hidden ${CARD}`}>

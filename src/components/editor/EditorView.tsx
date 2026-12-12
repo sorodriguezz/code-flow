@@ -15,16 +15,18 @@ import {
   FileSearch,
   FolderInput,
   GitBranch,
+  GitMerge,
   Keyboard,
+  ListTree,
   Palette,
-  PanelRightClose,
   Search,
   Tags,
 } from "lucide-react";
 import { FileTree, parentDir, type ExplorerCommand } from "./FileTree";
 import { IconProfilePanel } from "./IconProfilePanel";
 import { FilePalette } from "./FilePalette";
-import { SymbolPalette } from "./SymbolPalette";
+import { SearchEverywhere, type SearchEverywhereRequest } from "./SearchEverywhere";
+import { useSearchSeedStore } from "../../state/searchSeedStore";
 import { CompareFilesModal } from "./CompareFilesModal";
 import { useCompareStore } from "../../state/compareStore";
 import { useEditorStatusStore } from "../../state/editorStatusStore";
@@ -46,6 +48,10 @@ import { EditorStatusLine } from "./EditorStatusLine";
 import { EditorBottomPanel } from "./EditorBottomPanel";
 import { formatModel } from "./formatDocument";
 import { ChangesPanel } from "../git/ChangesPanel";
+import { fixWithEslintBeforeSave } from "./useEslint";
+import { ConflictModalHost } from "../git/ConflictModalHost";
+import { OutlinePanel } from "./OutlinePanel";
+import { ConflictsPanel } from "./ConflictsPanel";
 import { MODEL_SCHEME, modelPathFor, relPathFromModelUri } from "../../lib/editorModel";
 import { setDefinitionContext } from "../../lib/goToDefinition";
 import { syncClose, syncOpen, syncSave } from "../../lib/lsp/client";
@@ -140,6 +146,8 @@ import { useUiStore } from "../../state/uiStore";
 import { addressLabel, openInBrowserWindow } from "../../lib/webPreview";
 import { previewFileUrl } from "../../lib/tauri/browserCommands";
 import { useDebugStore, normalizePath } from "../../state/debugStore";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { useBookmarkStore } from "../../state/bookmarkStore";
 import { useEditorCommandStore } from "../../state/editorCommandStore";
 import type { TabDrag, TabDropTarget } from "../../state/tabDragStore";
@@ -180,6 +188,9 @@ const PANEL_MAX = 640;
 /** The shut dock: one 28px button with a little air — the same width as the activity rail on the
  * other side of the code, so the two edges of the editor read as a pair. */
 const RAIL_W = 40;
+
+/** What the right-hand dock can show — one at a time, like the side bar on the left. */
+type RightPanel = "changes" | "outline" | "conflicts";
 
 /** What the column beside the rail can show — one panel at a time, the way VS Code's side bar does. */
 type SidePanel = "files" | "search" | "anchors" | "bookmarks" | "debug" | "icons";
@@ -439,7 +450,12 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
   const [paletteOpen, setPaletteOpen] = useState(false);
   /** The palette opened as «Abrir reciente»: the files last opened here, only. */
   const [paletteRecent, setPaletteRecent] = useState(false);
-  const [symbolPaletteOpen, setSymbolPaletteOpen] = useState(false);
+  /** «Buscar en todo» and the tab it opens on: ⇧⇧ the whole of it, ⌘P files, ⌘T symbols. */
+  const [everywhere, setEverywhere] = useState<SearchEverywhereRequest | null>(null);
+  const openEverywhere = useCallback(
+    (tab: SearchEverywhereRequest["tab"]) => setEverywhere((current) => ({ tab, nonce: (current?.nonce ?? 0) + 1 })),
+    [],
+  );
   const comparePair = useCompareStore((s) => s.pair);
   /** Files whose last tab was closed, newest last — what ⌘⇧T opens again. Session-only, per window,
    *  and capped: nobody reopens the thirtieth tab back. Per repository — the editor stays mounted
@@ -469,9 +485,16 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
     useDebugStore.getState().clearPanelRequest();
     showSidePanel("debug");
   }, [debugWantsPanel, showSidePanel]);
-  /** The docked Changes panel on the right. Closed by default and session-only: it's a mode you
-   * step into while committing, not a layout preference — the editor's resting state is code. */
-  const [changesOpen, setChangesOpen] = useState(false);
+  /** The panel open on the right — Changes, Outline or Conflicts — or none. Closed by default and
+   * session-only: each is a mode you step into, not a layout preference — the editor's resting
+   * state is code. */
+  const [rightPanel, setRightPanel] = useState<RightPanel | null>(null);
+  /** Git has something half done, or files in conflict: the Conflicts button is on the rail. */
+  const conflictCount = useRepoStore((s) => s.conflicts.length);
+  const conflictsActive = useRepoStore((s) => s.conflicts.length > 0 || s.operation !== null);
+  useEffect(() => {
+    if (!conflictsActive) setRightPanel((panel) => (panel === "conflicts" ? null : panel));
+  }, [conflictsActive]);
   /** The snapshot being composed, or `null` when the dialog is closed. */
   const [codeSnap, setCodeSnap] = useState<CodeSnapTarget | null>(null);
   /** Which group should jump where. Scoped to a group because "go to this search hit" means the
@@ -1467,6 +1490,19 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
       // The repository's `.vscode/settings.json` decides first, for this file's language included.
       const language = monaco.editor.getModel(monaco.Uri.parse(modelPathFor(current, path)))?.getLanguageId() ?? languageForPath(path);
       const own = await vscodeSettingsForFile(current.local_path, path, language).catch((): FileEditorSettings => ({}));
+      // ESLint's fixes first, like VS Code's `codeActionsOnSave` before the formatter — and on its own
+      // switch, so they run with "format on save" off too. Bounded (`fixWithEslintBeforeSave` gives up
+      // after a few seconds) and silent when the repository has no ESLint or the switch is off.
+      const lintModel = monaco.editor.getModel(monaco.Uri.parse(modelPathFor(current, path)));
+      if (lintModel) {
+        await fixWithEslintBeforeSave(lintModel).catch(() => undefined);
+        if (!lintModel.isDisposed() && projectRef.current?.local_path === current.local_path) {
+          const fixed = lintModel.getValue();
+          if (fixed !== tab.content) {
+            commitTabs((prev) => prev.map((item) => (item.path === path && isWritable(item) ? { ...item, content: fixed } : item)));
+          }
+        }
+      }
       if (!(own.formatOnSave ?? useEditorFormatStore.getState().formatOnSave)) return;
       try {
         const model = monaco.editor.getModel(monaco.Uri.parse(modelPathFor(current, path)));
@@ -2507,6 +2543,17 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
     [openHit, openFile],
   );
 
+  /** Before the Conflicts panel marks a file resolved: an open buffer is saved, so what git stages
+   *  is what is on screen. `false` — nothing is marked — when the save did not go through. */
+  const saveBeforeResolve = useCallback(
+    async (path: string) => {
+      if (!tabsRef.current.some((tab) => tab.path === path)) return true;
+      const outcome = await save(path, { format: false });
+      return outcome !== "conflict" && outcome !== "failed";
+    },
+    [save],
+  );
+
   // Ctrl/Cmd+click "go to definition" is registered globally on Monaco, so it needs telling which
   // repo it's looking at and how to open a file — both of which only the editor knows.
   useEffect(() => {
@@ -2547,16 +2594,22 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
     useEditorCommandStore.getState().consume();
     switch (editorCommand.command) {
       case "goToFile":
-        setPaletteRecent(false);
-        setPaletteOpen(true);
+        openEverywhere("files");
+        break;
+      case "searchEverywhere":
+        openEverywhere("all");
         break;
       case "openRecent":
         setPaletteRecent(true);
         setPaletteOpen(true);
         break;
-      case "explorer":
-        showSidePanel("files");
+      case "explorer": {
+        // VS Code's ⌘⇧E: the explorer, with the file on screen marked in it.
+        const current = groupsRef.current.find((g) => g.id === activeGroupIdRef.current)?.activePath;
+        if (current && !isScratchPath(current)) revealInTree(current);
+        else showSidePanel("files");
         break;
+      }
       case "findInProject":
         showSidePanel("search");
         break;
@@ -2569,6 +2622,9 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
       case "debug":
         showSidePanel("debug");
         break;
+      case "outline":
+        setRightPanel("outline");
+        break;
       case "splitRight":
         splitGroup();
         break;
@@ -2576,7 +2632,7 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
         splitGroup(undefined, undefined, "down");
         break;
       case "goToSymbol":
-        setSymbolPaletteOpen(true);
+        openEverywhere("symbols");
         break;
       case "reopenClosed": {
         // The newest closed file that is not open again already.
@@ -2637,6 +2693,107 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
         break;
     }
   }, [editorCommand, splitGroup]);
+
+  /**
+   * The Editor's own keys from the shortcut registry (`shortcutCatalog/editor`, scope `editor`): what
+   * VS Code does to tabs, groups and the file on screen, acting on the active group. Each declines
+   * (`false`) when there is nothing for it to act on, so the key goes on to whoever else wants it.
+   */
+  const viewRootRef = useRef<HTMLDivElement>(null);
+  const activeGroupNow = () => groupsRef.current.find((g) => g.id === activeGroupIdRef.current) ?? null;
+  /** The file on screen in the active group, when it is a file of the repository. */
+  const activeFileNow = () => {
+    const path = activeGroupNow()?.activePath;
+    return path && !isScratchPath(path) && !path.includes("://") ? path : null;
+  };
+  /** Moves to the group beside the active one and gives its code the keyboard. */
+  const focusGroupBeside = (delta: -1 | 1): boolean => {
+    const at = columns.findIndex((column) => column.groups.some((g) => g.id === activeGroupIdRef.current));
+    const target = columns[at + delta]?.groups[0];
+    if (at < 0 || !target) return false;
+    focusGroup(target.id);
+    requestAnimationFrame(() => {
+      const pane = viewRootRef.current?.querySelector(`[data-editor-group="${CSS.escape(target.id)}"]`);
+      monaco.editor
+        .getEditors()
+        .find((ed) => {
+          const node = ed.getDomNode();
+          return !!node && !!pane?.contains(node);
+        })
+        ?.focus();
+    });
+    return true;
+  };
+  /** A request from F5 for the Debug panel to start what it has picked — see `DebugPanel`. */
+  const [debugStart, setDebugStart] = useState<number | null>(null);
+  useShortcutHandlers(
+    {
+      "editor.markdownPreview": (event) => {
+        // ⌘⇧V in a text field is the field's own paste-as-plain-text.
+        const target = event.target;
+        if (target instanceof HTMLElement && target.matches("input, textarea, [contenteditable='true']") && !target.closest(".monaco-editor")) {
+          return false;
+        }
+        const path = activeFileNow();
+        const tab = path ? tabsRef.current.find((item) => item.path === path) : undefined;
+        if (!path || !tab || !/\.(md|markdown|mdx)$/i.test(path)) return false;
+        patchTab(path, { viewMode: tab.viewMode === "preview" ? "code" : "preview", compare: null, diskText: null });
+      },
+      "editor.closeAll": () => {
+        const group = activeGroupNow();
+        if (!group) return false;
+        void closeAllTabs(group.id);
+      },
+      "editor.closeOthers": () => {
+        const group = activeGroupNow();
+        const keep = group?.activePath;
+        if (!group || !keep) return false;
+        void closeTabsWhere(group.id, (paths) => paths.filter((p) => p !== keep));
+      },
+      "editor.closeSaved": () => {
+        const group = activeGroupNow();
+        if (!group) return false;
+        void closeTabsWhere(group.id, (paths, dirty) => paths.filter((p) => !dirty(p)));
+      },
+      "editor.pinTab": () => {
+        const group = activeGroupNow();
+        if (!group?.activePath) return false;
+        togglePinned(group.id, group.activePath);
+      },
+      "editor.copyPath": () => {
+        const path = activeFileNow();
+        if (!path) return false;
+        copyPath(path);
+      },
+      "editor.copyRelativePath": () => {
+        const path = activeFileNow();
+        if (!path) return false;
+        void navigator.clipboard.writeText(path).catch((e: unknown) => pushErrorToast(String(e)));
+      },
+      "editor.revealInFinder": () => {
+        const path = activeFileNow();
+        const root = projectRef.current?.local_path;
+        if (!path || !root) return false;
+        void revealItemInDir(`${root.replace(/[\\/]+$/, "")}/${path}`).catch((e: unknown) => pushErrorToast(String(e)));
+      },
+      "editor.focusLeftGroup": () => focusGroupBeside(-1),
+      "editor.focusRightGroup": () => focusGroupBeside(1),
+      // F5 as in VS Code: continue when paused, and *start* when nothing is running — the Debug panel
+      // comes up and starts its picked configuration (or the file on screen). Running and not
+      // paused, it is the core command's business, which leaves it alone.
+      "debug.continue": () => {
+        const debug = useDebugStore.getState();
+        if (debug.status === "paused") {
+          void debug.resume();
+          return;
+        }
+        if (debug.status !== "idle" || islandPath !== null) return false;
+        showSidePanel("debug");
+        setDebugStart(Date.now());
+      },
+    },
+    { root: viewRootRef },
+  );
 
   /**
    * Dropping files and folders in from Finder or Explorer copies them into the project.
@@ -3016,7 +3173,7 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
     // `data-cf-editor-drop` marks how far the file drop reaches: everything the editor draws, rail
     // and tree included. It is a marker rather than a handler because the drop is delivered by the
     // platform, off the DOM event path — see the listener above.
-    <div data-cf-editor-drop className="relative flex h-full min-h-0 flex-col">
+    <div ref={viewRootRef} data-cf-editor-drop className="relative flex h-full min-h-0 flex-col">
       <div className="flex min-h-0 flex-1">
         {/* Activity rail: the panel toggles up top, one-shot actions pinned to the bottom the
             way an editor keeps its settings gear there. */}
@@ -3094,7 +3251,7 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
               this repository, which is why that part is back in the rail — the Icons panel above. */}
           <Tooltip side="right" label={t("editor.goToFile")} trailing={keyCap("editor.goToFile")}>
             <button
-              onClick={() => setPaletteOpen(true)}
+              onClick={() => openEverywhere("files")}
               aria-label={t("editor.goToFile")}
               className={iconButtonClass({ size: "md", className: "mt-auto" })}
             >
@@ -3151,6 +3308,8 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
             <DebugPanel
               repoPath={project.local_path}
               suggestedProgram={activeAbsolutePath}
+              startRequest={debugStart}
+              onStartHandled={() => setDebugStart(null)}
               onOpenFile={openHit}
               onOpenFrame={(file, line) => {
                 // Frames carry absolute paths; the editor opens repo-relative ones.
@@ -3289,22 +3448,17 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
             </>
           )}
         </div>
-        {/* The Changes dock: the same panel the Changes screen is, on the other side of the code.
-            Its rows open files here instead of into a diff pane of their own — see `ChangesPanel`
-            — which is what makes it a companion to the editor rather than a second copy of a
-            screen the app already has.
+        {/* The right-hand dock: a rail of panel buttons at the window's edge — Changes, Outline, and
+            Conflicts while git has something half done — and the one open panel beside it (user
+            ask, 2026-12-12). One panel at a time; the open one's button puts it away.
 
-            Open, it runs flush to the window edge and its close button rides in its own header.
-            Shut, a narrow rail holds the button instead. One or the other, never both: a rail kept
-            up alongside the open panel was a full-height column of empty surface that pushed the
-            panel a button's width off the edge it is docked to. */}
-        {/* The two trade places, and neither animates its width: a width tween relaid out the
-            whole window — Monaco included — on every frame of it. The panel appears at its width
-            with its contents fading in (`cf-panel-in`, opacity only), and the rail simply comes
-            back when it shuts. Growing and shrinking by the difference between the two is the one
-            jump left, and it is a single layout rather than a hundred and eighty milliseconds of
-            them. */}
-        {changesOpen ? (
+            Changes is the same panel the Changes screen is. Its rows open files here instead of
+            into a diff pane of their own — see `ChangesPanel` — which is what makes it a companion
+            to the editor rather than a second copy of a screen the app already has.
+
+            The panel appears at its width with its contents fading in (`cf-panel-in`, opacity
+            only): a width tween relaid out the whole window — Monaco included — on every frame. */}
+        {rightPanel && (
           <div className="cf-panel-in flex min-h-0 shrink-0">
             <ResizeHandle
               axis="x"
@@ -3323,52 +3477,72 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
               seamless
             />
             <div ref={changesColRef} style={{ width: changesWidth }} className={`${inspectorClass} overflow-hidden`}>
-              <ChangesPanel
-                onOpenFile={openChangedFile}
-                onOpenDiff={(path) => void openDiffTab(path)}
-                headerAction={
-                  <Tooltip side="bottom" label={t("editor.toggleChanges")}>
-                    <button
-                      onClick={() => setChangesOpen(false)}
-                      aria-label={t("editor.toggleChanges")}
-                      aria-expanded
-                      className={iconButtonClass({ size: "xs" })}
-                    >
-                      <PanelRightClose size={14} />
-                    </button>
-                  </Tooltip>
-                }
-              />
+              {rightPanel === "changes" ? (
+                <ChangesPanel onOpenFile={openChangedFile} onOpenDiff={(path) => void openDiffTab(path)} />
+              ) : rightPanel === "outline" ? (
+                <OutlinePanel />
+              ) : (
+                <ConflictsPanel
+                  projectId={project.id}
+                  onOpen={(path) => void openFile(path, { pin: true })}
+                  onBeforeResolve={saveBeforeResolve}
+                />
+              )}
             </div>
           </div>
-        ) : (
-          <div
-            style={{ width: RAIL_W }}
-            className="flex shrink-0 flex-col items-center gap-1 border-l border-[var(--cf-border)] bg-[color-mix(in_oklab,var(--cf-sunken)_55%,var(--cf-surface))] py-2"
-          >
-            <Tooltip side="left" label={t("editor.toggleChanges")}>
-              <button
-                onClick={() => setChangesOpen(true)}
-                aria-label={t("editor.toggleChanges")}
-                aria-expanded={false}
-                className={iconButtonClass({ size: "md", className: "relative" })}
-              >
-                <GitBranch size={16} />
-                {/* Only while shut — which is the only state this rail has. Open, the panel itself
-                    is the count, and a badge over it would be the same number twice. The number, in
-                    the yellow the tab bar's «Cambios» counts in, not a dot that only says «some». */}
-                {uncommittedCount > 0 && (
-                  <span
-                    title={t("tabbar.uncommittedCount", { n: uncommittedCount })}
-                    className="absolute -right-1 -top-0.5 flex h-[15px] min-w-[15px] items-center justify-center rounded-full bg-[color-mix(in_oklab,var(--cf-warning)_22%,var(--cf-surface))] px-1 text-[10px] font-semibold leading-none tabular-nums text-[var(--cf-warning)]"
-                  >
-                    {uncommittedCount > 99 ? "99+" : uncommittedCount}
-                  </span>
-                )}
-              </button>
-            </Tooltip>
-          </div>
         )}
+        <div
+          style={{ width: RAIL_W }}
+          className="flex shrink-0 flex-col items-center gap-1 border-l border-[var(--cf-border)] bg-[color-mix(in_oklab,var(--cf-sunken)_55%,var(--cf-surface))] py-2"
+        >
+          {(
+            [
+              { id: "changes", icon: GitBranch, label: t("editor.toggleChanges"), shortcut: null, badge: uncommittedCount, tone: "warning" },
+              { id: "outline", icon: ListTree, label: t("editor.outline"), shortcut: "editor.outline", badge: 0, tone: "warning" },
+              ...(conflictsActive
+                ? [{ id: "conflicts", icon: GitMerge, label: t("editor.conflicts"), shortcut: null, badge: conflictCount, tone: "danger" }]
+                : []),
+            ] as const
+          ).map(({ id, icon: Icon, label, shortcut, badge, tone }) => {
+            const open = rightPanel === id;
+            return (
+              <div key={id} className="relative flex w-full justify-center">
+                {open && (
+                  <ActiveMarker layoutId="cf-editor-rrail-mark" color="var(--cf-accent-fill)" className="right-0 inset-y-1.5" />
+                )}
+                <Tooltip side="left" label={label} trailing={shortcut ? keyCap(shortcut) : undefined}>
+                  <button
+                    onClick={() => setRightPanel(open ? null : (id as RightPanel))}
+                    aria-label={label}
+                    aria-pressed={open}
+                    className={railButtonClass(open)}
+                  >
+                    {open && <ActivePill layoutId="cf-editor-rrail-pill" />}
+                    <Icon size={16} className="relative" />
+                    {/* Only while shut: open, the panel itself is the count. The number in the
+                        yellow the tab bar's «Cambios» counts in — red for conflicts — not a dot
+                        that only says «some». */}
+                    {!open && badge > 0 && (
+                      <span
+                        title={id === "changes" ? t("tabbar.uncommittedCount", { n: badge }) : undefined}
+                        className={`absolute -right-1 -top-0.5 flex h-[15px] min-w-[15px] items-center justify-center rounded-full px-1 text-[10px] font-semibold leading-none tabular-nums ${
+                          tone === "danger"
+                            ? "bg-[color-mix(in_oklab,var(--cf-danger)_22%,var(--cf-surface))] text-[var(--cf-danger)]"
+                            : "bg-[color-mix(in_oklab,var(--cf-warning)_22%,var(--cf-surface))] text-[var(--cf-warning)]"
+                        }`}
+                      >
+                        {badge > 99 ? "99+" : badge}
+                      </span>
+                    )}
+                  </button>
+                </Tooltip>
+              </div>
+            );
+          })}
+        </div>
+        {/* The three-way editor, for the «Comparar» lens over a conflict in an open file — drawn here
+            only when no Changes panel is mounted to draw it (see `ConflictModalHost`). */}
+        <ConflictModalHost />
       </div>
       {/* The Editor's own status line — see `EditorStatusLine`. A row of this view, not of the app's
           status bar, because everything on it is about the file in front of you. */}
@@ -3398,8 +3572,25 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
           label={comparePair.label}
         />
       )}
-      {symbolPaletteOpen && (
-        <SymbolPalette repoPath={project.local_path} onPick={(path, line) => openHit(path, line)} onClose={() => setSymbolPaletteOpen(false)} />
+      {everywhere && (
+        <SearchEverywhere
+          repoPath={project.local_path}
+          request={everywhere}
+          activePath={activePath && !isScratchPath(activePath) ? activePath : null}
+          onOpenFile={(path) => void openFile(path, { pin: true })}
+          onOpenAt={(path, line, column) => openHit(path, line, column)}
+          onOpenSide={(path, line) =>
+            void openFile(path, { pin: true }).then(() => {
+              splitGroup(undefined, path);
+              if (line) requestAnimationFrame(() => openHit(path, line));
+            })
+          }
+          onToPanel={(query) => {
+            useSearchSeedStore.getState().send(query);
+            showSidePanel("search");
+          }}
+          onClose={() => setEverywhere(null)}
+        />
       )}
       {paletteOpen && (
         <FilePalette

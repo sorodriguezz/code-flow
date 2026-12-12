@@ -67,6 +67,8 @@ import { useToastStore } from "../../state/toastStore";
 import { confirmAction } from "../../state/confirmStore";
 import { useConnectionDriver } from "../../state/driverStore";
 import { useT } from "../../state/languageStore";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
+import { hasTextSelection, inPlainField, rowsAsTsv } from "./shortcutTargets";
 import { apiSaveFile } from "../../lib/tauri/apiCommands";
 import { EXPORT_EXTENSIONS, formatResult, type ExportFormat } from "../../lib/db/resultExport";
 import {
@@ -598,25 +600,6 @@ export function DataTabPanel({ tab }: { tab: DbDataTab }) {
     if (saved) useToastStore.getState().pushToast(t("db.exported", { path: saved }), "success");
   };
 
-  // ⌫/Del stages the selection for deletion, the way it does in a file list — but only when the
-  // grid is what the keystroke was meant for: a cell editor, the WHERE box and any other input own
-  // their own backspace.
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Delete" && e.key !== "Backspace") return;
-      if (selected.size === 0) return;
-      // A modal has the user's attention; a keystroke aimed at it must not reach the grid behind.
-      if (useDbModalStore.getState().modal !== null) return;
-      const target = e.target as HTMLElement | null;
-      const tag = target?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || target?.isContentEditable) return;
-      e.preventDefault();
-      store.setDeletedRows(tab.id, [...selected].sort((a, b) => a - b), true);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [selected, store, tab.id]);
-
   /** Reloading throws staged edits away (row indexes shift), so it asks first when there are any. */
   const reload = async () => {
     if (staged > 0 && !(await confirmAction(t("db.discardEditsConfirm", { n: String(staged) })))) {
@@ -662,6 +645,69 @@ export function DataTabPanel({ tab }: { tab: DbDataTab }) {
 
   const page = Math.floor(tab.offset / tab.limit) + 1;
   const lastPage = tab.total === null ? null : Math.max(1, Math.ceil(tab.total / tab.limit));
+
+  /** The pager's two buttons, with their own conditions — a key must not page where the button is
+   *  disabled. */
+  const canPrevPage = tab.offset > 0 && !tab.loading;
+  const canNextPage =
+    !tab.loading &&
+    !(tab.result !== null && tab.result.rows.length < tab.limit) &&
+    !(lastPage !== null && page >= lastPage);
+  const turnPage = (step: 1 | -1) => {
+    store.updateData(tab.id, { offset: Math.max(0, tab.offset + step * tab.limit) });
+    void store.loadData(tab.id);
+  };
+
+  /**
+   * The panel's keys. Each one declines (`false`) when it has nothing to act on, so the key goes on
+   * to whatever else wants it — ⌘C with text selected is the browser's copy, ⌫ in a field deletes a
+   * character.
+   *
+   * ⌫/Del staging the selection for deletion used to be a `window` listener here that checked the
+   * target's tag by hand; as `db.deleteRows` it is rebindable, and the dispatcher's typing guard
+   * keeps it out of every field the same way.
+   */
+  const rootRef = useRef<HTMLDivElement>(null);
+  useShortcutHandlers(
+    {
+      "db.deleteRows": () => {
+        // A modal has the user's attention; a keystroke aimed at it must not reach the grid behind.
+        if (selected.size === 0 || useDbModalStore.getState().modal !== null) return false;
+        store.setDeletedRows(tab.id, [...selected].sort((a, b) => a - b), true);
+      },
+      "db.copyRows": (e) => {
+        if (selected.size === 0 || !tab.result || hasTextSelection() || inPlainField(e)) return false;
+        void navigator.clipboard.writeText(rowsAsTsv(selectedRows.map((index) => tab.result?.rows[index] ?? [])));
+      },
+      "db.newRow": () => {
+        if (documentStore) addDocument();
+        else store.addRow(tab.id);
+      },
+      "db.revert": () => {
+        if (staged === 0) return false;
+        store.revertEdits(tab.id);
+      },
+      "db.export": () => {
+        if (!tab.result || tab.result.rows.length === 0) return false;
+        const box = rootRef.current?.getBoundingClientRect();
+        if (!box) return false;
+        setMenu({ x: box.right - 190, y: box.top + 44, kind: "export", rows: selectedRows });
+      },
+      "db.nextPage": () => {
+        if (!canNextPage) return false;
+        turnPage(1);
+      },
+      "db.prevPage": () => {
+        if (!canPrevPage) return false;
+        turnPage(-1);
+      },
+      "db.cancel": () => {
+        if (!tab.loading) return false;
+        void store.cancelRun(tab.id);
+      },
+    },
+    { root: rootRef },
+  );
 
   /**
    * The row menu.
@@ -827,7 +873,7 @@ export function DataTabPanel({ tab }: { tab: DbDataTab }) {
   ];
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden">
+    <div ref={rootRef} className="flex h-full min-h-0 flex-col overflow-hidden">
       {/* Toolbar. 44px like every surface's, and allowed to wrap: on a narrow panel the Discard and
           Apply pair drops to a second line rather than being clipped off the right edge. */}
       <div className="@container flex min-h-11 shrink-0 flex-wrap items-center gap-x-1 gap-y-1 border-b border-[var(--cf-border)] py-[7px] pl-3.5 pr-3">
@@ -951,6 +997,7 @@ export function DataTabPanel({ tab }: { tab: DbDataTab }) {
             disabled={!tab.result || tab.result.rows.length === 0}
             label={t("db.exportShort")}
             title={selectedRows.length > 0 ? t("db.exportSelectedN", { n: String(selectedRows.length) }) : t("db.export")}
+            shortcut={chord("db.export")}
           />
 
           <ToolbarSeparator />
@@ -962,6 +1009,7 @@ export function DataTabPanel({ tab }: { tab: DbDataTab }) {
             onClick={() => (documentStore ? addDocument() : store.addRow(tab.id))}
             label={documentStore ? t("db.addDocumentShort") : t("db.addRowShort")}
             title={documentStore ? t("db.addDocument") : t("db.addRow")}
+            shortcut={chord("db.newRow")}
           />
           {/* What to do with what you changed — only once there is something. Two large disabled
               buttons on every untouched table were the heaviest thing on the bar and said nothing. */}
@@ -972,7 +1020,7 @@ export function DataTabPanel({ tab }: { tab: DbDataTab }) {
               </span>
               {/* Worded, not an icon: it is the other answer to the question Apply asks. `CircleX`
                   and not a bin — nothing is deleted; the staged edits are dropped. */}
-              <Tooltip label={t("db.revert")}>
+              <Tooltip label={t("db.revert")} trailing={chord("db.revert") ? <Kbd>{chord("db.revert")}</Kbd> : undefined}>
                 <button type="button" onClick={() => store.revertEdits(tab.id)} className={buttonClass({ variant: "secondary", size: "sm" })}>
                   <CircleX size={13} />
                   {t("db.discard")}
@@ -1228,12 +1276,10 @@ export function DataTabPanel({ tab }: { tab: DbDataTab }) {
             sideways in a panel too narrow for all of it rather than reflowing. */}
         <div className="flex items-center gap-1.5 overflow-x-auto px-2 py-1 text-[11px] text-[var(--cf-text-muted)]">
           <ToolbarButton
-            onClick={() => {
-              store.updateData(tab.id, { offset: Math.max(0, tab.offset - tab.limit) });
-              void store.loadData(tab.id);
-            }}
-            disabled={tab.offset === 0 || tab.loading}
+            onClick={() => turnPage(-1)}
+            disabled={!canPrevPage}
             title={t("db.previousPage")}
+            shortcut={chord("db.prevPage")}
           >
             <ChevronLeft size={13} />
           </ToolbarButton>
@@ -1241,18 +1287,12 @@ export function DataTabPanel({ tab }: { tab: DbDataTab }) {
             {lastPage === null ? t("db.pageN", { n: String(page) }) : `${page} / ${lastPage}`}
           </span>
           <ToolbarButton
-            onClick={() => {
-              store.updateData(tab.id, { offset: tab.offset + tab.limit });
-              void store.loadData(tab.id);
-            }}
+            onClick={() => turnPage(1)}
             // Enabled on a full page even when the total isn't known yet: the count is a separate,
-            // slower query and paging shouldn't wait for it.
-            disabled={
-              tab.loading ||
-              (tab.result !== null && tab.result.rows.length < tab.limit) ||
-              (lastPage !== null && page >= lastPage)
-            }
+            // slower query and paging shouldn't wait for it (`canNextPage`).
+            disabled={!canNextPage}
             title={t("db.nextPage")}
+            shortcut={chord("db.nextPage")}
           >
             <ChevronRight size={13} />
           </ToolbarButton>

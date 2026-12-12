@@ -94,6 +94,12 @@ export function RuleExplanation({ ruleKey }: { ruleKey: string }) {
 
 // ------------------------------------------------------------------------------------------ issues
 
+/** «Corregir con IA»: the finding to the repository's chat, sent — from its button and from ⌘I. */
+export function fixIssueWithAi(t: Translate, projectId: string, issue: ReviewerIssue): void {
+  const where = `${issue.path}${issue.line ? `:${issue.line}` : ""}`;
+  askInRepoChat(projectId, t("reviewer.fixPrompt", { where, rule: issue.rule, message: issue.message }), { send: true });
+}
+
 /** What can be done about one issue, under it when it is opened: read the rule, mark it, fix it. */
 export function IssueDetail({ issue, projectId, projectKey }: { issue: ReviewerIssue; projectId: string; projectKey: string }) {
   const t = useT();
@@ -114,10 +120,7 @@ export function IssueDetail({ issue, projectId, projectKey }: { issue: ReviewerI
       setBusy(null);
     }
   };
-  const fix = () => {
-    const where = `${issue.path}${issue.line ? `:${issue.line}` : ""}`;
-    askInRepoChat(projectId, t("reviewer.fixPrompt", { where, rule: issue.rule, message: issue.message }), { send: true });
-  };
+  const fix = () => fixIssueWithAi(t, projectId, issue);
   return (
     <div className="border-b border-[var(--cf-border)] bg-[color-mix(in_oklab,var(--cf-sunken)_55%,var(--cf-surface))] px-3 py-2.5 pl-9">
       <RuleExplanation ruleKey={issue.rule} />

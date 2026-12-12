@@ -20,6 +20,7 @@ import type {
 } from "@excalidraw/excalidraw/types";
 import type { ExcalidrawElement } from "@excalidraw/excalidraw/element/types";
 import "@excalidraw/excalidraw/index.css";
+import "./excalidrawHelp.css";
 import { AiSparkles } from "../common/AiGlyph";
 import { ViewSkeleton } from "../common/ViewSkeleton";
 import { EMPTY_EXCALIDRAW_DOC } from "../../lib/diagrams/doc";
@@ -194,10 +195,13 @@ export function ExcalidrawEditor({
     );
   }, [pendingExport, api, title, theme, t]);
 
+  const frame = useRef<HTMLDivElement>(null);
+  useHelpDialogClose(frame, api, t("common.close"));
+
   if (doc === null || initialData === null) return <ViewSkeleton />;
 
   return (
-    <div className="h-full w-full">
+    <div ref={frame} className="cf-excalidraw h-full w-full">
       <Excalidraw
         excalidrawAPI={setApi}
         initialData={initialData}
@@ -253,6 +257,43 @@ export function ExcalidrawEditor({
       </Excalidraw>
     </div>
   );
+}
+
+/**
+ * Gives Excalidraw's «Ayuda» dialog the ✕ it only draws on phones.
+ *
+ * The dialog is Excalidraw's own markup with no slot for a button, so the ✕ is added to its DOM when
+ * it appears (watched with a `MutationObserver` on the editor's wrapper, which is cheap: the
+ * callback looks for one class and returns). Closing goes through the editor's API — `openDialog:
+ * null` is exactly what its Escape does — rather than by faking a key press. The layout and the ✕'s
+ * look are in `excalidrawHelp.css`.
+ */
+function useHelpDialogClose(
+  frame: React.RefObject<HTMLDivElement | null>,
+  api: ExcalidrawImperativeAPI | null,
+  label: string,
+): void {
+  useEffect(() => {
+    const root = frame.current;
+    if (!root || !api) return;
+    const attach = () => {
+      const content = root.querySelector<HTMLElement>(".HelpDialog .Modal__content");
+      if (!content || content.querySelector(".cf-dialog-close")) return;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "cf-dialog-close";
+      button.title = label;
+      button.setAttribute("aria-label", label);
+      button.innerHTML =
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>';
+      button.addEventListener("click", () => api.updateScene({ appState: { openDialog: null } }));
+      content.appendChild(button);
+    };
+    attach();
+    const watch = new MutationObserver(attach);
+    watch.observe(root, { childList: true, subtree: true });
+    return () => watch.disconnect();
+  }, [frame, api, label]);
 }
 
 /**

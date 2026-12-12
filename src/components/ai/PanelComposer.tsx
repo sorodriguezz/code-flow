@@ -13,6 +13,8 @@ import { MentionMenu, useMentions } from "../chat/MentionMenu";
 import { QueuedMessages, type ComposerQueue } from "../chat/QueuedMessages";
 import { GhostOverlay, useComposerGhost } from "../chat/useComposerGhost";
 import { useTextMenu } from "../common/TextMenu";
+import { isImeKey, isSendKey, ownsChatKey } from "../chat/chatKeys";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import { DictationBar, DictationMic, useDictatingHere } from "../dictation/DictationControls";
 import { HdpTurnBanner } from "./HdpTurnBanner";
 import { PinContextDialog, PinnedChips, type PinScope } from "./PinnedContext";
@@ -393,7 +395,7 @@ export function PanelComposer(props: PanelComposerProps) {
     if (mentions.onKeyDown(e)) return;
     // Then a shown suggestion: Tab takes it, Ctrl/Cmd+→ a word, Escape hides it.
     if (completion.onKeyDown(e)) return;
-    const composing = e.nativeEvent.isComposing;
+    const composing = isImeKey(e);
     // Esc leaves an edit: the box goes back to a new question, empty.
     if (e.key === "Escape" && editing && !menuOpen && !composing) {
       e.preventDefault();
@@ -423,13 +425,34 @@ export function PanelComposer(props: PanelComposerProps) {
         return;
       }
     }
-    // Enter sends; Shift+Enter breaks the line. Never mid-composition: an input method uses Enter
-    // to accept a candidate, and sending then posts half a sentence.
-    if (e.key === "Enter" && !e.shiftKey && !composing && e.keyCode !== 229) {
+    // Enter sends; Shift+Enter breaks the line — or ⌘Enter sends, with the setting on. Never
+    // mid-composition: an input method uses Enter to accept a candidate (`isSendKey`).
+    if (isSendKey(e)) {
       e.preventDefault();
       submit();
     }
   };
+
+  // ⇧Tab in the box switches plan mode (as in Claude Code), unless a menu is open — there Tab picks.
+  // ⌘U attaches, like the «+» menu's «Adjuntar».
+  useShortcutHandlers(
+    {
+      "chat.planModeComposer": () => {
+        if (menuOpen || mentions.open) return false;
+        togglePlan.current();
+      },
+    },
+    { root: boxRef },
+  );
+  useShortcutHandlers(
+    {
+      "chat.attach": (event) => {
+        if (!ownsChatKey(composerRef.current, event)) return false;
+        void attachFiles();
+      },
+    },
+    { root: composerRef },
+  );
 
   return (
     <>
@@ -527,6 +550,8 @@ export function PanelComposer(props: PanelComposerProps) {
             onPaste={onPaste}
             onContextMenu={textMenu.onField}
             onKeyDown={onKeyDown}
+            // The text box's own keys — ⇧Tab is plan mode (`chat.planModeComposer`).
+            data-shortcut-scope="chat.composer"
             placeholder={sending ? t("chat.queuePlaceholder") : planMode ? t("assistant.planPlaceholder") : askLabel}
             aria-label={askLabel}
             className={`relative max-h-[180px] w-full resize-none bg-transparent px-1.5 py-1 text-[13px] leading-relaxed outline-none placeholder:text-[var(--cf-text-muted)] ${

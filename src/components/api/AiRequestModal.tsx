@@ -10,6 +10,7 @@ import { useT } from "../../state/languageStore";
 import { pushErrorToast } from "../../state/toastStore";
 import { requestAskForAi } from "../../lib/api/aiPayload";
 import { parseDraftedRequest } from "../../lib/api/aiRequest";
+import { isModClick } from "../../lib/keys";
 
 const BUSY_KEY = "request";
 
@@ -84,7 +85,10 @@ export function AiRequestModal({ onClose }: { onClose: () => void }) {
           value={description}
           onChange={(e) => setDescription(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+            // ⌘Enter on a Mac, Ctrl+Enter elsewhere — a long text box sends with the modifier, and
+            // ⌃Enter on a Mac is not it.
+            if (e.key === "Enter" && isModClick(e)) {
               e.preventDefault();
               void create();
             }

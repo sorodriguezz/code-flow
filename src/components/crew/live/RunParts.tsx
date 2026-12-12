@@ -1,7 +1,7 @@
 /**
  * Pieces of a live run's page: the gate that waits for you, and one item opened.
  */
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { CheckCircle2, GitBranch, GitFork, GitMerge, Hand, Hourglass, Link2Off, MessageSquare, MessagesSquare, RotateCcw, ShieldAlert, ShieldCheck, SkipForward, SquareTerminal, X } from "lucide-react";
 import { useTeamStore } from "../../../state/teamStore";
@@ -18,6 +18,7 @@ import { Btn, Chip, Label, SOFT, field } from "../kit/ui";
 import { useCrewStore, useL } from "../state";
 import { DoneChecklist } from "./DoneChecklist";
 import { ITEM_KIND, isWorking, itemLook } from "./look";
+import { useApprovalKeys } from "../../agents/approvalKeys";
 
 export function GateCard({ state }: { state: TeamRunState }) {
   const l = useL();
@@ -39,6 +40,13 @@ export function GateCard({ state }: { state: TeamRunState }) {
       setDeciding(false);
     }
   };
+  // ⌘Enter / ⌘⌫ with the focus in the card (its comment, its buttons): the two buttons below.
+  const cardRef = useRef<HTMLDivElement>(null);
+  const yesDisabled = deciding || (kind === "impact" && !impact) || (kind === "amend" && !amendment);
+  useApprovalKeys(cardRef, () => ({
+    approve: yesDisabled ? undefined : () => void decide(true),
+    reject: deciding ? undefined : () => void decide(false),
+  }));
   const planned = gate === "plan" ? state.items.filter((i) => i.status === "pending" && !["plan", "final", "answer", "advise"].includes(i.kind)) : [];
   const [yes, no] =
     kind === "amend" ? [l("Aplicar ajuste", "Apply amendment"), l("Mantener el plan", "Keep current plan")]
@@ -70,7 +78,7 @@ export function GateCard({ state }: { state: TeamRunState }) {
       : gate === "plan" ? l("El líder propone este plan", "The lead proposes this plan") : gate === "merge" ? (run.policy.integrate === "pr" ? l("Listo para abrir el PR", "Ready to open the PR") : l("Listo para integrar", "Ready to merge")) : gate === "budget" ? l("Llegó al presupuesto", "Budget reached") : kind === "deps" ? l("Depende de una tarea que no existe", "It depends on a task that does not exist") : kind === "sandbox" ? l("No se pudo verificar con aislamiento", "The checks could not run isolated") : gate.startsWith("stuck:") ? l("Se atascó", "It got stuck") : l("Te espera", "Waiting on you");
 
   return (
-    <motion.div initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} transition={SOFT} className="cf-crew-waiting mx-3 mt-3 flex shrink-0 flex-col gap-2 rounded-[14px] border border-[var(--cf-warning)] bg-[color-mix(in_oklab,var(--cf-warning)_8%,var(--cf-surface))] p-3" style={{ ["--cf-crew-c" as string]: "var(--cf-warning)" }}>
+    <motion.div ref={cardRef} data-shortcut-scope="agents.approval" initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} transition={SOFT} className="cf-crew-waiting mx-3 mt-3 flex shrink-0 flex-col gap-2 rounded-[14px] border border-[var(--cf-warning)] bg-[color-mix(in_oklab,var(--cf-warning)_8%,var(--cf-surface))] p-3" style={{ ["--cf-crew-c" as string]: "var(--cf-warning)" }}>
       <div className="flex items-center gap-2">
         <Hand className="h-4 w-4 text-[var(--cf-warning)]" />
         <b className="text-[13px]">{title}</b>
@@ -134,7 +142,7 @@ export function GateCard({ state }: { state: TeamRunState }) {
           ? <span className="flex-1" />
           : <input value={comment} onChange={(e) => setComment(e.target.value)} placeholder={l("Comentario (opcional): qué cambiar, qué cuidar…", "Comment (optional): what to change, what to watch…")} className={`${field} min-w-[200px] flex-1`} />}
         <Btn kind="ghost" disabled={deciding} onClick={() => void decide(false)}>{no}</Btn>
-        <Btn kind="primary" disabled={deciding || (kind === "impact" && !impact) || (kind === "amend" && !amendment)} icon={CheckCircle2} onClick={() => void decide(true)}>{yes}</Btn>
+        <Btn kind="primary" disabled={yesDisabled} icon={CheckCircle2} onClick={() => void decide(true)}>{yes}</Btn>
       </div>
     </motion.div>
   );

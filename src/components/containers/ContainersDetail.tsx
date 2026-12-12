@@ -19,6 +19,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { openInvestigate } from "../../state/observeStore";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import { ContextMenu, type MenuItem } from "../common/ContextMenu";
 import { Checkbox } from "../common/Checkbox";
 import { Segmented } from "../common/Segmented";
@@ -189,10 +190,31 @@ function ContainerDetail({ selection }: { selection: ContainerSelection }) {
   /** The tab whose contents are built — `tab` a frame late, see `useSettled`. */
   const shownTab = useSettled(tab);
   useEffect(() => setVisited((v) => (v.has(shownTab) ? v : new Set([...v, shownTab]))), [shownTab]);
+  // The header's own actions, from the keyboard: ⌘Enter starts what is stopped (or resumes what is
+  // paused) and stops what runs, ⌥⌘R restarts, ⌘I opens the telemetry. Busy, they do nothing.
+  useShortcutHandlers({
+    "containers.toggle": () => {
+      if (!row || busy) return;
+      if (row.state === "running") run("stop", "containers.done.stop");
+      else if (row.state === "paused") run("unpause", "containers.done.unpause");
+      else run("start", "containers.done.start");
+    },
+    "containers.restart": () => {
+      if (!row || busy || ctr || row.state !== "running") return;
+      run("restart", "containers.done.restart");
+    },
+    "containers.investigate": () => {
+      if (!row) return false;
+      openInvestigate(row.service || row.name);
+    },
+  });
   if (!row) return <Gone />;
   const running = row.state === "running";
   const place = selection.context || runtimeLabel(selection.runtime, t);
-  const run = (action: string, label: TranslationKey) => void act({ runtime: selection.runtime, context: selection.context, object: "container", action, ids: [row.id], label: t(label, { name: row.name }) });
+  function run(action: string, label: TranslationKey) {
+    if (!row) return;
+    void act({ runtime: selection.runtime, context: selection.context, object: "container", action, ids: [row.id], label: t(label, { name: row.name }) });
+  }
   const tabs: { id: ContainerTab; label: string }[] = ctr
     ? [{ id: "config", label: t("containers.m.tab.config") }]
     : [
@@ -536,6 +558,22 @@ function ProjectDetail({ selection }: { selection: ContainerSelection }) {
   const logText = useRef<(() => string) | null>(null);
   useEffect(() => setVisited((v) => (v.has(tab) ? v : new Set([...v, tab]))), [tab]);
   const options = useMemo(() => projectOptions(rows), [rows]);
+  // As a container's page: ⌘Enter starts the project when nothing runs and stops it otherwise,
+  // ⌥⌘R restarts it.
+  const projectUp = rows.some((r) => r.state === "running");
+  const projectRun = (action: string, label: TranslationKey) =>
+    void act({ runtime: selection.runtime, context: selection.context, object: "project", action, ids: [selection.id], options, label: t(label, { name: selection.id }) });
+  useShortcutHandlers({
+    "containers.toggle": () => {
+      if (rows.length === 0) return false;
+      if (projectUp) projectRun("stop", "containers.done.stop");
+      else projectRun("start", "containers.done.start");
+    },
+    "containers.restart": () => {
+      if (!projectUp) return;
+      projectRun("restart", "containers.done.restart");
+    },
+  });
   if (rows.length === 0) return <Gone />;
   const name = selection.id;
   const logAbout = [

@@ -79,6 +79,12 @@ export function EditorDisplaySettings() {
         tip={t("editor.importCostTip")}
       />
       <Switch
+        checked={display.indentRainbow}
+        onChange={(value) => void display.setIndentRainbow(value)}
+        label={t("editorDisplay.indentRainbow")}
+        tip={t("editorDisplay.indentRainbowHint")}
+      />
+      <Switch
         checked={display.minimap}
         onChange={(value) => void display.setMinimap(value)}
         label={t("editor.minimap")}

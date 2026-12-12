@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, ArrowLeft, ExternalLink, Loader2, Play, RefreshCw, X } from "lucide-react";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import { Button } from "../common/Button";
 import { ToolInstallationLink } from "../common/ToolInstallationLink";
 import { Select } from "../common/Select";
@@ -108,10 +109,15 @@ function HealthMark({ resource, health }: { resource: AzResource; health?: AzHea
 
 function RefreshButton({ loading, onClick }: { loading: boolean; onClick: () => void }) {
   const t = useT();
+  // ⌘R reads the Azure page on screen again, ahead of the engines' refresh (`ContainersView`).
+  const here = useRef<HTMLSpanElement>(null);
+  useShortcutHandlers({ "containers.refresh": () => onClick() }, { root: here });
   return (
-    <RowAction label={t("containers.refresh")} onClick={onClick}>
-      {loading ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
-    </RowAction>
+    <span ref={here} className="inline-flex">
+      <RowAction label={t("containers.refresh")} onClick={onClick}>
+        {loading ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
+      </RowAction>
+    </span>
   );
 }
 
@@ -683,6 +689,9 @@ function AzureQueryPage() {
       .catch((e: unknown) => setError(String(e)))
       .finally(() => setRunning(false));
   };
+  // ⌘Enter runs the query from its box — the registry's key, ⌘ on the Mac and Ctrl elsewhere.
+  const queryRef = useRef<HTMLTextAreaElement>(null);
+  useShortcutHandlers({ "containers.submit": () => run() }, { root: queryRef });
   const asText = () => (result ? [result.columns.join("\t"), ...result.rows.map((row) => row.map(cellText).join("\t"))].join("\n") : "");
   const chosen = workspaces?.find((w) => w.customerId === workspace);
   const analysisKey = logAnalysisKey(["azure-query", workspace, kql]);
@@ -725,14 +734,10 @@ function AzureQueryPage() {
               </Button>
             </PageToolbar>
             <textarea
+              ref={queryRef}
+              data-shortcut-scope="containerForm"
               value={kql}
               onChange={(e) => setKql(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-                  e.preventDefault();
-                  run();
-                }
-              }}
               spellCheck={false}
               aria-label="KQL"
               className="h-[96px] shrink-0 resize-y border-b border-[var(--cf-border)] bg-transparent px-3 py-2 font-mono text-[12px] text-[var(--cf-text)] outline-none"

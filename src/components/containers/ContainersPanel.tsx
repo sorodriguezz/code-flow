@@ -1,5 +1,6 @@
 import { ToolInstallationLink } from "../common/ToolInstallationLink";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import { Loader2 } from "lucide-react";
 import { ContainersNav, useNav } from "./ContainersNav";
 import { ContainersPage } from "./ContainersPage";
@@ -124,6 +125,19 @@ export function ContainersPane() {
   const kubeContext = useContainersStore((s) => s.contextOf("kubernetes"));
   const nav = useNav();
   const runtime = runtimes.find((r) => r.id === nav.runtime);
+  const paneRef = useRef<HTMLDivElement>(null);
+  // «Volver a la lista» (⌃- on the Mac, Alt+← elsewhere) while a row's page is open over its list —
+  // the detail's back arrow. With no detail open the key keeps its app-wide meaning.
+  const select = useContainersStore((s) => s.select);
+  useShortcutHandlers(
+    {
+      "nav.back": () => {
+        if (!selection || selection.runtime !== runtime?.id) return false;
+        select(null);
+      },
+    },
+    { root: paneRef },
+  );
   let page: ReactNode;
   if (nav.runtime === "azure") {
     page = <AzurePane section={nav.section} />;
@@ -159,7 +173,7 @@ export function ContainersPane() {
     page = <EnginePage section={nav.section} runtimeId={runtime.id} />;
   }
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <div ref={paneRef} className="flex min-h-0 min-w-0 flex-1 flex-col">
       {page}
       <JobsPanel />
       {dialog === "engine" && <AddEngineDialog onClose={() => setDialog(null)} />}

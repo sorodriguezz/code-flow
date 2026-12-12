@@ -5,6 +5,7 @@ import { buttonClass } from "../common/Button";
 import type { ArchifyMode } from "../../lib/diagrams/archify/ir";
 import { useDialog } from "../../lib/useFocusTrap";
 import { useT } from "../../state/languageStore";
+import { isModClick } from "../../lib/keys";
 
 /**
  * "What should change?" — said over a diagram that is already on screen.
@@ -68,7 +69,7 @@ export function ArchifyRefineDialog({
           placeholder={t("archify.refine.placeholder")}
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+            if (e.key === "Enter" && isModClick(e) && !e.nativeEvent.isComposing && e.keyCode !== 229) {
               e.preventDefault();
               send();
             }

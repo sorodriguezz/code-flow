@@ -16,6 +16,7 @@ import {
 import { readFileText, replaceInRepo, searchRepo, type SearchHit, type SearchOptions } from "../../lib/tauri/commands";
 import { formatSearchResults, previewReplace } from "../../lib/searchEditor";
 import { useCompareStore } from "../../state/compareStore";
+import { useSearchSeedStore } from "../../state/searchSeedStore";
 import { useVscodeExcludes } from "../../lib/vscodeSettings";
 import { FileGlyph } from "../common/FileGlyph";
 import { Tooltip } from "../common/Tooltip";
@@ -191,6 +192,13 @@ export function SearchPanel({
   /** The key that opens this panel — shown by its title, where the placeholder used to spell it. */
   const openChord = useShortcutChord()("editor.findInProject");
   const [query, setQuery] = useState("");
+  // A query handed over by «Buscar en todo» («Llevar al panel Buscar»): taken once, then cleared.
+  const seed = useSearchSeedStore((s) => s.seed);
+  useEffect(() => {
+    if (!seed) return;
+    setQuery(seed.query);
+    useSearchSeedStore.getState().take();
+  }, [seed]);
   const [replacement, setReplacement] = useState("");
   const [showReplace, setShowReplace] = useState(false);
   const [showFilters, setShowFilters] = useState(false);

@@ -17,6 +17,7 @@ import {
 import { buttonClass, iconButtonClass } from "../common/Button";
 import { InlineContent } from "./DiffInline";
 import { actionButtonClass } from "./actionButton";
+import { isModClick } from "../../lib/keys";
 
 /**
  * What the Changes screen hands `DiffView` to make its unified diff *stageable*: which side the file
@@ -96,7 +97,7 @@ export function StagingDiff({
       return;
     }
     anchor.current = id;
-    if (event.metaKey || event.ctrlKey) {
+    if (isModClick(event)) {
       setSelected((prev) => {
         const next = new Set(prev);
         if (next.has(id)) next.delete(id);
@@ -177,6 +178,7 @@ export function StagingDiff({
             {file.hunks.map((hunk, hIdx) => (
               <div key={hIdx} className="select-text font-mono text-[12px] leading-5">
                 <div
+                  data-diff-hunk
                   className={`border-b border-[var(--cf-border)] bg-[color-mix(in_oklab,var(--cf-accent)_6%,var(--cf-surface))] px-3 py-1 text-[var(--cf-text-muted)] ${
                     hIdx > 0 ? "border-t" : ""
                   }`}

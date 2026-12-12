@@ -1,6 +1,8 @@
 import { Suspense, lazy, memo, useEffect, useRef, useState, type ReactElement } from "react";
+import { ShortcutSequenceOverlay } from "./components/layout/ShortcutSequenceOverlay";
 import type { ApiSettingsTab } from "./state/apiModalStore";
 import { useObserveStore } from "./state/observeStore";
+import { usePostitsStore } from "./state/postitsStore";
 import { isRemoteActionKey } from "./lib/remoteActions";
 import { SharedChatJoinHost } from "./components/ai/SharedChat";
 import { FolderGit2, GitBranchPlus, Loader2, Trash2, Unlink } from "lucide-react";
@@ -184,7 +186,11 @@ const loadBranchSwitcherModal = () =>
 const loadOpenPrLinkModal = () =>
   import("./components/layout/OpenPrLinkModal").then((m) => ({ default: m.OpenPrLinkModal }));
 
+/** «Pósits» — warmed, so the first ⌥⌘P opens it on the spot. */
+const loadPostitsOverlay = () =>
+  import("./components/postits/PostitsOverlay").then((m) => ({ default: m.PostitsOverlay }));
 const ServicesDock = lazy(loadServicesDock);
+const PostitsOverlay = lazy(loadPostitsOverlay);
 const SettingsView = lazy(loadSettingsView);
 const CommandPalette = lazy(loadCommandPalette);
 const ShortcutsModal = lazy(loadShortcutsModal);
@@ -217,6 +223,7 @@ const WARM_CHUNKS = [
   loadShortcutsModal,
   loadBranchSwitcherModal,
   loadOpenPrLinkModal,
+  loadPostitsOverlay,
 ];
 
 /**
@@ -708,6 +715,9 @@ export default function App() {
   const commandPaletteScope = useUiStore((s) => s.commandPaletteScope);
   const closeCommandPalette = useUiStore((s) => s.closeCommandPalette);
   const shortcutsModalOpen = useUiStore((s) => s.shortcutsModalOpen);
+  const postitsOpen = usePostitsStore((s) => s.open);
+  // Kept on screen through its fade-out, so closing is as smooth as opening.
+  const postitsShown = useExitPresence(postitsOpen, modalExitMs);
   const closeShortcutsModal = useUiStore((s) => s.closeShortcutsModal);
   const branchSwitcherOpen = useUiStore((s) => s.branchSwitcherOpen);
   const closeBranchSwitcher = useUiStore((s) => s.closeBranchSwitcher);
@@ -1494,6 +1504,14 @@ export default function App() {
       <SwitcherLock />
       {/* Draws nothing until the repository or the workspace changes at the full motion level. */}
       <SwitchMotion column={columnRef} sheet={sheetRef} showsRepo={repoViewShown} />
+      <ShortcutSequenceOverlay />
+      {/* «Pósits»: the sticky-note board over the whole window — this window only, never a
+          satellite's. See `state/postitsStore`. */}
+      {postitsShown && (
+        <Suspense fallback={null}>
+          <PostitsOverlay closing={!postitsOpen} />
+        </Suspense>
+      )}
       {shortcutsModalOpen && (
         <Suspense fallback={<DialogSkeleton overlayClass="items-center bg-black/40 p-6" />}>
           <ShortcutsModal onClose={closeShortcutsModal} />

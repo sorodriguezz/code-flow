@@ -33,6 +33,9 @@ import { ChatPauseBanner, SessionGuardSwitchNote } from "./ChatPauseBanner";
 import { useSessionGuardStore } from "../../state/sessionGuardStore";
 import { loadConversationPrefs, useChatStore } from "../../state/chatStore";
 import { DEFAULT_CHAT_PERMISSIONS } from "../../lib/chatPermissions";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
+import { promptAction } from "../../state/promptStore";
+import { copyLastAnswer, escapeIsFree, ownsChatKey } from "./chatKeys";
 
 /** One shared empty array, so a conversation with no attachments hands the composer the *same*
  *  reference on every render. A fresh `[]` would be a new prop each time and would defeat every
@@ -780,6 +783,49 @@ export function ChatView() {
     [deselect, exportTranscript, activeId, session.messages, session.sending, t],
   );
 
+  /**
+   * The Chat app's keys (`lib/shortcutCatalog/ai`). The composer has ⌘U and ⌘/, the sidebar ⌘P, the
+   * transcript ⌘F; what acts on the conversation as a whole is here. Each one checks that the key is
+   * this chat's and not the assistant panel's beside it (`ownsChatKey`).
+   */
+  const viewRef = useRef<HTMLDivElement>(null);
+  const mine = (event: KeyboardEvent) => ownsChatKey(viewRef.current, event);
+  useShortcutHandlers(
+    {
+      "chat.newConversation": (event) => {
+        if (!mine(event)) return false;
+        // What `/new` does: the next message starts a thread; nothing is deleted.
+        deselect();
+        useUiStore.setState((s) => ({ chatComposerFocus: s.chatComposerFocus + 1 }));
+      },
+      "chat.regenerate": (event) => {
+        if (!mine(event) || !activeId || session.sending || session.revealingMessageId !== null) return false;
+        const last = [...session.messages].reverse().find((message) => message.role === "assistant");
+        if (!last) return false;
+        useConversationStore.getState().regenerate(last.turn);
+      },
+      "chat.copyLastAnswer": (event) => {
+        if (!mine(event) || !activeId) return false;
+        return copyLastAnswer(session.messages);
+      },
+      "chat.rename": (event) => {
+        if (!mine(event) || !activeId || !conversation) return false;
+        void promptAction(t("chat.renamePrompt"), { initial: conversation.title }).then((title) => {
+          if (title?.trim()) void useConversationStore.getState().rename(activeId, title.trim());
+        });
+      },
+      "chat.export": (event) => {
+        if (!mine(event) || !conversation) return false;
+        void exportTranscript();
+      },
+      "chat.stop": (event) => {
+        if (!mine(event) || !activeId || !session.sending || !escapeIsFree(event)) return false;
+        stopTurn(activeId);
+      },
+    },
+    { root: viewRef },
+  );
+
   // Writability follows the conversation's own `projectId`, not the lookup above: a repository the
   // app has not loaded into memory is still a repository, and saying "read-only" because a list was
   // not to hand would be the one kind of lie this header exists to prevent.
@@ -787,7 +833,8 @@ export function ChatView() {
   const repoName = conversation?.projectName || project?.name || "";
 
   return (
-    <div className="flex h-full min-h-0 bg-[var(--cf-surface)]" data-tour="chat-view">
+    // `data-chat-surface`: the Chat app, for the keys it shares with the assistant panel (`chatKeys`).
+    <div ref={viewRef} className="flex h-full min-h-0 bg-[var(--cf-surface)]" data-tour="chat-view" data-chat-surface="view">
       <div
         // The stored width, capped at a share of the window. The handle below lets it reach 420px,
         // which is a third of a comfortable window and two fifths of the smallest one the app

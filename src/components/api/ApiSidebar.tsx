@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   Check,
   Cookie,
@@ -45,6 +45,7 @@ import { useLayoutStore } from "../../state/layoutStore";
 import { CollapsedPanelBar, useCollapsiblePanel } from "../common/CollapsedPanelBar";
 import { useToastStore } from "../../state/toastStore";
 import { useT } from "../../state/languageStore";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import type { ApiCollection, ApiFolder, ApiRequestRow } from "../../types/api";
 
 const WIDTH_MIN = 220;
@@ -369,6 +370,27 @@ export function ApiSidebar() {
     },
   ];
 
+  /**
+   * ⌘P: the collections' search box, the way "go to file" is a search box in the editor. Unfolds
+   * the explorer first when it is folded to a bar. Not tied to an element — the bar has none of its
+   * own to hold — which is safe because `api` is only live while this workspace is on screen.
+   */
+  const searchRef = useRef<HTMLInputElement>(null);
+  useShortcutHandlers({
+    "api.goToRequest": () => {
+      if (useApiModalStore.getState().modal !== null) return false;
+      if (fold.collapsed) fold.expand();
+      setSection("collections");
+      // Two frames: one for the section (and the unfolded panel) to render, one for the field.
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => {
+          searchRef.current?.focus();
+          searchRef.current?.select();
+        }),
+      );
+    },
+  });
+
   // Folded to a bar by dragging the seam past the minimum; a click unfolds it at the suggested width.
   if (fold.collapsed) {
     return (
@@ -425,6 +447,7 @@ export function ApiSidebar() {
             >
               <Search size={14} className="shrink-0 text-[var(--cf-text-faint)]" />
               <input
+                ref={searchRef}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder={t("api.searchPlaceholder")}

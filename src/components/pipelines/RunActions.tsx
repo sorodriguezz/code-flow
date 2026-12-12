@@ -18,7 +18,7 @@
  *   label says so the way Azure's does. It has no artifacts endpoint, so there is no artifacts link.
  */
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ExternalLink, Package, RefreshCw, RotateCcw, Square } from "lucide-react";
 import { cancelPipeline, openExternalUrl, rerunPipeline } from "../../lib/tauri/commands";
 import { confirmAction } from "../../state/confirmStore";
@@ -28,6 +28,7 @@ import { pushErrorToast, pushSuccessToast } from "../../state/toastStore";
 import { ArtifactsModal } from "./ArtifactsModal";
 import type { TranslationKey } from "../../lib/i18n/translations";
 import type { PipelineRun } from "../../types/domain";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 
 /** What "run it again" is called on each host, and what it asks first. Two hosts start a *new* run
  *  and say so; a lookup rather than a ternary, so a fifth provider is a type error, not Azure's copy. */
@@ -90,6 +91,32 @@ export function RunActions({ projectId, run }: { projectId: string; run: Pipelin
     }
   };
 
+  const rerunAll = async () => {
+    const message = t(rerunCopy.confirm);
+    if (!(await confirmAction(message, false, t("pipelines.rerun")))) return;
+    await act("rerun", () => rerunPipeline(projectId, run.id, false), t("pipelines.rerunDone"));
+  };
+  const rerunFailed = async () => {
+    if (!(await confirmAction(t("pipelines.rerunFailedConfirm"), false, t("pipelines.rerunFailed")))) return;
+    await act("failed", () => rerunPipeline(projectId, run.id, true), t("pipelines.rerunDone"));
+  };
+
+  // ⌘Enter and ⌘⇧Enter: the two buttons below, with their questions. A host without the verb declines.
+  const root = useRef<HTMLDivElement>(null);
+  useShortcutHandlers(
+    {
+      "pipelines.rerun": () => {
+        if (!options.all || busy !== null) return false;
+        void rerunAll();
+      },
+      "pipelines.rerunFailed": () => {
+        if (!options.failed || busy !== null) return false;
+        void rerunFailed();
+      },
+    },
+    { root },
+  );
+
   const button = (
     kind: "rerun" | "failed" | "cancel",
     label: string,
@@ -115,7 +142,7 @@ export function RunActions({ projectId, run }: { projectId: string; run: Pipelin
   );
 
   return (
-    <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--cf-border)] px-3 py-1.5">
+    <div ref={root} className="flex flex-wrap items-center gap-1.5 border-b border-[var(--cf-border)] px-3 py-1.5">
       {live
         ? button(
             "cancel",
@@ -135,12 +162,7 @@ export function RunActions({ projectId, run }: { projectId: string; run: Pipelin
           "rerun",
           t(rerunCopy.label),
           RefreshCw,
-          () =>
-            void (async () => {
-              const message = t(rerunCopy.confirm);
-              if (!(await confirmAction(message, false, t("pipelines.rerun")))) return;
-              await act("rerun", () => rerunPipeline(projectId, run.id, false), t("pipelines.rerunDone"));
-            })(),
+          () => void rerunAll(),
         )}
 
       {options.failed &&
@@ -148,12 +170,7 @@ export function RunActions({ projectId, run }: { projectId: string; run: Pipelin
           "failed",
           t("pipelines.rerunFailed"),
           RotateCcw,
-          () =>
-            void (async () => {
-              if (!(await confirmAction(t("pipelines.rerunFailedConfirm"), false, t("pipelines.rerunFailed"))))
-                return;
-              await act("failed", () => rerunPipeline(projectId, run.id, true), t("pipelines.rerunDone"));
-            })(),
+          () => void rerunFailed(),
         )}
 
       <span className="min-w-0 flex-1" />

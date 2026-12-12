@@ -48,6 +48,9 @@ import {
 } from "../../types/vault";
 import { VaultAttachments } from "./VaultAttachments";
 import { VaultGenerator } from "./VaultGenerator";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
+import { isTypingTarget } from "../../lib/keys";
+import { useUiStore } from "../../state/uiStore";
 import { BUTTON, BUTTON_QUIET, ICON_BUTTON, INPUT, MASK, kindIcon } from "./vaultChrome";
 
 /** How long a field's value stays on screen once revealed, before it hides itself again.
@@ -159,8 +162,80 @@ export function VaultItemDetail({ item }: { item: VaultItem }) {
 
   const Glyph = kindIcon(item.kind);
 
+  // ── Keys ──────────────────────────────────────────────────────────────────────────────────
+  // ⌘C the password (⌥⌘C the 2FA code) — only with nothing selected, so a selection still copies as
+  // text — ⌘E edit, ⌘S save, ⌘G a generated password for the form. All through the same actions as
+  // the buttons, so the clipboard is cleared afterwards as it is for a click (`copySecret`).
+  const rootRef = useRef<HTMLDivElement>(null);
+  /** The secret ⌘C copies: the password, or the kind's first secret that has a value. */
+  const mainSecret = () => {
+    const order: (keyof VaultSecret)[] = ["password", ...(SECRET_FIELDS[item.kind] ?? []).filter((field) => field !== "totp")];
+    for (const field of order) {
+      const value = secret?.[field];
+      if (typeof value === "string" && value.trim()) return value;
+    }
+    return null;
+  };
+  /** The field ⌘G fills: the password, or the kind's first secret field that is drawn in the form. */
+  const generatedField = (): keyof VaultSecret | null =>
+    fields.includes("password") ? "password" : (fields.find((field) => secretFields.has(field) && field !== "totp") ?? null);
+  useShortcutHandlers(
+    {
+      "vault.copyPassword": (event) => {
+        if (isTypingTarget(event.target) || (window.getSelection()?.toString() ?? "") !== "") return false;
+        const value = mainSecret();
+        if (!value) return false;
+        void useVaultStore.getState().copySecret(value);
+      },
+      "vault.copyTotp": () => {
+        if (!totp) return false;
+        void useVaultStore.getState().copySecret(totp.code);
+      },
+      "vault.edit": () => {
+        if (editing) return false;
+        useVaultStore.getState().setEditing(true);
+      },
+      "vault.save": () => {
+        if (!editing || saving) return false;
+        save();
+      },
+      "vault.generate": () => {
+        const field = generatedField();
+        if (!editing || !field) return false;
+        setGeneratorFor(field);
+      },
+    },
+    { root: rootRef },
+  );
+
+  // ⌥ held (Alt on Windows): every masked value shows until it is let go — `vault.peek`, listed in
+  // the shortcuts. Not in a field (Alt there is the user's), and any other key ends it, so ⌥⌘C does
+  // not flash the secrets on its way.
+  const [peek, setPeek] = useState(false);
+  useEffect(() => {
+    if (editing) return;
+    const down = (event: KeyboardEvent) => {
+      const alone = event.key === "Alt" && !event.metaKey && !event.ctrlKey && !event.shiftKey;
+      if (alone && !event.repeat && !isTypingTarget(event.target) && useUiStore.getState().activeView === "vault") setPeek(true);
+      else if (!alone) setPeek(false);
+    };
+    const up = (event: KeyboardEvent) => {
+      if (event.key === "Alt") setPeek(false);
+    };
+    const away = () => setPeek(false);
+    window.addEventListener("keydown", down, true);
+    window.addEventListener("keyup", up, true);
+    window.addEventListener("blur", away);
+    return () => {
+      window.removeEventListener("keydown", down, true);
+      window.removeEventListener("keyup", up, true);
+      window.removeEventListener("blur", away);
+      setPeek(false);
+    };
+  }, [editing]);
+
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div ref={rootRef} className="flex h-full min-h-0 flex-col">
       <header className="flex items-center gap-2 border-b border-[var(--cf-border)] px-3 py-2">
         <Glyph size={15} className="shrink-0 text-[var(--cf-text-muted)]" />
 
@@ -269,6 +344,7 @@ export function VaultItemDetail({ item }: { item: VaultItem }) {
             secretFields={secretFields}
             secret={secret}
             totp={totp}
+            peek={peek}
           />
         )}
       </div>
@@ -303,12 +379,15 @@ function ReadView({
   secretFields,
   secret,
   totp,
+  peek = false,
 }: {
   item: VaultItem;
   fields: (keyof VaultSecret)[];
   secretFields: Set<keyof VaultSecret>;
   secret: VaultSecret | null;
   totp: TotpCode | null;
+  /** ⌥ is held: every masked value shows (`vault.peek`). */
+  peek?: boolean;
 }) {
   const t = useT();
   const revealed = useVaultStore((s) => s.revealed);
@@ -345,7 +424,7 @@ function ReadView({
             label={t(fieldLabel(field))}
             value={(secret?.[field] as string) ?? ""}
             secret={secretFields.has(field)}
-            shown={revealed[field] ?? false}
+            shown={peek || (revealed[field] ?? false)}
             multiline={MULTILINE.includes(field)}
             onToggle={() => toggleReveal(field)}
           />
@@ -364,7 +443,7 @@ function ReadView({
                 label={entry.name}
                 value={entry.value}
                 secret={entry.secret === true}
-                shown={revealed[`custom:${at}`] ?? false}
+                shown={peek || (revealed[`custom:${at}`] ?? false)}
                 onToggle={() => toggleReveal(`custom:${at}`)}
               />
             ))}

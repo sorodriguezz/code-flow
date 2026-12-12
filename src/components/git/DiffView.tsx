@@ -13,6 +13,7 @@ import { StagingDiff, type DiffStaging } from "./StagingDiff";
 import { BinaryDiff, showsAsBinary, type DiffSides } from "./BinaryDiff";
 import { fileStatusChipStyle, fileStatusLabelKey } from "../../lib/fileStatus";
 import { scrollBehavior } from "../../lib/motion";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 
 /**
  * The split view's editor pane, and the only part of this file that needs Monaco.
@@ -264,6 +265,29 @@ function DiffViewImpl({
   // hold a diff at once, and two segmented thumbs sharing a `layoutId` would fly between them.
   const segmentedId = useId();
 
+  /**
+   * ⌥F5 / ⌥⇧F5: the next or previous hunk's `@@` bar to the top of the pane — the editor's «next
+   * change», here. Tied to the scroller, so a diff off screen is not asked; a split view of one file
+   * has no scroller here, and its editor answers instead (`SplitFileDiff`).
+   */
+  const stepHunk = (direction: 1 | -1) => {
+    const scroller = scrollRef.current;
+    if (!scroller) return false;
+    const heads = [...scroller.querySelectorAll<HTMLElement>("[data-diff-hunk]")];
+    if (heads.length === 0) return false;
+    const top = scroller.getBoundingClientRect().top;
+    const offsets = heads.map((head) => head.getBoundingClientRect().top - top);
+    let at = -1;
+    if (direction === 1) at = offsets.findIndex((offset) => offset > 1);
+    else for (let i = offsets.length - 1; i >= 0 && at === -1; i--) if (offsets[i] < -1) at = i;
+    // Past the last one (or before the first): the key is still this pane's, it just has nowhere to go.
+    if (at !== -1) scroller.scrollBy({ top: offsets[at], behavior: scrollBehavior() });
+  };
+  useShortcutHandlers(
+    { "git.nextHunk": () => stepHunk(1), "git.prevHunk": () => stepHunk(-1) },
+    { root: scrollRef },
+  );
+
   const closeButton = onClose ? (
     <Tooltip label={t("diff.close")}>
       <button type="button" onClick={onClose} aria-label={t("diff.close")} className={iconButtonClass({ size: "xs" })}>
@@ -457,6 +481,7 @@ function DiffViewImpl({
                           the first — which sits under the toolbar's or the file header's own — so
                           two hunks in a row read as two. */}
                       <div
+                        data-diff-hunk
                         className={`border-b border-[var(--cf-border)] bg-[color-mix(in_oklab,var(--cf-accent)_6%,var(--cf-surface))] px-3 py-1 text-[var(--cf-text-muted)] ${
                           hIdx > 0 ? "border-t" : ""
                         }`}

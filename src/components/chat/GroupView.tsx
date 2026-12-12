@@ -10,6 +10,7 @@ import { pushErrorToast } from "../../state/toastStore";
 import { useT } from "../../state/languageStore";
 import type { ChatGroup } from "../../lib/tauri/chatCommands";
 import { buttonClass } from "../common/Button";
+import { isSendKey } from "./chatKeys";
 
 /**
  * A project's own page: ask something new here, or pick up one of its conversations.
@@ -121,12 +122,8 @@ export function GroupView({ group }: { group: ChatGroup }) {
                 // The same contract as the main composer, including the IME guard: Enter accepts a
                 // candidate in Japanese or Chinese input, and reading that as "send" would post the
                 // first half of every sentence typed in those languages.
-                if (
-                  event.key === "Enter" &&
-                  !event.shiftKey &&
-                  !event.nativeEvent.isComposing &&
-                  event.keyCode !== 229
-                ) {
+                // Or ⌘Enter, with the setting on (`isSendKey`).
+                if (isSendKey(event)) {
                   event.preventDefault();
                   start();
                 }

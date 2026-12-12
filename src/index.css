@@ -1011,6 +1011,35 @@ pre {
   color: var(--cf-accent);
 }
 
+/* …and it breathes, the way Settings' seam disc does (user, 2026-12-12: «que parpadee como lo hace
+   el de configuración»). Still the glyph alone — no ring around it — so the pulse is the glyph's
+   own opacity, on the same 1.6s rhythm as `cf-fold-pulse`, never dropping below half so the icon
+   never reads as gone. The glow is a static drop-shadow on the glyph: the animation only moves
+   opacity, which the compositor runs without repainting the shadow. */
+.cf-frame:has(.cf-sidebar-zone:hover) .cf-sidebar-fold svg,
+.cf-frame .cf-sidebar-fold:hover svg {
+  filter: drop-shadow(0 0 3px color-mix(in oklab, var(--cf-accent) 55%, transparent));
+  will-change: opacity;
+  animation: cf-fold-glyph-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes cf-fold-glyph-pulse {
+  0%,
+  100% {
+    opacity: 0.5;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cf-frame:has(.cf-sidebar-zone:hover) .cf-sidebar-fold svg,
+  .cf-frame .cf-sidebar-fold:hover svg {
+    animation: none;
+  }
+}
+
 @keyframes cf-fold-pulse {
   0%,
   100% {
@@ -1048,6 +1077,10 @@ pre {
    the dim for as long as the dialog stood. */
 .cf-frame:has(.cf-sidebar-zone .fixed:hover) .cf-sidebar-fold {
   color: var(--cf-text-muted);
+}
+.cf-frame:has(.cf-sidebar-zone .fixed:hover) .cf-sidebar-fold svg {
+  animation: none;
+  filter: none;
 }
 
 /* A card arriving in a list — same move as cf-fade-in but slow enough to register as one, and
@@ -5620,6 +5653,105 @@ svg.\-rotate-180 {
 html[data-cf-resizing="x"], html[data-cf-resizing="x"] * { cursor: col-resize !important; }
 html[data-cf-resizing="y"], html[data-cf-resizing="y"] * { cursor: row-resize !important; }
 html[data-cf-resizing] * { transition: none !important; user-select: none !important; }
+
+/* The press on a seam (`ResizeHandle`; user's pick, 2026-12-12: ignition + pulses + arrows, no ring).
+   The hover stays what it was — the glow under the pointer and the accent grip. A press adds: the
+   seam lighting from the point it was grabbed out to both ends, a halo a few pixels either side of
+   it, two short pulses of light running ahead of it, the grip stretching with a spring, and two
+   arrows beside the grip, the one the drag is heading for lit. Release fades the light out and lets
+   the grip settle back.
+
+   Everything here animates `scale`, `translate` and `opacity` — properties the compositor runs on
+   its own — on a handful of small, absolutely positioned elements. Nothing is laid out again, no
+   shadow or filter is animated, and the script only renders on press, on release and when the
+   drag reverses. `--cf-seam-at` is where the seam was grabbed, in pixels along it. The level `off`
+   (and the system's reduce-motion setting, which forces it) draws none of it: the handle checks
+   before it renders. */
+.cf-seam-fx { position: absolute; inset: 0; pointer-events: none; }
+.cf-seam-fx[data-axis="x"] { clip-path: inset(0 -8px); }
+.cf-seam-fx[data-axis="y"] { clip-path: inset(-8px 0); }
+.cf-seam-core, .cf-seam-halo { position: absolute; animation: 300ms cubic-bezier(.16, .9, .3, 1) both; }
+.cf-seam-core { inset: 0; }
+.cf-seam-fx[data-axis="x"] :is(.cf-seam-core, .cf-seam-halo) { transform-origin: 50% var(--cf-seam-at); animation-name: cf-seam-ignite-v; }
+.cf-seam-fx[data-axis="y"] :is(.cf-seam-core, .cf-seam-halo) { transform-origin: var(--cf-seam-at) 50%; animation-name: cf-seam-ignite-h; }
+.cf-seam-fx[data-axis="x"] .cf-seam-core {
+  background: linear-gradient(to bottom, color-mix(in oklab, var(--cf-accent) 22%, transparent), var(--cf-accent) var(--cf-seam-at), color-mix(in oklab, var(--cf-accent) 22%, transparent));
+}
+.cf-seam-fx[data-axis="y"] .cf-seam-core {
+  background: linear-gradient(to right, color-mix(in oklab, var(--cf-accent) 22%, transparent), var(--cf-accent) var(--cf-seam-at), color-mix(in oklab, var(--cf-accent) 22%, transparent));
+}
+.cf-seam-fx[data-axis="x"] .cf-seam-halo {
+  inset: 0 -4px;
+  background: linear-gradient(to right, transparent, color-mix(in oklab, var(--cf-accent) 30%, transparent), transparent);
+}
+.cf-seam-fx[data-axis="y"] .cf-seam-halo {
+  inset: -4px 0;
+  background: linear-gradient(to bottom, transparent, color-mix(in oklab, var(--cf-accent) 30%, transparent), transparent);
+}
+.cf-seam-pulse { position: absolute; animation: 500ms cubic-bezier(.2, .7, .3, 1) both; }
+.cf-seam-fx[data-axis="x"] .cf-seam-pulse {
+  left: -0.5px; width: 2px; height: 36px; top: calc(var(--cf-seam-at) - 18px);
+  background: linear-gradient(to bottom, transparent, var(--cf-accent), transparent);
+}
+.cf-seam-fx[data-axis="y"] .cf-seam-pulse {
+  top: -0.5px; height: 2px; width: 36px; left: calc(var(--cf-seam-at) - 18px);
+  background: linear-gradient(to right, transparent, var(--cf-accent), transparent);
+}
+.cf-seam-fx[data-axis="x"] .cf-seam-pulse-a { animation-name: cf-seam-pulse-up; }
+.cf-seam-fx[data-axis="x"] .cf-seam-pulse-b { animation-name: cf-seam-pulse-down; }
+.cf-seam-fx[data-axis="y"] .cf-seam-pulse-a { animation-name: cf-seam-pulse-left; }
+.cf-seam-fx[data-axis="y"] .cf-seam-pulse-b { animation-name: cf-seam-pulse-right; }
+/* Release: the light that was on goes out as one piece — no second ignition. */
+.cf-seam-fx-out { animation: cf-seam-out 360ms ease-out both; }
+.cf-seam-fx.cf-seam-fx-out[data-axis] :is(.cf-seam-core, .cf-seam-halo) { animation: none; }
+.cf-seam-grip-stretch { background: var(--cf-accent-fill); animation: 420ms cubic-bezier(.3, 1.6, .4, 1) both; }
+.cf-seam-grip-settle { animation: 360ms cubic-bezier(.3, 1.5, .4, 1) both; }
+.cf-seam-grip-stretch[data-axis="x"] { animation-name: cf-seam-grip-v; }
+.cf-seam-grip-stretch[data-axis="y"] { animation-name: cf-seam-grip-h; }
+.cf-seam-grip-settle[data-axis="x"] { animation-name: cf-seam-grip-v-back; }
+.cf-seam-grip-settle[data-axis="y"] { animation-name: cf-seam-grip-h-back; }
+.cf-seam-chevs {
+  position: absolute; display: flex; justify-content: space-between; align-items: center;
+  width: 50px; height: 18px; padding: 0 3px; box-sizing: border-box; border-radius: 9px;
+  translate: -50% -50%; pointer-events: none; color: var(--cf-accent);
+  background: var(--cf-surface);
+  border: 1px solid color-mix(in oklab, var(--cf-accent) 40%, transparent);
+  box-shadow: 0 2px 10px -3px rgb(0 0 0 / 0.55);
+  animation: cf-seam-fade 160ms ease-out both;
+}
+.cf-seam-chevs[data-axis="x"] { left: 50%; }
+.cf-seam-chevs[data-axis="y"] { top: 50%; rotate: 90deg; }
+.cf-seam-chev { opacity: .75; transition: opacity 120ms ease-out; animation: 280ms cubic-bezier(.3, 1.5, .4, 1) both; }
+.cf-seam-chev-a { animation-name: cf-seam-chev-a; }
+.cf-seam-chev-b { animation-name: cf-seam-chev-b; }
+.cf-seam-chevs[data-dir="-1"] .cf-seam-chev-a,
+.cf-seam-chevs[data-dir="1"] .cf-seam-chev-b { opacity: 1; }
+.cf-seam-chevs[data-dir="-1"] .cf-seam-chev-b,
+.cf-seam-chevs[data-dir="1"] .cf-seam-chev-a { opacity: .3; }
+@keyframes cf-seam-ignite-v { from { scale: 1 0; } to { scale: 1 1; } }
+@keyframes cf-seam-ignite-h { from { scale: 0 1; } to { scale: 1 1; } }
+@keyframes cf-seam-pulse-up { from { translate: 0 0; opacity: 1; } to { translate: 0 -220px; opacity: 0; } }
+@keyframes cf-seam-pulse-down { from { translate: 0 0; opacity: 1; } to { translate: 0 220px; opacity: 0; } }
+@keyframes cf-seam-pulse-left { from { translate: 0 0; opacity: 1; } to { translate: -220px 0; opacity: 0; } }
+@keyframes cf-seam-pulse-right { from { translate: 0 0; opacity: 1; } to { translate: 220px 0; opacity: 0; } }
+@keyframes cf-seam-out { from { opacity: 1; } to { opacity: 0; } }
+@keyframes cf-seam-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes cf-seam-grip-v { from { scale: 1 1; } to { scale: 1.6 2; } }
+@keyframes cf-seam-grip-h { from { scale: 1 1; } to { scale: 2 1.6; } }
+@keyframes cf-seam-grip-v-back { from { scale: 1.6 2; } to { scale: 1 1; } }
+@keyframes cf-seam-grip-h-back { from { scale: 2 1.6; } to { scale: 1 1; } }
+@keyframes cf-seam-chev-a { from { translate: 6px 0; } to { translate: 0 0; } }
+@keyframes cf-seam-chev-b { from { translate: -6px 0; } to { translate: 0 0; } }
+
+/* A schema diagram mid-zoom (`DbmlCanvas`, which sets `data-cf-zooming` on its `<svg>` while the
+   scale is changing and clears it when the view settles). The selected table's halo is an SVG blur,
+   and a blur is recomputed from scratch at every new scale — in WebKit that took a wheel zoom from
+   60 to 36 frames a second whenever the selection was on screen. For the length of the gesture it
+   gives way to the ring a dragged box already wears; both are declared on the box (`SchemaBox`), so
+   this is a style flip and not a render. A rule wins over the `filter` and `visibility` attributes,
+   which is what lets the export — no stylesheet — keep the glow and keep the ring hidden. */
+svg[data-cf-zooming] .cf-dbml-glow { filter: none; }
+svg[data-cf-zooming] .cf-dbml-glow-stand-in { visibility: visible; }
 
 /* The debugger's inline values (`useDebugEditorValues`): `name = value` after a line of the stopped
    function, in the faint italic of a comment so it reads as annotation, never as code. */

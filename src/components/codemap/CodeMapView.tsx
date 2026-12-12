@@ -36,6 +36,7 @@ import { layoutMap } from "../../lib/codemap/layout";
 import { parseArchify } from "../../lib/diagrams/archify/ir";
 import { storedDocument } from "../../lib/diagrams/archify/sourceFile";
 import { FORMAT_ARCHIFY } from "../../lib/diagrams/doc";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import { serializeTags } from "../../lib/notes/tags";
 import { diagramsArchifyProject, diagramsCreateDiagram, type ArchifyKind } from "../../lib/tauri/diagramsCommands";
 import {
@@ -385,6 +386,38 @@ function CodeMap() {
     return parts.map((part, i) => ({ label: part, path: parts.slice(0, i + 1).join("/") }));
   }, [focus]);
 
+  /**
+   * ⌘F, ⌘R and ⇧F12. «Quién lo usa» is VS Code's «references»: on the symbol whose row has the focus
+   * (the outline's and the search's rows say which they are), else on the file selected on the map,
+   * whose panel lists who imports it.
+   */
+  const mapRoot = useRef<HTMLDivElement>(null);
+  const searchBox = useRef<HTMLInputElement>(null);
+  useShortcutHandlers(
+    {
+      "codemap.find": () => {
+        searchBox.current?.focus();
+        searchBox.current?.select();
+      },
+      "codemap.refresh": () => {
+        if (!root) return false;
+        load(focus, mode);
+      },
+      "codemap.usages": (event) => {
+        if (!root) return false;
+        const symbol = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-symbol-name]") : null;
+        if (symbol?.dataset.symbolName) {
+          setPanel({ kind: "usages", name: symbol.dataset.symbolName, path: symbol.dataset.symbolPath ?? null });
+          return;
+        }
+        const node = selected ? graph?.nodes.find((candidate) => candidate.id === selected) : undefined;
+        if (!node || node.folder) return false;
+        setPanel({ kind: "file", path: node.id });
+      },
+    },
+    { root: mapRoot },
+  );
+
   if (!project || !root) return null;
 
   /**
@@ -481,7 +514,7 @@ function CodeMap() {
     }));
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-[var(--cf-surface)]">
+    <div ref={mapRoot} className="flex h-full min-h-0 flex-col bg-[var(--cf-surface)]">
       <div ref={toolbar} className="@container flex h-11 min-w-0 shrink-0 items-center gap-2 border-b border-[var(--cf-border)] px-3">
         <Segmented<Mode>
           size="sm"
@@ -529,6 +562,7 @@ function CodeMap() {
         >
           <Search size={13} className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-[var(--cf-text-faint)]" />
           <input
+            ref={searchBox}
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
@@ -877,6 +911,8 @@ function SymbolRow({ hit, onPanel }: { hit: SymbolHit; onPanel: (panel: Panel) =
       <button
         type="button"
         onClick={() => onPanel({ kind: "file", path: hit.path, highlight: hit.start })}
+        data-symbol-name={hit.name}
+        data-symbol-path={hit.path}
         className={rowClass(false, "min-h-[44px] flex-col items-start gap-0.5 py-1.5")}
       >
         <span className="flex w-full min-w-0 items-center gap-1.5">
@@ -1033,6 +1069,8 @@ function FilePanel({
                 <button
                   type="button"
                   onClick={() => openAt(path, symbol.start)}
+                  data-symbol-name={symbol.name}
+                  data-symbol-path={path}
                   className={rowClass(symbol.start === highlight, "h-7 min-w-0 flex-1")}
                   title={symbol.label}
                 >

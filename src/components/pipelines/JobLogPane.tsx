@@ -20,6 +20,7 @@ import type { PipelineJob } from "../../types/domain";
 import { scrollBehavior } from "../../lib/motion";
 import { askInRepoChat } from "../../lib/aiPanelNav";
 import { askAboutLog } from "../../lib/askChat";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 
 /** One rendered line's height, in px. Fixed because the window below is computed from it. */
 const LINE_H = 20;
@@ -232,11 +233,42 @@ export function JobLogPane({
     }
   };
 
+  const copyLog = () => {
+    if (!log?.text) return;
+    void navigator.clipboard
+      .writeText(log.text)
+      .then(() => pushSuccessToast(t("common.copied")))
+      .catch((e: unknown) => pushErrorToast(String(e)));
+  };
+
+  // F8, ⌘F and ⌘⇧C: the toolbar's «first error», search and copy buttons.
+  const root = useRef<HTMLDivElement>(null);
+  const searchBox = useRef<HTMLInputElement>(null);
+  useShortcutHandlers(
+    {
+      "pipelines.firstError": () => {
+        if (visible.length === 0) return false;
+        jumpToError();
+      },
+      "pipelines.findInLog": () => {
+        if (searchOpen) {
+          searchBox.current?.focus();
+          searchBox.current?.select();
+        } else setSearchOpen(true);
+      },
+      "pipelines.copyLog": () => {
+        if (!log?.text) return false;
+        copyLog();
+      },
+    },
+    { root },
+  );
+
   const askable = job && (job.status === "failed" || job.status === "warning");
   const running = analysis !== undefined && analysis.text === undefined && analysis.error === undefined;
 
   return (
-    <>
+    <div ref={root} className="flex min-h-0 flex-1 flex-col">
       <div className="flex h-[29px] shrink-0 items-center gap-1.5 border-b border-[var(--cf-border)] bg-[var(--cf-surface)] pl-2.5 pr-2">
         <span className="mr-auto flex min-w-0 items-center gap-1.5 text-[12px] font-medium">
           {job ? (
@@ -255,6 +287,7 @@ export function JobLogPane({
         </span>
         {searchOpen ? (
           <input
+            ref={searchBox}
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -298,7 +331,7 @@ export function JobLogPane({
         <Tooltip label={t("pipelines.copyLog")}>
           <button
             type="button"
-            onClick={() => void navigator.clipboard.writeText(log?.text ?? "")}
+            onClick={copyLog}
             className={TOOLBAR}
           >
             <Copy size={13} />
@@ -376,7 +409,7 @@ export function JobLogPane({
           onClose={() => clearAnalysis(key)}
         />
       )}
-    </>
+    </div>
   );
 }
 

@@ -1,4 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
+import { useOpenPrimary } from "./hostMenu";
 import {
   Cloud,
   FolderOpen,
@@ -101,6 +103,41 @@ export function RemoteView() {
 
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null;
 
+  // The workspace's keys (scope `remote`). ⌘Enter opens the host picked in the tree or the gallery
+  // the way a double click does — a shell for an SSH host — but not from inside a shell, where it
+  // is a keystroke for the program. ⌘W closes the tab on screen, ⌃Tab walks the tabs, and ⌥⌘P types
+  // the saved password into the shell on screen (the tab's key button).
+  const rootRef = useRef<HTMLDivElement>(null);
+  const openPrimary = useOpenPrimary();
+  const step = (by: 1 | -1) => {
+    if (tabs.length < 2) return false;
+    const at = tabs.findIndex((tab) => tab.id === activeTabId);
+    useRemoteStore.getState().setActiveTab(tabs[(at + by + tabs.length) % tabs.length].id);
+  };
+  useShortcutHandlers(
+    {
+      "remote.openShell": (event) => {
+        if (event.target instanceof Element && event.target.closest(".xterm")) return false;
+        const { selectedHostId, hosts } = useRemoteStore.getState();
+        const host = hosts.find((entry) => entry.id === selectedHostId);
+        if (!host) return false;
+        openPrimary(host);
+      },
+      "remote.closeSession": () => {
+        if (!activeTabId) return false;
+        void closeTab(activeTabId);
+      },
+      "remote.nextSession": () => step(1),
+      "remote.prevSession": () => step(-1),
+      "remote.typePassword": () => {
+        const host = activeTab ? useRemoteStore.getState().hosts.find((entry) => entry.id === activeTab.hostId) : undefined;
+        if (!activeTab || activeTab.kind !== "session" || activeTab.exited || !host || parseHostSpec(host).auth !== "password") return false;
+        void useRemoteStore.getState().typePassword(activeTab.id);
+      },
+    },
+    { root: rootRef },
+  );
+
   if (!workspaceId) {
     return (
       <div className="flex h-full min-h-0 flex-col overflow-hidden bg-[var(--cf-surface)]">
@@ -119,7 +156,7 @@ export function RemoteView() {
           workspace view a plain block of `h-full`, so a `flex-1` with no flex parent to resolve
           against collapses the whole view to the height of its own content. Every other workspace
           view carries this same wrapper for the same reason. */}
-      <div className="flex h-full min-h-0 flex-col overflow-hidden bg-[var(--cf-surface)]">
+      <div ref={rootRef} className="flex h-full min-h-0 flex-col overflow-hidden bg-[var(--cf-surface)]">
         <div className="flex min-h-0 flex-1 overflow-hidden">
           <HostExplorer onImport={() => setImporting(true)} />
 

@@ -1,6 +1,10 @@
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
+import { useKeyboardLayoutStore } from "../../lib/keyboardLayout";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Copy, Minus, Square, X } from "lucide-react";
+import { Copy, Minus, Square, StickyNote, X } from "lucide-react";
+import { iconButtonClass } from "../common/Button";
+import { useShortcutHint } from "../../lib/useShortcutHint";
+import { usePostitsStore } from "../../state/postitsStore";
 import { isMac as platformIsMac, usePlatform } from "../../lib/platform";
 import { useLayoutStore } from "../../state/layoutStore";
 import { getWindowStatus, subscribeWindowStatus, toggleMaximize } from "../../lib/windowControls";
@@ -121,12 +125,49 @@ function WindowsControls() {
   );
 }
 
+/**
+ * «Pósits»: the sticky-note board over the whole app (`PostitsOverlay`). In the bar because it belongs
+ * to no app — the rail is for apps — and the bar is the one strip every screen shows.
+ *
+ * At the bar's far right, which is free on macOS (the traffic lights are on the left). On Windows the
+ * caption buttons own that corner and are aimed at by throwing the pointer into it, so the button
+ * stands to their left behind a divider and a gap: a reach for "minimize" never lands on it, nor the
+ * other way round. While the board is up a lit copy of it is drawn above the veil at this exact spot
+ * (`[data-postits-button]` is how the board finds it), so the same button puts the board away.
+ */
+function PostitsButton({ beforeCaptionButtons }: { beforeCaptionButtons: boolean }) {
+  const open = usePostitsStore((s) => s.open);
+  const hint = useShortcutHint();
+  const t = useT();
+  return (
+    <div className={`flex shrink-0 items-center ${beforeCaptionButtons ? "gap-3 pr-3" : ""}`}>
+      <button
+        type="button"
+        data-postits-button
+        aria-label={t("postits.title")}
+        aria-pressed={open}
+        title={hint("postits.toggle", t("postits.title"))}
+        onClick={() => usePostitsStore.getState().toggle()}
+        className={iconButtonClass({ size: "md", active: open, className: "text-[var(--cf-text-muted)] hover:text-[var(--cf-text)]" })}
+      >
+        <StickyNote size={15} />
+      </button>
+      {beforeCaptionButtons && <span aria-hidden className="h-4 w-px bg-[var(--cf-border)]" />}
+    </div>
+  );
+}
+
 export function TitleBar() {
   const platform = usePlatform();
   const isMac = platform === "macos";
   const fullscreen = useIsFullscreen();
   const sidebarFolded = useLayoutStore((s) => s.flags.sidebarCollapsed);
   const lights = isMac && !fullscreen;
+  // Which keyboard the key caps are drawn for (Settings › Atajos) — read once, here, because the
+  // title bar is the one piece of the shell that is always mounted. See `lib/keyboardLayout`.
+  useEffect(() => {
+    void useKeyboardLayoutStore.getState().init();
+  }, []);
 
   return (
     <header
@@ -167,6 +208,8 @@ export function TitleBar() {
           handler still stops at every button. */}
       <ChromeScope />
       <div className="min-w-0 flex-1 self-stretch" />
+
+      <PostitsButton beforeCaptionButtons={!isMac} />
 
       {/* The "Acciones IA" menu that ended this row is gone (2026-09-25): each of its rows had a
           quicker door already — the assistant's own button, a pull request's own tab to review it,

@@ -38,6 +38,8 @@ import { filterVaultItems, useVaultStore } from "../../state/vaultStore";
 import type { VaultFolderRow, VaultItem, VaultItemKind } from "../../types/vault";
 import { ICON_BUTTON, ROW, ROW_ACTIVE, ROW_IDLE, kindIcon } from "./vaultChrome";
 import { fieldClass } from "../common/recipes";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
+import { useShortcutHint } from "../../lib/useShortcutHint";
 
 /** What the "new entry" menu offers, in the order it offers it: the three everyday ones, then the
  *  three that describe a piece of infrastructure, then the two documents and the file drawer. */
@@ -81,6 +83,26 @@ export function VaultExplorer() {
    *  a drop that lands on a row the re-render unmounts produces no click at all, and clearing the
    *  flag on the click would then leave it armed and swallow the *next* real one. */
   const swallowClick = useRef(false);
+
+  // ⌘F into the search box, ⌘N the «new entry» menu — at its button, as a click opens it.
+  const rootRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const newButtonRef = useRef<HTMLButtonElement>(null);
+  const hint = useShortcutHint();
+  useShortcutHandlers(
+    {
+      "vault.find": () => {
+        searchRef.current?.focus();
+        searchRef.current?.select();
+      },
+      "vault.new": () => {
+        const rect = newButtonRef.current?.getBoundingClientRect();
+        if (!rect) return false;
+        setNewMenu({ x: rect.left, y: rect.bottom });
+      },
+    },
+    { root: rootRef },
+  );
 
   /** Every folder inside the one being dragged, so a folder cannot be dropped into itself. */
   const forbidden = useMemo(() => {
@@ -347,6 +369,7 @@ export function VaultExplorer() {
 
   return (
     <div
+      ref={rootRef}
       className="flex h-full min-h-0 flex-col"
       // All of it on the container rather than per row, the way `NoteExplorer` does it: the rows are
       // plain buttons with no memoisation, so a handler per row would re-render the whole sidebar on
@@ -367,6 +390,7 @@ export function VaultExplorer() {
             className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-[var(--cf-text-muted)]"
           />
           <input
+            ref={searchRef}
             value={query}
             onChange={(event) => useVaultStore.getState().setQuery(event.target.value)}
             placeholder={t("vault.searchPlaceholder")}
@@ -407,8 +431,9 @@ export function VaultExplorer() {
           <FileDown size={13} />
         </button>
         <button
+          ref={newButtonRef}
           type="button"
-          title={t("vault.newEntry")}
+          title={hint("vault.new", t("vault.newEntry"))}
           aria-label={t("vault.newEntry")}
           onClick={(event) => setNewMenu({ x: event.clientX, y: event.clientY })}
           className={ICON_BUTTON}

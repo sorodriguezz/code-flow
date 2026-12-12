@@ -521,6 +521,7 @@ function TranscriptLine({
               if (draft.trim() && draft.trim() !== line.text) onEdit?.(line, draft.trim());
             }}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
                 e.currentTarget.blur();

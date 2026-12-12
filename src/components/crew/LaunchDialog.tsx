@@ -20,6 +20,7 @@ import { listBranches } from "../../lib/tauri/commands";
 import type { BranchInfo, WorkspaceAgent } from "../../types/domain";
 import { GoalFilesBar, useDropRef, useGoalFiles, withFiles } from "./kit/GoalFiles";
 import { useCrewStore, useL } from "./state";
+import { isSendKey } from "../chat/chatKeys";
 
 type Who = { kind: "agent" | "team"; id: string } | null;
 
@@ -220,7 +221,12 @@ export function LaunchDialog({ goal: initialGoal, assignee, cardId, projectId, a
     >
       <div ref={filesBox} className={`flex flex-col gap-1.5 rounded-[10px] ${goalFiles.over ? "outline outline-2 outline-[var(--cf-accent)]" : ""}`}>
         {!card && <Label>{l("Objetivo", "Goal")}</Label>}
-        {!card && <textarea title={l("Lo que quieres lograr, con tus palabras", "What you want done, in your own words")} autoFocus value={goal} onChange={(e) => setGoal(e.target.value)} onPaste={goalFiles.onPaste} rows={3} className={`${field} h-auto py-2`} placeholder={l("Ej.: agregar recordatorio de cita 24 h antes por correo", "E.g.: email an appointment reminder 24 h before")} />}
+        {!card && <textarea title={l("Lo que quieres lograr, con tus palabras", "What you want done, in your own words")} autoFocus value={goal} onChange={(e) => setGoal(e.target.value)} onKeyDown={(e) => {
+          // A long box: ⌘Enter (Ctrl+Enter) launches, as the primary button; Enter is a new line.
+          if (!isSendKey(e, "long")) return;
+          e.preventDefault();
+          if (who && !busy && effectiveGoal && modeOk(mode)) void onLaunch();
+        }} onPaste={goalFiles.onPaste} rows={3} className={`${field} h-auto py-2`} placeholder={l("Ej.: agregar recordatorio de cita 24 h antes por correo", "E.g.: email an appointment reminder 24 h before")} />}
         <GoalFilesBar goalFiles={goalFiles} />
       </div>
       <div className="flex flex-col gap-1.5">

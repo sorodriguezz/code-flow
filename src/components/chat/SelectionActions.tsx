@@ -134,6 +134,7 @@ export function SelectionActions({
         event.key.startsWith("Arrow") ||
         event.key === "Home" ||
         event.key === "End" ||
+        // shortcut-lint-ok: only decides whether to look at the selection again; a false yes costs one read.
         ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "a");
       if (selects) onUp();
     };

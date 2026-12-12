@@ -397,7 +397,8 @@ export function DiagramAiPanel({ diagramId, onClose }: { diagramId: string; onCl
           onChange={(event) => setInstruction(event.target.value)}
           onKeyDown={(event) => {
             // Enter sends, Shift+Enter breaks the line. A one-line instruction is the common case
-            // and reaching for a button for it is a step too many.
+            // and reaching for a button for it is a step too many. Not mid-composition (an IME's Enter).
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
             if (event.key === "Enter" && !event.shiftKey) {
               event.preventDefault();
               void submit();

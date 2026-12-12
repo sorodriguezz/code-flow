@@ -1,6 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Activity, ArrowLeft, ArrowRight, CircleAlert, CircleCheck, Code, ExternalLink, Globe, Info, LoaderCircle, Plus, RotateCw, Smartphone, X } from "lucide-react";
 import { DevPanel, clampHeight } from "./DevPanel";
+import { buildBindingTable, createShortcutDispatcher } from "../../lib/shortcutDispatcher";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
+import { watchModifierKeys } from "../../lib/keys";
+import { useShortcutsStore } from "../../state/shortcutsStore";
+import { useShortcutHint } from "../../lib/useShortcutHint";
 import { iconButtonClass } from "../common/Button";
 import { fieldClass } from "../common/recipes";
 import { KeepOnTop, WindowsControls } from "../layout/SatelliteTitleBar";
@@ -31,6 +36,9 @@ import { pushErrorToast, useToastStore, type Toast } from "../../state/toastStor
  *  the ones worth reading to the end. */
 const NOTICE_MS = { error: 8000, success: 4000, info: 5000 } as const;
 
+/** The commands this window binds — see the dispatcher in `BrowserWindow`. */
+const BROWSER_COMMANDS: ReadonlySet<string> = new Set(["browser.devtools"]);
+
 /** Whether «Red y consola» is open, and how tall — kept between windows. */
 const PANEL_KEY = "cf.browser.devPanel";
 function storedPanel(): { open: boolean; height: number } {
@@ -57,7 +65,7 @@ function storedPanel(): { open: boolean; height: number } {
  *
  * Below the page, «Red y consola» (`DevPanel`) when it is open: the page ends above it (the
  * `bottom` that goes with `browser_layout`). «Inspeccionar» opens the system's own inspector for the
- * page in a window of its own (⌥⌘I, Ctrl+Shift+I elsewhere).
+ * page in a window of its own (`browser.devtools`: ⌥⌘I, Ctrl+Shift+I elsewhere).
  */
 export function BrowserWindow() {
   const t = useT();
@@ -88,19 +96,29 @@ export function BrowserWindow() {
   const inspect = () => void browserDevtools().catch((e: unknown) => pushErrorToast(String(e)));
 
   // ⌥⌘I / Ctrl+Shift+I with the bar focused — on the page, the inspector's own right-click entry
-  // («Inspect Element») does it.
+  // («Inspect Element») does it. A registry command (`browser.devtools`), so it is listed and can be
+  // rebound; it used to be a listener of its own, and ⌥⌘I was also the old «Preguntar a la IA» of
+  // the database view. This window's webview is the bar and nothing else, so the whole document is
+  // the `browser` scope, and it gets a dispatcher of its own that knows this one command — the main
+  // window's, which knows them all, is not installed here.
+  const overrides = useShortcutsStore((s) => s.overrides);
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      const mac = event.metaKey && event.altKey && event.code === "KeyI";
-      const other = event.ctrlKey && event.shiftKey && event.code === "KeyI";
-      if (mac || other) {
-        event.preventDefault();
-        inspect();
-      }
+    const body = document.body;
+    body.dataset.shortcutScope = "browser";
+    const table = buildBindingTable(overrides, BROWSER_COMMANDS);
+    const dispatcher = createShortcutDispatcher(() => table);
+    const unwatch = watchModifierKeys(window);
+    window.addEventListener("keydown", dispatcher.capture, true);
+    window.addEventListener("keydown", dispatcher.bubble);
+    return () => {
+      window.removeEventListener("keydown", dispatcher.capture, true);
+      window.removeEventListener("keydown", dispatcher.bubble);
+      unwatch();
+      delete body.dataset.shortcutScope;
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [overrides]);
+  useShortcutHandlers({ "browser.devtools": () => inspect() });
+  const hint = useShortcutHint();
 
   // An agent acting in a tab says so here, a row of the bar like any notice.
   useEffect(() => {
@@ -325,7 +343,7 @@ export function BrowserWindow() {
           >
             <Activity size={14} />
           </button>
-          <button onClick={inspect} title={t("browser.dev.inspect")} aria-label={t("browser.dev.inspect")} disabled={!page || blank} className={iconButtonClass({ size: "sm" })}>
+          <button onClick={inspect} title={hint("browser.devtools", t("browser.dev.inspect"))} aria-label={t("browser.dev.inspect")} disabled={!page || blank} className={iconButtonClass({ size: "sm" })}>
             <Code size={14} />
           </button>
           <button

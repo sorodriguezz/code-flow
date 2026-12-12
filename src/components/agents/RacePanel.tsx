@@ -16,6 +16,7 @@ import { useT } from "../../state/languageStore";
 import { openPathAsProject, worktreeProjectName } from "../../lib/openAsProject";
 import { raceRunning, racersOf, tally } from "../../lib/agents/race";
 import type { AgentTask } from "../../types/domain";
+import { isImeKey } from "../chat/chatKeys";
 
 /**
  * The race, side by side: one goal, several agents, one worktree each, and what each of them did
@@ -277,7 +278,7 @@ function RunAcross({ racers }: { racers: AgentTask[] }) {
         value={command}
         onChange={(event) => setCommand(event.target.value)}
         onKeyDown={(event) => {
-          if (event.key === "Enter" && !event.nativeEvent.isComposing) run();
+          if (event.key === "Enter" && !isImeKey(event)) run();
         }}
         placeholder={t("agents.race.runPlaceholder")}
         aria-label={t("agents.race.runPlaceholder")}

@@ -1,18 +1,26 @@
 import { useEffect } from "react";
-import { trackShortcut } from "./usageTracker";
-import { useShortcutsStore, activeChords, bindingFor } from "../state/shortcutsStore";
+import { useShortcutsStore } from "../state/shortcutsStore";
 import { useTourStore } from "../state/tourStore";
 import { useDataDirsStore } from "../state/dataDirsStore";
-import { SHORTCUT_BY_ID, type ShortcutId } from "./shortcuts";
-import { shortcutBlockedByDialog } from "./useFocusTrap";
-import { eventToChord, isFunctionKey, isTypingTarget, usesMod } from "./keys";
+import type { ShortcutId } from "./shortcuts";
+import { watchModifierKeys } from "./keys";
+import { isMac } from "./platform";
+import { createModifierTapDetector, isModifierTapBinding } from "./modifierTap";
+import { watchPointer } from "./shortcutScopes";
+import {
+  buildBindingTable,
+  cancelShortcutSequence,
+  createShortcutDispatcher,
+  runModifierTap,
+  type ActiveBinding,
+} from "./shortcutDispatcher";
 
 /**
  * Binds every configured app shortcut to the window, once, from `App`.
  *
- * Listening in the bubble phase (not capture) is what keeps the editor authoritative over its own
- * keys: Monaco calls `preventDefault`/`stopPropagation` on the chords it handles, so those never
- * reach this handler at all. Everything the editor ignores does.
+ * What a key does is decided by `createShortcutDispatcher`: the command bound to it in the most
+ * specific scope the focus is in, with sequences (⌘K ⌘S) and per-platform keys. This hook only says
+ * *when* the dispatcher listens.
  */
 export function useGlobalShortcuts(): void {
   const overrides = useShortcutsStore((s) => s.overrides);
@@ -36,39 +44,55 @@ export function useGlobalShortcuts(): void {
     // run whatever was selected on Enter. Each of those writes rows into a database that is not the
     // user's, which is the single thing the screen exists to prevent.
     if (dataDirsBlocked) return;
-    const chords = activeChords(overrides);
-
-    const handler = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.repeat) return;
-      const chord = eventToChord(e);
-      if (!chord) return;
-      const id = chords.get(chord);
-      if (!id) return;
-      // Nothing acts behind an open dialog but the chord that toggles it — ⌘1 used to switch the
-      // view under the clone dialog. See `shortcutBlockedByDialog`.
-      if (shortcutBlockedByDialog(id)) return;
-      // Shortcuts without ⌘/Ctrl would fight with text input, so they only fire when the user
-      // isn't typing. Mod chords always fire, as they do in every editor.
-      //
-      // Function keys are the exception, and a deliberate one: they produce no text, so there is
-      // nothing for them to fight with, and the editor actions people most want on one (F11 for a
-      // bookmark, the way JetBrains binds it) are pressed with the caret in the code. Without this
-      // they were bindable in settings and then silently dead in the only place they were for.
-      if (!usesMod(chord) && !isFunctionKey(chord) && isTypingTarget(e.target)) return;
-      // A command whose behaviour lives in Monaco has no `run`: inside the editor Monaco already
-      // handled the chord and this handler never saw it, and outside the editor there is nothing
-      // to do. Letting it fall through — rather than swallowing the key — is what keeps ⌘Z undoing
-      // text in an ordinary input.
-      const command = SHORTCUT_BY_ID.get(id);
-      if (!command?.run) return;
-      e.preventDefault();
-      trackShortcut(id);
-      command.run();
-    };
-
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
+    return bindDispatcher(window, buildBindingTable(overrides));
   }, [overrides, recording, tourActive, dataDirsBlocked]);
+}
+
+/**
+ * Puts a dispatcher on a window: the two keydown listeners (see `createShortcutDispatcher`), the
+ * left/right Alt watch that tells Ctrl+Alt from AltGr on Windows, and the things that end a
+ * sequence in progress — a click, or the window losing focus.
+ */
+function bindDispatcher(target: Window, table: ActiveBinding[]): () => void {
+  const dispatcher = createShortcutDispatcher(() => table);
+  const unwatch = watchModifierKeys(target);
+  const unwatchPointer = watchPointer(target);
+  target.addEventListener("keydown", dispatcher.capture, true);
+  target.addEventListener("keydown", dispatcher.bubble);
+  target.addEventListener("mousedown", cancelShortcutSequence, true);
+  target.addEventListener("blur", cancelShortcutSequence);
+  // Double taps of a lone modifier (⇧⇧): watched only when something is bound to one. Not part of
+  // the keydown dispatcher — a tap is only a tap once the key comes back up. See `lib/modifierTap`.
+  const unwatchTaps = table.some((binding) => isModifierTapBinding(binding.binding)) ? watchModifierTaps(target, table) : () => {};
+  return () => {
+    target.removeEventListener("keydown", dispatcher.capture, true);
+    target.removeEventListener("keydown", dispatcher.bubble);
+    target.removeEventListener("mousedown", cancelShortcutSequence, true);
+    target.removeEventListener("blur", cancelShortcutSequence);
+    unwatchTaps();
+    unwatch();
+    unwatchPointer();
+    cancelShortcutSequence();
+  };
+}
+
+/** The listeners behind `runModifierTap`: every key down and up, in capture so a component that
+ *  stops a key's propagation cannot hide from the detector that another key was pressed. */
+function watchModifierTaps(target: Window, table: ActiveBinding[]): () => void {
+  const detector = createModifierTapDetector<KeyboardEvent>((modifier, event) => {
+    runModifierTap(table, modifier, event);
+  }, isMac());
+  const reset = () => detector.reset();
+  target.addEventListener("keydown", detector.keydown, true);
+  target.addEventListener("keyup", detector.keyup, true);
+  target.addEventListener("mousedown", reset, true);
+  target.addEventListener("blur", reset);
+  return () => {
+    target.removeEventListener("keydown", detector.keydown, true);
+    target.removeEventListener("keyup", detector.keyup, true);
+    target.removeEventListener("mousedown", reset, true);
+    target.removeEventListener("blur", reset);
+  };
 }
 
 /**
@@ -98,7 +122,7 @@ export function useRemoteActionShortcuts(): void {
   useSatelliteShortcuts(REMOTE_ACTIONS);
 }
 
-const REMOTE_ACTIONS: readonly ShortcutId[] = ["git.fetch", "git.pull", "git.push", "branch.switcher"];
+const REMOTE_ACTIONS: readonly ShortcutId[] = ["git.fetch", "git.pull", "git.push", "git.refreshView", "branch.switcher"];
 
 /**
  * A floating editor's chords — the editor's own, and only those.
@@ -120,41 +144,14 @@ const FLOATING_EDITOR_ACTIONS: readonly ShortcutId[] = [
   "editor.toggleWordWrap",
 ];
 
-/** Binds a satellite's chosen commands to its window — see the two hooks above for which. */
+/** Binds a satellite's chosen commands to its window — see the two hooks above for which. Same
+ *  dispatcher as the main window, over a table that holds only those commands. */
 function useSatelliteShortcuts(ids: readonly ShortcutId[]): void {
   const overrides = useShortcutsStore((s) => s.overrides);
 
   useEffect(() => {
-    const chords = new Map<string, () => void>();
-    const chordIds = new Map<string, string>();
-    for (const id of ids) {
-      const chord = bindingFor(id, overrides);
-      const run = SHORTCUT_BY_ID.get(id)?.run;
-      if (chord && run) {
-        chords.set(chord, run);
-        chordIds.set(chord, id);
-      }
-    }
-    if (chords.size === 0) return;
-
-    const handler = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.repeat) return;
-      const chord = eventToChord(e);
-      if (!chord) return;
-      const run = chords.get(chord);
-      if (!run) return;
-      // Not behind a dialog either — the branch switcher is the one that owns its own chord.
-      if (shortcutBlockedByDialog(chordIds.get(chord) ?? "")) return;
-      // The same two guards the main handler applies, for the same reasons — see above. All three
-      // of these default to Mod chords, but they are rebindable, so a user who puts fetch on F5
-      // must not have it fire into a commit message.
-      if (!usesMod(chord) && !isFunctionKey(chord) && isTypingTarget(e.target)) return;
-      e.preventDefault();
-      trackShortcut(chordIds.get(chord) ?? "");
-      run();
-    };
-
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
+    const table = buildBindingTable(overrides, new Set<string>(ids));
+    if (table.length === 0) return;
+    return bindDispatcher(window, table);
   }, [overrides, ids]);
 }

@@ -42,7 +42,7 @@ import {
 import { AiSparkles } from "../common/AiGlyph";
 import "../../lib/monacoSetup";
 import { OVERFLOW_SAFE_OPTIONS } from "../../lib/monacoSetup";
-import { DbmlCanvas, DBML_CANVAS_ID, type DbmlCanvasHandle } from "./DbmlCanvas";
+import { DbmlCanvas, DBML_CANVAS_ID, LastChildGuard, type DbmlCanvasHandle } from "./DbmlCanvas";
 import { DbmlInspector } from "./DbmlInspector";
 import { DbmlHistory } from "./DbmlHistory";
 import { DbmlReference } from "./DbmlReference";
@@ -2474,6 +2474,14 @@ export const DbmlWorkbench = memo(function DbmlWorkbench({
                   </div>
                 </div>
 
+                {/* Between the drawing and the inspector's three conditional pieces, so folding the
+                    panel never leaves the canvas column as this row's last child. React takes the
+                    seam and the panel out and then puts the folded bar in, and for the instant in
+                    between the column *was* last: WebKit restyled every node of the diagram for it,
+                    ~35 ms of each fold or unfold measured on a 34-table schema. See
+                    `LastChildGuard`. */}
+                <LastChildGuard />
+
                 {inspector && (
                   <ResizeHandle
                     axis="x"
@@ -2535,6 +2543,8 @@ export const DbmlWorkbench = memo(function DbmlWorkbench({
                 )}
               </div>
             ))}
+          {/* The tools drawer below is appended after the diagram — see `LastChildGuard`. */}
+          <LastChildGuard />
 
           {surface === "data" && (
             <DbmlDataPanel diagramId={diagramId} schema={schema} onFocusTable={revealTable} />
@@ -2603,6 +2613,10 @@ export const DbmlWorkbench = memo(function DbmlWorkbench({
           )}
         </div>
       </div>
+      {/* The reference and the history are drawn after the panes, and each one opening or closing
+          would otherwise flip the row above — the editor *and* the diagram — in and out of being
+          this element's last child. See `LastChildGuard`. */}
+      <LastChildGuard />
 
       {reference && <DbmlReference onClose={() => setReference(false)} />}
 

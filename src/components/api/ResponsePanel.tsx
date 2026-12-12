@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Editor, { type OnMount } from "@monaco-editor/react";
 import { OVERFLOW_SAFE_OPTIONS } from "../../lib/monacoSetup";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
+import { inMonaco } from "../db/shortcutTargets";
 import type { editor as MonacoEditorNS } from "monaco-editor";
 import {
   AlertTriangle,
@@ -159,6 +161,34 @@ export function ResponsePanel({ tabId }: { tabId: string }) {
     return { text: formatJson(bodyText), language, skipped: false };
   }, [bodyText, contentType, prettyPrint]);
 
+  /**
+   * ⌘⇧C copies the body, ⌘⇧S saves it to a file and ⌘I asks the assistant to explain the exchange —
+   * the three buttons in the header, from the keyboard. The actions are built below the early
+   * returns (they need a response), so the handlers read them through a ref that is empty whenever
+   * there is no response to act on, and decline then.
+   */
+  const panelRef = useRef<HTMLDivElement>(null);
+  const keyActions = useRef<{ copy: () => void; save: () => void; explain: (() => void) | null } | null>(null);
+  keyActions.current = null;
+  useShortcutHandlers(
+    {
+      "api.copyResponse": () => {
+        if (!keyActions.current) return false;
+        keyActions.current.copy();
+      },
+      "api.exportResponse": () => {
+        if (!keyActions.current) return false;
+        keyActions.current.save();
+      },
+      // Declined inside a code editor, where ⌘I belongs to the editor.
+      "api.explain": (e) => {
+        if (!keyActions.current?.explain || inMonaco(e)) return false;
+        keyActions.current.explain();
+      },
+    },
+    { root: panelRef },
+  );
+
   if (sending && !response) {
     return (
       <div className="flex h-full min-h-0 flex-col bg-[var(--cf-surface)]">
@@ -275,8 +305,15 @@ export function ResponsePanel({ tabId }: { tabId: string }) {
 
   const testsPassed = response.tests.filter((test) => test.passed).length;
 
+  keyActions.current = {
+    copy: copyBody,
+    save: () => void saveToFile(),
+    // The same conditions as the button: only on the live response, and not while one is running.
+    explain: !exampleView && !explanationRunning(explanation) ? explain : null,
+  };
+
   return (
-    <div data-tour="api-response" className="flex h-full min-h-0 flex-col bg-[var(--cf-surface)]">
+    <div ref={panelRef} data-tour="api-response" className="flex h-full min-h-0 flex-col bg-[var(--cf-surface)]">
       {exampleView && (
         <div className="flex shrink-0 items-center gap-2 border-b border-[var(--cf-border)] bg-[var(--cf-accent-soft)] px-3 py-1 text-[11px] text-[var(--cf-accent)]">
           <Bookmark size={12} className="shrink-0" />
@@ -818,8 +855,22 @@ function BodyEditor({
     void editorRef.current?.getAction("actions.find")?.run();
   };
 
+  // ⌘F from anywhere in the request — the URL field, the tabs — opens the same find on the response
+  // (`api.findInResponse`). Declined inside a code editor: the request's body editor has a find of
+  // its own, and in this one Monaco has already taken the key.
+  const viewerRef = useRef<HTMLDivElement>(null);
+  useShortcutHandlers(
+    {
+      "api.findInResponse": (e) => {
+        if (inMonaco(e) || !editorRef.current) return false;
+        openFind();
+      },
+    },
+    { root: viewerRef },
+  );
+
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div ref={viewerRef} className="flex h-full min-h-0 flex-col">
       <div className="flex shrink-0 items-center gap-1 px-2 py-1">
         <button
           type="button"

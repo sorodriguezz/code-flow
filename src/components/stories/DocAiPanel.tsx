@@ -9,6 +9,7 @@ import { confirmAction } from "../../state/confirmStore";
 import { NO_DOC_PARAMS, useDocsStore } from "../../state/docsStore";
 import { useActiveProjects } from "../../state/workspaceStore";
 import { useT } from "../../state/languageStore";
+import { isModClick } from "../../lib/keys";
 import type { DocPage } from "../../types/domain";
 
 /** The routing row a document is generated under — `AiTask::Wiki`, what `generate_doc_page` loads. */
@@ -186,7 +187,7 @@ export function DocAiPanel({
         onChange={(event) => docs().setInstructions(page.id, event.target.value)}
         onKeyDown={(event) => {
           // Enter alone is a newline: what a document should cover is prose, often a few lines.
-          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+          if (event.key === "Enter" && isModClick(event) && !event.nativeEvent.isComposing && event.keyCode !== 229) {
             event.preventDefault();
             submit();
           }

@@ -26,6 +26,7 @@ import { CellEditor, type CellKey } from "./CellEditor";
 import { CellOutputs, MarkdownBlock } from "./CellOutputs";
 import { CellAiPanel } from "./CellAiPanel";
 import type { OutputPalette } from "./HtmlOutput";
+import { isAppChord } from "../../../lib/editorKeybindings";
 
 /** `![x](attachment:name.png)` pointed at the cell's own attachment, as a data URL the sanitizer
  *  lets through — an `attachment:` link would be dropped. */
@@ -238,7 +239,11 @@ export const NotebookCellView = memo(function NotebookCellView(props: CellViewPr
               type={input.password ? "password" : "text"}
               aria-label={t("notebook.inputLabel")}
               className="min-w-0 flex-1 bg-transparent font-mono text-[12px] outline-none"
-              onKeyDown={(event) => event.stopPropagation()}
+              // The answer's keys are the prompt's, not the notebook's command letters — but the app's
+              // own chords (⌘P, ⌘J…) still go on to the dispatcher.
+              onKeyDown={(event) => {
+                if (!isAppChord(event.nativeEvent)) event.stopPropagation();
+              }}
             />
             <button type="submit" aria-label={t("notebook.inputSend")} className={iconButtonClass({ size: "xs" })}>
               <CornerDownLeft size={12} />

@@ -1,6 +1,7 @@
 import { useRef, type ReactNode } from "react";
 import { ExternalLink, Loader2, Search, X } from "lucide-react";
 import { useDialog } from "../../lib/useFocusTrap";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import { openExternalUrl } from "../../lib/tauri/commands";
 import { useT } from "../../state/languageStore";
 import { StateDot, stateTone } from "./containerBits";
@@ -38,10 +39,22 @@ export function PageToolbar({ children }: { children: ReactNode }) {
 
 export function SearchField({ value, onChange, placeholder, width = 220 }: { value: string; onChange: (next: string) => void; placeholder: string; width?: number }) {
   const t = useT();
+  const field = useRef<HTMLInputElement>(null);
+  // ⌘F: the search box of the page on screen — every page's list is searched from one of these.
+  useShortcutHandlers(
+    {
+      "containers.find": () => {
+        field.current?.focus();
+        field.current?.select();
+      },
+    },
+    { root: field },
+  );
   return (
     <div className="relative min-w-0 shrink" style={{ width }}>
       <Search size={12} className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-[var(--cf-text-muted)]" />
       <input
+        ref={field}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={(e) => e.key === "Escape" && onChange("")}
@@ -302,12 +315,16 @@ export function Dialog({
   children,
   footer,
   width = 640,
+  shortcutScope,
 }: {
   title: ReactNode;
   onClose: () => void;
   children: ReactNode;
   footer?: ReactNode;
   width?: number;
+  /** The keyboard scope the dialog's keys live in (`data-shortcut-scope`) — `containerForm` for a
+   *  form that runs or confirms with ⌘Enter. A dialog's own scopes stay live over the app behind it. */
+  shortcutScope?: string;
 }) {
   const panel = useRef<HTMLDivElement>(null);
   useDialog(panel, true, onClose);
@@ -318,6 +335,7 @@ export function Dialog({
         role="dialog"
         aria-modal="true"
         tabIndex={-1}
+        data-shortcut-scope={shortcutScope}
         onClick={(e) => e.stopPropagation()}
         style={{ width }}
         className="cf-fade-in flex max-h-[calc(100vh-2rem)] max-w-[94vw] flex-col rounded-[14px] border border-[var(--cf-border)] bg-[var(--cf-surface-raised)] shadow-[var(--cf-shadow-modal)]"

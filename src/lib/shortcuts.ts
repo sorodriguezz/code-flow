@@ -17,171 +17,106 @@ import { useDictationStore } from "../state/dictationStore";
 import { speechStop } from "./tauri/speechCommands";
 import { codiOpenWindow } from "./tauri/codiCommands";
 import { fetchNow, pullNow, pushNow } from "./gitActions";
-import type { Chord } from "./keys";
 import type { TranslationKey } from "./i18n/translations";
 import { showBrowser } from "./webPreview";
+import { isTypingTarget } from "./keys";
+import { translate, useLanguageStore } from "../state/languageStore";
+import { goToRailApp, goToRepoTab } from "./positionalViews";
+import { defineShortcuts, type InlineLabel, type ShortcutDef } from "./shortcutTypes";
 
+export { defineShortcuts };
+import { GIT_SHORTCUTS } from "./shortcutCatalog/git";
+import { EDITOR_SHORTCUTS } from "./shortcutCatalog/editor";
+import { DATA_SHORTCUTS } from "./shortcutCatalog/data";
+import { AI_SHORTCUTS } from "./shortcutCatalog/ai";
+import { DOCS_SHORTCUTS } from "./shortcutCatalog/docs";
+import { PLATFORM_SHORTCUTS } from "./shortcutCatalog/platform";
+import { SHELL_SHORTCUTS } from "./shortcutCatalog/shell";
+
+/**
+ * The Settings › Atajos panel, and the cheat-sheet section, a command is listed under. One per app
+ * (or per kind of surface), so "what can I press in Notas" has one place to look.
+ */
 export type ShortcutGroup =
   | "general"
   | "panels"
+  | "postits"
   | "views"
-  | "editor"
-  | "database"
   | "navigation"
   | "workspace"
+  | "editor"
+  | "terminal"
   | "git"
-  /** The API client's own two: send, and close the tab. They were hardcoded `keydown` listeners
-   *  inside `ApiView` and so appeared in neither the cheat sheet nor the keybindings screen. */
+  | "pipelines"
+  | "reviewer"
+  | "codemap"
   | "api"
-  /** The keyring. One entry so far — locking it — and it is the one that matters. */
+  | "database"
+  | "chat"
+  | "agents"
   | "vault"
-  /** The chat workspace. Its own group rather than a pair of rows under "views", because only one
-   *  of its two chords is a destination: the other focuses the composer, which is an action inside
-   *  the screen and reads as nonsense in a list of places to go. */
-  | "chat";
+  | "notes"
+  | "stories"
+  | "diagrams"
+  | "canvas"
+  | "containers"
+  | "remote"
+  | "toolbox"
+  | "quality"
+  | "codi"
+  | "settings";
 
-export type ShortcutId =
-  | "app.commandPalette"
-  | "app.settings"
-  | "app.shortcuts"
-  | "dictation.toggle"
-  | "speech.stop"
-  | "codi.open"
-  | "panel.sidebar"
-  | "panel.ai"
-  | "panel.terminal"
-  | "browser.new"
-  | "terminal.new"
-  | "view.graph"
-  | "view.changes"
-  | "view.editor"
-  | "view.api"
-  | "view.database"
-  | "view.messaging"
-  | "view.agents"
-  | "view.stories"
-  | "view.notes"
-  | "view.diagrams"
-  | "view.vault"
-  | "view.chat"
-  | "view.flows"
-  | "view.architecture"
-  | "view.design"
-  | "chat.focusComposer"
-  | "assistant.newChat"
-  | "assistant.nextTab"
-  | "assistant.prevTab"
-  | "assistant.planMode"
-  | "view.remote"
-  | "view.pipelines"
-  | "view.reviewer"
-  | "view.codemap"
-  | "view.env"
-  | "db.newConsole"
-  | "db.connections"
-  | "db.refresh"
-  | "db.filter"
-  | "db.apply"
-  | "db.askAi"
-  | "db.objectSearch"
-  | "api.send"
-  | "vault.lock"
-  | "view.next"
-  | "view.prev"
-  | "editor.goToFile"
-  | "editor.explorer"
-  | "editor.findInProject"
-  | "editor.anchors"
-  | "editor.bookmarks"
-  | "editor.debug"
-  | "debug.continue"
-  | "debug.stop"
-  | "debug.stepOver"
-  | "debug.stepInto"
-  | "debug.stepOut"
-  | "editor.bookmarkToggle"
-  | "editor.splitRight"
-  | "editor.splitDown"
-  | "editor.goToSymbol"
-  | "editor.openRecent"
-  | "editor.reopenClosed"
-  | "editor.codeSnap"
-  | "editor.pasteJsonAsCode"
-  | "editor.nextChange"
-  | "editor.prevChange"
-  | "editor.newFile"
-  | "editor.newFolder"
-  | "editor.renamePath"
-  | "editor.deletePath"
-  | "editor.save"
-  | "editor.saveAll"
-  | "editor.closeTab"
-  | "editor.nextTab"
-  | "editor.prevTab"
-  | "editor.inlineEdit"
-  | "editor.askChat"
-  | "editor.find"
-  | "editor.goToLine"
-  | "editor.toggleComment"
-  | "editor.formatDocument"
-  | "editor.findReferences"
-  | "editor.organizeImports"
-  | "editor.toggleWordWrap"
-  | "editor.selectNextOccurrence"
-  | "editor.moveLineUp"
-  | "editor.moveLineDown"
-  | "editor.deleteLine"
-  | "editor.undo"
-  | "nav.back"
-  | "nav.forward"
-  | "project.switcher"
-  | "project.next"
-  | "project.prev"
-  | "workspace.switcher"
-  | "workspace.next"
-  | "workspace.prev"
-  | "branch.switcher"
-  | "git.fetch"
-  | "git.pull"
-  | "git.push"
-  | "pr.fromLink";
-
-export interface ShortcutCommand {
+/** A command as the rest of the app sees it — see `ShortcutDef` for what each field means. */
+export interface ShortcutCommand extends ShortcutDef {
   id: ShortcutId;
   group: ShortcutGroup;
-  labelKey: TranslationKey;
-  /** Written with `Mod`, so one default serves both platforms (⌘ on macOS, Ctrl elsewhere). */
-  defaultChord: Chord;
-  /**
-   * The Monaco action this chord fires, for the commands whose behaviour lives inside the editor.
-   *
-   * These used to be `EDITOR_RESERVED`: a list of chords the settings screen could only *warn*
-   * about, because the actions behind them are Monaco's and the app had no way to move them. It
-   * does now — `installEditorShortcuts` rewrites Monaco's own keybinding table from this registry —
-   * so they are ordinary rebindable commands, and the special case they needed is gone. That also
-   * means collisions between an editor chord and an app chord are caught by the same duplicate
-   * check as every other pair, instead of by a second mechanism that only knew about a fixed list.
-   *
-   * A command with one of these has **no `run`**: pressing it inside the editor is handled by
-   * Monaco, and outside the editor there is nothing to handle.
-   */
-  monacoCommand?: string;
-  run?: () => void;
 }
 
-export const SHORTCUT_GROUP_LABELS: Record<ShortcutGroup, TranslationKey> = {
+
+export const SHORTCUT_GROUP_LABELS: Record<ShortcutGroup, TranslationKey | InlineLabel> = {
   general: "shortcuts.groupGeneral",
   panels: "shortcuts.groupPanels",
+  postits: { es: "Pósits", en: "Sticky notes" },
   views: "shortcuts.groupViews",
-  editor: "shortcuts.groupEditor",
-  database: "shortcuts.groupDatabase",
   navigation: "shortcuts.navigation",
   workspace: "shortcuts.groupWorkspace",
+  editor: "shortcuts.groupEditor",
+  terminal: { es: "Terminal", en: "Terminal" },
   git: "shortcuts.groupGit",
+  pipelines: "tabbar.pipelines",
+  reviewer: "tabbar.reviewer",
+  codemap: { es: "Mapa y Entorno", en: "Map and Environment" },
   api: "api.title",
-  vault: "tabbar.vault",
+  database: "shortcuts.groupDatabase",
   chat: "tabbar.chat",
+  agents: { es: "Agentes", en: "Agents" },
+  vault: "tabbar.vault",
+  notes: { es: "Notas", en: "Notes" },
+  stories: { es: "Historias", en: "Stories" },
+  diagrams: { es: "Diagramas", en: "Diagrams" },
+  canvas: { es: "Lienzos", en: "Canvases" },
+  containers: { es: "Contenedores y servicios", en: "Containers and services" },
+  remote: { es: "Remoto", en: "Remote" },
+  toolbox: { es: "Herramientas", en: "Toolbox" },
+  quality: { es: "Calidad", en: "Quality" },
+  codi: { es: "Codi", en: "Codi" },
+  settings: { es: "Ajustes", en: "Settings" },
 };
+
+/**
+ * A command's name, or a group's, in the language the app is in. Commands carry either a key into
+ * the translation files (`labelKey`) or their two names inline (`label`); this reads both.
+ */
+export function shortcutName(
+  label: { labelKey?: TranslationKey; label?: InlineLabel } | TranslationKey | InlineLabel,
+): string {
+  const language = useLanguageStore.getState().language;
+  if (typeof label === "string") return translate(label);
+  if ("es" in label && "en" in label) return language === "es" ? label.es : label.en;
+  const def = label as { labelKey?: TranslationKey; label?: InlineLabel };
+  if (def.label) return language === "es" ? def.label.es : def.label.en;
+  return def.labelKey ? translate(def.labelKey) : "";
+}
 
 /**
  * The screens, in the order the keyboard walks them.
@@ -357,33 +292,33 @@ function cycleWorkspace(delta: number): void {
  * them listed in `EDITOR_RESERVED` below, which is now only what is genuinely not ours to rebind.
  * Nothing here is a bare letter with only ⌘/Ctrl either, so copy/paste/select-all stay untouched.
  */
-export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
+const CORE_SHORTCUTS = defineShortcuts([
   {
     id: "app.commandPalette",
-    group: "general",
+    group: "general", scope: "global",
     labelKey: "shortcuts.cmdCommandPalette",
     defaultChord: "Mod+Shift+P",
     run: () => useUiStore.getState().toggleCommandPalette("all"),
   },
   {
     id: "app.settings",
-    group: "general",
+    group: "general", scope: "global",
     labelKey: "shortcuts.cmdSettings",
     defaultChord: "Mod+,",
     run: () => useUiStore.getState().toggleSettings(),
   },
   {
     id: "app.shortcuts",
-    group: "general",
+    group: "general", scope: "global",
     labelKey: "shortcuts.cmdShortcuts",
-    defaultChord: "Mod+Alt+K",
+    defaultChord: ["Mod+Alt+K", "?"],
     run: () => useUiStore.getState().toggleShortcutsModal(),
   },
   {
     // «Dictar»: starts in the AI field that has the focus, and a second press writes the text.
     // Anywhere else it does nothing — and nothing at all until dictation is installed.
     id: "dictation.toggle",
-    group: "general",
+    group: "general", scope: "global",
     labelKey: "shortcuts.cmdDictate",
     defaultChord: "Mod+Shift+Space",
     run: () => useDictationStore.getState().toggle(),
@@ -392,7 +327,7 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
     // «Callar»: the reading aloud stops, and nothing it was about to say is said. Through the
     // command rather than the store — nothing here needs to know what was being said.
     id: "speech.stop",
-    group: "general",
+    group: "general", scope: "global",
     labelKey: "shortcuts.cmdHush",
     // A letter, not ⌥⌘. as it was: on macOS Option turns `.` into `≥`, so that chord never matched.
     defaultChord: "Mod+Alt+X",
@@ -402,7 +337,7 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
     // «Codi»: its window, opened or brought forward. V for «voz» — a letter, so Option cannot turn
     // it into a symbol on macOS, and free on both platforms (⌥⌘V is Finder's own, in Finder only).
     id: "codi.open",
-    group: "general",
+    group: "general", scope: "global",
     labelKey: "shortcuts.cmdCodi",
     defaultChord: "Mod+Alt+V",
     run: () => void codiOpenWindow().catch(() => {}),
@@ -410,7 +345,7 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
 
   {
     id: "panel.sidebar",
-    group: "panels",
+    group: "panels", scope: "global",
     labelKey: "shortcuts.cmdSidebar",
     defaultChord: "Mod+B",
     // Through the store's action rather than a raw `setState`: this is the user asking for the
@@ -420,30 +355,30 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
   },
   {
     id: "panel.ai",
-    group: "panels",
+    group: "panels", scope: "global",
     labelKey: "shortcuts.cmdAiPanel",
     defaultChord: "Mod+Shift+A",
     run: () => useUiStore.getState().toggleAiPanel(),
   },
   {
     id: "panel.terminal",
-    group: "panels",
+    group: "panels", scope: "global",
     labelKey: "shortcuts.cmdTerminal",
-    defaultChord: "Mod+J",
+    defaultChord: { mac: ["Mod+J", "Ctrl+`"], win: ["Mod+J", "Mod+`"] },
     run: () => useTerminalStore.getState().togglePanel(),
   },
   // «Navegador», with a new tab's address ready (`lib/webPreview`'s `showBrowser`) — the rail's
   // globe, from the keyboard.
   {
     id: "browser.new",
-    group: "panels",
+    group: "panels", scope: "global",
     labelKey: "browser.railButton",
     defaultChord: "Mod+Shift+Y",
     run: () => showBrowser(),
   },
   {
     id: "terminal.new",
-    group: "panels",
+    group: "panels", scope: "global",
     labelKey: "shortcuts.cmdTerminalNew",
     // Mod+J with Shift: that one shows and hides the dock, this one puts a shell in it. Not VS Code's
     // ⌃⇧`, which it was — Shift on a symbol key is the character, not a modifier (`eventToChord`
@@ -463,105 +398,105 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
 
   {
     id: "view.graph",
-    group: "views",
+    group: "views", scope: "global",
     labelKey: "shortcuts.cmdViewGraph",
-    defaultChord: "Mod+1",
+    defaultChord: null,
     run: () => useUiStore.getState().setActiveView("graph"),
   },
   {
     id: "view.changes",
-    group: "views",
+    group: "views", scope: "global",
     labelKey: "shortcuts.cmdViewChanges",
-    defaultChord: "Mod+2",
+    defaultChord: null,
     run: () => useUiStore.getState().setActiveView("changes"),
   },
   {
     id: "view.editor",
-    group: "views",
+    group: "views", scope: "global",
     labelKey: "shortcuts.cmdViewEditor",
-    defaultChord: "Mod+3",
+    defaultChord: null,
     run: () => useUiStore.getState().setActiveView("editor"),
   },
   {
     id: "view.api",
-    group: "views",
+    group: "views", scope: "global",
     labelKey: "tabbar.api",
-    defaultChord: "Mod+4",
+    defaultChord: null,
     run: () => useUiStore.getState().openApiWorkspace("requests"),
   },
   {
     id: "view.database",
-    group: "views",
+    group: "views", scope: "global",
     labelKey: "db.title",
-    defaultChord: "Mod+5",
+    defaultChord: null,
     run: () => useUiStore.getState().openApiWorkspace("database"),
   },
   {
     // A section of «Bases de datos», not an app. No default chord: ⌘1–⌘9 are taken, and the
     // palette and the switch at the head of the databases explorer reach it.
     id: "view.messaging",
-    group: "views",
+    group: "views", scope: "global",
     labelKey: "tabbar.messaging",
-    defaultChord: "",
+    defaultChord: null,
     run: () => useUiStore.getState().openMessaging(),
   },
   {
     id: "view.agents",
-    group: "views",
+    group: "views", scope: "global",
     labelKey: "tabbar.agents",
-    defaultChord: "Mod+6",
+    defaultChord: null,
     run: () => useUiStore.getState().setActiveView("agents"),
   },
   {
     id: "view.stories",
-    group: "views",
+    group: "views", scope: "global",
     labelKey: "tabbar.stories",
-    defaultChord: "Mod+7",
+    defaultChord: null,
     run: () => useUiStore.getState().setActiveView("stories"),
   },
   {
     id: "view.notes",
-    group: "views",
+    group: "views", scope: "global",
     labelKey: "tabbar.notes",
     // Mod+1 through Mod+7 are taken by the views above; 8 is the next free one.
-    defaultChord: "Mod+8",
+    defaultChord: null,
     run: () => useUiStore.getState().setActiveView("notes"),
   },
   {
     id: "view.diagrams",
-    group: "views",
+    group: "views", scope: "global",
     labelKey: "tabbar.diagrams",
-    defaultChord: "Mod+9",
+    defaultChord: null,
     run: () => useUiStore.getState().setActiveView("diagrams"),
   },
   {
     id: "view.vault",
-    group: "views",
+    group: "views", scope: "global",
     labelKey: "tabbar.vault",
     // Mod+1..7 are the views above, Mod+8 notes, Mod+9 diagrams — 0 is the last free digit.
-    defaultChord: "Mod+0",
+    defaultChord: null,
     run: () => useUiStore.getState().setActiveView("vault"),
   },
   {
     // The rail has had a Remote button since that workspace shipped; this list had no way to reach
     // it, which made it the one app you could only open with the mouse.
     id: "view.remote",
-    group: "views",
+    group: "views", scope: "global",
     labelKey: "tabbar.remote",
     // The digits are all spoken for (Mod+1..0 above), so the two views added here take Mod+Shift
     // with the letter of the thing they open.
-    defaultChord: "Mod+Shift+M",
+    defaultChord: null,
     run: () => useUiStore.getState().setActiveView("remote"),
   },
   {
     id: "view.chat",
-    group: "chat",
+    group: "chat", scope: "global",
     labelKey: "tabbar.chat",
     // Mod+1..Mod+0 are *all* spoken for — graph through stories take 1..7, notes 8, diagrams 9 and
     // the vault 0 — so this follows Remote and Pipelines into Mod+Shift with a letter. H rather
     // than the obvious C: Mod+Shift+C is the editor's CodeSnap, and the next letter of "chat" is
     // Remote's Mod+Shift+M twice over. H is in the word, and nothing else wants it.
-    defaultChord: "Mod+Shift+H",
+    defaultChord: null,
     run: () => useUiStore.getState().setActiveView("chat"),
   },
   {
@@ -569,9 +504,9 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
     // files, ⌘⌥F filters the database tree), so it follows the Revisor into Mod+Alt with the W of
     // "workflow" — a letter AltGr does not turn into a character on the Spanish or German layouts.
     id: "view.flows",
-    group: "views",
+    group: "views", scope: "global",
     labelKey: "tabbar.flows",
-    defaultChord: "Mod+Alt+W",
+    defaultChord: null,
     run: () => useUiStore.getState().setActiveView("flows"),
   },
   {
@@ -579,17 +514,17 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
     // the database tree), so U — free everywhere, and a letter AltGr leaves alone on the Spanish and
     // German layouts.
     id: "view.architecture",
-    group: "views",
+    group: "views", scope: "global",
     labelKey: "tabbar.architecture",
-    defaultChord: "Mod+Alt+U",
+    defaultChord: null,
     run: () => useUiStore.getState().setActiveView("architecture"),
   },
   {
     // Diseño. ⌘⌥D hides the Dock and the obvious letters are taken, so Z — free everywhere here.
     id: "view.design",
-    group: "views",
+    group: "views", scope: "global",
     labelKey: "tabbar.design",
-    defaultChord: "Mod+Alt+Z",
+    defaultChord: null,
     run: () => useUiStore.getState().setActiveView("design"),
   },
   {
@@ -608,9 +543,9 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
      * as a nonce.
      */
     id: "chat.focusComposer",
-    group: "chat",
+    group: "chat", scope: "global",
     labelKey: "shortcuts.cmdFocusChatComposer",
-    defaultChord: "Mod+L",
+    defaultChord: { mac: ["Mod+Ctrl+I", "Mod+L"], win: ["Mod+Alt+I", "Mod+L"] },
     // By context: the Chat app's composer inside the Chat app (and when the assistant shows no
     // chat), the assistant's own chat — a repository's or the workspace's — when one is on screen
     // beside another view. See `focusComposerByContext`.
@@ -625,28 +560,28 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
    */
   {
     id: "assistant.newChat",
-    group: "chat",
+    group: "chat", scope: "global",
     labelKey: "shortcuts.cmdAssistantNewChat",
     defaultChord: "Mod+Alt+Shift+A",
     run: () => void import("./assistantKeys").then((keys) => keys.newAssistantChat()),
   },
   {
     id: "assistant.nextTab",
-    group: "chat",
+    group: "chat", scope: "chat",
     labelKey: "shortcuts.cmdAssistantNextTab",
-    defaultChord: "Mod+Alt+Shift+PageDown",
+    defaultChord: { mac: "Ctrl+Tab", win: "Mod+Tab" },
     run: () => void import("./assistantKeys").then((keys) => keys.cycleAssistantTab(1)),
   },
   {
     id: "assistant.prevTab",
-    group: "chat",
+    group: "chat", scope: "chat",
     labelKey: "shortcuts.cmdAssistantPrevTab",
-    defaultChord: "Mod+Alt+Shift+PageUp",
+    defaultChord: { mac: "Ctrl+Shift+Tab", win: "Mod+Shift+Tab" },
     run: () => void import("./assistantKeys").then((keys) => keys.cycleAssistantTab(-1)),
   },
   {
     id: "assistant.planMode",
-    group: "chat",
+    group: "chat", scope: "global",
     labelKey: "shortcuts.cmdAssistantPlanMode",
     defaultChord: "Mod+Alt+Shift+P",
     run: () => void import("./assistantKeys").then((keys) => keys.toggleAssistantPlan()),
@@ -657,21 +592,21 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
     // that appears and disappears from the cheat sheet with the selected repository is worse than
     // one that occasionally says why it did nothing.
     id: "view.pipelines",
-    group: "views",
+    group: "views", scope: "global",
     labelKey: "tabbar.pipelines",
     // Not Mod+Shift+P: that is the command palette's, listed first, so this one shipped dead — and
     // the Shortcuts pane greeted everyone with a conflict warning they had not caused.
-    defaultChord: "Mod+Alt+P",
+    defaultChord: null,
     run: () => useUiStore.getState().setActiveView("pipelines"),
   },
   {
     // Conditional on a setting: while the Revisor is off, the chord opens the place that turns it on
     // rather than doing nothing — the way to the tab is the same as the way to the switch.
     id: "view.reviewer",
-    group: "views",
+    group: "views", scope: "global",
     labelKey: "tabbar.reviewer",
     // G for the Quality Gate. Not Q, which AltGr turns into "@" on Spanish and German layouts.
-    defaultChord: "Mod+Alt+G",
+    defaultChord: null,
     run: () =>
       usePreferencesStore.getState().reviewerEnabled
         ? useUiStore.getState().setActiveView("reviewer")
@@ -679,30 +614,30 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
   },
   {
     id: "view.codemap",
-    group: "views",
+    group: "views", scope: "global",
     labelKey: "tabbar.codemap",
     // O for overview — M (map) is the meetings recorder's.
-    defaultChord: "Mod+Alt+O",
+    defaultChord: null,
     run: () => useUiStore.getState().setActiveView("codemap"),
   },
   {
     id: "view.env",
-    group: "views",
+    group: "views", scope: "global",
     labelKey: "tabbar.env",
     // Y: E, V and D are taken (and ⌘⌥D hides the Dock on macOS).
-    defaultChord: "Mod+Alt+Y",
+    defaultChord: null,
     run: () => useUiStore.getState().setActiveView("env"),
   },
   {
     id: "view.next",
-    group: "views",
+    group: "views", scope: "global",
     labelKey: "shortcuts.cmdViewNext",
     defaultChord: "Mod+Alt+ArrowRight",
     run: () => cycleView(1),
   },
   {
     id: "view.prev",
-    group: "views",
+    group: "views", scope: "global",
     labelKey: "shortcuts.cmdViewPrev",
     defaultChord: "Mod+Alt+ArrowLeft",
     run: () => cycleView(-1),
@@ -722,8 +657,18 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
    * F-keys are the exception the handler makes, so F11 is bindable by hand if that is the habit.
    */
   {
+    // JetBrains' «Search Everywhere»: files, symbols, text and actions in one box. ⇧⇧ — a double tap
+    // of Shift alone, watched by `lib/modifierTap` — because that is where JetBrains users reach for
+    // it, and it takes no chord from anything. ⌘P and ⌘T open the same box on their own tabs.
+    id: "editor.searchEverywhere",
+    group: "editor", scope: "global",
+    label: { es: "Buscar en todo", en: "Search everywhere" },
+    defaultChord: "Shift Shift",
+    run: () => useEditorCommandStore.getState().send("searchEverywhere"),
+  },
+  {
     id: "editor.goToFile",
-    group: "editor",
+    group: "editor", scope: "global",
     labelKey: "editor.goToFile",
     defaultChord: "Mod+P",
     run: () => useEditorCommandStore.getState().send("goToFile"),
@@ -732,28 +677,28 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
     // VS Code's «Open Recent» for files: the files last opened in this repository. Not ⌘E (Monaco's
     // "find with selection" on a Mac) nor Ctrl+R (the webview's reload).
     id: "editor.openRecent",
-    group: "editor",
+    group: "editor", scope: "global",
     labelKey: "editor.openRecent",
-    defaultChord: "Mod+Alt+E",
+    defaultChord: "Mod+Alt+R",
     run: () => useEditorCommandStore.getState().send("openRecent"),
   },
   {
     id: "editor.explorer",
-    group: "editor",
+    group: "editor", scope: "global",
     labelKey: "editor.explorer",
     defaultChord: "Mod+Shift+E",
     run: () => useEditorCommandStore.getState().send("explorer"),
   },
   {
     id: "editor.findInProject",
-    group: "editor",
+    group: "editor", scope: "global",
     labelKey: "editor.searchInProject",
     defaultChord: "Mod+Shift+F",
     run: () => useEditorCommandStore.getState().send("findInProject"),
   },
   {
     id: "editor.anchors",
-    group: "editor",
+    group: "editor", scope: "global",
     labelKey: "anchors.title",
     // Not Mod+Shift+M, which the Remote view claims first (see `view.remote`).
     defaultChord: "Mod+Alt+M",
@@ -761,20 +706,29 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
   },
   {
     id: "editor.bookmarks",
-    group: "editor",
+    group: "editor", scope: "global",
     labelKey: "bookmarks.title",
     defaultChord: "Mod+Alt+Shift+B",
     run: () => useEditorCommandStore.getState().send("bookmarks"),
   },
   {
     id: "editor.debug",
-    group: "editor",
+    group: "editor", scope: "global",
     labelKey: "debug.title",
     // Not ⇧⌘D, which VS Code uses for this — that is `git.pull` here, and a shortcut people press
     // all day outranks matching another app's letter. Nor ⌥⌘D, which it was: macOS keeps that one
     // system-wide for hiding the Dock, so on a Mac the press never reached the app.
-    defaultChord: "Mod+Alt+Shift+D",
+    defaultChord: "Mod+Shift+D",
     run: () => useEditorCommandStore.getState().send("debug"),
+  },
+  {
+    // The Outline panel, in the dock on the right. Not ⌥⌘O, which is the workspace switcher's; the
+    // ⇧ makes it the Outline's the way it makes ⌥⌘⇧B the bookmarks'.
+    id: "editor.outline",
+    group: "editor", scope: "global",
+    labelKey: "editor.outline",
+    defaultChord: "Mod+Alt+Shift+O",
+    run: () => useEditorCommandStore.getState().send("outline"),
   },
   /**
    * The debugger's own keys, the ones every IDE shares (user request, 2026-11-18: «algo más completo
@@ -783,7 +737,7 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
    */
   {
     id: "debug.continue",
-    group: "editor",
+    group: "editor", scope: "editor",
     labelKey: "debug.continue",
     defaultChord: "F5",
     run: () => {
@@ -793,7 +747,7 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
   },
   {
     id: "debug.stop",
-    group: "editor",
+    group: "editor", scope: "editor",
     labelKey: "debug.stop",
     defaultChord: "Shift+F5",
     run: () => {
@@ -803,7 +757,7 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
   },
   {
     id: "debug.stepOver",
-    group: "editor",
+    group: "editor", scope: "editor",
     labelKey: "debug.stepOver",
     defaultChord: "F10",
     run: () => {
@@ -813,7 +767,7 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
   },
   {
     id: "debug.stepInto",
-    group: "editor",
+    group: "editor", scope: "editor",
     labelKey: "debug.stepInto",
     defaultChord: "F11",
     run: () => {
@@ -823,7 +777,7 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
   },
   {
     id: "debug.stepOut",
-    group: "editor",
+    group: "editor", scope: "editor",
     labelKey: "debug.stepOut",
     defaultChord: "Shift+F11",
     run: () => {
@@ -833,14 +787,14 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
   },
   {
     id: "editor.bookmarkToggle",
-    group: "editor",
+    group: "editor", scope: "editor",
     labelKey: "bookmarks.toggle",
     defaultChord: "Mod+Alt+B",
     run: () => useEditorCommandStore.getState().send("bookmarkToggle"),
   },
   {
     id: "editor.splitRight",
-    group: "editor",
+    group: "editor", scope: "editor",
     labelKey: "editor.splitRight",
     defaultChord: "Mod+\\",
     run: () => useEditorCommandStore.getState().send("splitRight"),
@@ -849,29 +803,29 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
   // arrows with ⌘⌥ are Monaco's add-cursor and, on some Windows machines, the screen rotation.
   {
     id: "editor.splitDown",
-    group: "editor",
+    group: "editor", scope: "editor",
     labelKey: "editor.splitDown",
-    defaultChord: "Mod+Alt+J",
+    defaultChord: "Mod+K Mod+\\",
     run: () => useEditorCommandStore.getState().send("splitDown"),
   },
   // VS Code's own two: a symbol of the whole repository by name, and the tab closed last.
   {
     id: "editor.goToSymbol",
-    group: "editor",
+    group: "editor", scope: "global",
     labelKey: "editor.goToSymbol",
     defaultChord: "Mod+T",
     run: () => useEditorCommandStore.getState().send("goToSymbol"),
   },
   {
     id: "editor.reopenClosed",
-    group: "editor",
+    group: "editor", scope: "global",
     labelKey: "editor.reopenClosed",
     defaultChord: "Mod+Shift+T",
     run: () => useEditorCommandStore.getState().send("reopenClosed"),
   },
   {
     id: "editor.codeSnap",
-    group: "editor",
+    group: "editor", scope: "editor",
     labelKey: "codesnap.action",
     defaultChord: "Mod+Shift+C",
     run: () => useEditorCommandStore.getState().send("codeSnap"),
@@ -897,14 +851,14 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
    */
   {
     id: "editor.nextChange",
-    group: "editor",
+    group: "editor", scope: "editor",
     labelKey: "shortcuts.nextChange",
     defaultChord: "Alt+F5",
     run: () => useEditorCommandStore.getState().send("nextChange"),
   },
   {
     id: "editor.prevChange",
-    group: "editor",
+    group: "editor", scope: "editor",
     labelKey: "shortcuts.prevChange",
     defaultChord: "Alt+Shift+F5",
     run: () => useEditorCommandStore.getState().send("prevChange"),
@@ -921,31 +875,39 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
    */
   {
     id: "editor.newFile",
-    group: "editor",
+    group: "editor", scope: "global",
     labelKey: "editor.newFile",
-    defaultChord: "Mod+Shift+N",
+    defaultChord: "Mod+N",
     run: () => useEditorCommandStore.getState().send("newFile"),
   },
   {
     id: "editor.newFolder",
-    group: "editor",
+    group: "editor", scope: "global",
     labelKey: "editor.newFolder",
-    defaultChord: "Mod+Alt+Shift+N",
+    defaultChord: "Mod+Shift+N",
     run: () => useEditorCommandStore.getState().send("newFolder"),
   },
   {
     id: "editor.renamePath",
-    group: "editor",
+    group: "editor", scope: "explorer",
     labelKey: "editor.rename",
     defaultChord: "F2",
-    run: () => useEditorCommandStore.getState().send("renamePath"),
+    // Never from a field: the explorer's own name box keeps its keys.
+    run: (e) => {
+      if (isTypingTarget(e?.target ?? null)) return false;
+      useEditorCommandStore.getState().send("renamePath");
+    },
   },
   {
     id: "editor.deletePath",
-    group: "editor",
+    group: "editor", scope: "explorer",
     labelKey: "editor.delete",
-    defaultChord: "Mod+Backspace",
-    run: () => useEditorCommandStore.getState().send("deletePath"),
+    defaultChord: { mac: "Mod+Backspace", win: "Delete" },
+    // Never from a field: the explorer's own name box keeps its keys.
+    run: (e) => {
+      if (isTypingTarget(e?.target ?? null)) return false;
+      useEditorCommandStore.getState().send("deletePath");
+    },
   },
 
   /*
@@ -965,7 +927,7 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
    */
   {
     id: "editor.save",
-    group: "editor",
+    group: "editor", scope: "global",
     labelKey: "editor.save",
     defaultChord: "Mod+S",
     // Not the editor's alone, despite the group it is listed under: see `saveActive`.
@@ -990,9 +952,9 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
    */
   {
     id: "editor.saveAll",
-    group: "editor",
+    group: "editor", scope: "global",
     labelKey: "editor.saveAll",
-    defaultChord: "Mod+Alt+S",
+    defaultChord: { mac: "Mod+Alt+S", win: "Mod+K S" },
     run: () => useEditorCommandStore.getState().send("saveAll"),
   },
   /**
@@ -1010,7 +972,7 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
    */
   {
     id: "editor.formatDocument",
-    group: "editor",
+    group: "editor", scope: "code",
     labelKey: "shortcuts.formatDocument",
     defaultChord: "Alt+Shift+F",
     monacoCommand: "cf-format",
@@ -1021,7 +983,7 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
    */
   {
     id: "editor.findReferences",
-    group: "editor",
+    group: "editor", scope: "code",
     labelKey: "editor.findReferences",
     defaultChord: "Alt+Shift+F12",
     monacoCommand: "cf-find-references",
@@ -1038,7 +1000,7 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
    */
   {
     id: "editor.organizeImports",
-    group: "editor",
+    group: "editor", scope: "code",
     labelKey: "editor.organizeImports",
     defaultChord: "Alt+Shift+O",
     monacoCommand: "editor.action.organizeImports",
@@ -1053,7 +1015,7 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
    */
   {
     id: "editor.toggleWordWrap",
-    group: "editor",
+    group: "editor", scope: "code",
     labelKey: "editor.toggleWordWrap",
     defaultChord: "Alt+Z",
     monacoCommand: "cf-toggle-word-wrap",
@@ -1061,9 +1023,9 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
   },
   {
     id: "editor.closeTab",
-    group: "editor",
+    group: "editor", scope: "global",
     labelKey: "editor.closeTab",
-    defaultChord: "Mod+W",
+    defaultChord: { mac: "Mod+W", win: ["Mod+W", "Mod+F4"] },
     // Two owners, one chord — exactly like ⌘S above, and for the same reason: `activeChords` keeps
     // one command per chord, so a second registry entry for the API client would silently lose its
     // binding to this one. The API client is offered it first and says whether it took it; its
@@ -1075,23 +1037,23 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
   },
   {
     id: "editor.nextTab",
-    group: "editor",
+    group: "editor", scope: "editor",
     labelKey: "shortcuts.nextTab",
-    defaultChord: "Mod+PageDown",
+    defaultChord: { mac: ["Mod+Alt+ArrowRight", "Ctrl+Tab"], win: ["Mod+PageDown", "Mod+Tab"] },
     run: () => useEditorCommandStore.getState().send("nextTab"),
   },
   {
     id: "editor.prevTab",
-    group: "editor",
+    group: "editor", scope: "editor",
     labelKey: "shortcuts.prevTab",
-    defaultChord: "Mod+PageUp",
+    defaultChord: { mac: ["Mod+Alt+ArrowLeft", "Ctrl+Shift+Tab"], win: ["Mod+PageUp", "Mod+Shift+Tab"] },
     run: () => useEditorCommandStore.getState().send("prevTab"),
   },
   // Registered on the Monaco instance rather than on `window`, so it only fires with the caret in
   // the code — but the chord it is registered *with* now comes from here.
   {
     id: "editor.inlineEdit",
-    group: "editor",
+    group: "editor", scope: "code",
     labelKey: "shortcuts.inlineEdit",
     defaultChord: "Mod+I",
     monacoCommand: "cf-inline-edit",
@@ -1100,7 +1062,7 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
   // registry and in Monaco's table, and typeable on every layout (no symbol under it).
   {
     id: "editor.askChat",
-    group: "editor",
+    group: "editor", scope: "code",
     labelKey: "editor.askChat",
     defaultChord: "Mod+Alt+A",
     monacoCommand: "cf-ask-chat",
@@ -1109,69 +1071,67 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
    * Paste JSON as Code — the clipboard's JSON as types for the file's language (see
    * `components/editor/pasteJsonAsCode`).
    *
-   * ⌘⇧V because it is VS Code's: the quicktype extension this copies binds exactly that, and the
-   * people reaching for this feature are the ones with that habit. Free here — nothing in this
-   * registry, nothing in Monaco's table and nothing in the macOS menu claims it. Outside a code editor
-   * the chord is not ours (there is no `run`), so ⌘⇧V still pastes as plain text in a text field
-   * where the platform does that.
+   * No key by default since 3.0.13: ⌘⇧V, which the quicktype extension uses, is VS Code's Markdown
+   * preview (`editor.markdownPreview`), and the preview is the far more common reach. It stays in
+   * the palette and can be bound in Settings.
    */
   {
     id: "editor.pasteJsonAsCode",
-    group: "editor",
+    group: "editor", scope: "code",
     labelKey: "pasteJson.action",
-    defaultChord: "Mod+Shift+V",
+    defaultChord: null,
     monacoCommand: "cf-paste-json",
   },
-  { id: "editor.find", group: "editor", labelKey: "shortcuts.findInFile", defaultChord: "Mod+F", monacoCommand: "actions.find" },
-  { id: "editor.goToLine", group: "editor", labelKey: "shortcuts.goToLine", defaultChord: "Mod+G", monacoCommand: "editor.action.gotoLine" },
-  { id: "editor.toggleComment", group: "editor", labelKey: "shortcuts.toggleComment", defaultChord: "Mod+/", monacoCommand: "editor.action.commentLine" },
+  { id: "editor.find", group: "editor", scope: "code", labelKey: "shortcuts.findInFile", defaultChord: "Mod+F", monacoCommand: "actions.find" },
+  { id: "editor.goToLine", group: "editor", scope: "code", labelKey: "shortcuts.goToLine", defaultChord: { mac: "Ctrl+G", win: "Mod+G" }, monacoCommand: "editor.action.gotoLine" },
+  { id: "editor.toggleComment", group: "editor", scope: "code", labelKey: "shortcuts.toggleComment", defaultChord: "Mod+/", monacoCommand: "editor.action.commentLine" },
   {
     id: "editor.selectNextOccurrence",
-    group: "editor",
+    group: "editor", scope: "code",
     labelKey: "shortcuts.selectNextOccurrence",
     defaultChord: "Mod+D",
     monacoCommand: "editor.action.addSelectionToNextFindMatch",
   },
   {
     id: "editor.moveLineUp",
-    group: "editor",
+    group: "editor", scope: "code",
     labelKey: "shortcuts.moveLineUp",
     defaultChord: "Alt+ArrowUp",
     monacoCommand: "editor.action.moveLinesUpAction",
   },
   {
     id: "editor.moveLineDown",
-    group: "editor",
+    group: "editor", scope: "code",
     labelKey: "shortcuts.moveLineDown",
     defaultChord: "Alt+ArrowDown",
     monacoCommand: "editor.action.moveLinesDownAction",
   },
   {
     id: "editor.deleteLine",
-    group: "editor",
+    group: "editor", scope: "code",
     labelKey: "shortcuts.deleteLine",
     defaultChord: "Mod+Shift+K",
     monacoCommand: "editor.action.deleteLines",
   },
-  { id: "editor.undo", group: "editor", labelKey: "shortcuts.undo", defaultChord: "Mod+Z", monacoCommand: "undo" },
+  { id: "editor.undo", group: "editor", scope: "code", labelKey: "shortcuts.undo", defaultChord: "Mod+Z", monacoCommand: "undo" },
 
   /*
    * The database workspace's actions.
    *
-   * `Mod+Alt+…` throughout, because the unmodified pairs are taken by things people press far more
-   * often — ⇧⌘R is fetch, ⌘F is Monaco's find — and a database shortcut that stole one of those
-   * would be a bad trade for a workspace you are not always in.
+   * Scoped to `db` since 3.0.13, which is what lets them use the verbs every app shares — ⌘N new
+   * console, ⌘P find a table (as ⌘P finds a file in the editor), ⌘R refresh, ⌘I ask the AI — instead
+   * of the `Mod+Alt+…` letters they had to hide behind while every key was global.
    */
   {
     id: "db.newConsole",
-    group: "database",
+    group: "database", scope: "db",
     labelKey: "db.newConsole",
-    defaultChord: "Mod+Alt+N",
+    defaultChord: "Mod+N",
     run: newDbConsole,
   },
   {
     id: "db.connections",
-    group: "database",
+    group: "database", scope: "db",
     labelKey: "db.dataSources",
     defaultChord: "Mod+Alt+C",
     run: () => {
@@ -1181,10 +1141,9 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
   },
   {
     id: "db.objectSearch",
-    group: "database",
+    group: "database", scope: "db",
     labelKey: "db.objectSearch",
-    // T for table — O is the code map's.
-    defaultChord: "Mod+Alt+T",
+    defaultChord: "Mod+P",
     run: () => {
       useUiStore.getState().openApiWorkspace("database");
       useDbModalStore.getState().openDbModal({ kind: "objectSearch" });
@@ -1192,97 +1151,95 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
   },
   {
     id: "db.refresh",
-    group: "database",
+    group: "database", scope: "db",
     labelKey: "db.refresh",
-    defaultChord: "Mod+Alt+R",
+    defaultChord: "Mod+R",
     run: () => useDbCommandStore.getState().send("refresh"),
   },
   {
     id: "db.filter",
-    group: "database",
+    group: "database", scope: "db",
     labelKey: "db.filter",
     defaultChord: "Mod+Alt+F",
     run: () => useDbCommandStore.getState().send("filter"),
   },
   {
     id: "db.apply",
-    group: "database",
+    group: "database", scope: "db",
     labelKey: "db.apply",
     defaultChord: "Mod+Alt+Enter",
     run: () => useDbCommandStore.getState().send("apply"),
   },
-  // `Mod+Alt+I` and not the editor's `Mod+I`, which is the same idea one screen over. Two registry
-  // entries on one chord would be flagged by the settings screen's duplicate check — correctly, as
-  // far as it can see — even though the two are scoped to different editors. The database group's
-  // own convention is `Mod+Alt+…` anyway.
+  // ⌘I, the same "AI on what is in front of you" as the editor's ⌘I — the two are in different
+  // scopes now, so they no longer collide.
   {
     id: "db.askAi",
-    group: "database",
+    group: "database", scope: "db",
     labelKey: "db.askAi",
-    defaultChord: "Mod+Alt+I",
+    defaultChord: "Mod+I",
     run: () => useDbCommandStore.getState().send("askAi"),
   },
 
   {
     id: "nav.back",
-    group: "navigation",
+    group: "navigation", scope: "global",
     labelKey: "titlebar.goBack",
-    defaultChord: "Alt+ArrowLeft",
+    defaultChord: { mac: "Ctrl+-", win: "Alt+ArrowLeft" },
     run: () => goHistory("back"),
   },
   {
     id: "nav.forward",
-    group: "navigation",
+    group: "navigation", scope: "global",
     labelKey: "titlebar.goForward",
-    defaultChord: "Alt+ArrowRight",
+    defaultChord: { mac: "Ctrl+_", win: "Alt+ArrowRight" },
     run: () => goHistory("forward"),
   },
 
   {
     id: "project.switcher",
-    group: "workspace",
+    group: "workspace", scope: "global",
     labelKey: "shortcuts.cmdProjectSwitcher",
     defaultChord: "Mod+O",
     run: () => useUiStore.getState().toggleCommandPalette("projects"),
   },
   {
     id: "project.next",
-    group: "workspace",
+    group: "workspace", scope: "global",
     labelKey: "shortcuts.cmdProjectNext",
     defaultChord: "Mod+Shift+PageDown",
     run: () => cycleProject(1),
   },
   {
     id: "project.prev",
-    group: "workspace",
+    group: "workspace", scope: "global",
     labelKey: "shortcuts.cmdProjectPrev",
     defaultChord: "Mod+Shift+PageUp",
     run: () => cycleProject(-1),
   },
   {
     id: "workspace.switcher",
-    group: "workspace",
+    group: "workspace", scope: "global",
     labelKey: "shortcuts.cmdWorkspaceSwitcher",
-    defaultChord: "Mod+Shift+O",
+    defaultChord: "Mod+Alt+O",
     run: () => useUiStore.getState().toggleCommandPalette("workspaces"),
   },
   {
     id: "workspace.next",
-    group: "workspace",
+    group: "workspace", scope: "global",
     labelKey: "shortcuts.cmdWorkspaceNext",
     defaultChord: "Mod+Alt+PageDown",
     run: () => cycleWorkspace(1),
   },
   {
     id: "workspace.prev",
-    group: "workspace",
+    group: "workspace", scope: "global",
     labelKey: "shortcuts.cmdWorkspacePrev",
     defaultChord: "Mod+Alt+PageUp",
     run: () => cycleWorkspace(-1),
   },
   {
     id: "branch.switcher",
-    group: "workspace",
+    group: "workspace", scope: "global",
     labelKey: "shortcuts.cmdBranchSwitcher",
     defaultChord: "Mod+Shift+B",
     run: () => useUiStore.getState().toggleBranchSwitcher(),
@@ -1290,30 +1247,30 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
 
   {
     id: "git.fetch",
-    group: "git",
+    group: "git", scope: "global",
     labelKey: "statusbar.fetch",
-    defaultChord: "Mod+Shift+R",
+    defaultChord: { mac: "Ctrl+Shift+G F", win: "Mod+Shift+G F" },
     run: fetchNow,
   },
   {
     id: "git.pull",
-    group: "git",
+    group: "git", scope: "global",
     labelKey: "statusbar.pull",
-    defaultChord: "Mod+Shift+D",
+    defaultChord: { mac: "Ctrl+Shift+G P", win: "Mod+Shift+G P" },
     run: pullNow,
   },
   {
     id: "git.push",
-    group: "git",
+    group: "git", scope: "global",
     labelKey: "statusbar.push",
-    defaultChord: "Mod+Shift+U",
+    defaultChord: { mac: "Ctrl+Shift+G U", win: "Mod+Shift+G U" },
     run: pushNow,
   },
   {
     id: "pr.fromLink",
-    group: "git",
+    group: "git", scope: "global",
     labelKey: "prLink.menuItem",
-    defaultChord: "Mod+Shift+L",
+    defaultChord: null,
     run: () => useUiStore.getState().togglePrLinkModal(),
   },
 
@@ -1327,7 +1284,7 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
    */
   {
     id: "api.send",
-    group: "api",
+    group: "api", scope: "api",
     labelKey: "api.send",
     defaultChord: "Mod+Enter",
     run: () => {
@@ -1336,7 +1293,7 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
   },
   {
     id: "vault.lock",
-    group: "vault",
+    group: "vault", scope: "global",
     labelKey: "vault.lock",
     // Deliberately not a bare chord: locking throws away the in-memory key, and every unsaved
     // entry with it. Mod+Alt+L: "lock" on a chord nothing else claims — Mod+Shift+K was the editor's
@@ -1348,7 +1305,232 @@ export const SHORTCUT_COMMANDS: ShortcutCommand[] = [
       });
     },
   },
+  {
+    id: "tab.1",
+    group: "views",
+    scope: "global",
+    label: { es: "Pestaña 1 del repositorio", en: "Repository tab 1" },
+    defaultChord: "Mod+1",
+    run: () => goToRepoTab(1),
+  },
+  {
+    id: "tab.2",
+    group: "views",
+    scope: "global",
+    label: { es: "Pestaña 2 del repositorio", en: "Repository tab 2" },
+    defaultChord: "Mod+2",
+    run: () => goToRepoTab(2),
+  },
+  {
+    id: "tab.3",
+    group: "views",
+    scope: "global",
+    label: { es: "Pestaña 3 del repositorio", en: "Repository tab 3" },
+    defaultChord: "Mod+3",
+    run: () => goToRepoTab(3),
+  },
+  {
+    id: "tab.4",
+    group: "views",
+    scope: "global",
+    label: { es: "Pestaña 4 del repositorio", en: "Repository tab 4" },
+    defaultChord: "Mod+4",
+    run: () => goToRepoTab(4),
+  },
+  {
+    id: "tab.5",
+    group: "views",
+    scope: "global",
+    label: { es: "Pestaña 5 del repositorio", en: "Repository tab 5" },
+    defaultChord: "Mod+5",
+    run: () => goToRepoTab(5),
+  },
+  {
+    id: "tab.6",
+    group: "views",
+    scope: "global",
+    label: { es: "Pestaña 6 del repositorio", en: "Repository tab 6" },
+    defaultChord: "Mod+6",
+    run: () => goToRepoTab(6),
+  },
+  {
+    id: "tab.7",
+    group: "views",
+    scope: "global",
+    label: { es: "Pestaña 7 del repositorio", en: "Repository tab 7" },
+    defaultChord: "Mod+7",
+    run: () => goToRepoTab(7),
+  },
+  {
+    id: "tab.8",
+    group: "views",
+    scope: "global",
+    label: { es: "Pestaña 8 del repositorio", en: "Repository tab 8" },
+    defaultChord: "Mod+8",
+    run: () => goToRepoTab(8),
+  },
+  {
+    id: "tab.9",
+    group: "views",
+    scope: "global",
+    label: { es: "Pestaña 9 del repositorio", en: "Repository tab 9" },
+    defaultChord: "Mod+9",
+    run: () => goToRepoTab(9),
+  },
+  {
+    id: "rail.1",
+    group: "views",
+    scope: "global",
+    label: { es: "App 1 del riel", en: "Rail app 1" },
+    // ⌘⌥ on the Mac; plain Alt on Windows, where Alt with a digit types nothing and is what every
+    // tabbed program there uses for "the Nth one".
+    defaultChord: { mac: "Mod+Alt+1", win: "Alt+1" },
+    allowInText: true,
+    run: () => goToRailApp(1),
+  },
+  {
+    id: "rail.2",
+    group: "views",
+    scope: "global",
+    label: { es: "App 2 del riel", en: "Rail app 2" },
+    // ⌘⌥ on the Mac; plain Alt on Windows, where Alt with a digit types nothing and is what every
+    // tabbed program there uses for "the Nth one".
+    defaultChord: { mac: "Mod+Alt+2", win: "Alt+2" },
+    allowInText: true,
+    run: () => goToRailApp(2),
+  },
+  {
+    id: "rail.3",
+    group: "views",
+    scope: "global",
+    label: { es: "App 3 del riel", en: "Rail app 3" },
+    // ⌘⌥ on the Mac; plain Alt on Windows, where Alt with a digit types nothing and is what every
+    // tabbed program there uses for "the Nth one".
+    defaultChord: { mac: "Mod+Alt+3", win: "Alt+3" },
+    allowInText: true,
+    run: () => goToRailApp(3),
+  },
+  {
+    id: "rail.4",
+    group: "views",
+    scope: "global",
+    label: { es: "App 4 del riel", en: "Rail app 4" },
+    // ⌘⌥ on the Mac; plain Alt on Windows, where Alt with a digit types nothing and is what every
+    // tabbed program there uses for "the Nth one".
+    defaultChord: { mac: "Mod+Alt+4", win: "Alt+4" },
+    allowInText: true,
+    run: () => goToRailApp(4),
+  },
+  {
+    id: "rail.5",
+    group: "views",
+    scope: "global",
+    label: { es: "App 5 del riel", en: "Rail app 5" },
+    // ⌘⌥ on the Mac; plain Alt on Windows, where Alt with a digit types nothing and is what every
+    // tabbed program there uses for "the Nth one".
+    defaultChord: { mac: "Mod+Alt+5", win: "Alt+5" },
+    allowInText: true,
+    run: () => goToRailApp(5),
+  },
+  {
+    id: "rail.6",
+    group: "views",
+    scope: "global",
+    label: { es: "App 6 del riel", en: "Rail app 6" },
+    // ⌘⌥ on the Mac; plain Alt on Windows, where Alt with a digit types nothing and is what every
+    // tabbed program there uses for "the Nth one".
+    defaultChord: { mac: "Mod+Alt+6", win: "Alt+6" },
+    allowInText: true,
+    run: () => goToRailApp(6),
+  },
+  {
+    id: "rail.7",
+    group: "views",
+    scope: "global",
+    label: { es: "App 7 del riel", en: "Rail app 7" },
+    // ⌘⌥ on the Mac; plain Alt on Windows, where Alt with a digit types nothing and is what every
+    // tabbed program there uses for "the Nth one".
+    defaultChord: { mac: "Mod+Alt+7", win: "Alt+7" },
+    allowInText: true,
+    run: () => goToRailApp(7),
+  },
+  {
+    id: "rail.8",
+    group: "views",
+    scope: "global",
+    label: { es: "App 8 del riel", en: "Rail app 8" },
+    // ⌘⌥ on the Mac; plain Alt on Windows, where Alt with a digit types nothing and is what every
+    // tabbed program there uses for "the Nth one".
+    defaultChord: { mac: "Mod+Alt+8", win: "Alt+8" },
+    allowInText: true,
+    run: () => goToRailApp(8),
+  },
+  {
+    id: "rail.9",
+    group: "views",
+    scope: "global",
+    label: { es: "App 9 del riel", en: "Rail app 9" },
+    // ⌘⌥ on the Mac; plain Alt on Windows, where Alt with a digit types nothing and is what every
+    // tabbed program there uses for "the Nth one".
+    defaultChord: { mac: "Mod+Alt+9", win: "Alt+9" },
+    allowInText: true,
+    run: () => goToRailApp(9),
+  },
+  {
+    // VS Code's ⌘K ⌘S, beside ⌘⌥K and «?», which open the cheat sheet: this one opens the screen
+    // where the keys are changed.
+    id: "app.keybindings",
+    group: "general",
+    scope: "global",
+    label: { es: "Editar los atajos", en: "Edit keyboard shortcuts" },
+    defaultChord: "Mod+K Mod+S",
+    run: () => useUiStore.getState().openSettings("keybindings"),
+  },
+  {
+    // VS Code's «Source Control»: Changes is this app's. And the first key of every git sequence —
+    // ⌃⇧G then P pulls — so it shows the list of letters while it waits (see the dispatcher).
+    id: "git.openChanges",
+    group: "git",
+    scope: "global",
+    label: { es: "Control de código (Cambios)", en: "Source control (Changes)" },
+    defaultChord: { mac: "Ctrl+Shift+G", win: "Mod+Shift+G" },
+    run: () => {
+      if (!useWorkspaceStore.getState().activeProject()) return false;
+      useUiStore.getState().setActiveView("changes");
+    },
+  },
+  {
+    // ⌘R in Graph and Changes: "refresh" is what ⌘R means in every app here, and for a repository
+    // that is a fetch. Not the old ⌘⇧R, which belongs to Monaco's refactor menu.
+    id: "git.refreshView",
+    group: "git",
+    scope: "git",
+    label: { es: "Actualizar (fetch)", en: "Refresh (fetch)" },
+    defaultChord: "Mod+R",
+    run: () => void fetchNow(),
+  },
+]);
+
+/**
+ * Every command, from every catalog file. The core above holds the app-wide ones; each area keeps
+ * its own in `lib/shortcutCatalog/<area>.ts`, so adding a key to Notes does not mean editing the
+ * same thousand lines as adding one to the database.
+ */
+const ALL_SHORTCUTS = [
+  ...CORE_SHORTCUTS,
+  ...GIT_SHORTCUTS,
+  ...EDITOR_SHORTCUTS,
+  ...DATA_SHORTCUTS,
+  ...AI_SHORTCUTS,
+  ...DOCS_SHORTCUTS,
+  ...PLATFORM_SHORTCUTS,
+  ...SHELL_SHORTCUTS,
 ];
 
-export const SHORTCUT_BY_ID = new Map(SHORTCUT_COMMANDS.map((c) => [c.id, c]));
+/** Every command id there is — the union of the literal ids in every catalog. */
+export type ShortcutId = (typeof ALL_SHORTCUTS)[number]["id"];
+
+export const SHORTCUT_COMMANDS: readonly ShortcutCommand[] = ALL_SHORTCUTS as readonly ShortcutCommand[];
+
+export const SHORTCUT_BY_ID = new Map<string, ShortcutCommand>(SHORTCUT_COMMANDS.map((c) => [c.id, c]));
 

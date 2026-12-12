@@ -49,11 +49,11 @@ import { Checkbox } from "../common/Checkbox";
 import { ContextMenu, type MenuItem } from "../common/ContextMenu";
 import { Tooltip } from "../common/Tooltip";
 import { chipClass, fieldClass, sectionLabelClass, toolbarClass } from "../common/recipes";
-import { useT } from "../../state/languageStore";
+import { useLanguageStore, useT } from "../../state/languageStore";
 import { useUiStore } from "../../state/uiStore";
 import { useWorkspaceStore } from "../../state/workspaceStore";
 import { useRepoEnvStore } from "../../state/repoEnvStore";
-import { pushErrorToast, pushSuccessToast } from "../../state/toastStore";
+import { pushErrorToast, pushSuccessToast, useToastStore } from "../../state/toastStore";
 import { promptAction } from "../../state/promptStore";
 import {
   buildGroups,
@@ -76,6 +76,7 @@ import { repoEnvAddKey, repoEnvReveal, type EnvSource } from "../../lib/tauri/en
 import type { TranslationKey } from "../../lib/i18n/translations";
 import { EnvFilesConfig } from "./EnvFilesConfig";
 import { EnvMoveDialog } from "./EnvMoveDialog";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 
 /** How long a revealed value stays on screen. */
 const REVEAL_MS = 30_000;
@@ -140,6 +141,53 @@ export function EnvView() {
   const summary = useMemo(() => (scan ? summarize(scan, groups, report) : null), [scan, groups, report]);
   const readKeys = useMemo(() => codeKeys(report), [report]);
   const draft = useMemo(() => (scan && usage ? exampleDraft(scan, usage) : null), [scan, usage]);
+
+  /**
+   * ⌘F, ⌘R and ⇧F12. «Quién la usa» is VS Code's «references» for the variable whose row has the
+   * focus: one place opens in the editor, several are listed to pick from.
+   */
+  const viewRoot = useRef<HTMLDivElement>(null);
+  const searchBox = useRef<HTMLInputElement>(null);
+  const [placesMenu, setPlacesMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
+  useShortcutHandlers(
+    {
+      "env.find": () => {
+        searchBox.current?.focus();
+        searchBox.current?.select();
+      },
+      "env.refresh": () => {
+        if (!project || entry?.loading) return false;
+        forget();
+        void useRepoEnvStore.getState().load(project.id, project.local_path);
+      },
+      "env.usages": (event) => {
+        const row = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-env-key]") : null;
+        const key = row?.dataset.envKey;
+        if (!row || !key || !usage) return false;
+        const places = usage.reads.filter((read) => read.key === key).flatMap((read) => read.places);
+        if (places.length === 0) {
+          const es = useLanguageStore.getState().language === "es";
+          useToastStore.getState().pushToast(es ? `Ningún código lee ${key}.` : `No code reads ${key}.`, "info");
+          return;
+        }
+        if (places.length === 1) {
+          useUiStore.getState().openInEditor(places[0].path, places[0].line);
+          return;
+        }
+        const box = row.getBoundingClientRect();
+        setPlacesMenu({
+          x: box.left + 12,
+          y: box.bottom,
+          items: places.map((place) => ({
+            label: `${place.path}:${place.line}`,
+            icon: FileCode2,
+            onClick: () => useUiStore.getState().openInEditor(place.path, place.line),
+          })),
+        });
+      },
+    },
+    { root: viewRoot },
+  );
 
   if (!project) return null;
 
@@ -233,7 +281,8 @@ export function EnvView() {
   const createAction = draft ? { draft, busy: creating, run: () => void createExample(draft) } : null;
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-[var(--cf-surface)]">
+    <div ref={viewRoot} className="flex h-full min-h-0 flex-col bg-[var(--cf-surface)]">
+      {placesMenu && <ContextMenu x={placesMenu.x} y={placesMenu.y} items={placesMenu.items} onClose={() => setPlacesMenu(null)} />}
       <div className={toolbarClass}>
         <SquareAsterisk size={15} className="shrink-0 text-[var(--cf-text-muted)]" />
         <h2 className="text-[14px] font-semibold text-[var(--cf-text)]">{t("env.title")}</h2>
@@ -241,6 +290,7 @@ export function EnvView() {
         <div className="relative flex items-center">
           <Search size={13} className="pointer-events-none absolute left-2 text-[var(--cf-text-faint)]" />
           <input
+            ref={searchBox}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={t("env.search")}
@@ -861,13 +911,18 @@ function GroupTable({
             </thead>
             <tbody>
               {rows.map((row) => (
-                <tr key={row.key} className="group/row border-t border-[var(--cf-border)] hover:bg-[var(--cf-hover)]">
+                <tr key={row.key} data-env-key={row.key} className="group/row border-t border-[var(--cf-border)] hover:bg-[var(--cf-hover)]">
                   <td className="sticky left-0 z-10 max-w-[560px] bg-[var(--cf-surface)] px-3 py-1.5 align-middle group-hover/row:bg-[color-mix(in_oklab,var(--cf-text)_5%,var(--cf-surface))]">
                     {/* One line per variable: a long dotted key used to wrap and push its badge onto a
                         second line, so rows were different heights and the table read ragged. The
                         key is cut with an ellipsis (whole on hover) and the badges never wrap. */}
                     <div className="flex min-w-0 items-center gap-2">
-                      <code title={row.key} className="min-w-0 flex-1 truncate font-mono text-[12px] text-[var(--cf-text)]">
+                      {/* Focusable, so ⇧F12 («quién la usa») has a row to ask about after a click. */}
+                      <code
+                        title={row.key}
+                        tabIndex={0}
+                        className="min-w-0 flex-1 truncate rounded-sm font-mono text-[12px] text-[var(--cf-text)] outline-none focus-visible:ring-1 focus-visible:ring-[var(--cf-accent)]"
+                      >
                         {row.key}
                       </code>
                       {row.problems.map((problem) => (

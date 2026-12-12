@@ -1,4 +1,5 @@
 import { TreeGuide } from "../common/TreeGuide";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
@@ -531,6 +532,12 @@ export function ServicesDock() {
   const panelTitle =
     view === "services" ? t("services.title") : showServices ? terminalsLabel : t("terminal.panelTitle");
 
+  // ⌘N in the services half of the dock: a new service, as its (+) does. Only while it is on screen.
+  useShortcutHandlers(
+    { "services.new": () => setEditing({ service: null, groupId: null }) },
+    { root: bodyRef, enabled: open && shown === "services" && !!workspaceId },
+  );
+
   // What the header says about this workspace's services at a glance — the reason to look below.
   const here = services.map((service) => runtimeMap[service.id]).filter(Boolean);
   const runningHere = here.filter((r) => r!.alive).length;
@@ -645,7 +652,15 @@ export function ServicesDock() {
       </div>
 
       {/* Fades when the dock changes between Terminal, Services and Containers — see `useSwapFade`. */}
-      <div ref={bodyRef} className="flex min-h-0 flex-1">
+      {/* The services' keys (`services.*`) live here while the services are what the dock shows.
+          Focusable as a whole, so a click on the console's chrome keeps the keys in this scope
+          rather than dropping the focus to the page. */}
+      <div
+        ref={bodyRef}
+        data-shortcut-scope={shown === "services" ? "services" : undefined}
+        tabIndex={shown === "services" ? -1 : undefined}
+        className="flex min-h-0 flex-1 outline-none"
+      >
         {ready ? (
           <>
         {/* The list. Vertical rather than the strip of tabs this panel used to have, because a

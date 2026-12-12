@@ -234,12 +234,14 @@ describe("marks on a column", () => {
 describe("overlapping boxes", () => {
   const order = (html: string) =>
     ["users", "posts"].sort((a, b) => html.indexOf(`>${a}<`) - html.indexOf(`>${b}<`));
+  /** The two boxes on top of each other, which is the case paint order exists for. */
+  const OVERLAPPING = { users: { x: 0, y: 0 }, posts: { x: 60, y: 30 } };
 
   it("paints the selected table last, so it is in front", () => {
     const html = renderToStaticMarkup(
       <DbmlCanvas
         schema={SCHEMA}
-        positions={{}}
+        positions={OVERLAPPING}
         selected="users"
         onSelect={() => {}}
         mode="all"
@@ -254,7 +256,7 @@ describe("overlapping boxes", () => {
     const html = renderToStaticMarkup(
       <DbmlCanvas
         schema={SCHEMA}
-        positions={{}}
+        positions={OVERLAPPING}
         selected={null}
         onSelect={() => {}}
         mode="all"
@@ -263,6 +265,33 @@ describe("overlapping boxes", () => {
       />,
     );
     expect(order(html)[1]).toBe("posts");
+  });
+
+  /**
+   * And only then. Moving a box in the document makes WebKit rebuild its drawing, so a box nothing
+   * can cover keeps the layout's place whatever is selected — a click on a diagram whose boxes stand
+   * apart moves no node at all. See `crowded` in the canvas.
+   */
+  it("leaves boxes that stand apart in the layout's order", () => {
+    const apart = { users: { x: 0, y: 0 }, posts: { x: 2000, y: 0 } };
+    const draw = (selected: string | null, query?: string) =>
+      order(
+        renderToStaticMarkup(
+          <DbmlCanvas
+            schema={SCHEMA}
+            positions={apart}
+            selected={selected}
+            onSelect={() => {}}
+            mode="all"
+            density="roomy"
+            query={query}
+          />,
+        ),
+      );
+    const resting = draw(null);
+    expect(draw("users")).toEqual(resting);
+    expect(draw("posts")).toEqual(resting);
+    expect(draw(null, "posts")).toEqual(resting);
   });
 
   /**

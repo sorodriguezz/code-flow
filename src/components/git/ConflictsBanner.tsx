@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { AlertTriangle, Check, Code2, GitMerge, X } from "lucide-react";
 import { useConflictEditorStore } from "../../state/conflictEditorStore";
 import { AiSparkles } from "../common/AiGlyph";
@@ -9,17 +9,7 @@ import { useT } from "../../state/languageStore";
 import type { TranslationKey } from "../../lib/i18n/translations";
 import type { OperationKind } from "../../types/domain";
 
-/**
- * Lazy, and this banner is the reason it has to be.
- *
- * The banner itself is rendered by the Changes panel, which is on the first frame — so a static
- * import from here would put the editor's four Monaco panes in the entry chunk and make every launch
- * pay 4 MB to draw a merge editor that most sessions never open. The modal is behind a click on a
- * conflicted file, so the chunk is fetched at exactly the moment the user has asked for it.
- */
-const ConflictResolveModal = lazy(() =>
-  import("./ConflictResolveModal").then((m) => ({ default: m.ConflictResolveModal })),
-);
+import { ConflictModalHost } from "./ConflictModalHost";
 
 const TITLES: Record<OperationKind, TranslationKey> = {
   merge: "conflicts.titleMerge",
@@ -57,11 +47,8 @@ export function ConflictsBanner() {
   const t = useT();
   const [message, setMessage] = useState(preparedMessage ?? "");
   // The three-way editor, opened from here or from a conflicted row of the Changes list — see
-  // `conflictEditorStore`. Drawn here, which is on screen whenever there is a conflict to open.
-  const editorPath = useConflictEditorStore((s) => s.path);
-  const editorAi = useConflictEditorStore((s) => s.ai);
+  // `conflictEditorStore`. Drawn by the `ConflictModalHost` below, if it is the first one mounted.
   const openEditor = useConflictEditorStore((s) => s.open);
-  const closeEditor = useConflictEditorStore((s) => s.close);
 
   // The prepared message arrives with the refresh that finds the operation, after the first render —
   // and a different operation brings its own. Keyed on the text, so a watcher tick that reads the
@@ -180,14 +167,7 @@ export function ConflictsBanner() {
           </button>
         </div>
       )}
-      {editorPath && (
-        // No fallback: the modal opens over the banner, and a skeleton flashing where a dialog is
-        // about to be is worse than the dialog simply appearing a frame later. Keyed on the path so a
-        // second file opens a fresh editor rather than inheriting the first one's result pane.
-        <Suspense fallback={null}>
-          <ConflictResolveModal key={editorPath} filePath={editorPath} autoAi={editorAi} onClose={closeEditor} />
-        </Suspense>
-      )}
+      <ConflictModalHost />
     </div>
   );
 }

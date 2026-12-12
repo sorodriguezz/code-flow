@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { ChevronDown, ChevronUp, Search, X } from "lucide-react";
-import { isViewFind } from "../../lib/useFindShortcut";
-import { isMac } from "../../lib/platform";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
+import { ownsChatKey } from "./chatKeys";
 import { CHAT_FIND_EVENT, takeChatFind } from "../../lib/chatFindRequest";
 import { useT } from "../../state/languageStore";
 
@@ -110,17 +110,17 @@ export function useChatFind({
     });
   }, []);
 
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      const root = rootRef.current;
-      if (!root || root.offsetParent === null || !isViewFind(event, isMac())) return;
-      if (!(event.target instanceof Node) || !root.contains(event.target)) return;
-      event.preventDefault();
-      show();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [rootRef, show]);
+  // ⌘F (`chat.find`, rebindable) in the chat whose keys these are — see `ownsChatKey`.
+  useShortcutHandlers(
+    {
+      "chat.find": (event) => {
+        const root = rootRef.current;
+        if (!root || root.offsetParent === null || !ownsChatKey(root, event)) return false;
+        show();
+      },
+    },
+    { root: rootRef },
+  );
 
   /** Paints the ranges, the current one apart, and scrolls it into the middle of the transcript. */
   const paint = useCallback(

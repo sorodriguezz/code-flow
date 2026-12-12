@@ -19,7 +19,7 @@ import {
 import { listProjects, usageClear, usageReport, usageRows, writeFileBytes } from "../../lib/tauri/commands";
 import { flushUsage } from "../../lib/usageTracker";
 import { compactTokens, formatCost } from "../../lib/usageFormat";
-import { SHORTCUT_BY_ID } from "../../lib/shortcuts";
+import { SHORTCUT_BY_ID, shortcutName } from "../../lib/shortcuts";
 import { SETTINGS_SECTIONS } from "../../lib/settingsCatalog";
 import { confirmAction } from "../../state/confirmStore";
 import { pushErrorToast, pushSuccessToast } from "../../state/toastStore";
@@ -108,7 +108,7 @@ export function usageLabel(kind: UsageKind, key: string): string {
       return actionLabel(key);
     case "shortcut": {
       const command = SHORTCUT_BY_ID.get(key as never);
-      return command ? translate(command.labelKey) : key;
+      return command ? shortcutName(command) : key;
     }
     case "settings": {
       const section = SETTINGS_SECTIONS.find((entry) => entry.id === key);

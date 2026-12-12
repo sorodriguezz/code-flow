@@ -19,6 +19,7 @@ import { agentCliEffortSupport } from "../../../lib/tauri/commands";
 import { useAiModelsStore } from "../../../state/aiModelsStore";
 import { CUSTOM_MODEL, ModelField, customModelPlaceholder, modelOptionsFor } from "../../settings/modelPicker";
 import { EffortSelect, useEffortSupport } from "../EffortField";
+import { isSendKey } from "../../chat/chatKeys";
 
 /** The agent the dialog starts with: the one the user picked last time, kept for the session — and,
  *  per agent, the model and level it was last started on. */
@@ -203,7 +204,8 @@ export function NewWorkspaceDialog({
             value={prompt}
             onChange={(event) => setPrompt(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+              // A long box: ⌘Enter (Ctrl+Enter) creates, Enter is a new line.
+              if (isSendKey(event, "long")) {
                 event.preventDefault();
                 void create();
               }

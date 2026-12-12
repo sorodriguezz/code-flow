@@ -10,6 +10,7 @@ import type { SandboxPage } from "../../lib/tauri/sandboxCommands";
 import { sandboxPage as fetchPage } from "../../lib/tauri/sandboxCommands";
 import type { DbmlSchema, DbmlTable } from "../../lib/dbml/types";
 import { buttonClass } from "../common/Button";
+import { isModClick } from "../../lib/keys";
 
 /**
  * The writable grid — where you type rows in and the model bites back.
@@ -736,12 +737,12 @@ function CellInput({
       onCancel();
       return;
     }
-    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+    if (event.key === "Enter" && isModClick(event)) {
       event.preventDefault();
       onSubmit?.();
       return;
     }
-    if (event.key === "Backspace" && (event.metaKey || event.ctrlKey)) {
+    if (event.key === "Backspace" && isModClick(event)) {
       // The same chord `CellEditor` already uses for "this is NULL", so there is nothing new to
       // learn on a surface that is otherwise a different grid.
       event.preventDefault();

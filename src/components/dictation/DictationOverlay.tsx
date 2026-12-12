@@ -3,8 +3,7 @@ import { createPortal } from "react-dom";
 import { Mic } from "lucide-react";
 import { Tooltip } from "../common/Tooltip";
 import { aiFieldOf, type DictationField } from "../../lib/dictation/insert";
-import { eventToChord } from "../../lib/keys";
-import { bindingFor, useShortcutsStore } from "../../state/shortcutsStore";
+import { pressedShortcut } from "./pressedShortcut";
 import { useT } from "../../state/languageStore";
 import { dictationReady, useDictationStore } from "../../state/dictationStore";
 import { DictationBar, useDictationChord } from "./DictationControls";
@@ -80,8 +79,9 @@ export function DictationOverlay({ shortcut = false }: { shortcut?: boolean }) {
   useEffect(() => {
     if (!shortcut) return;
     const onKey = (event: KeyboardEvent) => {
-      const chord = bindingFor("dictation.toggle", useShortcutsStore.getState().overrides);
-      if (!chord || eventToChord(event) !== chord) return;
+      // Every key the command has, read every way the keystroke can be (`pressedShortcut`) — not
+      // only the first binding against the first reading.
+      if (event.repeat || !pressedShortcut(event, "dictation.toggle")) return;
       event.preventDefault();
       useDictationStore.getState().toggle();
     };

@@ -1,4 +1,5 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import { Check, CircleX, Download, FlaskConical, GitCommitHorizontal, ListVideo, TextWrap, TriangleAlert } from "lucide-react";
 import { ContextMenu, type MenuItem } from "../common/ContextMenu";
 import { LanguagePicker } from "./LanguagePicker";
@@ -12,6 +13,7 @@ import { useEditorStatusStore, type LineEnding } from "../../state/editorStatusS
 import { extensionOf, useLanguageOverrideStore } from "../../state/languageOverrideStore";
 import { useT } from "../../state/languageStore";
 import { NotebookStatusItem } from "./notebook/kernelStatus";
+import { EslintStatusItem } from "./EslintStatusItem";
 import { countProblems, useProblemsStore } from "../../state/problemsStore";
 import { useEditorPanelStore } from "../../state/editorPanelStore";
 import { useRecommendedServer } from "./useRecommendedServer";
@@ -39,6 +41,18 @@ export function EditorStatusLine() {
   const blame = useCursorBlameStore((s) => s.entry?.text ?? "");
   const [menu, setMenu] = useState<{ items: MenuItem[]; heading: string; anchor: DOMRect } | null>(null);
   const [languageAnchor, setLanguageAnchor] = useState<DOMRect | null>(null);
+  /** The language item, which ⌘K M opens the picker from (`editor.changeLanguage`). */
+  const languageButtonRef = useRef<HTMLButtonElement>(null);
+  useShortcutHandlers(
+    {
+      "editor.changeLanguage": () => {
+        const button = languageButtonRef.current;
+        if (!button || !status) return false;
+        setLanguageAnchor(button.getBoundingClientRect());
+      },
+    },
+    { root: languageButtonRef },
+  );
   const picked = useLanguageOverrideStore((s) => (status ? s.files[status.fileKey] : undefined));
   const associated = useLanguageOverrideStore((s) => {
     const extension = status ? extensionOf(status.path) : null;
@@ -118,6 +132,8 @@ export function EditorStatusLine() {
       )}
       {/* The focused notebook's kernel — nothing for any other file. */}
       <NotebookStatusItem />
+      {/* What the repository's ESLint says about this file — nothing without one. */}
+      <EslintStatusItem />
       {status && actions && (
         <>
           <Tooltip side="top" label={t("editor.status.goToLine")}>
@@ -270,6 +286,7 @@ export function EditorStatusLine() {
               mousedown is kept from the picker's outside-click while it is open, so a second press on
               this closes it instead of closing and reopening it. */}
           <button
+            ref={languageButtonRef}
             className={`${itemClass} gap-1.5`}
             aria-haspopup="dialog"
             aria-expanded={languageAnchor !== null}

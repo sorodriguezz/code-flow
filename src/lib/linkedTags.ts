@@ -77,6 +77,66 @@ export function linkedTagRanges(text: string, offset: number): [number, number][
   return null;
 }
 
+/**
+ * The closing tag to insert after a `>` just typed at `offset` (the index right after it), or
+ * `null` — VS Code's `autoClosingTags` for JSX/TSX, Vue and Svelte, where Monaco closes nothing.
+ *
+ * Only an opening tag that this `>` ends: not a self-closing one (`<br />`), not a closing one, not
+ * an arrow (`=>`) or a comparison, not a TS generic — `useState<T>` is already skipped by
+ * `scanTags` (a `<` right after an identifier), and `<T,>` / `<T extends U>`, the two ways a TSX
+ * arrow function declares one, are refused here. Nothing either when the same closing tag already
+ * follows the caret.
+ */
+export function autoCloseTagAt(text: string, offset: number): string | null {
+  if (text[offset - 1] !== ">" || text[offset - 2] === "/" || text[offset - 2] === "=") return null;
+  // A window is enough: a tag is never thousands of characters long, and the scan stays cheap.
+  const from = Math.max(0, offset - 4000);
+  const tags = scanTagEnds(text.slice(from, offset));
+  const last = tags[tags.length - 1];
+  if (!last || last.closing || last.selfClosing || last.gt !== offset - from - 1) return null;
+  // A tag written in a `//` comment is text, not markup.
+  const lt = from + last.start - 1;
+  const lineStart = text.lastIndexOf("\n", lt) + 1;
+  if (/\/\/|^\s*\*/.test(text.slice(lineStart, lt))) return null;
+  const inside = text.slice(from + last.end, offset - 1);
+  if (/^\s*(,|extends\b)/.test(inside)) return null;
+  const close = `</${last.name}>`;
+  if (text.startsWith(close, offset)) return null;
+  return last.name;
+}
+
+/** `scanTags`, keeping where each tag's `>` is. */
+function scanTagEnds(text: string): (Tag & { gt: number })[] {
+  const out: (Tag & { gt: number })[] = [];
+  const opener = /<(\/?)([A-Za-z][\w.:-]*)/g;
+  for (let match = opener.exec(text); match; match = opener.exec(text)) {
+    const closing = match[1] === "/";
+    const before = text[match.index - 1] ?? "";
+    if (!closing && /[\w$)\]]/.test(before)) continue;
+    const start = match.index + 1 + match[1].length;
+    const end = start + match[2].length;
+    let i = end;
+    let depth = 0;
+    let quote: string | null = null;
+    for (; i < text.length; i++) {
+      const c = text[i];
+      if (quote) {
+        if (c === quote) quote = null;
+      } else if (c === '"' || c === "'" || c === "`") quote = c;
+      else if (c === "{") depth++;
+      else if (c === "}") depth--;
+      else if (c === ">" && depth <= 0) break;
+    }
+    if (i >= text.length) continue;
+    out.push({ name: match[2], start, end, closing, selfClosing: !closing && text[i - 1] === "/", gt: i });
+    opener.lastIndex = i + 1;
+  }
+  return out;
+}
+
+/** Files whose tags `autoCloseTagAt` closes — the ones Monaco's own HTML support does not reach. */
+export const AUTO_CLOSE_TAG_FILES = /\.(jsx|tsx|vue|svelte)$/i;
+
 let installed = false;
 
 export function installLinkedTags(monaco: typeof Monaco): void {

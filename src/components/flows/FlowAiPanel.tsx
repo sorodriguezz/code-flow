@@ -101,7 +101,8 @@ export function FlowAiPanel({ flowId, diff, onClose }: { flowId: string; diff: F
           value={prompt}
           onChange={(event) => setPrompt(event.target.value)}
           onKeyDown={(event) => {
-            // Enter asks, Shift+Enter breaks the line.
+            // Enter asks, Shift+Enter breaks the line. Not mid-composition (an IME's Enter).
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
             if (event.key === "Enter" && !event.shiftKey) {
               event.preventDefault();
               submit();

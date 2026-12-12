@@ -62,7 +62,9 @@ import { buttonClass } from "../common/Button";
 import { chipClass, fieldClass, tabCountClass, underlineStripClass, underlineTabClass } from "../common/recipes";
 import { Tooltip } from "../common/Tooltip";
 import { ContextMenu } from "../common/ContextMenu";
-import { HotspotsPanel, IssueDetail, exportReviewReport, onNewCode, useChangedLines, useHotspotsToReview } from "./ReviewerFindings";
+import { HotspotsPanel, IssueDetail, exportReviewReport, fixIssueWithAi, onNewCode, useChangedLines, useHotspotsToReview } from "./ReviewerFindings";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
+import { isTypingTarget } from "../../lib/keys";
 import { DepsPanel } from "../deps/DepsPanel";
 import { useDepsStore } from "../../state/depsStore";
 import { Segmented } from "../common/Segmented";
@@ -262,6 +264,35 @@ function ReviewScreen({ lead }: { lead: ReactNode }) {
     ];
   }, [run, commands.prepare, commands.build, commands.test]);
 
+  // ⌘Enter runs, Esc stops, ⌘⇧S opens the export menu — the toolbar's three buttons, with their
+  // conditions. Above the early return, as hooks must be.
+  const screenRoot = useRef<HTMLDivElement>(null);
+  const exportButton = useRef<HTMLButtonElement>(null);
+  useShortcutHandlers(
+    {
+      "reviewer.run": () => {
+        if (!project || running || !ready || busyElsewhere) return false;
+        void startRun(project)
+          .then(() => setStageFilter(null))
+          .catch((e: unknown) => {
+            const message = String(e);
+            pushErrorToast(message.startsWith("busy:") ? t("reviewer.busy") : message);
+          });
+      },
+      "reviewer.stop": (event) => {
+        // Escape in a field is the field's (clearing it, leaving it), never "stop the review".
+        if (!project || !running || isTypingTarget(event.target)) return false;
+        void cancel(project.id);
+      },
+      "reviewer.exportReport": () => {
+        if (!summary) return false;
+        const box = exportButton.current?.getBoundingClientRect();
+        setExportAt(box ? { x: box.left, y: box.bottom + 4 } : { x: 24, y: 64 });
+      },
+    },
+    { root: screenRoot },
+  );
+
   if (!project) return null;
 
   const onRun = async () => {
@@ -280,7 +311,7 @@ function ReviewScreen({ lead }: { lead: ReactNode }) {
       : null;
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-[var(--cf-surface)]">
+    <div ref={screenRoot} className="flex h-full min-h-0 flex-col bg-[var(--cf-surface)]">
       <div className="flex h-11 shrink-0 items-center gap-2 border-b border-[var(--cf-border)] px-3">
         {lead}
         <ServerChip />
@@ -319,6 +350,7 @@ function ReviewScreen({ lead }: { lead: ReactNode }) {
         {summary && (
           <Tooltip label={t("reviewer.report.export")}>
             <button
+              ref={exportButton}
               type="button"
               onClick={(event) => {
                 const box = event.currentTarget.getBoundingClientRect();
@@ -711,9 +743,53 @@ function IssuesPanel({
     return out;
   }, [issues]);
   const shown = quality === "all" ? issues : issues.filter((i) => i.quality === quality);
+
+  /**
+   * F8 / ⇧F8 walk the findings the way VS Code walks problems — opening each under its row, and
+   * round from the last to the first. Enter opens the open one's file at its line; ⌘I sends it to
+   * the chat to be fixed.
+   */
+  const panelRoot = useRef<HTMLDivElement>(null);
+  const step = (direction: 1 | -1) => {
+    if (shown.length === 0) return false;
+    const at = shown.findIndex((issue) => issue.key === open);
+    const next = at === -1 ? (direction === 1 ? 0 : shown.length - 1) : (at + direction + shown.length) % shown.length;
+    const key = shown[next].key;
+    setOpen(key);
+    requestAnimationFrame(() => {
+      const row = [...(panelRoot.current?.querySelectorAll<HTMLElement>("[data-finding]") ?? [])].find(
+        (el) => el.dataset.finding === key,
+      );
+      row?.scrollIntoView({ block: "nearest" });
+      row?.focus({ preventScroll: true });
+    });
+  };
+  const openIssue = () => shown.find((issue) => issue.key === open) ?? null;
+  useShortcutHandlers(
+    {
+      "reviewer.nextFinding": () => step(1),
+      "reviewer.prevFinding": () => step(-1),
+      "reviewer.openFinding": (event) => {
+        // Enter on a control is the control's — except on a finding's own row, where it opens it.
+        const target = event.target instanceof Element ? event.target : null;
+        const finding = target?.closest<HTMLElement>("[data-finding]");
+        if (!finding && target?.closest("button, a, input, textarea, select")) return false;
+        const issue = finding ? shown.find((i) => i.key === finding.dataset.finding) : openIssue();
+        if (!issue) return false;
+        useUiStore.getState().openInEditor(issue.path, issue.line ?? undefined);
+      },
+      "reviewer.fixWithAi": () => {
+        const issue = openIssue();
+        if (!issue) return false;
+        fixIssueWithAi(t, projectId, issue);
+      },
+    },
+    { root: panelRoot },
+  );
+
   if (!summary) return null;
   return (
-    <div>
+    <div ref={panelRoot}>
       <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--cf-border)] px-3 py-2">
         {(["all", "reliability", "security", "maintainability"] as const).map((key) => (
           <button
@@ -802,7 +878,7 @@ function IssueRow({
       <Tooltip label={`${t(QUALITY_LABEL[issue.quality])} · ${t(SEVERITY_LABEL[issue.severity])}`}>
         <Icon size={14} className="shrink-0" style={{ color: severityColor(issue.severity) }} />
       </Tooltip>
-      <button type="button" onClick={onToggle} aria-expanded={expanded} className="flex min-w-0 flex-1 flex-col text-left">
+      <button type="button" data-finding={issue.key} onClick={onToggle} aria-expanded={expanded} className="flex min-w-0 flex-1 flex-col text-left">
         <span className="truncate text-[13px] text-[var(--cf-text)]">{issue.message}</span>
         <span className="truncate text-[11px] text-[var(--cf-text-muted)]">
           <span className="font-mono">

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import Editor from "@monaco-editor/react";
 import { FileCode2, Loader2 } from "lucide-react";
 import { ApiModal, GhostButton, PrimaryButton } from "../api/ApiModal";
@@ -101,17 +102,11 @@ export function RemoteFileEditor({
     );
   }, [dirty, onClose, entry.name, t]);
 
-  // ⌘S / Ctrl+S saves while the dialog is up.
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
-        e.preventDefault();
-        void save();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [save]);
+  // ⌘S (Ctrl+S elsewhere) saves while the focus is in the dialog's body — the editor included, where
+  // the scope declared below outranks the code's own ⌘S. A registry command rather than a
+  // capture-phase listener of its own, which took ⌃S on the Mac too and could not be rebound.
+  const bodyRef = useRef<HTMLDivElement>(null);
+  useShortcutHandlers({ "remote.saveFile": () => void save() }, { root: bodyRef });
 
   return (
     <ApiModal
@@ -132,7 +127,7 @@ export function RemoteFileEditor({
         </div>
       }
     >
-      <div className="min-h-0 flex-1 overflow-hidden p-4">
+      <div ref={bodyRef} data-shortcut-scope="remoteFileEditor" className="min-h-0 flex-1 overflow-hidden p-4">
         <div className="h-full overflow-hidden rounded-md border border-[var(--cf-border)]">
           {text === null ? (
             <div className="flex h-full items-center justify-center">
@@ -146,6 +141,9 @@ export function RemoteFileEditor({
               language={languageForPath(entry.name)}
               value={text}
               onChange={(value) => setText(value ?? "")}
+              // The caret in the file at once: it is what the dialog is for, and ⌘S is live from
+              // inside it (see `remoteFileEditor` above).
+              onMount={(editor) => editor.focus()}
               theme={monacoTheme}
               options={{
                 ...OVERFLOW_SAFE_OPTIONS,

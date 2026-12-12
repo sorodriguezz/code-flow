@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { isModClick } from "../../lib/keys";
 import { ArrowDown, ArrowUp } from "lucide-react";
 import { Checkbox } from "./Checkbox";
 import { ColumnResizer, MIN_COLUMN_WIDTH, measureText, useRowSweep } from "./gridBits";
@@ -381,7 +382,7 @@ export function DataGrid<T>({
                           if ((e.target as HTMLElement).closest("button")) return;
                           onSelectRow(index, {
                             range: e.shiftKey,
-                            toggle: e.metaKey || e.ctrlKey,
+                            toggle: isModClick(e),
                           });
                         }
                       : undefined
@@ -417,8 +418,8 @@ export function DataGrid<T>({
                       // sweep can't work off the rows themselves, because this grid only renders the
                       // ones near the viewport and a drag would fall through the gaps.
                       onPointerDown={(e) => {
-                        onSelectRow(index, { range: e.shiftKey, toggle: e.metaKey || e.ctrlKey });
-                        if (!e.shiftKey) sweep.start(e, index, e.metaKey || e.ctrlKey);
+                        onSelectRow(index, { range: e.shiftKey, toggle: isModClick(e) });
+                        if (!e.shiftKey) sweep.start(e, index, isModClick(e));
                       }}
                       // The one keyboard route into a row, and it is here because the row itself is
                       // no longer focusable: a windowed row is a `div` that unmounts when it scrolls

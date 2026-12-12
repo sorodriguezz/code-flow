@@ -9,13 +9,15 @@ import type {
 } from "monaco-editor";
 import type { Monaco } from "@monaco-editor/react";
 import { listDir } from "../../lib/tauri/commands";
-import { onLspDiagnostics, onLspExited, onLspRefresh, onLspSlept } from "../../lib/tauri/events";
+import { onLspApplyEdit, onLspDiagnostics, onLspExited, onLspRefresh, onLspSlept } from "../../lib/tauri/events";
 import { relPathFromModelUri } from "../../lib/editorModel";
 import { onEditorReturn } from "../../lib/editorReturn";
 import { LANGUAGE_SERVERS, NATIVE_TYPESCRIPT, lspLanguageOf, monacoLanguageOf } from "../../lib/lsp/servers";
 import { TS_LANGUAGES } from "../../lib/tsserver";
 import {
   askAll,
+  askEach,
+  capabilitiesOf,
   currentProjectId,
   currentRepoPath,
   forgetSession,
@@ -26,6 +28,7 @@ import {
   isAsleep,
   onSessionsChanged,
   onSlept,
+  requestTo,
   sleep,
   startForProject,
   syncChange,
@@ -58,6 +61,20 @@ import {
   type LspWorkspaceEdit,
 } from "../../lib/lsp/protocol";
 import { planLspEdit } from "../../lib/workspaceEdit";
+import {
+  answerApplyEdit,
+  diagnosticsAt,
+  forgetDiagnostics,
+  isBareCommand,
+  rememberDiagnostics,
+  runCodeAction,
+  executeServerCommand,
+  type LspCodeAction,
+  type LspCommand,
+} from "../../lib/lsp/codeActions";
+import { lensActionFor, type LensAction } from "../../lib/lsp/lensCommands";
+import { remapSemanticTokens, SEMANTIC_LEGEND, type ServerLegend } from "../../lib/lsp/semanticTokens";
+import { useTerminalStore } from "../../state/terminalStore";
 import { reportSoon, useProblemsStore } from "../../state/problemsStore";
 import { applyRename } from "./renameFlow";
 
@@ -479,6 +496,12 @@ function installProviders(monaco: Monaco): void {
  * formatter was *the* formatter for TypeScript, CSS and HTML — Tailwind claims those and formats
  * none of them — so ⇧⌥F formatted nothing; and a rename that no server could answer returned "no
  * edits", which stopped Monaco before it reached tsserver's.
+ *
+ * The providers added since follow the same rule for the same reason or a cheaper one: code actions,
+ * semantic tokens, folding, selection ranges, colours, links and code lenses are each registered only
+ * where a running server declared them — folding and semantic tokens are also "first provider wins"
+ * in Monaco, and the rest would otherwise send a request per cursor move to servers that answer
+ * nothing.
  */
 let capabilityScopedInstalled = false;
 
@@ -537,11 +560,8 @@ function installCapabilityScoped(monaco: Monaco): void {
     },
   };
 
-  const registered: Record<"rename" | "format", { languages: string; disposable: IDisposable } | null> = {
-    rename: null,
-    format: null,
-  };
-  const scope = (slot: "rename" | "format", capability: string, register: (languages: string[]) => IDisposable) => {
+  const registered: Record<string, { languages: string; disposable: IDisposable } | null> = {};
+  const scope = (slot: string, capability: string, register: (languages: string[]) => IDisposable) => {
     const languages = languagesServedWith(capability);
     const key = languages.join(",");
     if (registered[slot]?.languages === key) return;
@@ -553,9 +573,418 @@ function installCapabilityScoped(monaco: Monaco): void {
     scope("format", "documentFormattingProvider", (ids) =>
       monaco.languages.registerDocumentFormattingEditProvider(ids, formattingProvider),
     );
+    scope("codeAction", "codeActionProvider", (ids) =>
+      monaco.languages.registerCodeActionProvider(ids, codeActionProvider, {
+        providedCodeActionKinds: [
+          "quickfix",
+          "refactor",
+          "refactor.extract",
+          "refactor.inline",
+          "refactor.rewrite",
+          "source",
+          "source.organizeImports",
+          "source.fixAll",
+        ],
+      }),
+    );
+    scope("semanticTokens", "semanticTokensProvider", (ids) =>
+      monaco.languages.registerDocumentSemanticTokensProvider(ids, semanticTokensProvider),
+    );
+    scope("folding", "foldingRangeProvider", (ids) => monaco.languages.registerFoldingRangeProvider(ids, foldingProvider));
+    scope("selection", "selectionRangeProvider", (ids) =>
+      monaco.languages.registerSelectionRangeProvider(ids, selectionRangeProvider),
+    );
+    scope("color", "colorProvider", (ids) => monaco.languages.registerColorProvider(ids, colorProvider));
+    scope("links", "documentLinkProvider", (ids) => monaco.languages.registerLinkProvider(ids, linkProvider));
+    scope("codeLens", "codeLensProvider", (ids) => monaco.languages.registerCodeLensProvider(ids, codeLensProvider));
   };
+  installEditorFeatures(monaco);
+  const codeActionProvider = codeActionProviderFor();
+  const semanticTokensProvider = semanticTokensProviderFor(monaco);
+  const foldingProvider = foldingProviderFor(monaco);
+  const selectionRangeProvider = selectionRangeProviderFor();
+  const colorProvider = colorProviderFor();
+  const linkProvider = linkProviderFor(monaco);
+  const codeLensProvider = codeLensProviderFor(monaco);
   refresh();
   onSessionsChanged(refresh);
+}
+
+/** The first running server for this file's language that declared `capability` — for the features
+ *  whose answers cannot be merged (one server's tokens, one server's folding). */
+function firstSessionWith(language: string, capability: string): string | null {
+  return sessionsForLanguage(language).find((session) => Boolean(session.capabilities?.[capability]))?.id ?? null;
+}
+
+/**
+ * Commands the providers below hand to Monaco, and the editor option semantic colouring needs.
+ *
+ * Registered with `monaco.editor.registerCommand` — global, where a code action's or a lens's click
+ * is resolved (an editor-scoped `addCommand` is not found from a provider; see `usePackageJsonLens`).
+ */
+function installEditorFeatures(monaco: Monaco): void {
+  monaco.editor.registerCommand("cf.lsp.codeAction", (_accessor: unknown, sessionId: string, item: LspCodeAction | LspCommand) => {
+    void runCodeAction(sessionId, item);
+  });
+  monaco.editor.registerCommand("cf.lsp.executeCommand", (_accessor: unknown, sessionId: string, command: LspCommand) => {
+    void executeServerCommand(sessionId, command);
+  });
+  monaco.editor.registerCommand(
+    "cf.lsp.runInTerminal",
+    (_accessor: unknown, action: Extract<LensAction, { kind: "cargo" }>) => {
+      const projectId = currentProjectId();
+      const repoPath = currentRepoPath();
+      if (!projectId || !repoPath) return;
+      void useTerminalStore.getState().runCommand(projectId, {
+        cwd: action.cwd ?? repoPath,
+        command: action.commandLine,
+        // One terminal per runnable: running the same test again reuses it instead of opening a
+        // new shell each click.
+        reuseKey: `lsp-run:${action.label}`,
+        title: action.label,
+      });
+    },
+  );
+  /**
+   * Semantic colouring is off in Monaco's standalone build unless asked for: its themes report
+   * `semanticHighlighting: false` and the editor defers to them (`semanticTokensConfig`). The option
+   * lands in the editor's shared configuration, so any one editor turning it on turns it on for all;
+   * every one created is told anyway, which costs nothing and survives a configuration reset.
+   */
+  const enable = (editor: MonacoEditorNS.ICodeEditor) =>
+    editor.updateOptions({ "semanticHighlighting.enabled": true } as MonacoEditorNS.IEditorOptions);
+  for (const editor of monaco.editor.getEditors()) enable(editor);
+  monaco.editor.onDidCreateEditor(enable);
+}
+
+/**
+ * Quick fixes, refactors and source actions — the light bulb.
+ *
+ * Asked of every server that offers them, each with the diagnostics *it* published (see
+ * `lib/lsp/codeActions`), and every answer reaches Monaco as the `cf.lsp.codeAction` command: the
+ * edit is applied by this editor, never by Monaco's model-only bulk edit.
+ */
+function codeActionProviderFor(): languages.CodeActionProvider {
+  return {
+    provideCodeActions: async (model, range, context, token) => {
+      const none = { actions: [], dispose: () => {} };
+      const file = fileOf(model);
+      if (!file) return none;
+      const lspRange = toLspRange(range);
+      const only = context.only ? [context.only] : undefined;
+      const targets = sessionsForLanguage(file.language).filter((session) => Boolean(session.capabilities?.codeActionProvider));
+      const answers = await Promise.all(
+        targets.map(async (session) => ({
+          sessionId: session.id,
+          items:
+            (await requestTo<(LspCodeAction | LspCommand)[]>(session.id, "textDocument/codeAction", {
+              textDocument: { uri: file.uri },
+              range: lspRange,
+              context: {
+                diagnostics: diagnosticsAt(session.id, file.uri, lspRange),
+                only,
+                // Monaco's trigger and LSP's share their numbers: 1 invoked, 2 automatic.
+                triggerKind: context.trigger,
+              },
+            })) ?? [],
+        })),
+      );
+      if (token.isCancellationRequested) return none;
+      const markers = context.markers ?? [];
+      const actions = answers.flatMap(({ sessionId, items }) =>
+        items.flatMap((item): languages.CodeAction[] => {
+          if (!item?.title) return [];
+          const command = { id: "cf.lsp.codeAction", title: item.title, arguments: [sessionId, item] };
+          if (isBareCommand(item)) return [{ title: item.title, command }];
+          const diagnostics = (item.diagnostics ?? []).flatMap((diagnostic) => {
+            const marker = markers.find(
+              (candidate) =>
+                candidate.message === diagnostic.message &&
+                candidate.startLineNumber === diagnostic.range.start.line + 1 &&
+                candidate.startColumn === diagnostic.range.start.character + 1,
+            );
+            return marker ? [marker] : [];
+          });
+          return [
+            {
+              title: item.title,
+              kind: item.kind,
+              isPreferred: item.isPreferred,
+              disabled: item.disabled?.reason,
+              diagnostics: diagnostics.length > 0 ? diagnostics : undefined,
+              command,
+            },
+          ];
+        }),
+      );
+      return { actions, dispose: () => {} };
+    },
+  };
+}
+
+/**
+ * Colours by what a name is — a type, a parameter, a macro — from the server's semantic tokens,
+ * re-encoded into the editor's legend (`lib/lsp/semanticTokens`). One server per file: two servers'
+ * tokens over the same text would fight token by token.
+ */
+function semanticTokensProviderFor(monaco: Monaco): languages.DocumentSemanticTokensProvider {
+  const changed = new monaco.Emitter<void>();
+  onSessionsChanged(() => changed.fire());
+  void onLspRefresh((event) => {
+    if (event.what === "semanticTokens") changed.fire();
+  });
+  return {
+    onDidChange: changed.event,
+    getLegend: () => SEMANTIC_LEGEND,
+    provideDocumentSemanticTokens: async (model, _lastResultId, token) => {
+      const file = fileOf(model);
+      if (!file) return null;
+      const sessionId = firstSessionWith(file.language, "semanticTokensProvider");
+      if (!sessionId) return null;
+      const provider = capabilitiesOf(sessionId)?.semanticTokensProvider as { legend?: ServerLegend; full?: unknown } | undefined;
+      if (!provider?.legend || !provider.full) return null;
+      const answer = await requestTo<{ data?: number[] }>(sessionId, "textDocument/semanticTokens/full", {
+        textDocument: { uri: file.uri },
+      });
+      if (token.isCancellationRequested || !answer?.data) return null;
+      return { data: remapSemanticTokens(answer.data, provider.legend) };
+    },
+    releaseDocumentSemanticTokens: () => {},
+  };
+}
+
+/** Folding from the server — a Rust `impl`, a Python block, a Go import group — over the
+ *  indentation guess Monaco makes when no provider answers. */
+function foldingProviderFor(monaco: Monaco): languages.FoldingRangeProvider {
+  return {
+    provideFoldingRanges: async (model, _context, token) => {
+      const file = fileOf(model);
+      if (!file) return null;
+      const sessionId = firstSessionWith(file.language, "foldingRangeProvider");
+      if (!sessionId) return null;
+      const answer = await requestTo<{ startLine: number; endLine: number; kind?: string }[]>(
+        sessionId,
+        "textDocument/foldingRange",
+        { textDocument: { uri: file.uri } },
+      );
+      if (token.isCancellationRequested || !answer?.length) return null;
+      return answer
+        .filter((range) => range.endLine > range.startLine)
+        .map((range) => ({
+          start: range.startLine + 1,
+          end: range.endLine + 1,
+          kind: range.kind ? monaco.languages.FoldingRangeKind.fromValue(range.kind) : undefined,
+        }));
+    },
+  };
+}
+
+/** Expand / shrink selection (⌃⇧→ / ⌃⇧←) by the language's own syntax: word, expression,
+ *  statement, block, function. */
+function selectionRangeProviderFor(): languages.SelectionRangeProvider {
+  type LspSelectionRange = { range: LspRange; parent?: LspSelectionRange };
+  return {
+    provideSelectionRanges: async (model, positions, token) => {
+      const file = fileOf(model);
+      if (!file) return null;
+      const [answer] = await askAll<LspSelectionRange[]>(
+        file.language,
+        "textDocument/selectionRange",
+        { textDocument: { uri: file.uri }, positions: positions.map(toLspPosition) },
+        "selectionRangeProvider",
+      );
+      if (token.isCancellationRequested || !answer) return null;
+      return answer.map((chain) => {
+        const ranges: languages.SelectionRange[] = [];
+        for (let link: LspSelectionRange | undefined = chain; link; link = link.parent) {
+          ranges.push({ range: toMonacoRange(link.range) });
+        }
+        return ranges;
+      });
+    },
+  };
+}
+
+/** Colour swatches beside the colours the server recognises — Tailwind's class names, a CSS
+ *  variable — and the picker's formats when one is clicked. */
+function colorProviderFor(): languages.DocumentColorProvider {
+  type LspColor = { red: number; green: number; blue: number; alpha: number };
+  return {
+    provideDocumentColors: async (model, token) => {
+      const file = fileOf(model);
+      if (!file) return [];
+      const answers = await askAll<{ range: LspRange; color: LspColor }[]>(
+        file.language,
+        "textDocument/documentColor",
+        { textDocument: { uri: file.uri } },
+        "colorProvider",
+      );
+      if (token.isCancellationRequested) return [];
+      return answers.flat().map((info) => ({ range: toMonacoRange(info.range), color: info.color }));
+    },
+    provideColorPresentations: async (model, info, token) => {
+      const file = fileOf(model);
+      if (!file) return [];
+      const [answer] = await askAll<{ label: string; textEdit?: LspTextEdit; additionalTextEdits?: LspTextEdit[] }[]>(
+        file.language,
+        "textDocument/colorPresentation",
+        { textDocument: { uri: file.uri }, color: info.color, range: toLspRange(info.range) },
+        "colorProvider",
+      );
+      if (token.isCancellationRequested || !answer) return [];
+      return answer.map((presentation) => ({
+        label: presentation.label,
+        textEdit: presentation.textEdit
+          ? { range: toMonacoRange(presentation.textEdit.range), text: presentation.textEdit.newText }
+          : undefined,
+        additionalTextEdits: presentation.additionalTextEdits?.map((edit) => ({
+          range: toMonacoRange(edit.range),
+          text: edit.newText,
+        })),
+      }));
+    },
+  };
+}
+
+/**
+ * Links the server finds in the code — a URL in a comment, a path in an `import`, a crate in
+ * `Cargo.toml`. A `file://` target inside the repository becomes the file's own model address, which
+ * the editor's opener knows how to open; one outside it is dropped (nothing here can open it).
+ */
+function linkProviderFor(monaco: Monaco): languages.LinkProvider {
+  type LspLink = { range: LspRange; target?: string; tooltip?: string; data?: unknown };
+  const urlOf = (target: string | undefined) => {
+    if (!target) return undefined;
+    if (!target.startsWith("file://")) return /^https?:\/\//.test(target) ? target : undefined;
+    const projectId = currentProjectId();
+    const repoPath = currentRepoPath();
+    if (!projectId || !repoPath) return undefined;
+    return modelUriFor(monaco, projectId, repoPath, target.replace(/#.*$/, "")) ?? undefined;
+  };
+  return {
+    provideLinks: async (model, token) => {
+      const file = fileOf(model);
+      if (!file) return { links: [] };
+      const answers = await askEach<LspLink[]>(
+        file.language,
+        "textDocument/documentLink",
+        { textDocument: { uri: file.uri } },
+        "documentLinkProvider",
+      );
+      if (token.isCancellationRequested) return { links: [] };
+      const links = answers.flatMap(({ sessionId, answer }) =>
+        answer.flatMap((link) => {
+          const url = urlOf(link.target);
+          // No target yet: resolved on hover, from the server that found it.
+          if (!url && link.target) return [];
+          return [
+            {
+              range: toMonacoRange(link.range),
+              url,
+              tooltip: link.tooltip,
+              _lsp: link,
+              _session: sessionId,
+            } as languages.ILink & { _lsp: LspLink; _session: string },
+          ];
+        }),
+      );
+      return { links };
+    },
+    resolveLink: async (link) => {
+      const carried = link as languages.ILink & { _lsp?: LspLink; _session?: string };
+      if (carried.url || !carried._lsp || !carried._session) return link;
+      const resolved = await requestTo<LspLink>(carried._session, "documentLink/resolve", carried._lsp);
+      const url = urlOf(resolved?.target);
+      return url ? { ...link, url } : null;
+    },
+  };
+}
+
+/**
+ * Lenses the server draws over the code — rust-analyzer's "▶ Run" and "N implementations", gopls'
+ * module actions. Each lens's command is mapped to something this editor can carry out
+ * (`lib/lsp/lensCommands`), and a lens whose command cannot be is not drawn.
+ */
+function codeLensProviderFor(monaco: Monaco): languages.CodeLensProvider {
+  type LspLens = { range: LspRange; command?: LspCommand; data?: unknown };
+  const changed = new monaco.Emitter<languages.CodeLensProvider>();
+  void onLspRefresh((event) => {
+    if (event.what === "codeLens") changed.fire(provider);
+  });
+  onSessionsChanged(() => changed.fire(provider));
+
+  const serverCommands = (sessionId: string): string[] => {
+    const provider = capabilitiesOf(sessionId)?.executeCommandProvider as { commands?: string[] } | undefined;
+    return provider?.commands ?? [];
+  };
+  const toMonaco = (sessionId: string, lens: LspLens): languages.Command | null => {
+    const action = lensActionFor(lens.command, serverCommands(sessionId));
+    if (!action || !lens.command) return null;
+    const title = lens.command.title;
+    switch (action.kind) {
+      case "server":
+        return { id: "cf.lsp.executeCommand", title, arguments: [sessionId, action.command] };
+      case "cargo":
+        return { id: "cf.lsp.runInTerminal", title, arguments: [action] };
+      case "references": {
+        const projectId = currentProjectId();
+        const repoPath = currentRepoPath();
+        if (!projectId || !repoPath) return null;
+        const uri = modelUriFor(monaco, projectId, repoPath, action.uri);
+        if (!uri) return null;
+        const locations = action.locations.flatMap((location) => {
+          const target = modelUriFor(monaco, projectId, repoPath, location.uri);
+          return target ? [{ uri: target, range: toMonacoRange(location.range as LspRange) }] : [];
+        });
+        return {
+          id: "editor.action.showReferences",
+          title,
+          arguments: [uri, { lineNumber: action.position.line + 1, column: action.position.character + 1 }, locations],
+        };
+      }
+    }
+  };
+
+  const provider: languages.CodeLensProvider = {
+    onDidChange: changed.event,
+    provideCodeLenses: async (model, token) => {
+      const none = { lenses: [], dispose: () => {} };
+      const file = fileOf(model);
+      if (!file) return none;
+      const answers = await askEach<LspLens[]>(
+        file.language,
+        "textDocument/codeLens",
+        { textDocument: { uri: file.uri } },
+        "codeLensProvider",
+      );
+      if (token.isCancellationRequested) return none;
+      const lenses = answers.flatMap(({ sessionId, answer }) =>
+        answer.flatMap((lens) => {
+          if (!lens?.range) return [];
+          if (lens.command) {
+            const command = toMonaco(sessionId, lens);
+            return command ? [{ range: toMonacoRange(lens.range), command }] : [];
+          }
+          // Unresolved: kept only when the server can resolve it, and resolved below.
+          const lensProvider = capabilitiesOf(sessionId)?.codeLensProvider as { resolveProvider?: boolean } | undefined;
+          if (!lensProvider?.resolveProvider) return [];
+          return [{ range: toMonacoRange(lens.range), _lsp: lens, _session: sessionId } as languages.CodeLens];
+        }),
+      );
+      return { lenses, dispose: () => {} };
+    },
+    resolveCodeLens: async (_model, lens, token) => {
+      const carried = lens as languages.CodeLens & { _lsp?: LspLens; _session?: string };
+      if (lens.command || !carried._lsp || !carried._session) return lens;
+      const resolved = await requestTo<LspLens>(carried._session, "codeLens/resolve", carried._lsp);
+      if (token.isCancellationRequested || !resolved) return lens;
+      const command = toMonaco(carried._session, resolved);
+      // A command this editor cannot carry out: the lens resolves to nothing, never to a link that
+      // does nothing when pressed.
+      return { ...lens, command: command ?? { id: "", title: "" } };
+    },
+  };
+  return provider;
 }
 
 /**
@@ -740,6 +1169,7 @@ function installDiagnostics(monaco: Monaco): void {
     // Into the Problems panel first, and for every file — open or not. A server that checks the
     // whole workspace (rust-analyzer after `cargo check`, gopls per package) reports files nobody
     // has open, and those have no model below to carry a marker.
+    rememberDiagnostics(event.session_id, event.uri, event.diagnostics as LspDiagnostic[]);
     const relPath = relPathFromFileUri(repoPath, event.uri);
     if (relPath) {
       reportSoon(
@@ -789,6 +1219,9 @@ function installDiagnostics(monaco: Monaco): void {
   });
 
   void onLspSlept((event) => sleep(event.project_id));
+  // An edit a server's command asked for (Pyright's organize imports, a gopls fix) — applied the way
+  // a rename is, and answered so the server stops waiting.
+  void onLspApplyEdit((event) => void answerApplyEdit(event));
   // Closed for going unused, and the user is back in the editor: started again before the first
   // hover goes unanswered, rather than on the first edit.
   onEditorReturn(() => {
@@ -796,6 +1229,7 @@ function installDiagnostics(monaco: Monaco): void {
   });
   void onLspExited((event) => {
     forgetSession(event.session_id);
+    forgetDiagnostics(event.session_id);
     // A server that is gone vouches for nothing it said.
     useProblemsStore.getState().forget(`lsp:${event.session_id}`);
   });

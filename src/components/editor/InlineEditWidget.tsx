@@ -175,6 +175,8 @@ export function InlineEditWidget({
           value={instruction}
           onChange={(e) => setInstruction(e.target.value)}
           onKeyDown={(e) => {
+            // An IME composing (Japanese, Chinese, accented input) confirms with Enter — not a send.
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
               void submit();

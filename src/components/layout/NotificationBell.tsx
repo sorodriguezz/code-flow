@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
+import { useShortcutHint } from "../../lib/useShortcutHint";
 import { createPortal } from "react-dom";
 import { motion, useReducedMotionConfig } from "framer-motion";
 import { ArrowRight, Bell, Trash2, Volume2, VolumeX, X } from "lucide-react";
@@ -136,6 +138,7 @@ export function NotificationBell() {
   const panelRef = useRef<HTMLDivElement>(null);
   const reduceMotion = useReducedMotionConfig();
   const [open, setOpen] = useState(false);
+  const shortcutHint = useShortcutHint();
   const [pos, setPos] = useState<{ bottom: number; right: number; maxHeight: number } | null>(null);
 
   const unseen = items.reduce((n, item) => n + (item.seen ? 0 : 1), 0);
@@ -227,6 +230,14 @@ export function NotificationBell() {
   );
   useDismissOnOutside(open, dismiss, [triggerRef, panelRef]);
 
+  // ⌥⌘N (Ctrl+Alt+N): the bell from the keyboard — the same toggle as a click on it.
+  useShortcutHandlers({
+    "shell.notifications": () => {
+      if (open) close();
+      else setOpen(true);
+    },
+  });
+
   return (
     <>
       <button
@@ -236,7 +247,7 @@ export function NotificationBell() {
         aria-expanded={open}
         aria-label={label}
         data-tour="notification-bell"
-        title={label}
+        title={shortcutHint("shell.notifications", label)}
         onClick={() => (open ? close() : setOpen(true))}
         className={`relative flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-md hover:bg-[var(--cf-hover)] ${
           open ? "text-[var(--cf-accent)]" : "text-[var(--cf-text-muted)] hover:text-[var(--cf-text)]"

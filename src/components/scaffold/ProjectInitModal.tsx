@@ -10,6 +10,7 @@ import { startTerminalRouter } from "../../state/terminalStore";
 import { pushErrorToast } from "../../state/toastStore";
 import { confirmAction } from "../../state/confirmStore";
 import { useFocusTrap } from "../../lib/useFocusTrap";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import { currentPlatform } from "../../lib/platform";
 import { onTerminalExit } from "../../lib/tauri/events";
 import { closeTerminal, defaultCloneDir, revealInFileManager } from "../../lib/tauri/commands";
@@ -681,6 +682,9 @@ export function ProjectInitModal({ onClose }: { onClose: () => void }) {
     backToForm();
   };
 
+  // ⌘Enter is «Crear» from anywhere in the form (scope `scaffold`, on the dialog while it is a form).
+  useShortcutHandlers({ "scaffold.create": () => void create() }, { root: panelRef, enabled: phase.kind === "form" });
+
   // Escape closes the form; while something runs, the terminal owns the keyboard.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -732,6 +736,7 @@ export function ProjectInitModal({ onClose }: { onClose: () => void }) {
         aria-modal="true"
         aria-label={t("scaffold.title")}
         tabIndex={-1}
+        data-shortcut-scope={phase.kind === "form" ? "scaffold" : undefined}
         data-tour="scaffold-dialog"
         className="cf-fade-in flex h-[min(900px,90vh)] w-[min(1280px,92vw)] flex-col overflow-hidden rounded-[14px] border border-[var(--cf-border)] bg-[var(--cf-surface)] shadow-[var(--cf-shadow-modal)]"
       >

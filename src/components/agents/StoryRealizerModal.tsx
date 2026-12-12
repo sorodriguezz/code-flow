@@ -20,6 +20,7 @@ import { pushErrorToast } from "../../state/toastStore";
 import { useT } from "../../state/languageStore";
 import type { BoardWorkItem, NewStoryWorkItem } from "../../types/domain";
 import { fieldClass } from "../common/recipes";
+import { isImeKey } from "../chat/chatKeys";
 
 /** Mirrors `queries::MAX_CHAIN_REPOS`, halved by `create_story_chain`'s row budget: a story run is
  * two passes per repository. */
@@ -255,7 +256,7 @@ export function StoryRealizerModal({
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter") {
+                if (e.key === "Enter" && !isImeKey(e)) {
                   e.preventDefault();
                   void load();
                 }

@@ -483,6 +483,55 @@ export async function askAll<T>(
   return answers.filter((answer): answer is T => answer !== null && answer !== undefined);
 }
 
+/**
+ * `askAll`, keeping who answered. For the requests whose follow-up has to go back to the same server
+ * — a code action resolved or executed, a code lens resolved — which a merged list forgets.
+ */
+export async function askEach<T>(
+  language: string,
+  method: string,
+  params: unknown,
+  capability?: string,
+): Promise<{ sessionId: string; answer: T }[]> {
+  const targets = sessionsForLanguage(language).filter(
+    (session) => !capability || Boolean(session.capabilities?.[capability]),
+  );
+  const answers: ({ sessionId: string; answer: T } | null)[] = await Promise.all(
+    targets.map(async (session): Promise<{ sessionId: string; answer: T } | null> => {
+      const answer: T | null = await lspRequest<T>(session.id, method, params).catch(() => null);
+      return answer === null || answer === undefined ? null : { sessionId: session.id, answer };
+    }),
+  );
+  return answers.filter((entry): entry is { sessionId: string; answer: T } => entry !== null);
+}
+
+/** One request to one running server — `null` when it is gone, failed or timed out. */
+export async function requestTo<T>(sessionId: string, method: string, params: unknown): Promise<T | null> {
+  if (!sessions.has(sessionId)) return null;
+  return lspRequest<T>(sessionId, method, params).catch(() => null);
+}
+
+/** What a running server declared in its `initialize` answer, or `null` when it is not running. */
+export function capabilitiesOf(sessionId: string): Record<string, unknown> | null {
+  return sessions.get(sessionId)?.capabilities ?? null;
+}
+
+/** Every running session of the open project, with the catalogue id of its server — for the
+ *  requests that are about the workspace rather than one file (`workspace/symbol`). */
+export function runningSessions(): { id: string; serverId: string; capabilities: Record<string, unknown> }[] {
+  return [...sessions.values()].map((session) => ({
+    id: session.id,
+    serverId: session.server.id,
+    capabilities: session.capabilities,
+  }));
+}
+
+/** Whether this window starts and owns the servers, rather than joining the main window's. Edits a
+ *  server asks the client to make (`workspace/applyEdit`) are applied by the owner only. */
+export function ownsServers(): boolean {
+  return !joinOnly;
+}
+
 /** The `file://` URI for a repo-relative path in the open project. */
 export function uriFor(relPath: string): string | null {
   return context ? fileUriFor(context.repoPath, relPath) : null;

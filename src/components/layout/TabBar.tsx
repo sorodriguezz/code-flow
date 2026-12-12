@@ -10,7 +10,9 @@ import { ActiveMarker, ActivePill } from "../common/ActivePill";
 import { Kbd } from "../common/Button";
 import { Tooltip } from "../common/Tooltip";
 import { useT } from "../../state/languageStore";
-import { useShortcutChord } from "../../lib/useShortcutHint";
+import { useShortcutsStore } from "../../state/shortcutsStore";
+import { chordLabel } from "../../lib/keys";
+import { heldBadge, positionalBinding, useHeldHint } from "../../lib/positionalHints";
 import { monogram, monogramStyle } from "../../lib/monogram";
 import type { ShortcutId } from "../../lib/shortcuts";
 import type { TranslationKey } from "../../lib/i18n/translations";
@@ -91,9 +93,12 @@ function TabButton({ tab, active, badge, dot, reorder, index }: {
 }) {
   const setActiveView = useUiStore((s) => s.setActiveView);
   const t = useT();
-  const chord = useShortcutChord();
+  const overrides = useShortcutsStore((s) => s.overrides);
+  const held = useHeldHint();
   const Icon = tab.icon;
-  const key = chord(tab.shortcut);
+  // The key that reaches it: its own, if the user gave it one, else ⌘ and where it sits (`tab.N`).
+  const binding = positionalBinding(tab.shortcut, "tab", index + 1, overrides);
+  const key = binding ? chordLabel(binding) : null;
 
   return (
     <Tooltip label={t(tab.labelKey)} description={t("tabbar.reorderHint")}
@@ -116,6 +121,15 @@ function TabButton({ tab, active, badge, dot, reorder, index }: {
         }`}
       >
         {reorder.arming === tab.id && <HoldProgress shape="bar" />}
+        {/* ⌘ held for a moment: the number that opens it, the way browsers and editors show theirs. */}
+        {held === "tabs" && binding && !reorder.drag && (
+          <span
+            aria-hidden
+            className="pointer-events-none absolute -right-1 -top-1 z-[4] flex h-[16px] min-w-[16px] items-center justify-center rounded-[5px] bg-[var(--cf-accent-fill)] px-1 text-[10.5px] font-semibold leading-none text-[var(--cf-on-accent,#fff)] shadow-[0_1px_3px_rgba(0,0,0,0.3)]"
+          >
+            {heldBadge(binding, "tabs")}
+          </span>
+        )}
         {/* The same lifted sheet the active project and the active app wear: one way to say
             "selected" across the frame. */}
         {active && <ActivePill layoutId="cf-tab-pill" variant="raised" />}

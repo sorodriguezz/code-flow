@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import {
   BookText,
   Bug,
@@ -2808,6 +2809,16 @@ export function WorkItemReviewView() {
     if (org) void setSetting(`hu_review_search_project:${org}`, name).catch(() => {});
   };
 
+  // ⌘N and ⌘F both go to the lookup box: a new review starts there, and it is the mode's search.
+  const root = useRef<HTMLDivElement>(null);
+  const focusLookup = () => {
+    const field = root.current?.querySelector<HTMLInputElement>('input[role="combobox"]');
+    if (!field) return false;
+    field.focus();
+    field.select();
+  };
+  useShortcutHandlers({ "stories.new": focusLookup, "stories.find": focusLookup }, { root });
+
   const isBug = item ? kindOf(item.work_item_type) === "bug" : false;
   const TypeIcon = isBug ? Bug : FileText;
   const anyRunning = Object.keys(running).length > 0;
@@ -2849,7 +2860,7 @@ export function WorkItemReviewView() {
 
   return (
     // `flex-1`, not `h-full`: this is one child of the stories view's column, under the tab strip.
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--cf-surface)]">
+    <div ref={root} className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--cf-surface)]">
       {/* 1 — what to load */}
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[var(--cf-border)] px-3 py-2">
         {orgs.length === 0 ? (

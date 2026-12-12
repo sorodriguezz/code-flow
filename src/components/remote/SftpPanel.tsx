@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import {
   ArrowLeft,
   ArrowRight,
@@ -246,10 +247,24 @@ export function SftpPanel({ hostId, root = "", title }: SftpPanelProps) {
     }
   };
 
+  // ⌘U uploads the file picked on the local side — the → between the panes.
+  const panelRef = useRef<HTMLDivElement>(null);
+  useShortcutHandlers(
+    {
+      "remote.sftpUpload": () => {
+        if (!localPick || busy) return false;
+        void transfer("up", localPick);
+      },
+    },
+    { root: panelRef },
+  );
+
   if (!host) return <EmptyState icon={Server} title={t("remote.hostGone")} />;
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    // The SFTP keys' scope (`remote.sftp`): ⌘↑, ⌘⇧N, ⌘U. Focusable as a whole, so a click on a
+    // pane's chrome keeps them live.
+    <div ref={panelRef} data-shortcut-scope="remote.sftp" tabIndex={-1} className="flex h-full min-h-0 flex-col outline-none">
       <div className="flex min-h-0 flex-1">
       <div style={{ width }} className="flex min-w-0 shrink-0 flex-col">
         <FilePane
@@ -458,9 +473,32 @@ function FilePane({
 }) {
   const t = useT();
   const press = useRef<{ x: number; y: number; entry: RemoteFile } | null>(null);
+  const paneRef = useRef<HTMLDivElement>(null);
+  const makeDir = () =>
+    onMakeDir &&
+    void promptAction(t("remote.sftpNewFolder"), {
+      confirmLabel: t("common.create"),
+    }).then((name) => name && onMakeDir(name));
+  // The pane with the focus answers first; with the focus on neither, the remote one (the newer).
+  // The local side has no «Nueva carpeta» of its own, so it lets ⌘⇧N go on to the remote side.
+  useShortcutHandlers(
+    {
+      "remote.sftpUp": (event) => {
+        // ⌘↑ in a field is the field's: the caret to the start.
+        if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return false;
+        onUp();
+      },
+      "remote.sftpNewFolder": () => {
+        if (!onMakeDir) return false;
+        makeDir();
+      },
+    },
+    { root: paneRef },
+  );
 
   return (
     <div
+      ref={paneRef}
       onPointerEnter={onDragOver}
       onPointerUp={onDrop}
       className={`flex h-full min-h-0 flex-col ${
@@ -485,11 +523,7 @@ function FilePane({
         {onMakeDir && (
           <button
             type="button"
-            onClick={() =>
-              void promptAction(t("remote.sftpNewFolder"), {
-                confirmLabel: t("common.create"),
-              }).then((name) => name && onMakeDir(name))
-            }
+            onClick={makeDir}
             title={t("remote.sftpNewFolder")}
             aria-label={t("remote.sftpNewFolder")}
             className="inline-flex h-[22px] w-[22px] items-center justify-center rounded-md shrink-0 text-[var(--cf-text-muted)] hover:text-[var(--cf-text)] hover:bg-[var(--cf-hover)]"

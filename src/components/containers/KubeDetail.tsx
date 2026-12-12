@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Activity, ArrowRightLeft, Check, Eye, EyeOff, ExternalLink, Loader2, Play, RefreshCw, RotateCw, Scaling, Trash2 } from "lucide-react";
 import { openInvestigate } from "../../state/observeStore";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import { Select } from "../common/Select";
 import { Checkbox } from "../common/Checkbox";
 import { SessionPane } from "./SessionPane";
@@ -43,6 +44,9 @@ function singular(kind: string) {
   return kind.replace(/s$/, "");
 }
 
+/** The kinds whose telemetry «Investigar» can ask for. */
+const INVESTIGABLE = ["pods", "deployments", "statefulsets", "daemonsets"];
+
 export function KubeDetail({ selection }: { selection: ContainerSelection }) {
   const t = useT();
   const language = useLanguageStore((s) => s.language);
@@ -64,6 +68,21 @@ export function KubeDetail({ selection }: { selection: ContainerSelection }) {
   /** What the log pane shows, as text — for its copy, save and «Analizar con IA». */
   const logText = useRef<(() => string) | null>(null);
   useEffect(() => setVisited((v) => (v.has(tab) ? v : new Set([...v, tab]))), [tab]);
+  // ⌘I and ⌥⌘R are the header's «Investigar» and «Reiniciar», where the kind has them.
+  useShortcutHandlers({
+    "containers.investigate": () => {
+      if (!row || !INVESTIGABLE.includes(kind)) return false;
+      openInvestigate(row.name);
+    },
+    "containers.restart": () => {
+      if (!row) return false;
+      const item = kubeMenu({ kind, row, context: selection.context, t, act, select: () => select(selection) }).find(
+        (entry) => entry.label === t("containers.kube.restart"),
+      );
+      if (!item || item.disabled) return false;
+      item.onClick();
+    },
+  });
   if (!row) return listing ? <LoadingLine /> : <p className="p-4 text-[12px] text-[var(--cf-text-muted)]">{t("containers.gone")}</p>;
 
   // Its actions go to the context it was selected in — never to whatever kubeconfig says now.
@@ -91,7 +110,7 @@ export function KubeDetail({ selection }: { selection: ContainerSelection }) {
 
   const headerActions: ReactNode[] = [];
   // A workload is a service to its telemetry; a pod is asked by the name its workload gave it.
-  if (["pods", "deployments", "statefulsets", "daemonsets"].includes(kind)) headerActions.push(<HeaderAction key="investigate" icon={<Activity size={11} />} label={t("observe.open")} onClick={() => openInvestigate(row.name)} />);
+  if (INVESTIGABLE.includes(kind)) headerActions.push(<HeaderAction key="investigate" icon={<Activity size={11} />} label={t("observe.open")} onClick={() => openInvestigate(row.name)} />);
   const scale = byLabel("containers.kube.scale");
   const restart = byLabel("containers.kube.restart");
   const trigger = byLabel("containers.kube.trigger");

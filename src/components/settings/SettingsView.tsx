@@ -33,6 +33,7 @@ import { EditorSettings } from "./EditorSettings";
 import { useUiStore, type SettingsSectionId } from "../../state/uiStore";
 import { useT } from "../../state/languageStore";
 import { isTopLayer, useFocusTrap } from "../../lib/useFocusTrap";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import { useSwapFade } from "../../lib/useSwapFade";
 import { scrollEdgeMask, useScrollEdges } from "../../lib/useScrollEdges";
 import { useSettingsFrame } from "../../lib/useSettingsFrame";
@@ -63,6 +64,11 @@ const NAV_MAX = 320;
  * read and one line to change when a section graduates.
  */
 const ALPHA_SECTIONS = new Set<SettingsSectionId>();
+
+/** The sections in the order the nav lists them — what ⌃Tab / ⌃⇧Tab walk. */
+const SECTION_ORDER: SettingsSectionId[] = SETTINGS_GROUPS.flatMap((group) =>
+  SETTINGS_SECTIONS.filter((item) => item.group === group.id).map((item) => item.id),
+);
 
 const SECTION_COLORS = Object.fromEntries(SETTINGS_SECTIONS.map((s) => [s.id, s.color])) as Record<SettingsSectionId, string>;
 
@@ -452,6 +458,26 @@ export function SettingsView() {
   // the one where walking out of it into the view behind was easiest to do by accident.
   useFocusTrap(panelRef, open);
 
+  // The window's own keys (scope `settings`, declared on the panel — a dialog's declared scopes stay
+  // live over the app behind it): ⌘F goes to the search box, ⌃Tab / ⌃⇧Tab walk the sections in the
+  // nav's order, round the ends. ⌘F inside a code editor or a terminal in a pane is theirs.
+  const stepSection = (by: 1 | -1) => {
+    const at = SECTION_ORDER.indexOf(section);
+    setSection(SECTION_ORDER[(at + by + SECTION_ORDER.length) % SECTION_ORDER.length]);
+  };
+  useShortcutHandlers(
+    {
+      "settings.find": (event) => {
+        if (event.target instanceof Element && event.target.closest(".monaco-editor, .xterm")) return false;
+        searchRef.current?.focus();
+        searchRef.current?.select();
+      },
+      "settings.nextSection": () => stepSection(1),
+      "settings.prevSection": () => stepSection(-1),
+    },
+    { root: panelRef, enabled: open },
+  );
+
   /**
    * Mounted while closed is the way out: `App` keeps the window for `modalExitMs()` after it closes
    * (`useExitPresence`), and `cf-settings-closing` plays the arrival backwards over that time —
@@ -480,6 +506,7 @@ export function SettingsView() {
         // ⌘, still closes it while it is open — the one app chord that may run over this dialog.
         // See `shortcutBlockedByDialog`.
         data-shortcut-owner="app.settings"
+        data-shortcut-scope="settings"
         tabIndex={-1}
         role="dialog"
         aria-modal="true"
@@ -502,9 +529,9 @@ export function SettingsView() {
               a full row the size of a section, then the empty line kept for the group heading, so
               the first section began 60px down a column of 40px steps (user report). Up here it is
               out of the list in both states, the nav is the same list folded or not, and the field
-              is always one click away. `data-no-initial-focus`: the dialog's first focus still goes
-              to the close button — a field focused on every opening would wear its ring every
-              time, in a header meant to stay quiet. */}
+              is always one click away. It takes the dialog's first focus — the first control in
+              it — so typing on arrival searches (the user's call, 2026-12-12: «el buscador queda
+              enfocado al abrir»); ⌘F comes back to it from anywhere in the window. */}
           <div className="relative w-[240px] min-w-0">
             <Search
               size={13}
@@ -512,7 +539,6 @@ export function SettingsView() {
             />
             <input
               ref={searchRef}
-              data-no-initial-focus
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {

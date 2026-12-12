@@ -39,7 +39,9 @@ const INVITATION = /^collab_(?:share|invite|join|join_preview|take_join_link|liv
  *  (`team_call_*`). */
 // `chat_steer`/`chat_unsteer` (`steer.rs`): the composer handing a running turn what the user just
 // wrote. Through `app_call` a model could put words in the user's mouth in a turn in flight.
-const SELF = /^(?:agentcli_|flows_bridge_|codi_act_result|codi_register|codi_ui_|mcp_trust|log_frontend_error|codi_confirm$|codi_act$|team_proposal_|team_call_|chat_steer$|chat_unsteer$|window_retire$)/;
+// `lsp_respond` (`lsp_cmd.rs`): the editor answering a language server's own request (an edit it
+// asked to apply). Through `app_call` a model could answer in the editor's name (2026-12-12).
+const SELF = /^(?:agentcli_|flows_bridge_|codi_act_result|codi_register|codi_ui_|mcp_trust|log_frontend_error|codi_confirm$|codi_act$|team_proposal_|team_call_|chat_steer$|chat_unsteer$|window_retire$|lsp_respond$)/;
 
 /** The browser's own plumbing (`browser_window.rs`, `preview_server.rs`): the bar reporting its
  *  height, its tabs, the editor reporting what it shows, and `preview_file_url`, which serves **any** folder
@@ -56,10 +58,10 @@ const BROWSER_PLUMBING = /^(?:browser_layout|browser_seen|browser_state|browser_
 /** Commands that run a program or a shell line the caller names — `reviewer_run`'s prepare/build/test,
  *  `codi_run_command`, a debugger, a language server, a container, a notebook's kernel, an expression
  *  in a debuggee, a manifest applied to a cluster — or a stack, a branch environment or a Helm chart
- *  brought up (2026-11-24). Through `app_call` they run in the app's own
+ *  brought up (2026-11-24), or the repository's own ESLint — whose config is code (2026-12-12). Through `app_call` they run in the app's own
  *  process, outside the CLI's sandbox and its permission prompt, so a turn that may act still asks
  *  first (2026-11-18; the kernel, the debuggee and the manifest 2026-11-24). */
-const EXECUTES = /^(?:reviewer_run|codi_run_command|scaffold_run|run_test_command|resolve_finding_with_ai|approve_hybrid_plan|debug_start|debug_start_adapter|lsp_start|containers_run|db_execute|db_apply_edits|db_restore_run|db_import_csv|db_backup_run|notebook_kernel_execute|debug_evaluate|containers_apply|containers_sandbox_create|containers_sandbox_exec|containers_market_up_job|containers_envs_create|containers_envs_clone|containers_envs_up|containers_helm_install|containers_helm_upgrade|story_cases_run)$/;
+const EXECUTES = /^(?:reviewer_run|codi_run_command|scaffold_run|run_test_command|resolve_finding_with_ai|approve_hybrid_plan|debug_start|debug_start_adapter|lsp_start|containers_run|db_execute|db_apply_edits|db_restore_run|db_import_csv|db_backup_run|notebook_kernel_execute|debug_evaluate|eslint_lint|eslint_fix|containers_apply|containers_sandbox_create|containers_sandbox_exec|containers_market_up_job|containers_envs_create|containers_envs_clone|containers_envs_up|containers_helm_install|containers_helm_upgrade|story_cases_run)$/;
 
 /** Commands whose effect leaves this machine or lands where the user did not look: a push, a line
  *  typed into one of the app's terminals (outside the shell policy the CLI's Bash is held to), a

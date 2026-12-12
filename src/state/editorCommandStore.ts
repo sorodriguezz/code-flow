@@ -19,11 +19,15 @@ export type EditorCommand =
   | "anchors"
   | "bookmarks"
   | "debug"
+  // The Outline panel in the right-hand dock.
+  | "outline"
   | "bookmarkToggle"
   | "splitRight"
   | "splitDown"
   // ⌘T over the repo map's index, and ⌘⇧T for the last tab closed.
   | "goToSymbol"
+  // «Buscar en todo» (⇧⇧): files, symbols, text and actions in one box — ⌘P and ⌘T open it too.
+  | "searchEverywhere"
   | "openRecent"
   | "reopenClosed"
   | "codeSnap"
@@ -59,6 +63,7 @@ export type EditorCommand =
 const REVEALS_EDITOR = new Set<EditorCommand>([
   "goToFile",
   "goToSymbol",
+  "searchEverywhere",
   "openRecent",
   "reopenClosed",
   "explorer",
@@ -66,6 +71,7 @@ const REVEALS_EDITOR = new Set<EditorCommand>([
   "anchors",
   "bookmarks",
   "debug",
+  "outline",
   // Creating a file is a way of going to the editor in exactly the way opening a panel is. Rename
   // and delete are not: they act on the explorer's focused row, and firing them from the graph
   // would be a destructive action aimed at a row nobody is looking at.

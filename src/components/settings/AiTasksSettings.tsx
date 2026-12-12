@@ -53,7 +53,8 @@ import { collapseUnchanged, countChanges, diffLines } from "../../lib/textDiff";
 import { useAiProviderStore } from "../../state/aiProviderStore";
 import { useProviderStatusStore } from "../../state/providerStatusStore";
 import { useWorkspaceStore } from "../../state/workspaceStore";
-import { useT, type Translate } from "../../state/languageStore";
+import { useLanguageStore, useT, type Translate } from "../../state/languageStore";
+import { isMac } from "../../lib/platform";
 import { usePreferencesStore } from "../../state/preferencesStore";
 import { buttonClass, iconButtonClass } from "../common/Button";
 import { Checkbox } from "../common/Checkbox";
@@ -316,6 +317,8 @@ export function AiTasksSettings({ area }: { area?: AiTaskArea } = {}) {
       {/* How the chats share a repository and what their undo keeps: on the Chat pane, and in the
           unscoped list. */}
       {(!area || area === "chat") && <ChatSafetySettings />}
+      {/* Which key sends, in every chat composer — and in the agents' and the teams' boxes. */}
+      {(!area || area === "chat") && <ChatSendKeyOption />}
 
       {/* ---------- the toolbar ---------- */}
       <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -504,6 +507,35 @@ function FreeChatOptions({ query, t, area, scoped }: { query: string; t: Transla
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * Enter or ⌘Enter to send, for every chat composer (`components/chat/chatKeys`). A key's behaviour in
+ * a text box rather than a rebindable command, so it is a setting here and a line in the shortcuts
+ * list (`chat.sendKeys`), not a row in Atajos.
+ */
+function ChatSendKeyOption() {
+  const on = usePreferencesStore((s) => s.chatSendWithModEnter);
+  const set = usePreferencesStore((s) => s.setChatSendWithModEnter);
+  const es = useLanguageStore((s) => s.language) === "es";
+  const mod = isMac() ? "⌘Enter" : "Ctrl+Enter";
+  return (
+    <div className="mb-3 rounded-lg border border-[var(--cf-border)] px-2.5 py-2.5">
+      <label className="flex items-start gap-2 text-[13px]">
+        <span className="mt-[2px]">
+          <Checkbox checked={on} onChange={(checked) => void set(checked)} />
+        </span>
+        <span>
+          {es ? `Enviar con ${mod} en los chats` : `Send with ${mod} in chats`}
+          <span className="mt-0.5 block text-[11px] leading-relaxed text-[var(--cf-text-muted)]">
+            {es
+              ? `Apagado, Enter envía y ⇧Enter hace un salto de línea. Encendido, Enter hace un salto de línea y ${mod} envía. Vale para el chat, el asistente, los agentes y los equipos; las descripciones largas (una tarea, un encargo) siempre envían con ${mod}.`
+              : `Off, Enter sends and ⇧Enter starts a new line. On, Enter starts a new line and ${mod} sends. Applies to the chat, the assistant, agents and teams; long descriptions (a task, a brief) always send with ${mod}.`}
+          </span>
+        </span>
+      </label>
     </div>
   );
 }

@@ -17,6 +17,10 @@ import { StageChip } from "../common/StageChip";
 import { TourLauncher } from "../tour/TourLauncher";
 import { railTabStop, stepRailIndex } from "../../lib/railKeyNav";
 import { useShortcutHint } from "../../lib/useShortcutHint";
+import { useShortcutsStore } from "../../state/shortcutsStore";
+import { chordLabel } from "../../lib/keys";
+import { heldBadge, positionalBinding, useHeldHint, viewCommandId } from "../../lib/positionalHints";
+import { Kbd } from "../common/Button";
 import { useAiRunStore } from "../../state/aiRunStore";
 import { RailQuotaRings } from "./RailQuotaRings";
 
@@ -133,6 +137,8 @@ export function AppRail() {
 
   const unsaved = useParkedDrafts();
   const scroll = useScrollEdges();
+  const overrides = useShortcutsStore((s) => s.overrides);
+  const held = useHeldHint();
 
   // What the rail shows and what it has put away (`railHidden`, a work profile's doing or the
   // user's). An app that is put away still shows while it is the one on screen or sits in a window
@@ -145,6 +151,9 @@ export function AppRail() {
     satellites.some((s) => s.kind === "app" && s.ref_id === appKey(app));
   const apps = everyApp.filter((app) => !away.has(appKey(app)) || inUse(app));
   const stowed = everyApp.filter((app) => away.has(appKey(app)) && !inUse(app));
+  // The apps the rail's numbers count — `railAppsInOrder`'s list: the user's order, put-away apps out
+  // (one on show only because it is open has no number: ⌘⌥N reaches the Nth of these).
+  const numbered = everyApp.filter((app) => !away.has(appKey(app)));
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[]; heading?: string; endAtX?: boolean } | null>(null);
   // The gesture is shared with the sidebar's repositories; the preview below is not. This rail is
   // six identical squares, so it can afford to slide its neighbours out of the way to show where
@@ -341,6 +350,8 @@ export function AppRail() {
             !detachedTo && app.id === activeView && (app.workspace ?? apiWorkspace) === apiWorkspace;
           const lifted = drag?.key === key;
           const name = t(app.labelKey);
+          // Its own key if the user gave it one, else ⌘⌥ and where it sits (`rail.N`).
+          const binding = positionalBinding(viewCommandId(app.id, app.workspace), "rail", numbered.indexOf(app) + 1, overrides);
           const returning = returns.find((r) => r.kind === "app" && r.refId === key) ?? null;
           // The lifted icon follows the pointer; the ones it has passed step aside by a slot. Both
           // are the same property, so both are written here rather than one of them in a class.
@@ -372,7 +383,14 @@ export function AppRail() {
                   <span className="mt-1 block opacity-70">{t("tabbar.reorderHint")}</span>
                 </>
               }
-              trailing={app.stage ? <StageChip stage={app.stage} /> : undefined}
+              trailing={
+                app.stage || binding ? (
+                  <>
+                    {binding && <Kbd>{chordLabel(binding)}</Kbd>}
+                    {app.stage && <StageChip stage={app.stage} />}
+                  </>
+                ) : undefined
+              }
             >
             {/* The app's button and its "open in a window" corner are siblings in one box. The
                 corner used to be a `span role="button"` *inside* the app's button — an interactive
@@ -472,6 +490,15 @@ export function AppRail() {
                 />
               )}
               {reorder.arming === key && <HoldProgress shape="ring" />}
+              {/* ⌘⌥ (Alt on Windows) held for a moment: the number that opens it. */}
+              {held === "rail" && binding && !drag && (
+                <span
+                  aria-hidden
+                  className="pointer-events-none absolute -left-1 -top-1 z-[4] flex h-[16px] min-w-[16px] items-center justify-center rounded-[5px] bg-[var(--cf-accent-fill)] px-1 text-[10.5px] font-semibold leading-none text-[var(--cf-on-accent)] shadow-[0_1px_3px_rgba(0,0,0,0.3)]"
+                >
+                  {heldBadge(binding, "rail")}
+                </span>
+              )}
               {/* The corner mark, and the one control on this rail that is not the app itself.
                   Always drawn rather than revealed on hover: this rail is reachable by touch and by
                   keyboard, and a gesture that only exists under a pointer is a gesture half the

@@ -24,6 +24,8 @@ import type { MarkdownTool } from "../../lib/notes/markdownTools";
 import type { TranslationKey } from "../../lib/i18n/translations";
 import { ICON_BUTTON, ICON_BUTTON_ACCENT } from "./notesChrome";
 import { chordLabel } from "../../lib/keys";
+import type { ShortcutId } from "../../lib/shortcuts";
+import { bindingFor, useShortcutsStore } from "../../state/shortcutsStore";
 import { useT } from "../../state/languageStore";
 
 /**
@@ -43,23 +45,31 @@ interface Tool {
   icon: LucideIcon;
   labelKey: TranslationKey;
   tool: MarkdownTool;
-  /** Shown in the tooltip. Monaco owns the actual binding for the three that have one. */
-  chord?: string;
+  /** The registry command that applies it from the keyboard — its key, as the user has it, is what
+   *  the tooltip shows. `NoteEditor` registers the handlers (scope `notes.editor`). */
+  command?: NoteMarkCommand;
   /** Draws a hairline before this button. */
   separated?: boolean;
   /** What the tour spotlights, for the one button it has a step about. */
   dataTour?: string;
 }
 
+/** The marks with a key of their own, and what each one applies. */
+export type NoteMarkCommand = "notes.bold" | "notes.italic" | "notes.strike" | "notes.inlineCode" | "notes.link";
+
+export const NOTE_MARKS: Record<NoteMarkCommand, MarkdownTool> = {
+  "notes.bold": { kind: "wrap", before: "**", after: "**" },
+  "notes.italic": { kind: "wrap", before: "_", after: "_" },
+  "notes.strike": { kind: "wrap", before: "~~", after: "~~" },
+  "notes.inlineCode": { kind: "wrap", before: "`", after: "`" },
+  "notes.link": { kind: "link" },
+};
+
 const TOOLS: Tool[] = [
-  { icon: Bold, labelKey: "md.bold", tool: { kind: "wrap", before: "**", after: "**" }, chord: "Mod+B" },
-  { icon: Italic, labelKey: "md.italic", tool: { kind: "wrap", before: "_", after: "_" }, chord: "Mod+I" },
-  {
-    icon: Strikethrough,
-    labelKey: "notes.tool.strike",
-    tool: { kind: "wrap", before: "~~", after: "~~" },
-  },
-  { icon: Code, labelKey: "md.code", tool: { kind: "wrap", before: "`", after: "`" } },
+  { icon: Bold, labelKey: "md.bold", tool: NOTE_MARKS["notes.bold"], command: "notes.bold" },
+  { icon: Italic, labelKey: "md.italic", tool: NOTE_MARKS["notes.italic"], command: "notes.italic" },
+  { icon: Strikethrough, labelKey: "notes.tool.strike", tool: NOTE_MARKS["notes.strike"], command: "notes.strike" },
+  { icon: Code, labelKey: "md.code", tool: NOTE_MARKS["notes.inlineCode"], command: "notes.inlineCode" },
 
   { icon: Heading1, labelKey: "notes.tool.h1", tool: { kind: "line", prefix: "# " }, separated: true },
   { icon: Heading2, labelKey: "notes.tool.h2", tool: { kind: "line", prefix: "## " } },
@@ -70,7 +80,7 @@ const TOOLS: Tool[] = [
   { icon: ListChecks, labelKey: "notes.tool.task", tool: { kind: "line", prefix: "- [ ] " } },
   { icon: Quote, labelKey: "md.quote", tool: { kind: "line", prefix: "> " } },
 
-  { icon: Link2, labelKey: "md.link", tool: { kind: "link" }, chord: "Mod+K", separated: true },
+  { icon: Link2, labelKey: "md.link", tool: NOTE_MARKS["notes.link"], command: "notes.link", separated: true },
   {
     icon: BookMarked,
     labelKey: "notes.tool.reference",
@@ -117,15 +127,19 @@ export const NoteToolbar = memo(function NoteToolbar({
   disabled?: boolean;
 }) {
   const t = useT();
-  // The chord labels are platform-dependent (⌘ vs Ctrl) and the set never changes, so they are
-  // rendered once rather than per button per render.
+  const overrides = useShortcutsStore((s) => s.overrides);
+  const aiChord = bindingFor("notes.ai", overrides);
+  // The keys are the registry's — rebinding one in Ajustes › Atajos moves its hint here — and
+  // platform-dependent (⌘ vs Ctrl), so they are worked out once per change rather than per render.
   const labels = useMemo(
     () =>
-      TOOLS.map(({ labelKey, chord }) =>
-        chord ? `${t(labelKey)} · ${chordLabel(chord)}` : t(labelKey),
-      ),
-    [t],
+      TOOLS.map(({ labelKey, command }) => {
+        const chord = command ? bindingFor(command as ShortcutId, overrides) : null;
+        return chord ? `${t(labelKey)} · ${chordLabel(chord)}` : t(labelKey);
+      }),
+    [t, overrides],
   );
+  const aiLabel = aiChord ? `${t("notes.ai.action")} · ${chordLabel(aiChord)}` : t("notes.ai.action");
 
   return (
     <div
@@ -162,8 +176,8 @@ export const NoteToolbar = memo(function NoteToolbar({
         onClick={onAi}
         disabled={disabled}
         aria-pressed={aiOpen}
-        title={t("notes.ai.action")}
-        aria-label={t("notes.ai.action")}
+        title={aiLabel}
+        aria-label={aiLabel}
         data-tour="notes-ai"
         className={`${ICON_BUTTON_ACCENT} ${aiOpen ? "bg-[var(--cf-accent-soft)]" : ""}`}
       >

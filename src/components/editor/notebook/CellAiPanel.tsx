@@ -180,6 +180,8 @@ export function GeneratePrompt({ sessionKey, cellKey }: { sessionKey: string; ce
         value={text}
         onChange={(event) => setText(event.target.value)}
         onKeyDown={(event) => {
+          // An IME composing confirms with Enter — not a send.
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
           if (event.key === "Enter" && !event.shiftKey) {
             event.preventDefault();
             submit();

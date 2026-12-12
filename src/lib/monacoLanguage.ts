@@ -86,7 +86,7 @@ const EXT_TO_LANGUAGE: Record<string, string> = {
   gitconfig: "ini",
   editorconfig: "ini",
   gitattributes: "ini",
-  env: "ini",
+  env: "dotenv",
   bat: "bat",
   cmd: "bat",
   r: "r",
@@ -135,9 +135,17 @@ const EXT_TO_LANGUAGE: Record<string, string> = {
   zsh: "shell",
 };
 
+/** Whether a file name is a dotenv file: `.env`, `.env.<anything>` or `<name>.env`. */
+export function isDotenvName(name: string): boolean {
+  const lower = name.toLowerCase();
+  return lower === ".env" || lower.startsWith(".env.") || lower.endsWith(".env");
+}
+
 export function languageForPath(path: string): string {
   const name = path.split(/[\\/]/).pop() ?? path;
   if (name.toLowerCase() === "dockerfile") return "dockerfile";
+  // `.env`, `.env.local`, `.env.production`, `app.env`: the dotenv files, whatever follows the dot.
+  if (isDotenvName(name)) return "dotenv";
   const ext = name.includes(".") ? name.split(".").pop()!.toLowerCase() : "";
   return EXT_TO_LANGUAGE[ext] ?? "plaintext";
 }

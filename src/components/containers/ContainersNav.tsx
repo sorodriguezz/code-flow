@@ -71,29 +71,30 @@ const KUBE_GROUPS: { label: TranslationKey; kinds: string[] }[] = [
 /** Where a provider's row goes the first time: its overview (Azure has none: its resources). */
 const FIRST_SECTION = (id: string) => (id === "azure" ? "resources" : "overview");
 
+/** Everything read again — the cluster too, whose answer is otherwise kept for a while. The nav's
+ *  refresh button, and ⌘R anywhere in the app (`ContainersView`). */
+export async function refreshContainers(): Promise<void> {
+  await useContainersStore.getState().detect();
+  const store = useContainersStore.getState();
+  const cluster = store.runtimes.some((r) => r.id === "kubernetes") ? store.contextOf("kubernetes") : null;
+  if (cluster) {
+    void store.checkReach(cluster, { force: true });
+    void store.loadNamespaces(cluster, { force: true });
+  }
+  await useContainersStore.getState().pulse();
+}
+
 export function ContainersNav({ onAddCluster, onAddEngine }: { onAddCluster: () => void; onAddEngine: () => void }) {
   const t = useT();
   const runtimes = useContainersStore((s) => s.runtimes);
   const detected = useContainersStore((s) => s.detected);
   const detecting = useContainersStore((s) => s.detecting);
-  const detect = useContainersStore((s) => s.detect);
-  const pulse = useContainersStore((s) => s.pulse);
   const azureFound = useAzureStore((s) => s.found);
   const nav = useNav();
   useAzureDetection();
   const hasKube = runtimes.some((r) => r.id === "kubernetes");
   const active = runtimes.find((r) => r.id === nav.runtime);
-  /** Everything read again — the cluster too, whose answer is otherwise kept for a while. */
-  const refresh = async () => {
-    await detect();
-    const store = useContainersStore.getState();
-    const cluster = store.runtimes.some((r) => r.id === "kubernetes") ? store.contextOf("kubernetes") : null;
-    if (cluster) {
-      void store.checkReach(cluster, { force: true });
-      void store.loadNamespaces(cluster, { force: true });
-    }
-    await pulse();
-  };
+  const refresh = refreshContainers;
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex h-8 shrink-0 items-center gap-1 pl-3 pr-2">

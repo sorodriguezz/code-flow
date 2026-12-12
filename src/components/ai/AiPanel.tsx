@@ -15,6 +15,9 @@ import { useLayoutStore } from "../../state/layoutStore";
 import { useUiStore } from "../../state/uiStore";
 import { useWorkspaceStore } from "../../state/workspaceStore";
 import { PANEL_COLLAPSE_BEYOND, PANEL_MIN, reachesMax, restoreWidth, useMaxPanelWidth } from "./panelSize";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
+import { newAssistantChat } from "../../lib/assistantKeys";
+import { ownsChatKey } from "../chat/chatKeys";
 
 /** The panel while shut — see the root of `AiPanel`. `visibility` takes it out of painting, hit
  *  testing and the tab order without touching its layout. */
@@ -91,6 +94,31 @@ export function AiPanel({ hidden = false }: { hidden?: boolean } = {}) {
   // the pointer instead of tracking it.
   const [checkpointsOpen, setCheckpointsOpen] = useState(false);
 
+  // The panel's keys that are about the panel rather than one chat in it: ⌘N a new chat (the kind
+  // in front — see `newAssistantChat`), ⌘P the Inbox's search, where every conversation is listed.
+  const rootRef = useRef<HTMLDivElement>(null);
+  useShortcutHandlers(
+    {
+      "chat.newConversation": (event) => {
+        if (hidden || !ownsChatKey(rootRef.current, event)) return false;
+        newAssistantChat();
+      },
+      "chat.searchConversations": (event) => {
+        if (hidden || !ownsChatKey(rootRef.current, event)) return false;
+        useAiPanelStore.getState().focus(INBOX_KEY, workspaceId);
+        // Two frames: one for the Inbox to be shown, one for its list (and the box) to be drawn.
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => {
+            const field = rootRef.current?.querySelector<HTMLInputElement>("[data-inbox-search]");
+            field?.focus();
+            field?.select();
+          }),
+        );
+      },
+    },
+    { root: rootRef },
+  );
+
   return (
     // A sheet beside the rail. It slides in with the rail over the view and is laid out once it lands
     // (`AiEdge` in `App.tsx`): the width tween it used to open with relaid out the whole window on
@@ -111,10 +139,16 @@ export function AiPanel({ hidden = false }: { hidden?: boolean } = {}) {
     // and fire every size observer in it (the tab strip, the chat's follow-the-bottom), which is what
     // still caught the slide (user report, 2026-11-18). Now opening is the width animation alone —
     // see `AiEdge` in `App.tsx`.
+    // `data-shortcut-scope="chat"`: the chat keys (⌃Tab, ⌘N, ⌘F…) work here as in the Chat app, with
+    // the focus in the panel. `data-chat-surface` tells the two apart when both are on screen
+    // (`components/chat/chatKeys`).
     <div
       aria-hidden={hidden || undefined}
       style={hidden ? COLLAPSED : undefined}
       className="flex shrink-0 overflow-hidden pr-1.5 pb-1.5 pt-px"
+      ref={rootRef}
+      data-shortcut-scope="chat"
+      data-chat-surface="panel"
     >
       <SizedSheet anchored={!hidden}>
         <PanelTabStrip

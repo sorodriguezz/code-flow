@@ -25,6 +25,7 @@ import {
   X,
 } from "lucide-react";
 import { ContextMenu, type MenuItem } from "../common/ContextMenu";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import { ResizeHandle } from "../common/ResizeHandle";
 import { CollapsedPanelBar, useCollapsiblePanel } from "../common/CollapsedPanelBar";
 import { Tooltip } from "../common/Tooltip";
@@ -100,6 +101,26 @@ export function HostExplorer({ onImport }: { onImport: () => void }) {
   const commitSize = useLayoutStore((s) => s.commitSize);
   const fold = useCollapsiblePanel("remoteSidebarWidth");
   const t = useT();
+  // Folded away, ⌘N and ⌘P unfold the hosts first — the list is where both of them happen — and
+  // then do what they do there, once it has been drawn.
+  const unfoldThen = (then: (list: Element) => void) => {
+    fold.expand();
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        const list = document.querySelector('[data-tour="remote-hosts"]');
+        if (list) then(list);
+      }),
+    );
+  };
+  useShortcutHandlers(
+    {
+      "remote.searchHosts": () =>
+        unfoldThen((list) => list.querySelector<HTMLInputElement>("[data-host-search]")?.focus()),
+      "remote.newConnection": () =>
+        unfoldThen((list) => list.querySelector<HTMLButtonElement>("[data-new-connection] button")?.click()),
+    },
+    { enabled: fold.collapsed },
+  );
 
   if (fold.collapsed) {
     return <CollapsedPanelBar tour="remote-hosts" label={t("remote.hosts")} title={t("common.expandPanel")} onExpand={fold.expand} />;
@@ -150,6 +171,8 @@ function HostList({ onImport }: { onImport: () => void }) {
 
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   const [creatingGroup, setCreatingGroup] = useState(false);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const newButtonRef = useRef<HTMLSpanElement>(null);
 
   // Released over the search box, the toolbar, or off the window entirely: none of those are drop
   // targets, but every one of them still ends the drag. Without this the body keeps `cf-dragging`
@@ -189,6 +212,22 @@ function HostList({ onImport }: { onImport: () => void }) {
    */
   const openNewMenu = (x: number, y: number, group = "") =>
     setMenu({ x, y, heading: t("remote.newConnection"), items: newConnectionMenu(group) });
+
+  // ⌘N opens the (+)'s menu under the (+), as a click on it does; ⌘P goes to the search box.
+  useShortcutHandlers(
+    {
+      "remote.newConnection": () => {
+        const rect = newButtonRef.current?.getBoundingClientRect();
+        if (!rect) return false;
+        openNewMenu(rect.left, rect.bottom + 4);
+      },
+      "remote.searchHosts": () => {
+        searchRef.current?.focus();
+        searchRef.current?.select();
+      },
+    },
+    { root: searchRef },
+  );
 
   /** The tree's own background menu — the only place "New group" can live, since an empty tree has
    *  no group heading to right-click. */
@@ -235,21 +274,25 @@ function HostList({ onImport }: { onImport: () => void }) {
         />
         {/* Anchored to the button, not to the pointer: a menu that opened wherever the cursor was
             when it happened to be over a toolbar reads as a right-click that fired by accident. */}
-        <ToolbarButton
-          icon={Plus}
-          label={t("remote.newConnection")}
-          onClick={(event) => {
-            const rect = event.currentTarget.getBoundingClientRect();
-            openNewMenu(rect.left, rect.bottom + 4);
-          }}
-          size="sm"
-        />
+        <span ref={newButtonRef} data-new-connection className="inline-flex">
+          <ToolbarButton
+            icon={Plus}
+            label={t("remote.newConnection")}
+            onClick={(event) => {
+              const rect = event.currentTarget.getBoundingClientRect();
+              openNewMenu(rect.left, rect.bottom + 4);
+            }}
+            size="sm"
+          />
+        </span>
       </div>
 
       <div className="shrink-0 px-2.5 pb-1.5">
         <label className={SEARCH_WRAP}>
           <Search size={13} className="shrink-0 text-[var(--cf-text-faint)]" />
           <input
+            ref={searchRef}
+            data-host-search
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={t("remote.searchHosts")}

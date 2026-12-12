@@ -83,6 +83,9 @@ import { apiSaveFile } from "../../lib/tauri/apiCommands";
 import { EXPORT_EXTENSIONS, formatResult, type ExportFormat } from "../../lib/db/resultExport";
 import { type DbKind, type DbNodeRef } from "../../types/database";
 import { buttonClass } from "../common/Button";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
+import { useShortcutChord } from "../../lib/useShortcutHint";
+import { hasTextSelection, inPlainField, rowsAsTsv } from "./shortcutTargets";
 import { askInWorkspaceChat } from "../../lib/aiPanelNav";
 import { askAboutResult } from "../../lib/askChat";
 
@@ -142,14 +145,15 @@ const ROW_LIMITS = [100, 500, 1000, 5000, 0];
 /**
  * A statement, and what came back.
  *
- * The keyboard is the interface here, so three bindings are wired directly into Monaco rather than
- * left to the window handler: ⌘↵ runs, ⇧⌘↵ runs only the selection, and ⌘S saves the console. The
- * first two are different commands on purpose — "run what I highlighted" is how you work through a
+ * The keyboard is the interface here: ⌘↵ runs (`db.run`), ⇧⌘↵ runs everything (`db.runAll`), ⌘S
+ * saves the console and ⌥⇧F formats it — registered commands, so they can be rebound. The first two
+ * are different commands on purpose — "run what I highlighted" is how you work through a
  * script one statement at a time, and making it the same key as "run everything" would eventually
  * run everything by accident.
  */
 export function SqlConsolePanel({ tab }: { tab: DbConsoleTab }) {
   const t = useT();
+  const chord = useShortcutChord();
   const monacoTheme = useThemeStore((s) => s.monacoTheme);
   const height = useLayoutStore((s) => s.sizes.dbResultHeight);
   const aiWidth = useLayoutStore((s) => s.sizes.dbAiWidth);
@@ -243,17 +247,16 @@ export function SqlConsolePanel({ tab }: { tab: DbConsoleTab }) {
   const target = (mode: "one" | "all"): { text: string; offset: number } | null => {
     const editor = editorRef.current;
     const model = editor?.getModel();
-    // Read at call time rather than through the render's captured `store`: this also runs from a
-    // Monaco chord registered once for the life of the panel — see `commandsRef`.
+    // Read at call time rather than through the render's captured `store`: a click or a shortcut can
+    // land between a keystroke and the render that carries it.
     const live = useDbStore.getState();
     const selection = editor?.getSelection();
     if (model && selection && !selection.isEmpty()) {
       const text = model.getValueInRange(selection);
       if (text.trim()) return { text, offset: model.getOffsetAt(selection.getStartPosition()) };
     }
-    // Read off the store, not off the render's `tab`: the ⌘↵ chord is registered once for the life
-    // of the panel and fires long after this closure was built — the same staleness `commandsRef`
-    // exists for. Monaco's `onChange` writes straight into the tab, so this is the live text.
+    // Read off the store, not off the render's `tab`, for the same reason: Monaco's `onChange` writes
+    // straight into the tab, so this is the live text even before the next render.
     const current = live.tabs.find((entry) => entry.id === tab.id);
     const body = current?.kind === "console" ? current.body : tab.body;
     if (mode === "all") return body.trim() ? { text: body, offset: 0 } : null;
@@ -454,19 +457,6 @@ export function SqlConsolePanel({ tab }: { tab: DbConsoleTab }) {
   };
 
   /**
-   * What ⌘↵ / ⌘⇧↵ / ⌘S should do *right now*, rewritten on every render.
-   *
-   * The chords are registered once, in `handleMount`, and that used to be enough to make them run
-   * the wrong console's SQL. `@monaco-editor/react` keys its editor by `path`, which means it keeps
-   * **one editor instance** and swaps the model when the tab changes — so `onMount` fires exactly
-   * once, on whichever console was open first, and the callbacks it registered kept that render's
-   * `run` and `tab.id` for the rest of the session. Pressing ⌘↵ in console B therefore executed
-   * console A's statement, against console A's connection.
-   *
-   * That is the same trap `RequestBuilder`'s `actionsRef` exists for, and the same fix: the
-   * registration is stable, the ref is not, and the command reads the ref at the moment it fires.
-   */
-  /**
    * Lays out the selection — or the whole console — in the connection's dialect, as one undoable
    * edit. Text the formatter can't read (a MySQL `DELIMITER` script, say) is left exactly as it was
    * and the reason is shown, rather than half-formatted.
@@ -493,16 +483,69 @@ export function SqlConsolePanel({ tab }: { tab: DbConsoleTab }) {
     }
   };
 
-  const commandsRef = useRef<{ run: (mode: "one" | "all") => void; save: () => void; format: () => void }>({
-    run,
-    save: () => {},
-    format: () => {},
-  });
-  commandsRef.current = {
-    run,
-    save: () => void useDbStore.getState().saveConsole(tab.id),
-    format: () => void format(),
+  /**
+   * The console's keys, as registered commands rather than Monaco chords.
+   *
+   * They used to be `editor.addCommand` calls in `handleMount`, which had two problems. Nothing saw
+   * them — not the keybindings screen, not the cheat sheet — so they could not be rebound. And they
+   * were registered once, against an editor instance `@monaco-editor/react` keeps for every console
+   * (it swaps the model by `path`), so they needed a ref rewritten on every render to avoid running
+   * the first console's SQL from the second. A handler registered here is the latest one by
+   * construction, and `db.console` on the toolbar and the editor puts these ahead of the `code`
+   * scope Monaco's own keys live in — ⌘Enter is Run here, not "insert line below".
+   *
+   * The assistant column is left out of `db.console` on purpose: its composer owns Enter and Escape.
+   */
+  const panelRef = useRef<HTMLDivElement>(null);
+  /** ⌘E: the database picker, then the schema one on a second press. */
+  const openScopePicker = () => {
+    const pickers = Array.from(
+      panelRef.current?.querySelectorAll<HTMLButtonElement>("[data-db-scope-picker]:not(:disabled)") ?? [],
+    );
+    if (pickers.length === 0) return false;
+    // Pressed again, it moves on to the next picker: the open one (its search box has the focus,
+    // not its trigger) or the focused trigger is where the walk stands.
+    const open = pickers.findIndex((picker) => picker.getAttribute("aria-expanded") === "true");
+    const at = open >= 0 ? open : pickers.findIndex((picker) => picker === document.activeElement);
+    if (open >= 0) pickers[open].click();
+    const picker = pickers[at < 0 ? 0 : (at + 1) % pickers.length];
+    if (open >= 0 && picker === pickers[open]) return;
+    picker.focus();
+    picker.click();
   };
+  useShortcutHandlers(
+    {
+      "db.run": () => run("one"),
+      "db.runAll": () => run("all"),
+      "db.cancel": () => {
+        if (!tab.running) return false;
+        void store.cancelRun(tab.id);
+      },
+      "editor.save": () => void useDbStore.getState().saveConsole(tab.id),
+      // From the toolbar too, without the caret in the editor — but never in an ordinary field,
+      // where ⌥⇧F is a character.
+      "db.format": (e) => {
+        if (!isSql || inPlainField(e)) return false;
+        void format();
+      },
+      "db.explain": () => {
+        if (tab.running) return false;
+        explain(false);
+      },
+      "db.changeScope": openScopePicker,
+      // ⌥⌘Enter is "apply the grid's changes" on a data tab; in a console the thing to confirm is
+      // the open transaction. Declined without one, so the chord still reaches the core command.
+      "db.apply": () => {
+        if (transaction !== "open" || tab.running) return false;
+        void store.endTransaction(tab.id, "commit");
+      },
+      "db.revert": () => {
+        if (transaction === "none" || tab.running) return false;
+        void store.endTransaction(tab.id, "rollback");
+      },
+    },
+    { root: panelRef },
+  );
 
   const monacoRef = useRef<Parameters<OnMount>[1] | null>(null);
   const handleMount: OnMount = (editor, monaco) => {
@@ -514,17 +557,9 @@ export function SqlConsolePanel({ tab }: { tab: DbConsoleTab }) {
       const model = editor.getModel();
       if (model) monaco.editor.setModelMarkers(model, ERROR_OWNER, []);
     });
-    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () =>
-      commandsRef.current.run("one"),
-    );
-    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.Enter, () =>
-      commandsRef.current.run("all"),
-    );
-    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => commandsRef.current.save());
-    // ⇧⌥F is Monaco's own "Format Document", which has no SQL formatter behind it to call.
-    editor.addCommand(monaco.KeyMod.Shift | monaco.KeyMod.Alt | monaco.KeyCode.KeyF, () =>
-      commandsRef.current.format(),
-    );
+    // ⌘↵, ⇧⌘↵, ⌘S and ⇧⌥F are registered commands now — see `useShortcutHandlers` above. (⇧⌥F
+    // is also Monaco's own "Format Document", which has no SQL formatter behind it; `db.console`
+    // ranks above the editor's keys, so ours is the one that runs.)
   };
 
   /**
@@ -588,9 +623,12 @@ export function SqlConsolePanel({ tab }: { tab: DbConsoleTab }) {
   }, [request?.nonce]);
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden">
+    <div ref={panelRef} className="flex h-full min-h-0 flex-col overflow-hidden">
       {/* Toolbar */}
-      <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-[var(--cf-border)] px-2 py-1.5">
+      <div
+        data-shortcut-scope="db.console"
+        className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-[var(--cf-border)] px-2 py-1.5"
+      >
         {connection && <EngineBadge kind={connection.kind} driver={connectionDriver} label={engine?.label ?? ""} />}
         {/* The group, ahead of the connection it holds — the same order the explorer draws them in,
             so a console opened from the tree reads as the path you clicked down. Muted and with the
@@ -686,7 +724,7 @@ export function SqlConsolePanel({ tab }: { tab: DbConsoleTab }) {
           ) : (
             <button
               onClick={() => run("one")}
-              title={t("db.runHint")}
+              title={withChord(t("db.runHint"), chord("db.run"))}
               className={buttonClass({ variant: "primary" })}
             >
               <Play size={11} />
@@ -696,15 +734,20 @@ export function SqlConsolePanel({ tab }: { tab: DbConsoleTab }) {
           <ToolbarButton
             onClick={() => run("all")}
             disabled={tab.running}
-            title={t("db.runAllHint")}
+            title={withChord(t("db.runAllHint"), chord("db.runAll"))}
           >
             <Waypoints size={13} />
           </ToolbarButton>
-          <ToolbarButton onClick={() => explain(false)} disabled={tab.running} title={t("db.explain")}>
+          <ToolbarButton
+            onClick={() => explain(false)}
+            disabled={tab.running}
+            title={t("db.explain")}
+            shortcut={chord("db.explain")}
+          >
             <span className="text-[10.5px] font-bold">EX</span>
           </ToolbarButton>
           {isSql && (
-            <ToolbarButton onClick={() => void format()} title={t("db.format")}>
+            <ToolbarButton onClick={() => void format()} title={t("db.format")} shortcut={chord("db.format")}>
               <AlignLeft size={13} />
             </ToolbarButton>
           )}
@@ -784,7 +827,7 @@ export function SqlConsolePanel({ tab }: { tab: DbConsoleTab }) {
           was, and the conversation runs down its own edge. It is also the shape a chat wants —
           turns stack vertically, and a 340px-tall bar can hold about one. */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <div data-shortcut-scope="db.console" className="flex min-w-0 flex-1 flex-col overflow-hidden">
           {/* Editor */}
           <div
             ref={editorBoxRef}
@@ -1136,6 +1179,8 @@ function ConsoleAiPanel({
             }
             onChange={(e) => store.setConsoleAiQuestion(tab.id, e.target.value)}
             onKeyDown={(e) => {
+              // An IME's own Enter confirms the composition; it is not a question being sent.
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               // Enter asks, ⇧Enter is a newline — the shape of every chat box, and the one that
               // keeps a pasted query on its own lines.
               if (e.key === "Enter" && !e.shiftKey) {
@@ -1207,6 +1252,7 @@ function ConsoleAiPanel({
 
 function ConsoleResults({ tab }: { tab: DbConsoleTab }) {
   const t = useT();
+  const chord = useShortcutChord();
   const store = useDbStore.getState();
   const openModal = useDbModalStore((s) => s.openDbModal);
   /** Whose rules these fields are read by. Only the kind is needed here — the panel above already
@@ -1285,6 +1331,36 @@ function ConsoleResults({ tab }: { tab: DbConsoleTab }) {
     });
   };
 
+  /**
+   * ⌘C on the grid copies the rows picked in the gutter — only then, and only with no text selected,
+   * so copying a word out of a cell editor or the find box stays the browser's. ⌘⇧S opens the export
+   * menu the toolbar's button opens. Both read the tab rather than the render's `active`, which the
+   * early returns below leave undefined while a run is in flight.
+   */
+  const rootRef = useRef<HTMLDivElement>(null);
+  const shown = () => {
+    const live = tab.result;
+    return live ? (live.results[tab.activeResult] ?? live.results[0] ?? null) : null;
+  };
+  useShortcutHandlers(
+    {
+      "db.copyRows": (e) => {
+        const current = shown();
+        if (!current || selected.size === 0 || hasTextSelection() || inPlainField(e)) return false;
+        const rows = [...selected].sort((a, b) => a - b).map((index) => current.rows[index] ?? []);
+        void navigator.clipboard.writeText(rowsAsTsv(rows));
+      },
+      "db.export": () => {
+        const current = shown();
+        if (tab.running || tab.plan !== null || !current || current.error || current.rows.length === 0) return false;
+        const box = rootRef.current?.getBoundingClientRect();
+        if (!box) return false;
+        setMenu({ x: box.right - 190, y: box.top + 32 });
+      },
+    },
+    { root: rootRef },
+  );
+
   if (tab.running) {
     return (
       <div className="flex h-full items-center justify-center gap-2 text-[12px] text-[var(--cf-text-muted)]">
@@ -1304,7 +1380,7 @@ function ConsoleResults({ tab }: { tab: DbConsoleTab }) {
       <div className="flex h-full flex-col items-center justify-center gap-1 text-center">
         <Table2 size={18} className="text-[var(--cf-text-muted)]" />
         <p className="text-[12px] text-[var(--cf-text-muted)]">{t("db.noResultYet")}</p>
-        <p className="text-[11px] text-[var(--cf-text-muted)]">{t("db.runHint")}</p>
+        <p className="text-[11px] text-[var(--cf-text-muted)]">{withChord(t("db.runHint"), chord("db.run"))}</p>
       </div>
     );
   }
@@ -1403,7 +1479,7 @@ function ConsoleResults({ tab }: { tab: DbConsoleTab }) {
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div ref={rootRef} className="flex h-full min-h-0 flex-col">
       {/* Result tabs — one per statement in the batch. */}
       {result.results.length > 1 && (
         <div className="flex shrink-0 gap-0.5 overflow-x-auto border-b border-[var(--cf-border)] px-1.5 py-1">
@@ -1532,6 +1608,7 @@ function ConsoleResults({ tab }: { tab: DbConsoleTab }) {
                 ? t("db.exportSelectedN", { n: String(chosen.length) })
                 : t("db.export")
             }
+            shortcut={chord("db.export")}
           >
             <Download size={12} />
           </ToolbarButton>
@@ -1716,4 +1793,9 @@ function planEngine(kind: DbKind): PlanEngine {
     default:
       return "other";
   }
+}
+
+/** A hint with the action's current key after it — read from the registry, so a rebind shows. */
+function withChord(text: string, key: string | null): string {
+  return key ? `${text} — ${key}` : text;
 }

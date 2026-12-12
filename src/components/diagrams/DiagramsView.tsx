@@ -61,6 +61,7 @@ import { pushErrorToast, pushSuccessToast, useToastStore } from "../../state/toa
 import { useLanguageStore, useT } from "../../state/languageStore";
 import { confirmAction } from "../../state/confirmStore";
 import { useWorkspaceStore } from "../../state/workspaceStore";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 
 /**
  * The Diagrams workspace's shell: the explorer, and whichever surface the selection calls for.
@@ -206,6 +207,58 @@ export function DiagramsView() {
   const schemaSaveAsTemplate = useCallback(() => saveAsTemplateRef.current(), []);
   const schemaAskAi = useCallback(() => setAiOpen(true), [setAiOpen]);
   const schemaOlderVersions = useCallback(() => setHistoryOpen(true), []);
+
+  /**
+   * The view's keys. The ones that need what is defined further down (the export menus) go through
+   * `exportKey`, set on each render below the early return.
+   *
+   * The drawing editors keep their own keys: draw.io's live in its frame and never reach this page,
+   * and Excalidraw answers its own (⌘D, ⇧⌘S…) before these do — the view's scope is asked after the
+   * page has had its say. In the Mermaid source, Monaco's `code` keys come first (⌘D, ⌘I there are
+   * the editor's).
+   */
+  const root = useRef<HTMLDivElement>(null);
+  const headerRef = useRef<HTMLElement>(null);
+  const exportKey = useRef<(() => boolean) | null>(null);
+  const clickInSidebar = (selector: string, then?: (el: HTMLElement) => void) => {
+    if (sidebarFold.collapsed) sidebarFold.expand();
+    requestAnimationFrame(() => {
+      const el = root.current?.querySelector<HTMLElement>(selector);
+      if (el) (then ?? ((target) => target.click()))(el);
+    });
+  };
+  useShortcutHandlers(
+    {
+      // The explorer's «+», which opens the template picker («blank» is its first entry).
+      "diagrams.new": () => clickInSidebar('[data-tour="diagrams-new"]'),
+      "diagrams.goTo": () =>
+        clickInSidebar('[data-tour="diagrams-search"] input', (el) => {
+          el.focus();
+          (el as HTMLInputElement).select();
+        }),
+      "diagrams.ai": () => {
+        const store = useDiagramsStore.getState();
+        if (store.activeId === null || isArchify) return false;
+        store.setAiOpen(!store.aiOpen);
+      },
+      "diagrams.export": () => exportKey.current?.() ?? false,
+      "diagrams.duplicate": () => {
+        const id = useDiagramsStore.getState().activeId;
+        if (id === null) return false;
+        void useDiagramsStore
+          .getState()
+          .duplicateDiagram(id)
+          .then((copy) => copy && void useDiagramsStore.getState().openDiagram(copy));
+      },
+      "diagrams.save": () => void useDiagramsStore.getState().flush(),
+      // Back to the gallery from an open diagram; from the gallery, the app's own back.
+      "nav.back": () => {
+        if (useDiagramsStore.getState().activeId === null) return false;
+        void closeDiagram();
+      },
+    },
+    { root, enabled: workspaceId !== null },
+  );
 
   if (workspaceId === null) {
     return (
@@ -361,6 +414,17 @@ export function DiagramsView() {
     });
   };
 
+  exportKey.current = () => {
+    // Under the header's right end: a key press has no button to hang the menu from.
+    const box = headerRef.current?.getBoundingClientRect();
+    const at = { x: box ? Math.max(box.left, box.right - 220) : 200, y: box ? box.bottom + 4 : 80 };
+    if (activeId === null || compare) return false;
+    if (isArchify) openArchifyExportMenu(at);
+    else if (isMermaid || isSchema) return false; // their own toolbars' menus answer it
+    else openExportMenu(at);
+    return true;
+  };
+
   const status = saving
     ? t("diagrams.saving")
     : dirty
@@ -370,7 +434,7 @@ export function DiagramsView() {
         : "";
 
   return (
-    <div className={`flex h-full min-h-0 ${CARD}`} data-tour="diagrams-view">
+    <div ref={root} className={`flex h-full min-h-0 ${CARD}`} data-tour="diagrams-view">
       {sidebarFold.collapsed ? (
         <CollapsedPanelBar label={t("diagrams.title")} title={t("common.expandPanel")} onExpand={sidebarFold.expand} />
       ) : (
@@ -402,7 +466,7 @@ export function DiagramsView() {
             {/* The one strip of CodeFlow's own chrome over the editor. Everything below it is
                 draw.io's UI, which cannot be restyled — so this bar carries the two things the
                 editor has no way to say: which diagram this is, and whether it is saved. */}
-            <header className="flex shrink-0 items-center gap-2 border-b border-[var(--cf-border)] px-2 py-1.5">
+            <header ref={headerRef} className="flex shrink-0 items-center gap-2 border-b border-[var(--cf-border)] px-2 py-1.5">
               <button
                 type="button"
                 className={ICON_BUTTON}

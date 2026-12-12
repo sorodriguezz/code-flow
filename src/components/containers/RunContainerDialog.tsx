@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
+import { useShortcutHint } from "../../lib/useShortcutHint";
 import { clipboardReadText } from "../../lib/tauri/commands";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { ChevronDown, ClipboardPaste, Copy, Eye, EyeOff, FolderOpen, Loader2, Play, Plus, ShieldCheck, X } from "lucide-react";
@@ -271,6 +273,12 @@ export function RunContainerDialog({ runtime, context, initialImage = "", onClos
     return parts.join(" ");
   }, [program, contextFlag, context, runtime.currentContext, JSON.stringify(spec)]);
 
+  const formRef = useRef<HTMLDivElement>(null);
+  const runHint = useShortcutHint();
+  // ⌘Enter runs it from anywhere in the form — the registry's key, so it is ⌘ on the Mac and Ctrl
+  // elsewhere (⌃Enter on the Mac used to run it too) and it can be rebound.
+  useShortcutHandlers({ "containers.submit": () => void submit() }, { root: formRef });
+
   const submit = async () => {
     if (!spec.image || running || blocked) return;
     setRunning(true);
@@ -294,9 +302,10 @@ export function RunContainerDialog({ runtime, context, initialImage = "", onClos
       title={t("containers.m.runContainer")}
       onClose={onClose}
       width={720}
+      shortcutScope="containerForm"
       footer={
         <>
-          <span className="mr-auto text-[11px] text-[var(--cf-text-faint)]">{t("containers.m.run.shortcut")}</span>
+          <span className="mr-auto text-[11px] text-[var(--cf-text-faint)]">{runHint("containers.submit", t("containers.m.run.run"))}</span>
           <Button size="md" variant="ghost" onClick={onClose}>
             {t("common.cancel")}
           </Button>
@@ -307,15 +316,7 @@ export function RunContainerDialog({ runtime, context, initialImage = "", onClos
         </>
       }
     >
-      <div
-        className="flex flex-col gap-4"
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-            e.preventDefault();
-            void submit();
-          }
-        }}
-      >
+      <div ref={formRef} className="flex flex-col gap-4">
         <div className="grid grid-cols-[1fr_200px] gap-3">
           <Field label={t("containers.m.run.image")}>
             <ImageCombo runtime={runtime} context={context} value={image} onChange={setImage} onPickLocal={(reference) => void prefillPorts(reference)} autoFocus />

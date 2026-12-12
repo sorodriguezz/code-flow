@@ -17,6 +17,9 @@ import { SYSTEM_ACCOUNT, resolveAccount } from "../../lib/aiAccounts";
 import { useScrollFade } from "../chat/useScrollFade";
 import { ChatMessageBubble, dayDivider, type ChatBubbleActions, type CodeBlockTarget } from "../chat/ChatMessageBubble";
 import { ChatFindBar, useChatFind } from "../chat/ChatFind";
+import { copyLastAnswer, escapeIsFree, ownsChatKey } from "../chat/chatKeys";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
+import { promptAction } from "../../state/promptStore";
 import { ChatArtifactsMenu } from "../chat/ArtifactCards";
 import type { ContextReading } from "../chat/ContextMeter";
 import { insertCodeAtCaret, useApplyCodeStore } from "../../lib/codeToEditor";
@@ -499,6 +502,32 @@ export function PanelChat({
   const rootRef = useRef<HTMLDivElement>(null);
   const find = useChatFind({ rootRef, contentRef, scrollRef, conversationId });
   useScrollFade(scrollRef, contentRef);
+
+  // ── Keys ──────────────────────────────────────────────────────────────────────────────────
+  // This chat's share of the chat keys (`lib/shortcutCatalog/ai`): ⌘N and ⌘P are the panel's
+  // (`AiPanel`), ⌘U, ⌘/ and ⇧Tab the composer's, ⌘F the find bar's. Only for the tab on screen, and
+  // only with the focus in the panel (`ownsChatKey`).
+  const mine = (event: KeyboardEvent) => ownsChatKey(rootRef.current, event);
+  useShortcutHandlers(
+    {
+      "chat.copyLastAnswer": (event) => mine(event) && copyLastAnswer(session.messages),
+      "chat.rename": (event) => {
+        if (!mine(event) || !session.persisted) return false;
+        void promptAction(t("chat.renamePrompt"), { initial: session.title }).then((title) => {
+          if (title?.trim()) void useChatHistoryStore.getState().rename(projectId, conversationId, title.trim());
+        });
+      },
+      "chat.export": (event) => {
+        if (!mine(event)) return false;
+        runAppCommand("export");
+      },
+      "chat.stop": (event) => {
+        if (!mine(event) || !session.sending || !escapeIsFree(event)) return false;
+        composerOps.stop();
+      },
+    },
+    { root: rootRef, enabled: active },
+  );
 
   return (
     <div ref={rootRef} className="flex h-full min-h-0 flex-col">

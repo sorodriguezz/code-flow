@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
 import { localAiCancelCompletion, localAiComplete } from "../../lib/tauri/localaiCommands";
 import { completionIsUsable, useLocalAiStore } from "../../state/localAiStore";
+import { isMac } from "../../lib/platform";
 
 /**
  * Ghost text in a chat box, from the same local model the editor completes with.
@@ -28,7 +29,7 @@ import { completionIsUsable, useLocalAiStore } from "../../state/localAiStore";
  * transcript — where the chat is, and the tail of the assistant's last answer — which is what lets
  * the model pick up a function or file name the conversation has already used.
  *
- * Keys: Tab takes the whole suggestion, Ctrl/Cmd+→ the next word, Esc hides it.
+ * Keys: Tab takes the whole suggestion, ⌘→ (Ctrl+→ on Windows) the next word, Esc hides it.
  */
 
 /** Milliseconds of quiet before asking. The editor's `DEBOUNCE_MS`, for the same reason. */
@@ -66,7 +67,7 @@ export function ghostRemainder(memo: { prefix: string; text: string } | null, te
   return rest.length > 0 ? rest : null;
 }
 
-/** The leading word of a suggestion, with the space before it: what Ctrl/Cmd+→ accepts. */
+/** The leading word of a suggestion, with the space before it: what ⌘→ (Ctrl+→) accepts. */
 export function ghostWord(ghost: string): string {
   return /^\s*\S+/.exec(ghost)?.[0] ?? ghost;
 }
@@ -256,13 +257,16 @@ export function useComposerGhost({
   /** Call before the box's own key handling; `true` means the key was taken. */
   const onKeyDown = useCallback(
     (e: KeyboardEvent<HTMLTextAreaElement>): boolean => {
-      if (!ghost || suppressed || e.nativeEvent.isComposing) return false;
+      if (!ghost || suppressed || e.nativeEvent.isComposing || e.keyCode === 229) return false;
       if (e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         take(ghost);
         return true;
       }
-      if (e.key === "ArrowRight" && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+      // A word of it with the platform's word key — ⌘→ on a Mac, Ctrl+→ elsewhere, as Copilot does
+      // in VS Code. Only that modifier: ⌃→ on a Mac is the system's (switch Space).
+      const wordKey = isMac() ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      if (e.key === "ArrowRight" && wordKey && !e.shiftKey && !e.altKey) {
         e.preventDefault();
         take(ghostWord(ghost));
         return true;

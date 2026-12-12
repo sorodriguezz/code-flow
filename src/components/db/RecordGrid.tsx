@@ -21,6 +21,7 @@ import { useDbModalStore } from "../../state/dbModalStore";
 import { fieldFacts, recordModel } from "../../lib/db/engineModel";
 import { useT } from "../../state/languageStore";
 import { useFrameThrottle } from "../../lib/frameThrottle";
+import { isModClick } from "../../lib/keys";
 
 /**
  * The same result, read down the page instead of across it.
@@ -201,9 +202,13 @@ export function RecordGrid({
     // `isolate` for the same reason as in the row view: the pinned field column and the record
     // headers are layered against each other, and that ordering has no business outranking the
     // chrome around the panel.
+    //
+    // Focusable and scoped like `ResultGrid`'s root, so the grid's keys (⌘C, ⌥←/→, ⌘⌫) work here too.
     <div
       ref={scrollRef}
-      className="isolate h-full min-h-0 overflow-auto"
+      tabIndex={-1}
+      data-shortcut-scope="db.grid"
+      className="isolate h-full min-h-0 overflow-auto outline-none"
       // Coalesced to one write per painted frame — `scrollLeft` decides which record columns are
       // rendered, so a horizontal fling was costing several discarded renders per frame.
       onScroll={(e) => onScrollLeft(e.currentTarget.scrollLeft)}
@@ -243,8 +248,12 @@ export function RecordGrid({
                 }}
                 onPointerDown={(e) => {
                   if (inserted || !onSelectRow || e.button !== 0) return;
-                  onSelectRow(row, { range: e.shiftKey, toggle: e.metaKey || e.ctrlKey });
-                  if (!e.shiftKey) sweep.start(e, row, e.metaKey || e.ctrlKey);
+                  onSelectRow(row, { range: e.shiftKey, toggle: isModClick(e) });
+                  // The sweep cancels the press's default, focus included — see `ResultGrid`.
+                  if (!scrollRef.current?.contains(document.activeElement)) {
+                    scrollRef.current?.focus({ preventScroll: true });
+                  }
+                  if (!e.shiftKey) sweep.start(e, row, isModClick(e));
                 }}
                 title={inserted ? t("db.discardRow") : t("db.selectRowHint")}
                 style={{ width: recordWidth }}
@@ -350,7 +359,7 @@ export function RecordGrid({
                   }}
                   onDoubleClick={() => editable && setEditing({ row, column: column.name })}
                   onClick={(e) => {
-                    if (!facts.reference || !onFollowForeignKey || !(e.metaKey || e.ctrlKey)) return;
+                    if (!facts.reference || !onFollowForeignKey || !isModClick(e)) return;
                     e.preventDefault();
                     onFollowForeignKey(facts.reference, value);
                   }}

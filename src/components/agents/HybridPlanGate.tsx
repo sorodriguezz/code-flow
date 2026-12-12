@@ -11,6 +11,7 @@ import { useT } from "../../state/languageStore";
 import { filePath, repoName } from "./hybridText";
 import type { HybridCheck, HybridItem, HybridItemEdit } from "../../lib/tauri/hybridCommands";
 import type { AgentChain, AgentChainStep } from "../../types/domain";
+import { isImeKey } from "../chat/chatKeys";
 
 /**
  * A hybrid run's plan, waiting for a yes: what the subscription wrote, task by task, before the
@@ -220,7 +221,7 @@ export function HybridPlanGate({ chain, steps }: { chain: AgentChain; steps: Age
             onChange={(e) => setRedo(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Escape") setRedo(null);
-              if (e.key === "Enter") replan();
+              if (e.key === "Enter" && !isImeKey(e)) replan();
             }}
             placeholder={t("agents.hybridReplanPlaceholder")}
             className={fieldClass({ size: "sm", className: "flex-1" })}

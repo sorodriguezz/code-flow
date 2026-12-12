@@ -228,3 +228,19 @@ export function testCommand(input: TestRunInput): TestRun | null {
     }
   }
 }
+
+/**
+ * What the editor puts a «Ejecutar · Depurar» over (`useTestLens`): every test `testNamesIn` finds,
+ * and for JavaScript also each `describe` block, which runs every test inside it. In line order.
+ */
+export function testLensTargets(language: TestLanguage, text: string): { name: string; line: number; suite: boolean }[] {
+  const tests = testNamesIn(language, text).map((entry) => ({ ...entry, suite: false }));
+  if (language !== "js") return tests;
+  const suites: { name: string; line: number; suite: boolean }[] = [];
+  const describe = /\bdescribe(?:\.(?:only|skip|concurrent|each\([^)]*\)))?\s*\(\s*(['"`])((?:\\.|(?!\1).)*)\1/;
+  text.split(/\r\n|\r|\n/).forEach((line, i) => {
+    const match = describe.exec(line);
+    if (match) suites.push({ name: match[2], line: i + 1, suite: true });
+  });
+  return [...suites, ...tests].sort((a, b) => a.line - b.line);
+}

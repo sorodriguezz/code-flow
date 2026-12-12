@@ -50,6 +50,15 @@ import { useFlowsStore } from "../../state/flowsStore";
 import { useFlowVaultStore } from "../../state/flowVaultStore";
 import { useLanguageStore, useT } from "../../state/languageStore";
 import { useWorkspaceStore } from "../../state/workspaceStore";
+import { eventToChords } from "../../lib/keys";
+import { bindingsFor, useShortcutsStore } from "../../state/shortcutsStore";
+
+/** Whether a keystroke is `editor.triggerSuggest`'s — read from the registry, so a rebinding in
+ *  Ajustes › Atajos moves this field's key with the editor's. Single-key bindings only. */
+function isSuggestKey(event: globalThis.KeyboardEvent): boolean {
+  const chords = eventToChords(event);
+  return bindingsFor("editor.triggerSuggest", useShortcutsStore.getState().overrides).some((binding) => chords.includes(binding));
+}
 
 const SCHEDULE_TRIGGER_TYPE = "trigger.schedule";
 const SCHEDULE_MONTH_DAY_PARAM = "monthDay";
@@ -262,7 +271,9 @@ export function SmartInput({
       } else if (list && event.key === "Escape") {
         event.preventDefault();
         setList(null);
-      } else if ((event.ctrlKey && event.key === " ") || (event.metaKey && event.key.toLowerCase() === "i")) {
+      } else if (isSuggestKey(event.nativeEvent)) {
+        // The code editor's «Sugerencias» key, as the user has it (⌃Space or ⌥Esc on the Mac,
+        // Ctrl+Space on Windows): an expression field is asked the way a code field is.
         event.preventDefault();
         ask();
       }

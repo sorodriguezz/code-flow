@@ -31,6 +31,8 @@ import { useUiStore } from "../../state/uiStore";
 import { pushErrorToast } from "../../state/toastStore";
 import { registerDictationSend } from "../../state/dictationStore";
 import { DictationBar, DictationMic, useDictatingHere } from "../dictation/DictationControls";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
+import { isImeKey, isSendKey, ownsChatKey } from "./chatKeys";
 
 /** How tall the box may grow before it starts scrolling instead. Roughly twelve lines — past that
  *  the composer is eating the transcript it is supposed to be a footnote to, and the text being
@@ -378,6 +380,17 @@ export function ChatComposer({
 
   const stopping = sending && cancelling;
 
+  // ⌘U attaches, like the paperclip — in the chat whose keys these are (`ownsChatKey`).
+  useShortcutHandlers(
+    {
+      "chat.attach": (event) => {
+        if (!onAttachPath || disabled || !ownsChatKey(composerRef.current, event)) return false;
+        void attach().catch((error: unknown) => pushErrorToast(String(error)));
+      },
+    },
+    { root: composerRef },
+  );
+
   return (
     <div className="shrink-0 pb-4 pt-1">
       {pinsOpen && pinScope && <PinContextDialog scope={pinScope} onClose={() => setPinsOpen(false)} />}
@@ -471,12 +484,20 @@ export function ChatComposer({
               onSelect={(e) => markers.snap(e.currentTarget)}
               onPaste={onPaste}
               onContextMenu={textMenu.onField}
+              // The text box's own keys (⇧Tab is plan mode where a chat has one) — see `chat.composer`.
+              data-shortcut-scope="chat.composer"
               onKeyDown={(e) => {
                 // The `/` menu, while it is open: arrows walk it, Enter/Tab pick, Escape hides it.
                 if (menuOpen && slashKeys.current?.(e)) return;
-                // `isComposing` covers the IME case; `keyCode === 229` is the same condition for the
-                // browsers that still report composition that way, and costs one comparison.
-                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                // Esc stops the running turn from the box, as in the assistant's composer.
+                if (e.key === "Escape" && sending && onStop && !isImeKey(e)) {
+                  e.preventDefault();
+                  onStop();
+                  return;
+                }
+                // Enter sends, ⇧Enter breaks the line — or ⌘Enter sends, with the setting on. Never
+                // while an input method is composing (`isSendKey`).
+                if (isSendKey(e)) {
                   e.preventDefault();
                   submit();
                 }
@@ -507,6 +528,7 @@ export function ChatComposer({
             {/* A box of its own only so the Chat tour has something with a size to point at. */}
             <div data-tour="chat-model" className="flex min-w-0 shrink items-center">
               <ChatModelPicker
+                keyboardOpen
                 liveModel={null}
                 chatActive={turns > 0 && provider !== "flow"}
                 // On a flow the chip offers the models to go back to — the routing's, not the thread's.

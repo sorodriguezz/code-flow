@@ -4,6 +4,7 @@ import { ArrowDown, ArrowUp, CaseSensitive, Regex, X } from "lucide-react";
 import { useT } from "../../state/languageStore";
 import { Tooltip } from "../common/Tooltip";
 import { iconButtonClass } from "../common/Button";
+import { isAppChord } from "../../lib/editorKeybindings";
 
 /**
  * Match colours for the search addon, which draws them as xterm decorations and only takes
@@ -108,8 +109,11 @@ export function TerminalSearch({
   return (
     <div
       className="absolute right-3 top-3 z-20 flex items-center gap-0.5 rounded-md border border-[var(--cf-border)] bg-[var(--cf-surface-raised)] py-0.5 pl-2 pr-0.5 shadow-[var(--cf-shadow)]"
-      // Keys typed here are the box's, never the shell's.
-      onKeyDown={(event) => event.stopPropagation()}
+      // Keys typed here are the box's, never the shell's — except the app's own chords (⌘P, ⌘J…),
+      // which go on to the dispatcher like they would from any other field.
+      onKeyDown={(event) => {
+        if (!isAppChord(event.nativeEvent)) event.stopPropagation();
+      }}
     >
       <input
         ref={inputRef}

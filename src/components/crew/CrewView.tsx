@@ -11,7 +11,7 @@
  * It is the same in the main window and in an island: every run moves in the backend
  * (`src-tauri/src/runner`) and every window only watches and sends orders.
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Inbox } from "./live/Inbox";
 import { AnimatePresence, motion } from "framer-motion";
 import { Activity, Bot, CalendarClock, Hand, Kanban, Network, SquareTerminal, WandSparkles } from "lucide-react";
@@ -48,9 +48,13 @@ import { RoutinesSpace } from "./routines/RoutinesSpace";
 import { MemberChat } from "./live/MemberChat";
 import { WORKSHOP_BAR, WorkshopSpace } from "./workshop/WorkshopSpace";
 import { useCrewStore, useL, type Space } from "./state";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
+import { useShortcutHint } from "../../lib/useShortcutHint";
 
 /** The spaces about who works — drawn apart from the ones about the work. */
 const CAST: readonly Space[] = ["equipos", "agentes"];
+/** The sections in the order the header draws them — the work, then who does it — for ⌃Tab. */
+const SPACE_ORDER: readonly Space[] = ["tablero", "en-vivo", "rutinas", "taller", "equipos", "agentes"];
 
 export function CrewView() {
   const l = useL();
@@ -116,22 +120,57 @@ export function CrewView() {
     useBacklogStore.getState().syncDerived(index);
   }, [tasks, chains, runs, live]);
 
-  // ⌘K anywhere in the view: hand out a task.
-  useEffect(() => {
-    if (activeView !== "agents") return;
-    const handler = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
-      const key = e.key.toLowerCase();
-      if (key !== "k" && key !== "n") return;
-      if (useCrewStore.getState().overlay || useUiStore.getState().settingsOpen) return;
-      // Typing to a team in its window is not asking for the launcher.
-      if (e.target instanceof Element && e.target.closest("[data-team-chat-window]")) return;
-      e.preventDefault();
-      open({ kind: "launch" });
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, [activeView, open]);
+  // The view's keys (`lib/shortcutCatalog/ai`, rebindable): ⌘N new — a task, or an agent in Agentes,
+  // a team in Equipos — ⌘⇧I what waits on you, ⌘R the tickets, ⌃Tab / ⌃⇧Tab the sections.
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  rootRef.current = host;
+  const hint = useShortcutHint();
+  /** A key pressed in this view — with the focus in it or nowhere — and nothing open over it. */
+  const ours = (event: KeyboardEvent) => {
+    if (activeView !== "agents" || useCrewStore.getState().overlay || useUiStore.getState().settingsOpen) return false;
+    const target = event.target;
+    if (!(target instanceof Element) || target === document.body) return true;
+    // Typing to a team in its window is not asking for the launcher.
+    return !!host?.contains(target) && !target.closest("[data-team-chat-window]");
+  };
+  const goSpace = (next: Space) => {
+    if (next === "en-vivo") void useTeamStore.getState().select(null);
+    // Coming into Teams starts on the list; a team opens when you pick it.
+    if (next === "equipos" && useCrewStore.getState().space !== "equipos") useCrewStore.setState({ selectedTeamId: null, selectedMemberId: null });
+    setSpace(next);
+  };
+  const stepSpace = (delta: number) => {
+    const at = Math.max(0, SPACE_ORDER.indexOf(useCrewStore.getState().space));
+    goSpace(SPACE_ORDER[(at + delta + SPACE_ORDER.length) % SPACE_ORDER.length]);
+  };
+  useShortcutHandlers(
+    {
+      "agents.new": (event) => {
+        if (!ours(event)) return false;
+        const now = useCrewStore.getState().space;
+        if (now === "agentes") open({ kind: "wizard" });
+        else if (now === "equipos") open({ kind: "teamTemplates" });
+        else open({ kind: "launch" });
+      },
+      "agents.inbox": (event) => {
+        if (!ours(event)) return false;
+        setInbox((shown) => !shown);
+      },
+      "agents.pullTickets": (event) => {
+        if (!ours(event) || !workspaceId) return false;
+        void useTicketStore.getState().refresh(workspaceId);
+      },
+      "agents.nextSection": (event) => {
+        if (!ours(event)) return false;
+        stepSpace(1);
+      },
+      "agents.prevSection": (event) => {
+        if (!ours(event)) return false;
+        stepSpace(-1);
+      },
+    },
+    { root: rootRef, enabled: !!workspaceId },
+  );
 
   const liveCount = runs.filter(runIsLive).length;
   const needsYou = useMemo(() => {
@@ -176,10 +215,7 @@ export function CrewView() {
         {/* The work on the left; who does it — teams and agents — on the right. */}
         <Seg
           value={space}
-          onChange={(next) => {
-            if (next === "en-vivo") void useTeamStore.getState().select(null);
-            setSpace(next);
-          }}
+          onChange={goSpace}
           options={spaces.filter((o) => !CAST.includes(o.value))}
           className="min-w-0 shrink"
         />
@@ -208,16 +244,12 @@ export function CrewView() {
         <span data-tour="agents-tree-actions" className="flex shrink-0 items-center gap-1.5">
           <Seg
             value={space}
-            onChange={(next) => {
-              // Coming into Teams starts on the list; a team opens when you pick it.
-              if (next === "equipos" && space !== "equipos") useCrewStore.setState({ selectedTeamId: null, selectedMemberId: null });
-              setSpace(next);
-            }}
+            onChange={goSpace}
             options={spaces.filter((o) => CAST.includes(o.value))}
             className="min-w-0 shrink-0"
           />
-          {/* Small on purpose: ⌘K is the way in, this is where it is found. */}
-          <button type="button" onClick={() => open({ kind: "launch" })} title={l("Dale una tarea a un agente o equipo (⌘K)", "Hand a task to an agent or team (⌘K)")} aria-label={l("Dale una tarea", "Hand out a task")} className={iconButtonClass({ size: "sm" })}>
+          {/* Small on purpose: ⌘N is the way in, this is where it is found. */}
+          <button type="button" onClick={() => open({ kind: "launch" })} title={hint("agents.new", l("Dale una tarea a un agente o equipo", "Hand a task to an agent or team"))} aria-label={l("Dale una tarea", "Hand out a task")} className={iconButtonClass({ size: "sm" })}>
             <WandSparkles className="h-4 w-4" />
           </button>
         </span>

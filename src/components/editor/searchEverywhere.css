@@ -1,0 +1,26 @@
+/* «Buscar en todo». Opacity and transform only, so the entrance never lays anything out; the motion
+   level «off» stops it with every other animation (`:root[data-motion="off"]` in index.css). */
+
+.cf-se-veil {
+  animation: cf-se-fade 0.14s ease-out both;
+}
+
+.cf-se-box {
+  animation: cf-se-in 0.16s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+@keyframes cf-se-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes cf-se-in {
+  from { opacity: 0; transform: translateY(-6px) scale(0.985); }
+  to { opacity: 1; transform: none; }
+}
+
+/* The preview's colourised lines come from Monaco's `colorize` as markup: its token classes are
+   global, so the colours follow the editor's theme without any of them restated here. */
+.cf-se-code span {
+  white-space: pre;
+}

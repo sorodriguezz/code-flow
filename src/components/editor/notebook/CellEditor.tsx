@@ -3,6 +3,7 @@ import Editor, { type OnMount } from "@monaco-editor/react";
 import type { editor as MonacoEditorNS, IDisposable } from "monaco-editor";
 import { OVERFLOW_SAFE_OPTIONS } from "../../../lib/monacoSetup";
 import { useCodeFontStack } from "../../../state/fontStore";
+import { isModClick } from "../../../lib/keys";
 
 /** Fixed rather than derived from the font size, so the placeholder a cell shows before its editor
  *  mounts is exactly as tall as the editor that replaces it — no jump when it does. */
@@ -129,12 +130,13 @@ export function CellEditor({
         const widgetOpen = !!editor
           .getDomNode()
           ?.querySelector(".suggest-widget.visible, .parameter-hints-widget.visible, .find-widget.visible");
+        // shortcut-lint-ok: a cell runs with Ctrl+Enter on every platform (Jupyter, VS Code), and ⌘Enter on a Mac.
         const mod = e.metaKey || e.ctrlKey;
         let key: CellKey | null = null;
         if (e.key === "Enter" && e.shiftKey && !mod && !e.altKey) key = "runAdvance";
         else if (e.key === "Enter" && mod && !e.shiftKey && !e.altKey) key = "runInPlace";
         else if (e.key === "Escape" && !widgetOpen) key = "escape";
-        else if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "s") key = "save";
+        else if (isModClick(e) && !e.shiftKey && !e.altKey && e.code === "KeyS") key = "save";
         if (!key || (widgetOpen && key !== "save")) return;
         event.preventDefault();
         event.stopPropagation();

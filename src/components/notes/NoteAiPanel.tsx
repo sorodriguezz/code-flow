@@ -10,6 +10,7 @@ import { useNotesStore } from "../../state/notesStore";
 import { notify } from "../../state/notificationStore";
 import { pushErrorToast } from "../../state/toastStore";
 import { useT } from "../../state/languageStore";
+import { isModClick } from "../../lib/keys";
 import { buttonClass } from "../common/Button";
 
 /** The routing row this runs under — `AiTask::Notes` on the Rust side. */
@@ -318,7 +319,7 @@ export function NoteAiPanel({
         onChange={(event) => setInstruction(event.target.value)}
         onKeyDown={(event) => {
           // Enter alone is a newline: the instruction is prose and often two sentences.
-          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+          if (event.key === "Enter" && isModClick(event) && !event.nativeEvent.isComposing && event.keyCode !== 229) {
             event.preventDefault();
             void submit();
           }

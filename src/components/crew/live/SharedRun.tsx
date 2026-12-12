@@ -26,6 +26,7 @@ import type { TeamRunState } from "../../../types/team";
 import { Btn, Chip, Empty, Modal, SelectBox, field } from "../kit/ui";
 import { useL } from "../state";
 import { authorName, isExternal } from "../../../lib/team/externalNotes";
+import { isImeKey } from "../../chat/chatKeys";
 
 export { authorName, isExternal };
 
@@ -612,7 +613,7 @@ function GuestChannel({ sessionId, run }: { sessionId: string; run: SharedRunPic
             value={text}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
+              if (e.key === "Enter" && !e.shiftKey && !isImeKey(e)) {
                 e.preventDefault();
                 void send();
               }

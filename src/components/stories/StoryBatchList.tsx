@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import { ClipboardList, MoreHorizontal, Pencil, Plus, Search, SlidersHorizontal, Trash2, X } from "lucide-react";
 import { BATCH_STATUS, SOURCE_KIND } from "./storyStatus";
 import { ContextMenu, type MenuItem } from "../common/ContextMenu";
@@ -38,6 +39,19 @@ export function StoryBatchList({ width, onNewBatch }: { width: number; onNewBatc
   const targetOpen = useStoriesStore((s) => s.targetOpen);
   const setQuery = useStoriesStore((s) => s.setQuery);
   const toggleTarget = useStoriesStore((s) => s.toggleTarget);
+  // ⌘F: the batches' search box.
+  const searchField = useRef<HTMLInputElement>(null);
+  useShortcutHandlers(
+    {
+      "stories.find": () => {
+        const field = searchField.current;
+        if (!field) return false;
+        field.focus();
+        field.select();
+      },
+    },
+    { root: searchField },
+  );
   const activeView = useUiStore((s) => s.activeView);
 
   const [menu, setMenu] = useState<RowMenu | null>(null);
@@ -103,6 +117,7 @@ export function StoryBatchList({ width, onNewBatch }: { width: number; onNewBatc
           className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--cf-text-muted)]"
         />
         <input
+          ref={searchField}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder={t("stories.searchPlaceholder")}

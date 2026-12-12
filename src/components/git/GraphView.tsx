@@ -67,6 +67,8 @@ import {
 import type { CommitRef, FileDiffInfo, RefKind } from "../../types/domain";
 import { useFrameThrottle } from "../../lib/frameThrottle";
 import { useMultiDiffStore } from "../../state/multiDiffStore";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
+import { isModClick, isTypingTarget } from "../../lib/keys";
 
 const ROW_HEIGHT = 30;
 const LANE_WIDTH = 16;
@@ -1051,6 +1053,68 @@ const CommitTable = memo(function CommitTable() {
     }
   };
 
+  /** The commit open in the table, when it is one — not the working tree's row, not a stash. */
+  const openCommit = (): CommitInfo | null => {
+    if (!selectedCommitId || pseudo.has(selectedCommitId)) return null;
+    return layout.rows.find((r) => r.commit.id === selectedCommitId)?.commit ?? null;
+  };
+  /** Why a verb cannot run on this commit, said the way its menu entry says it. */
+  const refuse = (label: string) => useToastStore.getState().pushToast(label, "info");
+
+  /**
+   * The table's keys. H with the table focused; the commit menu's verbs (no key by default, in the
+   * palette and assignable) on the open commit, with the menu's own guards — a verb its entry would
+   * grey out says why instead of running.
+   */
+  useShortcutHandlers(
+    {
+      "git.goToHead": () => {
+        if (!headCommitId) return false;
+        useGraphJump.getState().jumpTo(headCommitId);
+      },
+      "git.cherryPick": () => {
+        const commit = openCommit();
+        if (!commit || commit.id === headCommitId) return false;
+        if (commit.parent_ids.length > 1) return refuse(t("graph.menuCherryPickMerge"));
+        if (dirty) return refuse(t("graph.menuCherryPickDirty"));
+        void cherryPickHere(commit);
+      },
+      "git.revert": () => {
+        const commit = openCommit();
+        if (!commit) return false;
+        if (commit.parent_ids.length > 1) return refuse(t("graph.menuRevertMerge"));
+        if (dirty) return refuse(t("graph.menuRevertDirty"));
+        void revertHere(commit);
+      },
+      "git.tag": () => {
+        const commit = openCommit();
+        if (!commit) return false;
+        openTagModal(commit.id);
+      },
+      "git.rebase": () => {
+        const commit = openCommit();
+        if (!commit || commit.id === headCommitId) return false;
+        if (dirty) return refuse(t("graph.menuRebaseDirty"));
+        setRebaseBase(commit);
+      },
+      "git.merge": () => {
+        const commit = openCommit();
+        if (!commit || !currentBranch) return false;
+        // The commit's own branch, local before remote; never the one checked out, which is where
+        // the merge lands.
+        const ref =
+          commit.refs.find((r) => r.kind === "branch" && r.name !== currentBranch) ??
+          commit.refs.find((r) => r.kind === "remote");
+        if (!ref) return false;
+        void (async () => {
+          const question = t("graph.refMerge", { name: ref.name, current: currentBranch });
+          if (await confirmAction(question, false, "Merge")) await refActions.merge(ref);
+        })();
+      },
+    },
+    { root: scrollRef },
+  );
+
   if (commits.length === 0 && commitsLoading) {
     return <SkeletonRows count={12} className="cf-fade-in" />;
   }
@@ -1116,6 +1180,8 @@ const CommitTable = memo(function CommitTable() {
       // attribute itself is set by the width observer above.
       className="group/graph flex-1 overflow-auto outline-none"
       tabIndex={-1}
+      // Its own scope, so the bare H (go to HEAD) is live only with the table focused.
+      data-shortcut-scope="git.graph.table"
       onKeyDown={onTableKey}
       // One state write per painted frame rather than one per scroll event. `scrollTop` drives the
       // row windowing below, so an unthrottled fling asked React for two or three renders per frame
@@ -1345,7 +1411,7 @@ const CommitTable = memo(function CommitTable() {
                 <button
                   onClick={(event) => {
                     const open = selectedCommitId ? layout.rows.find((row) => row.commit.id === selectedCommitId) : null;
-                    if ((event.metaKey || event.ctrlKey) && open && !isSelected && !stash && !pseudo.has(open.commit.id)) {
+                    if (isModClick(event) && open && !isSelected && !stash && !pseudo.has(open.commit.id)) {
                       // Older first: the row further down the table.
                       setCompare(open.row > r.row ? { from: open.commit, to: r.commit } : { from: r.commit, to: open.commit });
                       return;
@@ -1650,6 +1716,19 @@ function GraphToolbar() {
   const pending = useGitToolsStore((s) => s.pending);
   const [reflogOpen, setReflogOpen] = useState(false);
   const headId = useRepoStore((s) => s.status?.head_oid ?? null);
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  // ⌘Z: the undo button beside it, which explains the operation and asks before it runs. Never in a
+  // text field — the filter box's ⌘Z is the box's own undo.
+  useShortcutHandlers(
+    {
+      "git.undoLast": (event) => {
+        if (isTypingTarget(event.target)) return false;
+        if (pending !== null) return;
+        void undoLast();
+      },
+    },
+    { root: toolbarRef },
+  );
   const query = useRepoStore((s) => s.commitQuery);
   const setQuery = useRepoStore((s) => s.setCommitQuery);
   const total = useRepoStore((s) => s.commits.length);
@@ -1658,7 +1737,7 @@ function GraphToolbar() {
   );
 
   return (
-    <div className={toolbarClass}>
+    <div ref={toolbarRef} className={toolbarClass}>
       {/* Capped rather than full width: a filter box that runs the width of a wide pane is a long
           way to travel back from with the eye, and nothing typed into it is that long. */}
       <div className="relative w-full min-w-0 max-w-[460px]">

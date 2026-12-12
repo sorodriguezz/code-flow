@@ -11,6 +11,7 @@
  */
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import { Check, ClipboardPaste, Copy, Eraser, Forward, TriangleAlert } from "lucide-react";
 import { buttonClass, iconButtonClass } from "../common/Button";
 import { Tooltip } from "../common/Tooltip";
@@ -117,12 +118,24 @@ function useCopy(): [boolean, (text: string) => void] {
   return [done, copy];
 }
 
-export function CopyButton({ text, label }: { text: string; label?: string }) {
+/** `output`: the button of a tool's result pane, which ⌘⇧C («Copiar la salida») presses too — the
+ *  pane with the focus first, else the newest on screen; an empty one lets the key go on. */
+export function CopyButton({ text, label, output = false }: { text: string; label?: string; output?: boolean }) {
   const t = useT();
   const [done, copy] = useCopy();
+  const ref = useRef<HTMLButtonElement>(null);
+  useShortcutHandlers(
+    {
+      "toolbox.copyOutput": () => {
+        if (!text) return false;
+        copy(text);
+      },
+    },
+    { root: ref, enabled: output },
+  );
   return (
     <Tooltip label={label ?? t("toolbox.copy")}>
-      <button type="button" disabled={!text} aria-label={label ?? t("toolbox.copy")} className={iconButtonClass({ size: "xs" })} onClick={() => copy(text)}>
+      <button ref={ref} type="button" disabled={!text} aria-label={label ?? t("toolbox.copy")} className={iconButtonClass({ size: "xs" })} onClick={() => copy(text)}>
         {done ? <Check size={13} className="text-[var(--cf-success)]" /> : <Copy size={13} />}
       </button>
     </Tooltip>
@@ -378,13 +391,17 @@ export function TextPane({
 }) {
   const t = useT();
   const help = toolHelp(useToolboxStore((s) => s.activeId));
+  // ⌘K clears an input pane — the one with the focus, else the newest on screen. Always taken while
+  // one is on screen, even empty, so the key never falls through to the app's ⌘K sequences here.
+  const paneRef = useRef<HTMLDivElement>(null);
+  useShortcutHandlers({ "toolbox.clear": () => onChange?.("") }, { root: paneRef, enabled: !!onChange });
   const shownHint = compact ? null : (hint ?? t(onChange ? (help.inputHint ?? "toolbox.hint.input") : (help.outputHint ?? "toolbox.hint.output")));
   // `flex-1`: in a column of panes each takes its share of the height. Without it a pane sat at its
   // content's size and the textarea, free to shrink, folded to two lines (user, 2026-10-23: «esto
   // apenas se ve», the JWT builder's payload). A floor under the textarea keeps a few lines in view
   // when the window is short; a pane meant to stay small still caps itself with `max-h-*`.
   return (
-    <div className={`${paneClass} flex-1 ${className}`}>
+    <div ref={paneRef} className={`${paneClass} flex-1 ${className}`}>
       <PaneHead label={label} hint={shownHint} flush={!compact}>
         {extra}
         {onChange ? (
@@ -395,7 +412,7 @@ export function TextPane({
         ) : (
           <SendToButton text={value} />
         )}
-        <CopyButton text={value} />
+        <CopyButton text={value} output={!onChange} />
       </PaneHead>
       <textarea
         className={`${TEXT_PANE_AREA} ${wrap ? "" : "whitespace-pre"}`}

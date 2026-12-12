@@ -1,4 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
+import type { ShortcutHandler } from "../../lib/shortcutTypes";
+import type { ShortcutId } from "../../lib/shortcuts";
 import { BookText, CircleHelp, ClipboardList, ScanSearch } from "lucide-react";
 import { StoryBatchList } from "./StoryBatchList";
 import { StoryBatchDetail } from "./StoryBatchDetail";
@@ -59,7 +62,6 @@ const RAIL_MAX = 460;
  */
 export function StoriesView() {
   const t = useT();
-  const activeView = useUiStore((s) => s.activeView);
   const workspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
   const selectedId = useStoriesStore((s) => s.selectedId);
   const targetOpen = useStoriesStore((s) => s.targetOpen);
@@ -79,21 +81,30 @@ export function StoriesView() {
     void useStoriesStore.getState().setWorkspace(workspaceId);
   }, [workspaceId]);
 
-  // Scoped to the view: it stays mounted once opened, so an unscoped ⌘N would open the new-batch
-  // dialog while the user is looking at a diff.
-  useEffect(() => {
-    if (activeView !== "stories" || mode !== "batches") return;
-    const handler = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
-      // Lower-cased: with caps lock on, `key` is "N" and a bare comparison silently misses.
-      if (e.key.toLowerCase() !== "n") return;
-      if (composing || useUiStore.getState().settingsOpen) return;
-      e.preventDefault();
+  // The view's keys. Scoped to the view by the registry: it stays mounted once opened, and a handler
+  // whose element is off screen is not asked — so ⌘N here never opens the new-batch dialog while
+  // the user is looking at a diff.
+  const root = useRef<HTMLDivElement>(null);
+  const cycle = (by: number) => {
+    const at = MODES.findIndex((m) => m.id === useUiStore.getState().storiesMode);
+    setMode(MODES[(at + by + MODES.length) % MODES.length].id);
+  };
+  const handlers: Partial<Record<ShortcutId, ShortcutHandler>> = {
+    "stories.nextMode": () => cycle(1),
+    "stories.prevMode": () => cycle(-1),
+  };
+  if (mode === "batches") {
+    handlers["stories.new"] = () => {
+      if (composing || useUiStore.getState().settingsOpen) return false;
       setComposing(true);
     };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, [activeView, composing, mode]);
+  }
+  if (mode !== "wiki") {
+    // Only the wiki has a page to save. Elsewhere the key is taken and does nothing, rather than
+    // falling through to the global ⌘S, which would save a file the Editor has open behind this.
+    handlers["stories.save"] = () => {};
+  }
+  useShortcutHandlers(handlers, { root, enabled: !!workspaceId });
 
   if (!workspaceId) {
     return (
@@ -109,7 +120,7 @@ export function StoriesView() {
 
   return (
     <>
-      <div className="flex h-full min-h-0 flex-col overflow-hidden bg-[var(--cf-surface)]">
+      <div ref={root} className="flex h-full min-h-0 flex-col overflow-hidden bg-[var(--cf-surface)]">
         {/* The three modes are the level of the *app* — which direction you are working in — so
             they sit in the title row beside the app's name ("CodeFlow › Especificación"), through
             `ChromeSlot`, instead of in a strip of their own that pushed every pane down 45px. A

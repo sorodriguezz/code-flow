@@ -9,6 +9,9 @@ import { JumpToLatest, useChatScroll } from "./useChatScroll";
 import { useDismiss } from "./docParts";
 import { CavemanChip } from "../chat/CavemanChip";
 import { ChatFindBar, useChatFind } from "../chat/ChatFind";
+import { copyLastAnswer, escapeIsFree, ownsChatKey } from "../chat/chatKeys";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
+import { promptAction } from "../../state/promptStore";
 import { ChatArtifactsMenu } from "../chat/ArtifactCards";
 import { type ContextReading } from "../chat/ContextMeter";
 import { type ChatAppCommand } from "../chat/CommandMenu";
@@ -464,6 +467,29 @@ export function WorkspaceChat({
     announced.current = session.sending;
     setLiveStatus(session.sending ? t("assistant.liveResponding") : t("assistant.liveReady"));
   }, [session.sending, t]);
+
+  // This chat's share of the chat keys — the same split as the repository chat's (`PanelChat`).
+  const mine = (event: KeyboardEvent) => ownsChatKey(rootRef.current, event);
+  useShortcutHandlers(
+    {
+      "chat.copyLastAnswer": (event) => mine(event) && copyLastAnswer(session.messages),
+      "chat.rename": (event) => {
+        if (!mine(event) || !session.persisted) return false;
+        void promptAction(t("chat.renamePrompt"), { initial: session.title }).then((title) => {
+          if (title?.trim()) void useWorkspaceChatStore.getState().rename(conversationId, title.trim());
+        });
+      },
+      "chat.export": (event) => {
+        if (!mine(event)) return false;
+        runAppCommand("export", "");
+      },
+      "chat.stop": (event) => {
+        if (!mine(event) || !session.sending || !escapeIsFree(event)) return false;
+        composerOps.stop();
+      },
+    },
+    { root: rootRef, enabled: active },
+  );
 
   return (
     <div ref={rootRef} className="flex h-full min-h-0 flex-col">

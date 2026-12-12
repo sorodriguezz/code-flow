@@ -33,6 +33,7 @@ import { useT } from "../../../state/languageStore";
 import type { Project } from "../../../types/domain";
 import { CellScrollRoot, type CellKey } from "./CellEditor";
 import { NotebookCellView } from "./NotebookCellView";
+import { useShortcutHandlers } from "../../../lib/shortcutHandlers";
 import { CellAiPanel, GeneratePrompt, NOTEBOOK_TASK } from "./CellAiPanel";
 import { KernelPicker, installIpykernel } from "./KernelPicker";
 import type { OutputPalette } from "./HtmlOutput";
@@ -151,7 +152,7 @@ export default function NotebookView({
   const listRef = useRef<HTMLDivElement>(null);
   const [scrollRoot, setScrollRoot] = useState<HTMLElement | null>(null);
   const editors = useRef(new Map<string, MonacoEditorNS.IStandaloneCodeEditor>());
-  const lastD = useRef(0);
+  const rootRef = useRef<HTMLDivElement>(null);
   const [search, setSearch] = useState<SearchState>({ open: false, query: "", at: 0 });
   const { palette, ansi } = usePalette();
   const onSaveRef = useRef(onSave);
@@ -260,6 +261,7 @@ export default function NotebookView({
     const cells = session.doc.cells;
     const at = cells.findIndex((cell) => cell.key === session.selected);
     const current = at >= 0 ? cells[at] : null;
+    // shortcut-lint-ok: command mode follows Jupyter, where Ctrl+Enter runs a cell on every platform.
     const mod = event.metaKey || event.ctrlKey;
     const handled = () => {
       event.preventDefault();
@@ -279,42 +281,16 @@ export default function NotebookView({
       return;
     }
     if (mod || event.altKey) return;
-    const letter = event.key.toLowerCase();
-    if (event.key === "ArrowUp" || letter === "k") {
+    // Moving between cells is the list's own navigation; Jupyter's command letters (A, B, D D, Z,
+    // M, Y, R, I I, 0 0) are registry commands — see `useShortcutHandlers` below.
+    if (event.key === "ArrowUp" || event.code === "KeyK") {
       handled();
       const prev = cells[Math.max(0, at - 1)];
       if (prev) notebookActions.select(key, prev.key, false);
-    } else if (event.key === "ArrowDown" || letter === "j") {
+    } else if (event.key === "ArrowDown" || event.code === "KeyJ") {
       handled();
       const next = cells[Math.min(cells.length - 1, at + 1)];
       if (next) notebookActions.select(key, next.key, false);
-    } else if (letter === "a" && !event.shiftKey) {
-      handled();
-      notebookActions.insert(key, current?.key ?? null, "above", "code", false);
-    } else if (letter === "b" && !event.shiftKey) {
-      handled();
-      notebookActions.insert(key, current?.key ?? null, "below", "code", false);
-    } else if (letter === "d" && !event.shiftKey && current) {
-      handled();
-      const now = Date.now();
-      if (now - lastD.current < 600) {
-        lastD.current = 0;
-        notebookActions.remove(key, current.key);
-      } else {
-        lastD.current = now;
-      }
-    } else if (letter === "z" && !event.shiftKey) {
-      handled();
-      notebookActions.undoDelete(key);
-    } else if (letter === "m" && current) {
-      handled();
-      notebookActions.changeType(key, current.key, "markdown");
-    } else if (letter === "y" && current) {
-      handled();
-      notebookActions.changeType(key, current.key, "code");
-    } else if (letter === "r" && current) {
-      handled();
-      notebookActions.changeType(key, current.key, "raw");
     }
   };
 
@@ -328,6 +304,57 @@ export default function NotebookView({
     });
     if (answer === "restart" || answer === "clear") await notebookActions.restart(key, answer === "clear");
   };
+
+  /**
+   * The notebook's keys, from the shortcut registry (`shortcutCatalog/editor`): ⌘⇧Enter runs every
+   * cell from anywhere in the notebook (`notebook`, declared on the root, which ranks above the cells'
+   * own code editors), and Jupyter's command-mode letters act on the selected cell while the list has
+   * the focus (`notebook.command`, declared on the list — the dispatcher keeps bare letters away from
+   * the cells' editors and fields on its own).
+   */
+  const selectedCell = () => {
+    const now = useNotebookStore.getState().sessions[key];
+    const cells = now?.doc?.cells ?? [];
+    return cells.find((cell) => cell.key === now?.selected) ?? null;
+  };
+  useShortcutHandlers(
+    {
+      "notebook.runAll": () => {
+        if (!useNotebookStore.getState().sessions[key]?.doc) return false;
+        void notebookActions.runAll(key);
+      },
+      "notebook.interrupt": () => void notebookActions.interrupt(key),
+      "notebook.restart": () => void restart(),
+      "notebook.insertAbove": () => {
+        notebookActions.insert(key, selectedCell()?.key ?? null, "above", "code", false);
+      },
+      "notebook.insertBelow": () => {
+        notebookActions.insert(key, selectedCell()?.key ?? null, "below", "code", false);
+      },
+      "notebook.deleteCell": () => {
+        const cell = selectedCell();
+        if (!cell) return false;
+        notebookActions.remove(key, cell.key);
+      },
+      "notebook.undoDelete": () => notebookActions.undoDelete(key),
+      "notebook.toMarkdown": () => {
+        const cell = selectedCell();
+        if (!cell) return false;
+        notebookActions.changeType(key, cell.key, "markdown");
+      },
+      "notebook.toCode": () => {
+        const cell = selectedCell();
+        if (!cell) return false;
+        notebookActions.changeType(key, cell.key, "code");
+      },
+      "notebook.toRaw": () => {
+        const cell = selectedCell();
+        if (!cell) return false;
+        notebookActions.changeType(key, cell.key, "raw");
+      },
+    },
+    { root: rootRef },
+  );
 
   const exportScript = async () => {
     if (!doc) return;
@@ -391,7 +418,7 @@ export default function NotebookView({
   if (!session) return null;
 
   return (
-    <div className="nb-root flex h-full min-h-0 flex-col" style={ansi as React.CSSProperties}>
+    <div ref={rootRef} data-shortcut-scope="notebook" className="nb-root flex h-full min-h-0 flex-col" style={ansi as React.CSSProperties}>
       <style>{ANSI_CSS}</style>
       <div className="flex h-9 shrink-0 items-center gap-0.5 border-b border-[var(--cf-border)] px-2">
         {toolButton(t("notebook.runAll"), <ListStart size={14} />, () => void notebookActions.runAll(key), !doc)}
@@ -520,6 +547,7 @@ export default function NotebookView({
               if (node !== scrollRoot) setScrollRoot(node);
             }}
             tabIndex={0}
+            data-shortcut-scope="notebook.command"
             onKeyDown={onListKey}
             onMouseDown={(event) => {
               // A click on the list's own background (not in a cell) leaves edit mode.

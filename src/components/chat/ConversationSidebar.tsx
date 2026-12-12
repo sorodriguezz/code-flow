@@ -33,6 +33,8 @@ import { dropTarget, useChatDragStore, type ChatDrag } from "../../state/chatDra
 import { DRAG_THRESHOLD, setDragCursor } from "../../lib/pointerDrag";
 import { confirmAction } from "../../state/confirmStore";
 import { promptAction } from "../../state/promptStore";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
+import { ownsChatKey } from "./chatKeys";
 import { useConversationStore } from "../../state/conversationStore";
 import { useT } from "../../state/languageStore";
 import { pushErrorToast } from "../../state/toastStore";
@@ -77,6 +79,18 @@ export function ConversationSidebar() {
   const [hits, setHits] = useState<ChatSearchHit[]>([]);
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
   const searchField = useRef<HTMLInputElement>(null);
+  // ⌘P: into the search box, its text selected so typing replaces it.
+  useShortcutHandlers(
+    {
+      "chat.searchConversations": (event) => {
+        const field = searchField.current;
+        if (!field || !ownsChatKey(field, event)) return false;
+        field.focus();
+        field.select();
+      },
+    },
+    { root: searchField },
+  );
 
   const trimmed = query.trim();
 

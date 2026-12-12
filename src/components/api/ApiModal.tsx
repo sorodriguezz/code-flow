@@ -60,6 +60,7 @@ export function ApiModal({
   autoFocus = true,
   maxHeight = DEFAULT_MAX_HEIGHT_CLASS,
   tourAnchor,
+  shortcutScope,
   onClose,
   toolbar,
   footer,
@@ -87,6 +88,8 @@ export function ApiModal({
   /** `data-tour` for the panel, for the dialogs a guided tour spotlights. On the panel rather than
    * the backdrop: the backdrop is the whole window, and a spotlight cut to it is no spotlight. */
   tourAnchor?: string;
+  /** `data-shortcut-scope` for the panel: the dialog's own keys, live wherever its focus is. */
+  shortcutScope?: string;
   onClose: () => void;
   /** Rendered at the right of the header, before the close button. */
   toolbar?: ReactNode;
@@ -144,6 +147,7 @@ export function ApiModal({
       <div
         ref={panelRef}
         data-tour={tourAnchor}
+        data-shortcut-scope={shortcutScope}
         // `role`/`aria-modal`/`aria-label` and the focus trap arrive together, because each is half
         // an answer: the roles tell a screen reader that everything behind this is inert, and the
         // trap is what makes that true for the keyboard. Sixty dialogs in this app had neither.

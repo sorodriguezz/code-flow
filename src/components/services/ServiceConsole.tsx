@@ -1,4 +1,6 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
+import { openInvestigate } from "../../state/observeStore";
 import {
   Bug,
   CirclePlay,
@@ -117,6 +119,30 @@ export function ServiceConsole({ service, onEdit }: { service: ServiceRow; onEdi
 
   const backlog = useMemo(() => () => serviceLog(service.id), [service.id]);
 
+  // The toolbar's buttons, from the keyboard (scope `services`, see `ServicesDock`): ⌘Enter starts
+  // what is stopped and stops what runs, ⌥⌘R restarts, F5 starts it under the debugger — only
+  // stopped, as the button is offered — and ⌘I asks the telemetry about it by name.
+  const root = useRef<HTMLDivElement>(null);
+  useShortcutHandlers(
+    {
+      "services.toggle": () => {
+        if (status === "stopping") return;
+        if (active) void stop(service.id);
+        else void start(service.id);
+      },
+      "services.restart": () => {
+        if (!active || status === "stopping") return;
+        void restart(service.id);
+      },
+      "services.debug": () => {
+        if (!debuggable) return false;
+        if (!active) void debug(service.id);
+      },
+      "services.investigate": () => openInvestigate(service.name),
+    },
+    { root },
+  );
+
   const tone =
     status === "failed"
       ? "danger"
@@ -127,7 +153,7 @@ export function ServiceConsole({ service, onEdit }: { service: ServiceRow; onEdi
           : null;
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <div ref={root} className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div className="flex h-9 shrink-0 items-center gap-2 border-b border-[var(--cf-border)] px-3">
         <StatusGlyph status={status} size={9} />
         <span className="min-w-0 truncate text-[13px] font-semibold text-[var(--cf-text)]">{service.name}</span>

@@ -166,7 +166,7 @@ export function dockVocabulary(views: readonly string[]): Vocabulary {
 /** The registry's commands by their own labels, for `shortcut.run`. */
 export function shortcutVocabulary(ids: readonly string[]): Vocabulary {
   const wanted = new Set(ids);
-  return Object.fromEntries(SHORTCUT_COMMANDS.filter((c) => wanted.has(c.id)).map((c) => [c.id, namesFor(c.labelKey)]));
+  return Object.fromEntries(SHORTCUT_COMMANDS.filter((c) => wanted.has(c.id)).map((c) => [c.id, c.label ? namesFor(null, { es: [c.label.es], en: [c.label.en] }) : namesFor(c.labelKey ?? null)]));
 }
 
 /** A closed set with no UI label of its own — panel states, scopes — spelled out by hand. */

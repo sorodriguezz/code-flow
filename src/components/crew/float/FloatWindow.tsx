@@ -17,6 +17,7 @@ import { Loader2, Minus, Square, Unlink, X } from "lucide-react";
 import { FLOAT, type FloatRef } from "../../../lib/floats";
 import { closeChatWindow } from "../../../lib/agents/talk";
 import { toggleMaximize } from "../../../lib/windowControls";
+import { isModClick } from "../../../lib/keys";
 import { useAgentsStore } from "../../../state/agentsStore";
 import { useTeamCallStore } from "../../../state/teamCallStore";
 import { useTeamChatStore } from "../../../state/teamChatStore";
@@ -52,7 +53,7 @@ function useCloseChord(close: () => void): void {
   latest.current = close;
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key.toLowerCase() !== "w" || !(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return;
+      if (event.code !== "KeyW" || !isModClick(event) || event.shiftKey || event.altKey) return;
       event.preventDefault();
       latest.current();
     };

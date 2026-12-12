@@ -30,7 +30,10 @@ import { edgeMoving, whenEdgeSettles } from "../../lib/useEdgeSlide";
 import { elementAtDropPoint } from "../../lib/useImageDrop";
 import { definitionProject, openDefinitionTarget } from "../../lib/goToDefinition";
 import { relativeInside } from "../../lib/folderPath";
-import { registerTerminalSink } from "../../state/terminalStore";
+import { registerTerminalSink, useTerminalStore } from "../../state/terminalStore";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
+import { isAppChord } from "../../lib/editorKeybindings";
+import { isModClick } from "../../lib/keys";
 import { ensureTerminalPrefsLoaded, terminalFontFamily, useTerminalPrefsStore, type TerminalPrefs } from "../../state/terminalPrefsStore";
 import { useFontStore } from "../../state/fontStore";
 import { notify } from "../../state/notificationStore";
@@ -208,98 +211,64 @@ function prefOptions(prefs: TerminalPrefs, codeFontId: string) {
 const COPIED_BADGE_MS = 1200;
 
 /**
- * Copy and paste, wired by hand.
+ * The keys a shell keeps for itself even when the app binds the same chord somewhere around it.
  *
- * A terminal in a browser gets these for free; a terminal in a Tauri window does not. The webview
- * only routes ⌘C/⌘V to the page when the app carries a native Edit menu with those accelerators on
- * it, and this app has none — so the keystrokes reached nothing at all and the only way text left
- * this pane was the mouse. xterm's own paste handler never fires either, for the same reason: it
- * listens for a `paste` event the webview never dispatches.
+ * Ctrl with a letter is a control character to a shell — ^C interrupts, ^W deletes a word, ^R
+ * searches the history, ^A/^E move along the line, ^K/^U kill, ^L clears, ^D ends input — and the
+ * punctuation ones are ^[ (Escape), ^\ (quit), ^] and ^_ (undo). Alt with a letter is readline's
+ * meta keys (word moves, case changes) on Windows and Linux; on macOS ⌥ types characters, which xterm
+ * already leaves alone. Everything else bound in the app — Ctrl+J, Ctrl+P, Ctrl+`, Ctrl+Shift+…,
+ * Alt+digit, the F-keys — is the app's, which is what VS Code's terminal does too
+ * (`commandsToSkipShell`).
  *
- * The bindings are the ones every terminal already uses, which is the whole point — ⌘C/⌘V on macOS,
- * `Ctrl+Shift+C`/`Ctrl+Shift+V` elsewhere. **Not** plain `Ctrl+C`: that is SIGINT, and a terminal
- * that copies instead of interrupting is a terminal you cannot stop a runaway command in. ⌘C with
- * nothing selected is passed through rather than swallowed, so it stays whatever the shell makes
- * of it.
- *
- * The two actions themselves live on the component, because the right-click menu and copy-on-select
- * are the same two actions reached another way — one implementation, so a copy from the keyboard
- * flashes the same badge as a copy from the mouse.
- *
- * **Plain `Ctrl+V` pastes too, on Windows only** — the chord Windows Terminal, conhost and VS Code
- * all paste on, so it is the one a Windows user presses; unhandled, xterm sent it to the shell as
- * `^V`, which read as "paste does nothing" (reported from the CLI sign-in dialog, where the code has
- * to be pasted). Linux keeps `Ctrl+V` for the shell, as its terminals do.
- *
- * **Find is here too** — ⌘F on macOS, `Ctrl+F` elsewhere, VS Code's chords for its terminal — because
- * xterm takes one custom key handler per terminal, and a second one would replace this one.
+ * B, J, N, O, P and S are deliberately absent: ^B/^F/^N/^P have the arrows, ^O and ^S are rarely
+ * reached for, and the app's ⌘B / ⌘J / ⌘N / ⌘O / ⌘P / ⌘S are the keys people press with the caret
+ * in a terminal (Ctrl+J toggling the dock is a row of the spec). F is the terminal's own find.
  */
-function clipboardKeys(
-  term: Terminal,
-  actions: {
-    copy: () => boolean;
-    paste: () => void;
-    find: () => void;
-    clear: () => void;
-    zoom: (step: 1 | -1 | 0) => void;
-    /** Answers whether there were command marks to move between. */
-    jump: (direction: -1 | 1) => boolean;
-  },
-) {
-  const windows = currentPlatform() === "windows";
-  term.attachCustomKeyEventHandler((event) => {
-    if (event.type !== "keydown" || event.altKey) return true;
-    const findChord = isMac()
-      ? event.metaKey && !event.ctrlKey && !event.shiftKey
-      : event.ctrlKey && !event.metaKey && !event.shiftKey;
-    if (findChord && event.key.toLowerCase() === "f") {
-      actions.find();
-      event.preventDefault();
-      return false;
-    }
-    // ⌘K clears, as in Terminal.app, iTerm and VS Code — macOS only: elsewhere Ctrl+K is the line
-    // editor's "kill to end of line", which a terminal must leave alone. The menu clears everywhere.
-    if (isMac() && findChord && event.key.toLowerCase() === "k") {
-      actions.clear();
-      event.preventDefault();
-      return false;
-    }
-    // ⌘+ / ⌘- / ⌘0 size every terminal's font (Ctrl elsewhere). Claimed with `preventDefault`, so the
-    // app's own ⌘0 (the vault) does not also fire — the global handler skips a prevented event.
-    const zoomChord = isMac() ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
-    if (zoomChord && (event.key === "=" || event.key === "+" || event.key === "-" || event.key === "0")) {
-      actions.zoom(event.key === "-" ? -1 : event.key === "0" ? 0 : 1);
-      event.preventDefault();
-      return false;
-    }
-    // ⌘↑ / ⌘↓ (Ctrl elsewhere) move between commands — only when the shell marks them; otherwise
-    // the keys stay the shell's.
-    if (findChord && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
-      if (!actions.jump(event.key === "ArrowUp" ? -1 : 1)) return true;
-      event.preventDefault();
-      return false;
-    }
-    if (windows && event.ctrlKey && !event.shiftKey && !event.metaKey && event.key.toLowerCase() === "v") {
-      actions.paste();
-      event.preventDefault();
-      return false;
-    }
-    const combo = isMac() ? event.metaKey && !event.ctrlKey : event.ctrlKey && event.shiftKey;
-    if (!combo) return true;
+const SHELL_CONTROL_LETTERS = new Set("ACDEGHIKLRTUVWYZ".split(""));
+const SHELL_CONTROL_SYMBOLS = new Set(["[", "]", "\\", "_", "@"]);
+const SHELL_CONTROL_NAMED = new Set(["Backspace", "Delete", "ArrowLeft", "ArrowRight", "Home", "End"]);
 
-    const key = event.key.toLowerCase();
-    if (key === "c") {
-      // `copy` reports whether there was anything to copy, so an empty ⌘C stays the shell's.
-      if (!actions.copy()) return true;
-      event.preventDefault();
-      return false;
-    }
-    if (key === "v") {
-      actions.paste();
-      event.preventDefault();
-      return false;
-    }
-    return true;
+/** Whether a keystroke is one of the shell's own (`SHELL_CONTROL_*`), whatever the app binds. */
+function isShellKey(event: KeyboardEvent): boolean {
+  const mac = isMac();
+  const letter = /^Key([A-Z])$/.exec(event.code)?.[1] ?? null;
+  // The literal Control key — on macOS that is ⌃, never ⌘.
+  if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+    if (letter) return SHELL_CONTROL_LETTERS.has(letter);
+    if (SHELL_CONTROL_SYMBOLS.has(event.key)) return true;
+    return SHELL_CONTROL_NAMED.has(event.key);
+  }
+  if (!mac && event.altKey && !event.ctrlKey && !event.metaKey) {
+    if (letter) return true;
+    return event.key === "Backspace" || event.key === "." || event.key === "ArrowLeft" || event.key === "ArrowRight";
+  }
+  return false;
+}
+
+/**
+ * What xterm does with the keys that reach it.
+ *
+ * The terminal's own commands — copy, paste, find, clear, zoom, split, close… — never get here: they
+ * are `terminal`-scoped in the shortcut registry (`shortcutCatalog/editor`), and the dispatcher takes
+ * them in the capture phase, ahead of xterm, with the handlers `TerminalPane` registers. What is left
+ * for this handler is the rest of the app.
+ *
+ * xterm turns a Ctrl chord into a control character and *cancels* the event, so on Windows Ctrl+J,
+ * Ctrl+P or Ctrl+` with the caret in a shell reached the shell and never the app. Returning `false`
+ * for a chord the app binds in the scopes around the pane makes xterm stand aside without cancelling
+ * it, and the dispatcher's bubble phase gets it like any other key. The shell keeps its own control
+ * keys (`isShellKey`), however the app is bound.
+ *
+ * One handler per terminal: xterm takes one, and a second would replace this one.
+ */
+function letAppChordsThrough(term: Terminal) {
+  term.attachCustomKeyEventHandler((event) => {
+    if (event.type !== "keydown") return true;
+    if (isShellKey(event)) return true;
+    // A `terminal`-scoped command that reached here declined the key (⌘C with nothing selected): it
+    // is the shell's again, the way it always was.
+    return !isAppChord(event, { skipScopes: ["terminal"] });
   });
 }
 
@@ -614,6 +583,104 @@ export function TerminalPane({
   );
 
   /**
+   * The terminal's keys, from the shortcut registry (`terminal.*` in `shortcutCatalog/editor`).
+   *
+   * Each one acts only on the pane the key was pressed in: several panes are on screen at once in a
+   * split, and a pane that declines (⌘C with nothing selected) must not have its key answered by the
+   * pane beside it. Declining hands the key back to the shell.
+   */
+  const paneRef = useRef<HTMLDivElement>(null);
+  const mine = (event: KeyboardEvent) =>
+    typeof Node !== "undefined" && event.target instanceof Node && !!paneRef.current?.contains(event.target);
+  /** Shows another terminal of the dock and gives it the keyboard — the next or previous tab. */
+  const cycleTerminal = (delta: 1 | -1): boolean => {
+    const owner = dockRef.current;
+    if (!owner) return false;
+    const tabs = useTerminalStore.getState().byProject[owner.projectId]?.tabs ?? [];
+    if (tabs.length < 2) return false;
+    const at = tabs.findIndex((tab) => tab.id === sessionId);
+    const next = tabs[(at + delta + tabs.length) % tabs.length];
+    useTerminalStore.getState().focus(owner.projectId, next.id);
+    // Two frames: the dock shows the pane on the next render, and xterm's textarea cannot take the
+    // focus while its pane is still `display: none`.
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        document
+          .querySelector<HTMLElement>(`[data-terminal-session="${CSS.escape(next.id)}"] .xterm-helper-textarea`)
+          ?.focus();
+      }),
+    );
+    return true;
+  };
+  useShortcutHandlers(
+    {
+      "terminal.find": (event) => {
+        if (!mine(event)) return false;
+        openFind();
+      },
+      "terminal.clear": (event) => {
+        if (!mine(event)) return false;
+        termRef.current?.clear();
+      },
+      "terminal.zoomIn": (event) => {
+        if (!mine(event)) return false;
+        // A `=` that took Shift is the 0 key on the Spanish and German layouts (⇧0), not the zoom
+        // key: ⌘⇧0 there used to make the letters bigger.
+        if (event.key === "=" && event.shiftKey) return false;
+        useTerminalPrefsStore.getState().zoom(1);
+      },
+      "terminal.zoomOut": (event) => {
+        if (!mine(event)) return false;
+        useTerminalPrefsStore.getState().zoom(-1);
+      },
+      "terminal.zoomReset": (event) => {
+        if (!mine(event)) return false;
+        useTerminalPrefsStore.getState().zoom(0);
+      },
+      // Only when the shell marks its commands; otherwise the keys stay the shell's.
+      "terminal.prevCommand": (event) => mine(event) && (shellRef.current?.jump(-1) ?? false),
+      "terminal.nextCommand": (event) => mine(event) && (shellRef.current?.jump(1) ?? false),
+      // Nothing selected: ⌘C stays whatever the shell makes of it (on Windows, Ctrl+Shift+C is ^C).
+      "terminal.copy": (event) => mine(event) && copySelection(),
+      "terminal.paste": (event) => {
+        if (!mine(event) || readOnlyRef.current) return false;
+        pasteClipboard();
+      },
+      "terminal.split": (event) => {
+        const owner = dockRef.current;
+        if (!mine(event) || !owner) return false;
+        void useTerminalStore
+          .getState()
+          .openNew(owner.projectId, cwdRef.current ?? owner.cwd, { split: true })
+          .catch((e: unknown) => pushErrorToast(String(e)));
+      },
+      "terminal.close": (event) => {
+        if (!mine(event) || !onClose) return false;
+        onClose();
+      },
+      "terminal.next": (event) => mine(event) && cycleTerminal(1),
+      "terminal.prev": (event) => mine(event) && cycleTerminal(-1),
+      "terminal.copyLastOutput": (event) => {
+        const output = mine(event) ? (shellRef.current?.lastOutput() ?? null) : null;
+        if (output === null) return false;
+        copyText(output);
+      },
+      "terminal.askAi": (event) => {
+        const owner = dockRef.current;
+        if (!mine(event) || !owner) return false;
+        // The same ladder as the menu's: the selection, else the last command's output, else the
+        // screen's last lines.
+        owner.onAskAi(
+          termRef.current?.getSelection() ||
+            shellRef.current?.lastOutput() ||
+            allText().split("\n").slice(-60).join("\n"),
+        );
+      },
+    },
+    { root: paneRef },
+  );
+
+  /**
    * Paths dropped onto the pane — from the explorer or from the desktop — typed at the prompt,
    * quoted for the shell and separated by spaces, with no Enter: the user finishes the command.
    */
@@ -728,7 +795,7 @@ export function TerminalPane({
                       text: text.slice(ref.start, ref.end),
                       decorations: { pointerCursor: true, underline: true },
                       activate: (event: MouseEvent) => {
-                        if (!(isMac() ? event.metaKey : event.ctrlKey)) return;
+                        if (!isModClick(event)) return;
                         openFileRef(paths[at], kind === 2, ref.line, ref.column);
                       },
                     },
@@ -749,14 +816,7 @@ export function TerminalPane({
     const readText = () => bufferText(term.buffer.active, KEPT_LINES);
     if (textSink) textSink.current = readText;
     if (autoFocusRef.current) term.focus();
-    clipboardKeys(term, {
-      copy: copySelection,
-      paste: pasteClipboard,
-      find: openFind,
-      clear: () => term.clear(),
-      zoom: (step) => useTerminalPrefsStore.getState().zoom(step),
-      jump: (direction) => shellRef.current?.jump(direction) ?? false,
-    });
+    letAppChordsThrough(term);
 
     // The shell integration's marks: a coloured bar at each prompt, the folder the shell is in, and a
     // notification for a long command that finished out of sight. Installed on every pane — a shell
@@ -1359,6 +1419,8 @@ export function TerminalPane({
     // changes — it exists to be the badge's positioning parent, and to keep the badge out of the
     // node xterm owns the children of.
     <div
+      ref={paneRef}
+      data-terminal-session={sessionId}
       className={`relative h-full w-full ${dropOver ? "ring-2 ring-inset ring-[var(--cf-accent)]" : ""}`}
       // Where the explorer's drag looks when it is released over nothing of its own — see `FileTree`.
       data-cf-terminal-drop={dock ? "" : undefined}

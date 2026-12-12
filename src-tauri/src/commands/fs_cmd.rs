@@ -227,6 +227,13 @@ pub fn list_repo_files(repo_path: String) -> Result<Vec<String>, String> {
     search::list_files(&repo_path)
 }
 
+/// The files under the project's dependency folders (`node_modules`, `.venv`…) — what «Buscar en
+/// todo» adds when "include dependencies" is on. `(async)` for the reason [`list_repo_files`] is.
+#[tauri::command(async)]
+pub fn list_dependency_files(repo_path: String) -> Result<Vec<String>, String> {
+    search::list_dependency_files(&repo_path)
+}
+
 /// Content search across the repo's text files, with the toggles the find box exposes.
 ///
 /// `(async)` for the same reason as [`list_repo_files`], and more so — this reads every text file

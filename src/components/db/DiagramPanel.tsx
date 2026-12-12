@@ -225,6 +225,7 @@ export function DiagramPanel({ tab }: { tab: DbDiagramTab }) {
   const onWheel = (e: React.WheelEvent) => {
     const frame = frameRef.current;
     if (!frame) return;
+    // shortcut-lint-ok: a trackpad pinch arrives as ctrlKey on every platform.
     if (e.ctrlKey || e.metaKey) {
       const box = frame.getBoundingClientRect();
       zoomBy(Math.pow(0.999, e.deltaY), { x: e.clientX - box.left, y: e.clientY - box.top });

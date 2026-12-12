@@ -15,6 +15,7 @@ import { useWorktreeViewStore } from "../../../state/worktreeViewStore";
 import { confirmAction } from "../../../state/confirmStore";
 import { useT } from "../../../state/languageStore";
 import { folderName, type WorktreeRow } from "../../../lib/agents/worktreeRows";
+import { isImeKey } from "../../chat/chatKeys";
 
 /**
  * Several agents at once, each in a card — the «compare» half of running agents in parallel.
@@ -67,7 +68,7 @@ export function WorktreeGrid({ rows, raceId, onOpen }: { rows: WorktreeRow[]; ra
             value={text}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.nativeEvent.isComposing) broadcast();
+              if (e.key === "Enter" && !isImeKey(e)) broadcast();
             }}
             placeholder={t("wt.broadcastPlaceholder", { n: withTask.length })}
             aria-label={t("wt.broadcastPlaceholder", { n: withTask.length })}
@@ -173,7 +174,7 @@ function GridCard({ row, rivals, onOpen }: { row: WorktreeRow; rivals: WorktreeR
             value={reply}
             onChange={(e) => setReply(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.nativeEvent.isComposing) send();
+              if (e.key === "Enter" && !isImeKey(e)) send();
             }}
             disabled={sending}
             placeholder={t("wt.replyPlaceholder")}

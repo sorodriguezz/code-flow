@@ -11,6 +11,7 @@ import { registerDbmlLanguage } from "./monacoDbml";
 import { registerObjectScript } from "./monacoObjectScript";
 import { registerCsvLanguages } from "./monacoCsv";
 import { registerTomlLanguage } from "./monacoToml";
+import { registerDotenvLanguage } from "./monacoDotenv";
 import { registerPrismaLanguage } from "./monacoPrisma";
 import { teachLangAttribute } from "./monacoSfc";
 import { installIsolatedTsFallback } from "./tsWorkerFallback";
@@ -91,6 +92,30 @@ window.MonacoEnvironment = {
 };
 
 loader.config({ monaco });
+
+/**
+ * Monaco's own keys the app takes back, for every editor in it.
+ *
+ * ⌘⇧Space (Ctrl+Shift+Space) is parameter hints in Monaco and dictation in this app
+ * (`dictation.toggle`, global). Monaco answers it first and `preventDefault`s it, so dictation was
+ * dead with the caret in any code — the one place a developer dictates a comment. Its default comes
+ * off here; the action stays, assignable as `editor.parameterHints`, and still opens on its own when
+ * a `(` is typed.
+ *
+ * On the first editor rather than at import: the keybinding service is created with the first
+ * editor, and asking for it earlier would create it without the overrides that editor brings.
+ */
+let monacoKeysTaken = false;
+monaco.editor.onDidCreateEditor(() => {
+  if (monacoKeysTaken) return;
+  monacoKeysTaken = true;
+  monaco.editor.addKeybindingRules([
+    {
+      keybinding: monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.Space,
+      command: "-editor.action.triggerParameterHints",
+    },
+  ]);
+});
 
 // Every editor types into a `<textarea>`, on every platform: Monaco's EditContext path is off.
 //
@@ -321,6 +346,8 @@ registerCsvLanguages();
 // `.toml`, which Monaco ships no grammar for. The id is registered here so the language list (and
 // the two installers below) know it; the grammar itself loads the first time a TOML file opens.
 registerTomlLanguage();
+// `.env` and `.env.*`: `KEY=value` lines with their own colours. See `monacoDotenv.ts`.
+registerDotenvLanguage();
 // `.prisma`, the same way — and its colours can be switched off in Settings. See `monacoPrisma.ts`.
 registerPrismaLanguage();
 // Search results as a tab (`.code-search`), above the definition installer so ⌘/Ctrl+click on a

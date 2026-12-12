@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import {
   ClipboardCopy,
@@ -381,6 +382,10 @@ export function QueuePanel({ hostId }: { hostId: string }) {
       if (msgToken.current === mine) setBusy(false);
     }
   };
+
+  // ⌘Enter from the message box puts it on the queue (scope `remote.queue`, declared on the box).
+  const draftRef = useRef<HTMLInputElement>(null);
+  useShortcutHandlers({ "remote.queueSend": () => void send() }, { root: draftRef });
 
   const send = async () => {
     if (!selected || !draft.trim()) return;
@@ -1195,11 +1200,10 @@ export function QueuePanel({ hostId }: { hostId: string }) {
 
         <div className="flex shrink-0 items-center gap-1 border-t border-[var(--cf-border)] p-1.5">
           <input
+            ref={draftRef}
+            data-shortcut-scope="remote.queue"
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void send();
-            }}
             placeholder={t("remote.queuePutPlaceholder")}
             disabled={!selected}
             className={fieldClass({ size: "sm", className: "min-w-0 flex-1 font-mono" })}

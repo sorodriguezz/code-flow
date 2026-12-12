@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import {
   ClipboardList,
   CircleHelp,
@@ -85,7 +86,26 @@ export function StoryBatchDetail({ batchId }: { batchId: string }) {
     if (storyCount > 0) void useStoryTestsStore.getState().loadOverview(batchId);
   }, [batchId, storyCount]);
 
+  /** ⇧⌘C and ⇧⌘S: the toolbar's «Copiar feature» and «Exportar», set on each render below (they
+   *  close over the batch, which the early return has not checked yet up here). */
+  const root = useRef<HTMLDivElement>(null);
+  const keys = useRef<{ copy?: () => void; exportMenu?: () => void }>({});
+  useShortcutHandlers(
+    {
+      "stories.copyFeature": () => {
+        if (!keys.current.copy) return false;
+        keys.current.copy();
+      },
+      "stories.export": () => {
+        if (!keys.current.exportMenu) return false;
+        keys.current.exportMenu();
+      },
+    },
+    { root },
+  );
+
   if (!batch) {
+    keys.current = {};
     return <EmptyState icon={ClipboardList} title={t("stories.selectBatch")} />;
   }
 
@@ -173,8 +193,21 @@ export function StoryBatchDetail({ batchId }: { batchId: string }) {
     });
   };
 
+  keys.current =
+    list.length > 0
+      ? {
+          copy: copyFeature,
+          // The menu the toolbar's «Exportar» opens, under the header's right end — there is no
+          // button under a key press to hang it from.
+          exportMenu: () => {
+            const box = root.current?.getBoundingClientRect();
+            if (box) setExportAt({ x: Math.max(box.left, box.right - 220), y: box.top + 44 });
+          },
+        }
+      : {};
+
   return (
-    <div className={`flex h-full min-h-0 flex-col overflow-hidden ${CARD}`}>
+    <div ref={root} className={`flex h-full min-h-0 flex-col overflow-hidden ${CARD}`}>
       <header className="shrink-0 border-b border-[var(--cf-border)] px-3 py-2">
         <div className="flex items-center gap-2">
           <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-[var(--cf-border)] bg-[color-mix(in_oklab,var(--cf-text)_5%,transparent)]">

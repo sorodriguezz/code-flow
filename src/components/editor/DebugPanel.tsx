@@ -41,10 +41,16 @@ export function DebugPanel({
   suggestedProgram,
   onOpenFrame,
   onOpenFile,
+  startRequest = null,
+  onStartHandled,
 }: {
   repoPath: string;
   /** The active editor file, offered as the thing to run when it's a script. */
   suggestedProgram: string | null;
+  /** F5 with nothing running (`debug.continue` in `EditorView`): start what is picked here — the
+   *  launch configuration, else the program — once the configurations are read. */
+  startRequest?: number | null;
+  onStartHandled?: () => void;
   onOpenFrame: (file: string, line: number) => void;
   /** Opens a repo-relative file — `.vscode/launch.json`. */
   onOpenFile: (path: string, line: number) => void;
@@ -139,6 +145,22 @@ export function DebugPanel({
   useEffect(() => {
     useDebugStore.getState().init();
   }, []);
+
+  // Waits for `.vscode/launch.json` to have been read (`configs` leaves `null`): starting before that
+  // would run the hand-typed program while a configuration was about to be picked.
+  useEffect(() => {
+    if (startRequest === null || configs === null) return;
+    onStartHandled?.();
+    if (useDebugStore.getState().status !== "idle" || serviceId) return;
+    if (config) {
+      startConfig(config);
+      return;
+    }
+    const typed = program.trim();
+    if (typed) void useDebugStore.getState().start(repoPath, typed, adapterById(adapterId), adapterCommand);
+    // Nothing to start: the panel on screen, with its empty program field, is the answer.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the request is the trigger
+  }, [startRequest, configs]);
 
   // The active file is the default program, but only until the user types their own.
   const [touched, setTouched] = useState(false);
@@ -572,6 +594,7 @@ export function DebugPanel({
                     setHistoryAt(-1);
                   }}
                   onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                     if (e.key === "ArrowUp" && history.length > 0) {
                       e.preventDefault();
                       const at = historyAt < 0 ? history.length - 1 : Math.max(0, historyAt - 1);

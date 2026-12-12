@@ -215,13 +215,14 @@ export default function CodeField({
 
   const onMount: OnMount = (editor) => {
     editorRef.current = editor;
-    // ⌘S inside the editor would otherwise reach the browser's "save page".
-    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {});
   };
 
   return (
+    // `flows.code`: the flow's keys (⌘S saves the flow, ⌘Enter tests the node) rank above the code
+    // editor's own here — a `code`-scoped ⌘Enter or ⌘S must not take them from a field in a flow.
     <div
       ref={box}
+      data-shortcut-scope="flows.code"
       className={`cf-flow-code overflow-hidden rounded-md border border-[var(--cf-field-border)] ${over ? "cf-flow-drop" : ""}`}
       style={{ height }}
     >

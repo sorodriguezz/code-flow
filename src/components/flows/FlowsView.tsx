@@ -1,5 +1,6 @@
 import { FailuresView } from "./FailuresView";
-import { lazy, Suspense, useEffect } from "react";
+import { lazy, Suspense, useEffect, useRef } from "react";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import { ResizeHandle } from "../common/ResizeHandle";
 import { CollapsedPanelBar, useCollapsiblePanel } from "../common/CollapsedPanelBar";
 import { ViewSkeleton } from "../common/ViewSkeleton";
@@ -65,8 +66,13 @@ export function FlowsView() {
     };
   }, []);
 
+  // ⌘S writes the open flow now rather than at the end of the debounce — and, being the view's, it
+  // never falls through to the global ⌘S that would save a file the Editor has open.
+  const root = useRef<HTMLDivElement>(null);
+  useShortcutHandlers({ "flows.save": () => void useFlowsStore.getState().flush() }, { root });
+
   return (
-    <div className="flex h-full min-h-0 bg-[var(--cf-surface)]" data-tour="flows-view">
+    <div ref={root} className="flex h-full min-h-0 bg-[var(--cf-surface)]" data-tour="flows-view">
       {sidebarFold.collapsed ? (
         <CollapsedPanelBar label={t("flows.title")} title={t("common.expandPanel")} onExpand={sidebarFold.expand} />
       ) : (

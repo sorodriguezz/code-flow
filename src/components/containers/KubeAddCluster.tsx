@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { Check, ChevronDown, ChevronRight, CircleAlert, Eye, EyeOff, FolderOpen, Loader2, Plug, RefreshCw, Search, TriangleAlert } from "lucide-react";
 import { Button, iconButtonClass } from "../common/Button";
@@ -571,6 +572,10 @@ export function KubeAddCluster({ onClose, onAdded }: { onClose: () => void; onAd
     }
   }, [source, path, manual, clouds, toUserConfig]);
 
+  const formRef = useRef<HTMLDivElement>(null);
+  // ⌘Enter adds the cluster from anywhere in the form (not from the result shown after it).
+  useShortcutHandlers({ "containers.submit": () => void submit() }, { root: formRef });
+
   const submit = async () => {
     if (!request || busy) return;
     setBusy(true);
@@ -648,7 +653,7 @@ export function KubeAddCluster({ onClose, onAdded }: { onClose: () => void; onAd
   );
 
   return (
-    <Dialog title={t("containers.kube.add.title")} onClose={onClose} width={620} footer={footer}>
+    <Dialog title={t("containers.kube.add.title")} onClose={onClose} width={620} footer={footer} shortcutScope="containerForm">
       {added ? (
         <div className="flex flex-col gap-3">
           <div className="flex items-start gap-2.5">
@@ -685,15 +690,7 @@ export function KubeAddCluster({ onClose, onAdded }: { onClose: () => void; onAd
           </div>
         </div>
       ) : (
-        <div
-          className="flex flex-col gap-4"
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-              e.preventDefault();
-              void submit();
-            }
-          }}
-        >
+        <div ref={formRef} className="flex flex-col gap-4">
           <Segmented<Source> options={sourceOptions} value={source} onChange={setSource} layoutId="cf-kube-add-source" full ariaLabel={t("containers.kube.add.title")} />
           {tools && !tools.kubectl && <MissingTool tool="kubectl" onOpen={onClose} />}
           {source === "file" && (

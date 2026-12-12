@@ -12,6 +12,7 @@ import { useAgentsStore } from "../../state/agentsStore";
 import { useT } from "../../state/languageStore";
 import { anchorOf, type ReviewComment, type ReviewSide } from "../../lib/agents/reviewNote";
 import type { DiffLine } from "../../types/domain";
+import { isSendKey } from "../chat/chatKeys";
 
 /**
  * Where a review goes. A task's chat by default; for a working copy whose agents run in terminals,
@@ -457,7 +458,7 @@ function CommentDraft({ onSave, onCancel }: { onSave: (body: string) => void; on
         onChange={(e) => setBody(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === "Escape") onCancel();
-          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+          if (isSendKey(e)) {
             e.preventDefault();
             if (body.trim()) onSave(body.trim());
           }

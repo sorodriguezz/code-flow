@@ -23,6 +23,7 @@ const LINKED_EDITING_KEY = "editor_linked_editing";
 const EMMET_KEY = "editor_emmet";
 const JSON_SCHEMAS_KEY = "editor_json_schemas";
 const VSCODE_SETTINGS_KEY = "editor_vscode_settings";
+const INDENT_RAINBOW_KEY = "editor_indent_rainbow";
 
 /** Indentation: `auto` reads it off each file (Monaco's `detectIndentation`), the rest impose it. */
 export type EditorIndent = "auto" | "2" | "4" | "8" | "tab";
@@ -114,7 +115,10 @@ interface EditorDisplayState {
   /** The repository's `.vscode/settings.json` applied over these preferences while one of its files
    *  is open (`lib/vscodeSettings`). On by default. */
   vscodeSettings: boolean;
+  /** Each level of leading indentation tinted with its own colour (indent-rainbow). Off by default. */
+  indentRainbow: boolean;
   init: () => Promise<void>;
+  setIndentRainbow: (on: boolean) => Promise<void>;
   setEditorConfig: (on: boolean) => Promise<void>;
   setTrimTrailingWhitespace: (on: boolean) => Promise<void>;
   setInsertFinalNewline: (on: boolean) => Promise<void>;
@@ -163,6 +167,7 @@ export const useEditorDisplayStore = create<EditorDisplayState>((set, get) => ({
   emmet: true,
   jsonSchemas: true,
   vscodeSettings: true,
+  indentRainbow: false,
 
   init: () =>
     (loading ??= getSettings([
@@ -187,6 +192,7 @@ export const useEditorDisplayStore = create<EditorDisplayState>((set, get) => ({
       EMMET_KEY,
       JSON_SCHEMAS_KEY,
       VSCODE_SETTINGS_KEY,
+      INDENT_RAINBOW_KEY,
     ])
       .then((stored) =>
         set({
@@ -213,6 +219,7 @@ export const useEditorDisplayStore = create<EditorDisplayState>((set, get) => ({
           emmet: stored[EMMET_KEY] !== "false",
           jsonSchemas: stored[JSON_SCHEMAS_KEY] !== "false",
           vscodeSettings: stored[VSCODE_SETTINGS_KEY] !== "false",
+          indentRainbow: stored[INDENT_RAINBOW_KEY] === "true",
         }),
       )
       .catch(() => undefined)),
@@ -237,6 +244,11 @@ export const useEditorDisplayStore = create<EditorDisplayState>((set, get) => ({
   setPrismaHighlight: async (on) => {
     set({ prismaHighlight: on });
     await setSetting(PRISMA_HIGHLIGHT_KEY, String(on)).catch(() => undefined);
+  },
+
+  setIndentRainbow: async (on) => {
+    set({ indentRainbow: on });
+    await setSetting(INDENT_RAINBOW_KEY, String(on)).catch(() => undefined);
   },
 
   setImplementationLens: async (on) => {
@@ -374,6 +386,7 @@ watchSettings(
     EMMET_KEY,
     JSON_SCHEMAS_KEY,
     VSCODE_SETTINGS_KEY,
+    INDENT_RAINBOW_KEY,
   ],
   () => {
     loading = null;

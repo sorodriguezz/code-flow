@@ -50,6 +50,13 @@ pub fn lsp_notify(session_id: String, method: String, params: Value) -> Result<(
     crate::lsp::notify(&session_id, &method, params)
 }
 
+/// The editor's answer to a request the server made — `workspace/applyEdit`, which the server waits
+/// on until the edit is made or refused.
+#[tauri::command]
+pub fn lsp_respond(session_id: String, id: Value, result: Value) -> Result<(), String> {
+    crate::lsp::respond(&session_id, id, result)
+}
+
 /// A running server's capabilities, for a window that joins it rather than starting its own —
 /// `None` when nothing is running under that id. See [`crate::lsp::capabilities_of`].
 #[tauri::command]

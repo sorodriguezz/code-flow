@@ -1,0 +1,24 @@
+/* Merge conflicts in the open file — see `conflictLens.ts`. Our side green, theirs blue; the marker
+   lines a step stronger so the block's edges read before its contents. Whole-line backgrounds only:
+   they are painted by Monaco's view overlays and cost nothing per keystroke. */
+.monaco-editor .cf-conflict-head-ours {
+  background: rgb(74 222 128 / 0.2);
+}
+.monaco-editor .cf-conflict-ours {
+  background: rgb(74 222 128 / 0.08);
+}
+.monaco-editor .cf-conflict-base-head {
+  background: rgb(161 164 181 / 0.16);
+}
+.monaco-editor .cf-conflict-base {
+  background: rgb(161 164 181 / 0.07);
+}
+.monaco-editor .cf-conflict-sep {
+  background: rgb(161 164 181 / 0.12);
+}
+.monaco-editor .cf-conflict-theirs {
+  background: rgb(96 165 250 / 0.09);
+}
+.monaco-editor .cf-conflict-head-theirs {
+  background: rgb(96 165 250 / 0.22);
+}

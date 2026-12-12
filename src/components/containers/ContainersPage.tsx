@@ -4,6 +4,7 @@ import {
   useState,
   type MouseEvent as ReactMouseEvent,
 } from "react";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import {
   ChevronDown,
   ChevronRight,
@@ -296,6 +297,20 @@ export function ContainersPage({ runtime }: { runtime: RuntimeInfo }) {
     );
     setPicked(new Set());
   };
+
+  // ⌘N is «Ejecutar contenedor»; ⌘Enter starts or stops the rows ticked in the list — the bulk bar's
+  // two buttons, whichever applies (something up: stop; nothing up: start).
+  useShortcutHandlers({
+    "containers.new": () => {
+      if (!runtime.running || runtime.id === "ctr") return false;
+      setRunning(true);
+    },
+    "containers.toggle": () => {
+      if (!pickedRows.length) return false;
+      if (pickedRows.some((r) => isUp(r) || r.state === "paused")) void bulkStop(pickedRows);
+      else bulkStart(pickedRows);
+    },
+  });
 
   const rowView = (row: ContainerRow, inGroup: boolean, last = false) => {
     const up = isUp(row);

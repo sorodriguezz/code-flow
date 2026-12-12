@@ -5,6 +5,9 @@ import { useLayoutStore } from "../../state/layoutStore";
 import { useUiStore } from "../../state/uiStore";
 import { useT } from "../../state/languageStore";
 import { ContainersList, ContainersPane, useContainersPulse } from "./ContainersPanel";
+import { refreshContainers } from "./ContainersNav";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
+import { openInvestigate } from "../../state/observeStore";
 
 /**
  * Contenedores as an app of the rail — Docker, Podman, Kubernetes and Azure, found on this machine.
@@ -25,6 +28,15 @@ export function ContainersView() {
   const setSize = useLayoutStore((s) => s.setSize);
   const commitSize = useLayoutStore((s) => s.commitSize);
   const fold = useCollapsiblePanel("containersListWidth");
+  // The whole app's ⌘R — the nav's refresh, which also works with the nav folded away. ⌘I with no
+  // container or workload open asks the telemetry about nothing in particular, as the palette does.
+  // Tied to no element on purpose: handlers tied to one on screen are asked first, so a page with a
+  // refresh or an investigation of its own (Azure's pages, `ContainersDetail`, `KubeDetail`) answers
+  // before these do. The scope keeps them to this view.
+  useShortcutHandlers({
+    "containers.refresh": () => void refreshContainers(),
+    "containers.investigate": () => openInvestigate(),
+  });
 
   return (
     <div className="flex h-full min-h-0 bg-[var(--cf-surface)]" data-tour="containers-view">

@@ -21,6 +21,9 @@
  * accent colour, and nothing on it can be changed.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent } from "react";
+import { isModClick, isTypingTarget } from "../../lib/keys";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
+import { isShiftedZero } from "../../lib/shortcutCatalog/docs";
 import type { DesignDoc, DesignNode, DesignScreen, StyleMap } from "../../types/design";
 import { AiCursor } from "./AiCursor";
 import { useDesignStore, useShownDoc } from "../../state/designStore";
@@ -162,6 +165,7 @@ export function DesignCanvas() {
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       const { zoom: z, pan: p } = useDesignStore.getState();
+      // shortcut-lint-ok: a trackpad pinch arrives as ctrlKey on every platform.
       if (e.ctrlKey || e.metaKey) {
         const rect = el.getBoundingClientRect();
         const mx = e.clientX - rect.left;
@@ -175,6 +179,60 @@ export function DesignCanvas() {
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
   }, [setView]);
+
+  /**
+   * The canvas keys (`canvas.*`, live with this surface focused — it declares `canvas.design`):
+   * zoom about the middle of the view, fit everything, and 100 %.
+   */
+  const zoomAround = (next: number) => {
+    const el = surface.current;
+    if (!el) return;
+    const { zoom: z, pan: p } = useDesignStore.getState();
+    const n = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, next));
+    const mx = el.clientWidth / 2;
+    const my = el.clientHeight / 2;
+    setView({ zoom: n, pan: { x: mx - ((mx - p.x) * n) / z, y: my - ((my - p.y) * n) / z } });
+  };
+  const zoomToFit = () => {
+    const el = surface.current;
+    const w = world.current;
+    if (!el || !w) return;
+    let box: Box | null = null;
+    for (const child of Array.from(w.children)) {
+      if (!(child instanceof HTMLElement) || child.tagName === "STYLE") continue;
+      const b = toWorld(child.getBoundingClientRect());
+      if (b.w <= 0 && b.h <= 0) continue;
+      if (!box) {
+        box = b;
+        continue;
+      }
+      const x: number = Math.min(box.x, b.x);
+      const y: number = Math.min(box.y, b.y);
+      box = { x, y, w: Math.max(box.x + box.w, b.x + b.w) - x, h: Math.max(box.y + box.h, b.y + b.h) - y };
+    }
+    if (!box) return;
+    const pad = 48;
+    const n = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.min((el.clientWidth - pad * 2) / Math.max(1, box.w), (el.clientHeight - pad * 2) / Math.max(1, box.h), 1)));
+    setView({ zoom: n, pan: { x: (el.clientWidth - box.w * n) / 2 - box.x * n, y: (el.clientHeight - box.h * n) / 2 - box.y * n } });
+  };
+  useShortcutHandlers(
+    {
+      "canvas.zoomIn": () => zoomAround(useDesignStore.getState().zoom * 1.25),
+      "canvas.zoomOut": () => zoomAround(useDesignStore.getState().zoom / 1.25),
+      "canvas.zoomFit": zoomToFit,
+      "canvas.zoom100": (event) => {
+        if (!isShiftedZero(event)) return false;
+        zoomAround(1);
+      },
+    },
+    { root: surface },
+  );
+  /** A press on the canvas gives it the focus, so its keys (Enter, zoom) have somewhere to land. */
+  const focusSurface = (e: RPointerEvent) => {
+    const el = surface.current;
+    if (!el || isTypingTarget(e.target) || el.contains(document.activeElement)) return;
+    el.focus({ preventScroll: true });
+  };
 
   const nodeEl = (id: string) => world.current?.querySelector(`[data-node-id="${CSS.escape(id)}"]`) as HTMLElement | null;
 
@@ -457,7 +515,7 @@ export function DesignCanvas() {
             } else setDrop(null);
           }
           // ⌘/Ctrl held: no guides, for a free placement.
-          if (!(ev.metaKey || ev.ctrlKey)) {
+          if (!isModClick(ev)) {
             const snapped = snapMove({ ...groupBox, x: groupBox.x + d.x, y: groupBox.y + d.y }, targets, SNAP_PX / z);
             d = { x: d.x + snapped.dx, y: d.y + snapped.dy };
             setGuides(snapped.guides);
@@ -642,9 +700,12 @@ export function DesignCanvas() {
   return (
     <div
       ref={surface}
-      className="relative min-h-0 flex-1 overflow-hidden bg-[var(--cf-sunken)]"
+      className="relative min-h-0 flex-1 overflow-hidden bg-[var(--cf-sunken)] outline-none"
       style={{ cursor: space ? "grab" : drawing ? "crosshair" : "default", backgroundImage: "radial-gradient(circle, color-mix(in srgb, var(--cf-text) 14%, transparent) 1px, transparent 1px)", backgroundSize: `${20 * zoom}px ${20 * zoom}px`, backgroundPosition: `${pan.x}px ${pan.y}px` }}
+      onPointerDownCapture={focusSurface}
       onPointerDown={onSurfaceDown}
+      tabIndex={-1}
+      data-shortcut-scope="canvas.design"
       data-testid="design-canvas"
     >
       <style>{outline}</style>
@@ -878,7 +939,7 @@ function SelectionBox({
           const ratio = box.w / Math.max(1, box.h);
           if (Math.abs(dx) > Math.abs(dy)) h = w / ratio;
           else w = h * ratio;
-        } else if (!(ev.metaKey || ev.ctrlKey)) {
+        } else if (!isModClick(ev)) {
           // The dragged edges are pulled onto the frame's and the neighbours' lines.
           const ex = handle.includes("e") ? "right" : handle.includes("w") ? "left" : undefined;
           const ey = handle.includes("s") ? "bottom" : handle.includes("n") ? "top" : undefined;

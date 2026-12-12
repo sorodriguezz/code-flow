@@ -38,6 +38,7 @@ import type { ArchDoc, Position as Pos, ZoneStyle } from "../../../lib/architect
 import { useArchitectureStore } from "../../../state/architectureStore";
 import { useArchitectureViewStore, type Lens, type Selection } from "../../../state/architectureViewStore";
 import { useT } from "../../../state/languageStore";
+import { useShortcutChord } from "../../../lib/useShortcutHint";
 import { useThemeStore } from "../../../state/themeStore";
 import { buttonClass, iconButtonClass } from "../../common/Button";
 import { AiSparkles } from "../../common/AiGlyph";
@@ -51,6 +52,9 @@ import { EDGE_TYPES, type ArchEdgeT } from "./ArchEdge";
 import { ArchLibrary } from "./ArchLibrary";
 import { CanvasActionsContext, carryOver, useArchDragStore, type CanvasActions, type LibraryItem } from "./canvasState";
 import { NODE_TYPES, type ArchNode, type CardData } from "./nodes";
+import { isTypingTarget } from "../../../lib/keys";
+import { useShortcutHandlers } from "../../../lib/shortcutHandlers";
+import { isShiftedZero } from "../../../lib/shortcutCatalog/docs";
 
 interface Props {
   model: ArchModel;
@@ -121,6 +125,7 @@ export function ArchCanvasArea(props: Props) {
 
 function CanvasArea({ model, palette, lens, detailsRef }: Props) {
   const t = useT();
+  const keyOf = useShortcutChord();
   const rf = useReactFlow();
   const wrapper = useRef<HTMLDivElement>(null);
   const { scene, doc, comps, sim, findings } = model;
@@ -598,9 +603,11 @@ function CanvasArea({ model, palette, lens, detailsRef }: Props) {
 
   // ---------- keys, focus ----------
 
+  // Delete and Escape stay here: they act on what is selected the way a list's keys act on its row.
+  // Everything else is the registry's (`canvas.*`, declared on the wrapper below), so it is listed,
+  // rebindable and live only with the canvas focused.
   const onKeyDown = (event: React.KeyboardEvent) => {
     if (editable(event.target)) return;
-    const mod = event.metaKey || event.ctrlKey;
     const sel = useArchitectureViewStore.getState().selection;
     if (event.key === "Delete" || event.key === "Backspace") {
       if (sel) {
@@ -609,15 +616,49 @@ function CanvasArea({ model, palette, lens, detailsRef }: Props) {
       }
       return;
     }
-    if (mod && event.key.toLowerCase() === "z") { event.preventDefault(); if (event.shiftKey) useArchitectureStore.getState().redo(); else useArchitectureStore.getState().undo(); return; }
-    if (mod && event.key.toLowerCase() === "y") { event.preventDefault(); useArchitectureStore.getState().redo(); return; }
-    if (mod && event.key.toLowerCase() === "d" && sel?.kind === "card") { event.preventDefault(); duplicate(sel.id); return; }
     if (event.key === "Escape") {
       const view = useArchitectureViewStore.getState();
       if (view.dependencyPath) view.setDependencyPath(null);
       else select(null);
     }
   };
+
+  /** A key pressed in one of the canvas's fields or on one of its buttons is that control's. */
+  const onControl = (event: KeyboardEvent) =>
+    isTypingTarget(event.target) ||
+    (event.target instanceof Element && !!event.target.closest("button, a, [role='button'], .react-flow__panel"));
+  useShortcutHandlers(
+    {
+      "canvas.undo": (event) => {
+        if (isTypingTarget(event.target)) return false;
+        useArchitectureStore.getState().undo();
+      },
+      "canvas.redo": (event) => {
+        if (isTypingTarget(event.target)) return false;
+        useArchitectureStore.getState().redo();
+      },
+      "canvas.duplicate": (event) => {
+        const sel = useArchitectureViewStore.getState().selection;
+        if (isTypingTarget(event.target) || sel?.kind !== "card") return false;
+        duplicate(sel.id);
+      },
+      "canvas.zoomIn": () => void rf.zoomIn({ duration: 150 }),
+      "canvas.zoomOut": () => void rf.zoomOut({ duration: 150 }),
+      "canvas.zoomFit": () => void rf.fitView({ padding: 0.08, maxZoom: 1, duration: 250 }),
+      "canvas.zoom100": (event) => {
+        if (!isShiftedZero(event)) return false;
+        void rf.zoomTo(1, { duration: 200 });
+      },
+      // The library is this canvas's palette: Tab opens it, and closes it again.
+      "canvas.addNode": (event) => {
+        if (onControl(event)) return false;
+        if (libraryOpen) hideLibrary();
+        else showLibrary();
+      },
+      "canvas.tidy": () => arrange(),
+    },
+    { root: wrapper },
+  );
 
   useEffect(() => {
     if (!focus?.length) return;
@@ -646,7 +687,7 @@ function CanvasArea({ model, palette, lens, detailsRef }: Props) {
       <div ref={area} className="relative isolate flex h-full min-h-0 min-w-0">
         {narrow && libraryOpen ? <div aria-hidden className="w-10 shrink-0" /> : null}
         <ArchLibrary narrow={narrow} open={libraryOpen} onOpen={showLibrary} onClose={hideLibrary} />
-        <div ref={wrapper} className={`arch-flow @container relative min-h-0 min-w-0 flex-1${connecting ? " is-connecting" : ""}`} style={vars} onKeyDown={onKeyDown} tabIndex={-1} data-tour="arch-canvas">
+        <div ref={wrapper} className={`arch-flow @container relative min-h-0 min-w-0 flex-1${connecting ? " is-connecting" : ""}`} style={vars} onKeyDown={onKeyDown} tabIndex={-1} data-tour="arch-canvas" data-shortcut-scope="canvas.architecture">
           <svg aria-hidden className="absolute h-0 w-0 overflow-hidden"><defs dangerouslySetInnerHTML={defs} /></svg>
           <ReactFlow<ArchNode, ArchEdgeT>
             nodes={shown}
@@ -708,7 +749,7 @@ function CanvasArea({ model, palette, lens, detailsRef }: Props) {
                     </button>
                   </Tooltip>
                 ) : null}
-                <Tooltip label={t("arch.canvas.keysTitle")} description={t("arch.canvas.keys")}>
+                <Tooltip label={t("arch.canvas.keysTitle")} description={t("arch.canvas.keys", { undo: keyOf("canvas.undo") ?? "—" })}>
                   <span className={iconButtonClass({ size: "sm", className: "cursor-help @max-[400px]:hidden" })}><Keyboard size={14} /></span>
                 </Tooltip>
                 {warningsOpen && model.warnings.length ? (

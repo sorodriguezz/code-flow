@@ -33,6 +33,8 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useShortcutHint } from "../../lib/useShortcutHint";
+import { useKeyboardLayoutStore } from "../../lib/keyboardLayout";
+import { ShortcutSequenceOverlay } from "./ShortcutSequenceOverlay";
 import { isMac as platformIsMac, usePlatform } from "../../lib/platform";
 import { getWindowStatus, subscribeWindowStatus, toggleMaximize } from "../../lib/windowControls";
 import { returnThisIsland } from "../../lib/islandReturn";
@@ -196,6 +198,10 @@ export function SatelliteTitleBar() {
     s.activeWorkspaceId ? s.projectsByWorkspace[s.activeWorkspaceId] : undefined,
   );
   const t = useT();
+  // Key caps drawn for the user's keyboard here too — see `lib/keyboardLayout`.
+  useEffect(() => {
+    void useKeyboardLayoutStore.getState().init();
+  }, []);
 
   const spec = WINDOW.satellite;
   const project = spec?.kind === "repo" ? (projects?.find((p) => p.id === spec.refId) ?? null) : null;
@@ -328,6 +334,9 @@ export function SatelliteTitleBar() {
       )}
 
       {!isMac && <WindowsControls />}
+      {/* What a sequence can do next (⌃⇧G then P pulls): this window's dispatcher starts them too —
+          the repository window's git keys, a floating editor's. Fixed, so where it sits here is moot. */}
+      <ShortcutSequenceOverlay />
     </div>
   );
 }

@@ -6,7 +6,7 @@ import { usePreferencesStore } from "../../../state/preferencesStore";
 import { pipelinesAvailable, useVcsConnectionsStore } from "../../../state/vcsConnectionsStore";
 import { useAiPanelStore, INBOX_KEY, NO_WORKSPACE } from "../../../state/aiPanelStore";
 import { translate } from "../../../state/languageStore";
-import { SHORTCUT_BY_ID, SHORTCUT_COMMANDS, goHistory, type ShortcutId } from "../../shortcuts";
+import { SHORTCUT_BY_ID, SHORTCUT_COMMANDS, goHistory, shortcutName, type ShortcutId } from "../../shortcuts";
 import { SETTINGS_SECTIONS, tabsFor } from "../../settingsCatalog";
 import { appByKey, openRailApp } from "../../railApps";
 import type { TranslationKey } from "../../i18n/translations";
@@ -415,7 +415,7 @@ export function navigationActions(): CodiAction[] {
         const command = SHORTCUT_BY_ID.get(id as ShortcutId);
         if (!command?.run) throw new CodiError(`the shortcut ${String(id)} has nothing to run`);
         command.run();
-        const name = translate(command.labelKey);
+        const name = shortcutName(command);
         return { result: { ran: id }, say: say("codi.say.ranEntry", { name }) };
       },
     }),

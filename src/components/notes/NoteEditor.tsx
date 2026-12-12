@@ -31,7 +31,10 @@ import {
 import { ContextMenu, type MenuItem } from "../common/ContextMenu";
 import { NotePreview } from "./NotePreview";
 import { ResizeHandle } from "../common/ResizeHandle";
-import { NoteToolbar } from "./NoteToolbar";
+import { NOTE_MARKS, NoteToolbar, type NoteMarkCommand } from "./NoteToolbar";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
+import type { ShortcutHandler } from "../../lib/shortcutTypes";
+import { useMeetingsStore } from "../../state/meetingsStore";
 import { askInWorkspaceChat } from "../../lib/aiPanelNav";
 import { askAboutNote } from "../../lib/askChat";
 import { NoteBacklinks } from "./NoteBacklinks";
@@ -295,18 +298,48 @@ export function NoteEditor() {
     if (viewMode === "preview") setAiSelection(null);
   }, [viewMode]);
 
-  // Ctrl/Cmd-S writes now rather than waiting out the debounce. The note is already being saved
+  // ⌘S writes now rather than waiting out the debounce. The note is already being saved
   // continuously, so this is not what makes the data safe — it is what lets someone who has typed
   // Ctrl-S at the end of every paragraph for twenty years keep doing it and be told it worked.
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "s") return;
-      event.preventDefault();
-      void useNotesStore.getState().flush();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  // `notes.save` is the view's, so it wins over the global ⌘S that used to save the Editor's open
+  // file as well (both listeners fired).
+  const root = useRef<HTMLDivElement>(null);
+  const markHandler = (command: NoteMarkCommand): ShortcutHandler => (event) => {
+    // The text, not the AI window floating over it: ⌘B in its instruction box is not a mark.
+    const inText = event.target instanceof Element && !!event.target.closest(".monaco-editor");
+    if (!inText || !monaco.current || useNotesStore.getState().viewMode === "preview") return false;
+    monaco.current.apply(NOTE_MARKS[command]);
+  };
+  useShortcutHandlers(
+    {
+      "notes.save": () => void useNotesStore.getState().flush(),
+      // Like VS Code's Markdown preview: the key toggles it, and the second press goes back to
+      // writing.
+      "notes.preview": () => setViewMode(useNotesStore.getState().viewMode === "preview" ? "editor" : "preview"),
+      "notes.previewSide": () => setViewMode(useNotesStore.getState().viewMode === "split" ? "editor" : "split"),
+      "notes.outline": () => toggleOutline(),
+      "notes.ai": () => {
+        if (useNotesStore.getState().viewMode === "preview") return false;
+        toggleAi();
+      },
+      "notes.recordMeeting": () => {
+        const id = useNotesStore.getState().draft?.id;
+        const meetings = useMeetingsStore.getState();
+        if (!id || !meetings.status?.supported) return false;
+        // The same press as the header's microphone: opens the start strip, or folds it away.
+        // Refused while another note is recording, as the button is.
+        const recording = meetings.status.recording;
+        if (recording && recording.noteId !== id) return false;
+        meetings.setStartOpen(meetings.startOpenFor === id ? null : id);
+      },
+      "notes.bold": markHandler("notes.bold"),
+      "notes.italic": markHandler("notes.italic"),
+      "notes.link": markHandler("notes.link"),
+      "notes.strike": markHandler("notes.strike"),
+      "notes.inlineCode": markHandler("notes.inlineCode"),
+    },
+    { root },
+  );
 
   if (!draft || !note) return null;
 
@@ -329,7 +362,7 @@ export function NoteEditor() {
   ];
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div ref={root} className="flex h-full min-h-0 flex-col">
       {/* ---------- header ---------- */}
       <div className="shrink-0 border-b border-[var(--cf-border)] px-3 pb-2 pt-2">
         <div className="flex items-center gap-1">
@@ -546,7 +579,9 @@ export function NoteEditor() {
         {showEditor && (
           // `relative`: the AI window is positioned against this column, so it floats over the
           // Markdown it is writing into and travels with the pane when the split is dragged.
-          <div className={`relative h-full min-w-0 ${showPreview ? "flex-1" : "w-full"}`}>
+          // `notes.editor`: the formatting keys (⌘B, ⌘I, ⌘K…) are live here, and rank above both
+          // Monaco's own and the global ⌘B that folds the sidebar.
+          <div className={`relative h-full min-w-0 ${showPreview ? "flex-1" : "w-full"}`} data-shortcut-scope="notes.editor">
             <Suspense fallback={<div className="h-full w-full bg-[var(--cf-surface)]" />}>
               <NoteMonaco
                 handle={monaco}

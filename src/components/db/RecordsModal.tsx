@@ -6,6 +6,7 @@ import { IdentityBadge } from "./dbChrome";
 import { referenceLabel } from "./ResultGrid";
 import { fieldFacts, recordModel, type EngineRecordModel } from "../../lib/db/engineModel";
 import { useFrameThrottle } from "../../lib/frameThrottle";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import { useT } from "../../state/languageStore";
 import type { DbColumn, DbForeignKey, DbKind } from "../../types/database";
 
@@ -100,17 +101,14 @@ export function RecordsModal({ modal, onClose }: { modal: RecordsModalData; onCl
   const leadingGap = first * recordWidth;
   const trailingGap = Math.max(0, total - last) * recordWidth;
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const typing = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
-      if (e.key === "/" && !typing) {
-        e.preventDefault();
-        searchRef.current?.focus();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  // "/" jumps to the search box, the way a docs page does — a registered command (`db.recordsSearch`)
+  // in this dialog's own scope rather than a `window` listener comparing `e.key`. The dispatcher's
+  // typing guard is what keeps it from firing while a field already has the caret.
+  useShortcutHandlers({
+    "db.recordsSearch": () => {
+      searchRef.current?.focus();
+    },
+  });
 
   const copyAll = () =>
     void navigator.clipboard.writeText(
@@ -126,6 +124,7 @@ export function RecordsModal({ modal, onClose }: { modal: RecordsModalData; onCl
   return (
     <ApiModal
       icon={Rows3}
+      shortcutScope="db.records"
       title={modal.title}
       subtitle={`${t(model.countLabel, { n: String(modal.records.length) })} · ${t("db.records.fields", { n: String(modal.columns.length) })}`}
       // A workspace for wide rows, so sized to the window rather than to a reading column.

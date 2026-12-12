@@ -12,6 +12,7 @@ import { newRunId, useAiRunStore } from "../../state/aiRunStore";
 import { useContinueThreadStore, type ThreadEngine } from "../../state/continueThreadStore";
 import { useConversationStore } from "../../state/conversationStore";
 import { useT } from "../../state/languageStore";
+import { isImeKey } from "./chatKeys";
 
 /**
  * "Continuar en un hilo nuevo": the way to go on with another model, since a thread keeps the
@@ -145,7 +146,7 @@ export function ContinueThreadDialog() {
               disabled={running}
               onChange={(e) => setGuidance(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter") {
+                if (e.key === "Enter" && !isImeKey(e)) {
                   e.preventDefault();
                   void start();
                 }

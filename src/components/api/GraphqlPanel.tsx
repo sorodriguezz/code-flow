@@ -392,7 +392,8 @@ export function GraphqlPanel({ tabId }: { tabId: string }) {
           <div className="flex shrink-0 items-center gap-1 px-3 pt-1.5 text-[11px] font-medium uppercase tracking-wide text-[var(--cf-text-muted)]">
             {t("api.graphql.query")}
           </div>
-          <div className="min-h-0 flex-1">
+          {/* `api.body`: ⌘Enter sends from the query, ahead of the editor's own keys. */}
+          <div data-shortcut-scope="api.body" className="min-h-0 flex-1">
             <Editor
               height="100%"
               path={queryModelPath(tabId)}
@@ -423,7 +424,7 @@ export function GraphqlPanel({ tabId }: { tabId: string }) {
             <div className="flex shrink-0 items-center gap-1 px-3 pt-1.5 text-[11px] font-medium uppercase tracking-wide text-[var(--cf-text-muted)]">
               {t("api.graphql.variables")}
             </div>
-            <div className="min-h-0 flex-1">
+            <div data-shortcut-scope="api.body" className="min-h-0 flex-1">
               <Editor
                 height="100%"
                 path={variablesModelPath(tabId)}

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import {
   BookText,
   CircleAlert,
@@ -841,6 +842,18 @@ function DocumentList({ width }: { width: number }) {
 
   const menuPage = menu ? (pages.find((p) => p.id === menu.id) ?? null) : null;
 
+  // ⌘N: the «+» above the list.
+  const listRoot = useRef<HTMLDivElement>(null);
+  useShortcutHandlers(
+    {
+      "stories.new": () => {
+        if (composing || importing) return false;
+        setComposing(true);
+      },
+    },
+    { root: listRoot },
+  );
+
   const menuItems = (page: DocPage): MenuItem[] => [
     { label: t("docs.rename"), icon: Pencil, onClick: () => setRenamingId(page.id) },
     {
@@ -869,6 +882,7 @@ function DocumentList({ width }: { width: number }) {
 
   return (
     <div
+      ref={listRoot}
       style={{ width }}
       className="flex min-h-0 shrink-0 flex-col overflow-hidden border-r border-[var(--cf-border)] bg-[var(--cf-surface)]"
     >
@@ -1264,22 +1278,25 @@ export function WikiView() {
 
   const listFold = useCollapsiblePanel("wikiListWidth");
 
-  // Mod+S, because this is now a field you save rather than one that saves itself. Bound while
-  // this view is mounted — it unmounts when the section switches tab, so nothing else on screen
-  // has to be asked whether the chord was meant for it.
-  useEffect(() => {
-    if (!dirty) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "s") return;
-      e.preventDefault();
-      void store().save();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [dirty]);
+  // ⌘S, because this is now a field you save rather than one that saves itself. Taken even with
+  // nothing to save, so the press never falls through to the global ⌘S and saves a file the Editor
+  // has open behind this view. ⌘I opens the generate window over the open page, as its button does.
+  const root = useRef<HTMLDivElement>(null);
+  useShortcutHandlers(
+    {
+      "stories.save": () => {
+        if (dirty && !saving) void store().save();
+      },
+      "stories.ai": () => {
+        if (!page) return false;
+        setAiOpen((was) => !was);
+      },
+    },
+    { root },
+  );
 
   return (
-    <div className="flex min-h-0 flex-1 overflow-hidden bg-[var(--cf-surface)]">
+    <div ref={root} className="flex min-h-0 flex-1 overflow-hidden bg-[var(--cf-surface)]">
       {listFold.collapsed ? (
         <CollapsedPanelBar label={t("docs.documents")} title={t("common.expandPanel")} onExpand={listFold.expand} />
       ) : (

@@ -1,4 +1,5 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import { NotebookPen } from "lucide-react";
 import { EmptyState } from "../common/EmptyState";
 import { ResizeHandle } from "../common/ResizeHandle";
@@ -56,6 +57,30 @@ export function NotesView() {
     void ensureNotesStoreLoaded();
   }, []);
 
+  /**
+   * The view's keys. Searching goes to the explorer's box — titles and bodies are searched together
+   * there, so ⌘P and ⇧⌘F land in the same place — unfolding the sidebar first when it is folded.
+   */
+  const root = useRef<HTMLDivElement>(null);
+  const focusSearch = () => {
+    if (sidebarFold.collapsed) sidebarFold.expand();
+    requestAnimationFrame(() => {
+      const field = root.current?.querySelector<HTMLInputElement>('[data-tour="notes-search"] input');
+      field?.focus();
+      field?.select();
+    });
+  };
+  useShortcutHandlers(
+    {
+      // The explorer's «Nueva nota»: at the root, opened on arrival.
+      "notes.new": () => void useNotesStore.getState().createNote(null),
+      "notes.daily": () => void useNotesStore.getState().openDailyNote(),
+      "notes.search": focusSearch,
+      "notes.searchContent": focusSearch,
+    },
+    { root, enabled: workspaceId !== null },
+  );
+
   // The unsaved draft, written when the view goes away — a workspace switch, a window close, the
   // user navigating to another app on the rail. `flush` is a no-op when nothing is dirty, so this
   // costs nothing in the common case and is the difference between losing a sentence and not in
@@ -82,7 +107,7 @@ export function NotesView() {
   }
 
   return (
-    <div className={`flex h-full min-h-0 ${CARD}`} data-tour="notes-view">
+    <div ref={root} className={`flex h-full min-h-0 ${CARD}`} data-tour="notes-view">
       {sidebarFold.collapsed ? (
         <CollapsedPanelBar label={t("notes.title")} title={t("common.expandPanel")} onExpand={sidebarFold.expand} />
       ) : (

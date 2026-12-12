@@ -9,6 +9,7 @@ import { Segmented } from "../../common/Segmented";
 import { Select } from "../../common/Select";
 import { Tooltip } from "../../common/Tooltip";
 import { useT } from "../../../state/languageStore";
+import { useShortcutHandlers } from "../../../lib/shortcutHandlers";
 import { useThemeStore } from "../../../state/themeStore";
 import { ROW_LIMITS, useDataFilesStore } from "../../../state/dataFilesStore";
 import { monaco } from "../../../lib/monacoSetup";
@@ -113,9 +114,8 @@ export function DataFileConsole() {
     if (statement) void state.run(statement);
   };
 
-  const handleMount: OnMount = (editor, instance) => {
+  const handleMount: OnMount = (editor) => {
     editorRef.current = editor;
-    editor.addCommand(instance.KeyMod.CtrlCmd | instance.KeyCode.Enter, () => runRef.current());
   };
 
   const limitOptions = useMemo(
@@ -127,8 +127,8 @@ export function DataFileConsole() {
   const hasRows = !!data && data.columns.length > 0;
   const canReuse = !!ranSql && ranReadOnly && hasRows && !result.loading;
 
-  const openExportMenu = (event: React.MouseEvent<HTMLButtonElement>) => {
-    const box = event.currentTarget.getBoundingClientRect();
+  const openExportMenu = (event: React.MouseEvent<HTMLButtonElement>) => openExportMenuAt(event.currentTarget.getBoundingClientRect());
+  const openExportMenuAt = (box: DOMRect) => {
     setMenu({
       x: box.left,
       y: box.bottom + 4,
@@ -140,8 +140,33 @@ export function DataFileConsole() {
     });
   };
 
+  /**
+   * The console's keys, the same commands as the database console's: ⌘Enter runs (it was a Monaco
+   * `addCommand`, invisible to the keybindings screen and not rebindable), Esc stops a run, ⌘⇧S opens
+   * the export menu. `db.console` on the root puts them ahead of the editor's own keys.
+   */
+  const rootRef = useRef<HTMLDivElement>(null);
+  useShortcutHandlers(
+    {
+      "db.run": () => {
+        if (open.length === 0 && !allowChanges) return false;
+        runRef.current();
+      },
+      "db.cancel": () => {
+        if (!result.loading) return false;
+        store.stop(result.runId);
+      },
+      "db.export": () => {
+        const box = rootRef.current?.getBoundingClientRect();
+        if (!canReuse || exporting || !box) return false;
+        openExportMenuAt(new DOMRect(box.right - 200, box.top + 4, 0, 0));
+      },
+    },
+    { root: rootRef },
+  );
+
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div ref={rootRef} data-shortcut-scope="db.console" className="flex h-full min-h-0 flex-col">
       <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-[var(--cf-border)] px-3 py-1.5">
         {result.loading ? (
           <button type="button" onClick={() => store.stop(result.runId)} className={buttonClass({ size: "sm" })}>

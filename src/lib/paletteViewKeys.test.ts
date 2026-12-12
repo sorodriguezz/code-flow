@@ -19,10 +19,11 @@ describe("palette view rows → shortcut ids", () => {
     expect(viewShortcutId("api", "database")).toBe("view.database");
   });
 
-  it("shows the default chord, the user's rebinding, and nothing for a cleared or missing one", () => {
-    expect(viewRowKeys("graph", undefined, {})?.length).toBeGreaterThan(0);
-    expect(viewRowKeys("graph", undefined, { "view.graph": "Mod+Shift+9" })?.slice(-1)[0]).toBe("9");
-    expect(viewRowKeys("graph", undefined, { "view.graph": null })).toBeUndefined();
-    expect(viewRowKeys("toolbox", undefined, {})).toBeUndefined();
+  it("shows the view's own key when it has one, and otherwise the key that reaches it by position", () => {
+    expect(viewRowKeys("graph", undefined, { "view.graph": ["Mod+Shift+9"] })?.slice(-1)[0]).toBe("9");
+    // No key of its own (the default since 3.0.13): the first repository tab is ⌘1 / Ctrl+1.
+    expect(viewRowKeys("graph", undefined, {})?.slice(-1)[0]).toBe("1");
+    // A cleared positional key leaves the row without one.
+    expect(viewRowKeys("graph", undefined, { "tab.1": null })).toBeUndefined();
   });
 });

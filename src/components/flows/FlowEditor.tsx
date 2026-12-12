@@ -96,8 +96,10 @@ import { promptAction } from "../../state/promptStore";
 import { pushErrorToast } from "../../state/toastStore";
 import { useLiveNow } from "../../lib/useLiveNow";
 import { useUiStore } from "../../state/uiStore";
-import { isViewFind } from "../../lib/useFindShortcut";
-import { isMac } from "../../lib/platform";
+import { chordLabel, isModClick, isTypingTarget } from "../../lib/keys";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
+import { isShiftedZero } from "../../lib/shortcutCatalog/docs";
+import { bindingFor, useShortcutsStore } from "../../state/shortcutsStore";
 import { familyColor } from "../../lib/flows/nodeIcons";
 import { DRAG_THRESHOLD } from "../../lib/pointerDrag";
 
@@ -165,10 +167,6 @@ function applySelects(before: Set<string>, selects: { id: string; selected: bool
   return same ? before : next;
 }
 
-const isTyping = (target: EventTarget | null) =>
-  target instanceof HTMLElement &&
-  (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
-
 /**
  * The canvas of the open flow. Lazy: this module is the only one that imports @xyflow/react, so the
  * library arrives the first time a flow is opened rather than with the app.
@@ -230,7 +228,7 @@ function Editor() {
   const meta = useFlowsStore((s) => s.flows.find((flow) => flow.id === s.draft?.id) ?? null);
   const canUndo = useFlowsStore((s) => s.past.length > 0);
   const canRedo = useFlowsStore((s) => s.future.length > 0);
-  const { screenToFlowPosition, fitView, setCenter, getZoom, getIntersectingNodes } = useReactFlow();
+  const { screenToFlowPosition, fitView, setCenter, getZoom, getIntersectingNodes, zoomIn, zoomOut, zoomTo } = useReactFlow();
   const live = useFlowRunsStore((s) => s.current[draftId]);
   const paused = useFlowRunsStore((s) => s.paused[draftId]);
   /** Programs the flow's script nodes name that this computer lacks (a shell, Python, Node), by
@@ -861,43 +859,117 @@ function Editor() {
 
   // ---------- keyboard ----------
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      const host = wrapper.current;
-      // The view stays mounted while hidden (see `MainContent`), so the canvas only answers when it
-      // is on screen and the keyboard is not in a field somewhere else — or in the open inspector.
-      if (!host || host.offsetParent === null || isTyping(event.target)) return;
-      if (useFlowRunsStore.getState().inspector) return;
-      // A proposal on the canvas is answered from its window, not edited underneath it.
-      const flowId = useFlowsStore.getState().draft?.id ?? "";
-      if (useFlowsStore.getState().aiByFlow[flowId]?.status === "ready") return;
-      const focus = document.activeElement;
-      if (focus && focus !== document.body && !host.contains(focus)) return;
-      const mod = event.metaKey || event.ctrlKey;
-      const key = event.key.toLowerCase();
-      const store = useFlowsStore.getState();
-      let handled = true;
-      if (mod && key === "z" && !event.shiftKey) store.undo();
-      else if (mod && ((key === "z" && event.shiftKey) || key === "y")) store.redo();
-      else if (mod && key === "c") handled = copySelection() !== null;
-      else if (mod && key === "x") {
-        handled = copySelection() !== null;
-        if (handled) deleteSelection();
-      } else if (mod && key === "v") paste();
-      else if (mod && key === "d") duplicateSelection();
-      else if (mod && event.key === "Enter") void runFlow({ kind: "full" });
-      else if (mod && key === "a") {
+  /**
+   * The canvas's keys, through the registry. The canvas ones (`canvas.*`, `flows.disableNode`…)
+   * are live only with the drawing focused — `canvas.flows` is declared on the React Flow element,
+   * not on the inspector, the AI window or the zoom controls beside it — and the dispatcher keeps
+   * the bare ones out of fields. ⌘Enter, ⇧⌘Enter, ⌃Tab are the view's.
+   *
+   * Every handler stands down, as the old listener did, while the inspector is open (it answers
+   * ⌘Enter itself) and while a proposal is on the canvas (it is answered from its window, not
+   * edited underneath it). Declining lets the key go on: ⌘C in a field is the field's copy.
+   */
+  const runChord = bindingFor("flows.run", useShortcutsStore((s) => s.overrides));
+  const blocked = () => {
+    if (useFlowRunsStore.getState().inspector) return true;
+    const flowId = useFlowsStore.getState().draft?.id ?? "";
+    return useFlowsStore.getState().aiByFlow[flowId]?.status === "ready";
+  };
+  /** For the ⌘ keys, which fire in fields too: there they are the field's. */
+  const edits = (event: KeyboardEvent) => !blocked() && !isTypingTarget(event.target);
+  const single = () => {
+    const ids = selectedNodes();
+    return ids.length === 1 ? ids[0] : null;
+  };
+  /** ⌃Tab: the toolbar's three tabs, in order — editor, executions, tests. */
+  const stepPane = (by: number) => {
+    const panes = ["editor", "executions", "tests"] as const;
+    const at = panes.indexOf(useFlowRunsStore.getState().pane as (typeof panes)[number]);
+    useFlowRunsStore.getState().setPane(panes[(Math.max(at, 0) + by + panes.length) % panes.length]);
+  };
+  useShortcutHandlers(
+    {
+      "canvas.undo": (event) => {
+        if (!edits(event)) return false;
+        useFlowsStore.getState().undo();
+      },
+      "canvas.redo": (event) => {
+        if (!edits(event)) return false;
+        useFlowsStore.getState().redo();
+      },
+      "canvas.copy": (event) => edits(event) && copySelection() !== null,
+      "canvas.cut": (event) => {
+        if (!edits(event) || copySelection() === null) return false;
+        deleteSelection();
+      },
+      "canvas.paste": (event) => {
+        if (!edits(event) || !clipboard) return false;
+        paste();
+      },
+      "canvas.duplicate": (event) => {
+        if (!edits(event)) return false;
+        duplicateSelection();
+      },
+      "canvas.selectAll": (event) => {
+        if (!edits(event)) return false;
         const doc = current();
         select(doc ? [...doc.nodes.map((n) => n.id), ...doc.notes.map((n) => n.id)] : []);
-      } else if (!mod && event.key === "Tab") store.setPalette(store.palette ? null : { at: null });
-      else if (!mod && key === "f" && !event.altKey) void fitView({ padding: 0.25, maxZoom: 1, duration: 200 });
-      else handled = false;
-      if (handled) event.preventDefault();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-    // The handlers read the store and refs at call time.
-  }, []);
+      },
+      "canvas.addNode": () => {
+        if (blocked()) return false;
+        const store = useFlowsStore.getState();
+        store.setPalette(store.palette ? null : { at: null });
+      },
+      "canvas.tidy": () => {
+        if (blocked()) return false;
+        tidy();
+      },
+      "canvas.zoomIn": () => void zoomIn({ duration: 120 }),
+      "canvas.zoomOut": () => void zoomOut({ duration: 120 }),
+      "canvas.zoomFit": () => void fitView({ padding: 0.25, maxZoom: 1, duration: 200 }),
+      "canvas.zoom100": (event) => {
+        if (!isShiftedZero(event)) return false;
+        void zoomTo(1, { duration: 200 });
+      },
+      "flows.disableNode": () => {
+        if (blocked() || selectedNodes().length === 0) return false;
+        toggleDisabled();
+      },
+      "flows.pinOutput": () => {
+        const id = single();
+        if (blocked() || !id) return false;
+        if (useFlowRunsStore.getState().pins[draftId]?.[id] !== undefined) void useFlowRunsStore.getState().unpin(draftId, id);
+        else if (useFlowRunsStore.getState().current[draftId]?.nodes[id]) void pinOutput(id);
+        else return false;
+      },
+      "flows.addNote": () => {
+        if (blocked()) return false;
+        addNoteAt(null);
+      },
+      // From the drawing or the toolbar; in a field (the AI window's, say) the key is the field's.
+      "flows.run": (event) => {
+        if (!edits(event)) return false;
+        void runFlow({ kind: "full" });
+      },
+      "flows.testNode": (event) => {
+        const id = single();
+        if (!edits(event) || !id || running) return false;
+        void runFlow({ kind: "step", node: id });
+      },
+      "flows.nextMode": () => stepPane(1),
+      "flows.prevMode": () => stepPane(-1),
+    },
+    { root: wrapper },
+  );
+
+  /** Puts the focus on the drawing when it is pressed, so its keys have somewhere to land — React
+   *  Flow's pane is not focusable on its own, and a press on it would leave the focus where it was. */
+  const focusCanvas = (event: React.PointerEvent) => {
+    const target = event.target as Element;
+    const canvas = wrapper.current?.querySelector<HTMLElement>(".react-flow");
+    if (!canvas || !canvas.contains(target) || isTypingTarget(target)) return;
+    if (!canvas.contains(document.activeElement)) canvas.focus({ preventScroll: true });
+  };
 
   // ---------- menus ----------
 
@@ -1338,7 +1410,7 @@ function Editor() {
                 size="sm"
                 className={triggers.length > 1 ? "rounded-r-none" : ""}
                 disabled={triggers.length === 0}
-                title={triggers.length === 0 ? t("flows.run.needsTrigger") : `${t("flows.run.run")} (⌘↵)`}
+                title={triggers.length === 0 ? t("flows.run.needsTrigger") : runChord ? `${t("flows.run.run")} (${chordLabel(runChord)})` : t("flows.run.run")}
                 onClick={() => void runFlow({ kind: "full" })}
               >
                 <Play size={12} />
@@ -1378,16 +1450,20 @@ function Editor() {
               ref={wrapper}
               className="relative min-h-0 flex-1"
               data-tour="flows-canvas"
+              onPointerDownCapture={focusCanvas}
               onPointerDown={(event) => {
                 rightDragEnded.current = false;
                 if (event.button !== 2 || diff) return;
                 const target = event.target as Element;
                 if (!target.closest(".react-flow__pane") || target.closest(".react-flow__node, .react-flow__edge, .react-flow__panel, .react-flow__minimap")) return;
-                rightPress.current = { x: event.clientX, y: event.clientY, additive: event.shiftKey || event.metaKey || event.ctrlKey, dragged: false, menuAt: null };
+                rightPress.current = { x: event.clientX, y: event.clientY, additive: event.shiftKey || isModClick(event), dragged: false, menuAt: null };
               }}
             >
               <ReactFlow<FlowCanvasNode, Edge>
-                className="cf-flow-canvas"
+                className="cf-flow-canvas outline-none"
+                // The canvas keys' scope — see "keyboard" above — and focusable, so it can hold it.
+                data-shortcut-scope="canvas.flows"
+                tabIndex={-1}
                 nodes={nodes}
                 edges={edges}
                 nodeTypes={NODE_TYPES}
@@ -1610,20 +1686,25 @@ function ZoomControls() {
   const t = useT();
   const { zoomIn, zoomOut, fitView } = useReactFlow();
   const { zoom } = useViewport();
+  const overrides = useShortcutsStore((s) => s.overrides);
+  const hint = (id: "canvas.zoomIn" | "canvas.zoomOut" | "canvas.zoomFit", label: string) => {
+    const chord = bindingFor(id, overrides);
+    return chord ? `${label} (${chordLabel(chord)})` : label;
+  };
   const button = iconButtonClass({ size: "sm" });
   return (
     <div className="flex items-center gap-px rounded-[9px] bg-[var(--cf-surface)] p-[3px] shadow-[var(--cf-shadow-lift),0_0_0_1px_var(--cf-border)]">
-      <button type="button" className={button} title={t("flows.zoomOut")} aria-label={t("flows.zoomOut")} onClick={() => void zoomOut({ duration: 120 })}>
+      <button type="button" className={button} title={hint("canvas.zoomOut", t("flows.zoomOut"))} aria-label={t("flows.zoomOut")} onClick={() => void zoomOut({ duration: 120 })}>
         <ZoomOut size={14} />
       </button>
       <span className="w-10 text-center text-[11px] tabular-nums text-[var(--cf-text-muted)]">{Math.round(zoom * 100)} %</span>
-      <button type="button" className={button} title={t("flows.zoomIn")} aria-label={t("flows.zoomIn")} onClick={() => void zoomIn({ duration: 120 })}>
+      <button type="button" className={button} title={hint("canvas.zoomIn", t("flows.zoomIn"))} aria-label={t("flows.zoomIn")} onClick={() => void zoomIn({ duration: 120 })}>
         <ZoomIn size={14} />
       </button>
       <button
         type="button"
         className={button}
-        title={`${t("flows.fit")} (F)`}
+        title={hint("canvas.zoomFit", t("flows.fit"))}
         aria-label={t("flows.fit")}
         onClick={() => void fitView({ padding: 0.25, maxZoom: 1, duration: 200 })}
       >
@@ -1670,20 +1751,22 @@ function CanvasTools({
     return wanted ? findables.filter((f) => wanted.split(/\s+/).every((word) => f.words.includes(word))) : [];
   }, [query, findables]);
 
-  useEffect(() => {
-    if (!onScreen) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (!isViewFind(event, isMac())) return;
-      event.preventDefault();
-      setOpen(true);
-      requestAnimationFrame(() => {
-        field.current?.focus();
-        field.current?.select();
-      });
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onScreen]);
+  // ⌘F: find on the canvas — not in a code editor or a terminal, which have their own find.
+  const overrides = useShortcutsStore((s) => s.overrides);
+  const findChord = bindingFor("flows.find", overrides);
+  useShortcutHandlers(
+    {
+      "flows.find": (event) => {
+        if (event.target instanceof Element && event.target.closest(".monaco-editor, .xterm")) return false;
+        setOpen(true);
+        requestAnimationFrame(() => {
+          field.current?.focus();
+          field.current?.select();
+        });
+      },
+    },
+    { enabled: onScreen },
+  );
 
   const close = () => {
     setOpen(false);
@@ -1737,7 +1820,7 @@ function CanvasTools({
         <button
           type="button"
           className={button}
-          title={`${t("flows.find.open")} (${isMac() ? "⌘F" : "Ctrl+F"})`}
+          title={findChord ? `${t("flows.find.open")} (${chordLabel(findChord)})` : t("flows.find.open")}
           aria-label={t("flows.find.open")}
           onClick={() => setOpen(true)}
         >

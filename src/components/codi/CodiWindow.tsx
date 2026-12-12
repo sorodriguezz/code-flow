@@ -13,6 +13,7 @@ import { sendTo } from "../../lib/windowBus";
 import { MAIN_LABEL } from "../../lib/windowIdentity";
 import { acceleratorKeycaps } from "../../lib/globalHotkey";
 import { isMac } from "../../lib/platform";
+import { pressedShortcut } from "../dictation/pressedShortcut";
 import { motionLevel } from "../../lib/motion";
 import type { TranslationKey } from "../../lib/i18n/translations";
 import type { CodiPhase } from "../../lib/tauri/codiCommands";
@@ -250,6 +251,8 @@ function usePushToTalkKey(enabled: boolean): void {
     };
     const onDown = (event: KeyboardEvent) => {
       if (event.code !== "Space" || typesText(event.target)) return;
+      // Space with a modifier is a chord (⌘⇧Space is the microphone's), not push-to-talk.
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
       // Also keeps Space from pressing the focused button (a switch) on its way up.
       event.preventDefault();
       if (event.repeat || held) return;
@@ -273,6 +276,33 @@ function usePushToTalkKey(enabled: boolean): void {
   }, [enabled]);
 }
 
+/**
+ * Codi's own keys (`lib/shortcutCatalog/ai`, rebindable): ⌘⇧Space the microphone, as its switch
+ * does — or «Preparar Codi» while something it needs is missing — and ⌘L into the order box. Bound
+ * here because this window mounts no dispatcher; `pressedShortcut` reads the same bindings.
+ */
+function useCodiKeys(orderBox: { current: HTMLInputElement | null }): void {
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.repeat) return;
+      if (pressedShortcut(event, "codi.mic")) {
+        event.preventDefault();
+        const codi = useCodiStore.getState();
+        if (!codi.state || codi.switching) return;
+        const mic = !!codi.state.mic;
+        if (!mic && (codi.state.missing ?? []).length > 0) void codi.prepareAndListen();
+        else void codi.setMic(!mic);
+      } else if (pressedShortcut(event, "codi.typeOrder")) {
+        event.preventDefault();
+        orderBox.current?.focus();
+        orderBox.current?.select();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [orderBox]);
+}
+
 /** «Mantén para hablar» and the typed order. */
 function CodiOrderBar() {
   const t = useT();
@@ -283,6 +313,8 @@ function CodiOrderBar() {
   const pressing = useRef(false);
   const ptt = mode === "ptt" && mic;
   usePushToTalkKey(ptt);
+  const orderBox = useRef<HTMLInputElement>(null);
+  useCodiKeys(orderBox);
 
   const send = () => {
     if (!draft.trim()) return;
@@ -290,7 +322,7 @@ function CodiOrderBar() {
     setDraft("");
   };
   const onKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+    if (event.key === "Enter" && !event.nativeEvent.isComposing && event.keyCode !== 229) {
       event.preventDefault();
       send();
     }
@@ -328,6 +360,7 @@ function CodiOrderBar() {
       )}
       <div className="flex items-center gap-1.5">
         <input
+          ref={orderBox}
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={onKeyDown}
@@ -380,7 +413,8 @@ export function CodiWindow({ ready = true }: { ready?: boolean }) {
   };
 
   return (
-    <div className={`flex h-full flex-col bg-[var(--cf-surface)] ${opening ? "cf-codi-open" : ""}`}>
+    // `codi`: the scope Codi's keys are listed under (`lib/shortcutCatalog/ai`).
+    <div data-shortcut-scope="codi" className={`flex h-full flex-col bg-[var(--cf-surface)] ${opening ? "cf-codi-open" : ""}`}>
       <CodiStrip expanded={expanded} onToggle={toggle} />
       {!ready ? (
         <div className="min-h-0 flex-1">

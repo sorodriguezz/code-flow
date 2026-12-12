@@ -164,7 +164,13 @@ impl Session {
 fn client_capabilities() -> Value {
     json!({
         "workspace": {
-            "applyEdit": false,
+            // A command a server runs (`workspace/executeCommand`: Pyright's organize imports, a gopls
+            // fix) answers by asking the client to make the edit. The reader forwards the request to
+            // the editor as `lsp:applyEdit`, which applies it the way a rename is applied and answers
+            // through `lsp_respond`.
+            "applyEdit": true,
+            "workspaceEdit": { "documentChanges": true },
+            "executeCommand": { "dynamicRegistration": false },
             "workspaceFolders": true,
             "configuration": true,
             "didChangeConfiguration": { "dynamicRegistration": false },
@@ -175,7 +181,9 @@ fn client_capabilities() -> Value {
             "fileOperations": { "dynamicRegistration": false, "willRename": true, "didRename": true },
             // A server whose hints went stale says so — rust-analyzer does once indexing ends — and the
             // reader below passes it on as `lsp:refresh`, which has the editor ask again.
-            "inlayHint": { "refreshSupport": true }
+            "inlayHint": { "refreshSupport": true },
+            "semanticTokens": { "refreshSupport": true },
+            "codeLens": { "refreshSupport": true }
         },
         "textDocument": {
             "synchronization": {
@@ -223,6 +231,26 @@ fn client_capabilities() -> Value {
                 "hierarchicalDocumentSymbolSupport": true,
                 "symbolKind": { "valueSet": (1..=26).collect::<Vec<i32>>() }
             },
+            // Colours by what a name *is* — re-encoded into the editor's own legend in
+            // `lib/lsp/semanticTokens.ts`. Whole documents only: no deltas, no ranges.
+            "semanticTokens": {
+                "dynamicRegistration": false,
+                "requests": { "full": { "delta": false }, "range": false },
+                "tokenTypes": ["namespace", "type", "class", "enum", "interface", "struct", "typeParameter",
+                               "parameter", "variable", "property", "enumMember", "event", "function",
+                               "method", "macro", "keyword", "modifier", "comment", "string", "number",
+                               "regexp", "operator", "decorator"],
+                "tokenModifiers": ["declaration", "definition", "readonly", "static", "deprecated",
+                                   "abstract", "async", "modification", "documentation", "defaultLibrary"],
+                "formats": ["relative"],
+                "overlappingTokenSupport": false,
+                "multilineTokenSupport": false
+            },
+            "foldingRange": { "dynamicRegistration": false, "lineFoldingOnly": true },
+            "selectionRange": { "dynamicRegistration": false },
+            "colorProvider": { "dynamicRegistration": false },
+            "documentLink": { "dynamicRegistration": false, "tooltipSupport": true },
+            "codeLens": { "dynamicRegistration": false },
             "formatting": { "dynamicRegistration": false },
             "rangeFormatting": { "dynamicRegistration": false },
             "rename": { "dynamicRegistration": false, "prepareSupport": true },
@@ -235,6 +263,8 @@ fn client_capabilities() -> Value {
                     }
                 },
                 "isPreferredSupport": true,
+                "disabledSupport": true,
+                "dataSupport": true,
                 "resolveSupport": { "properties": ["edit"] }
             },
             "publishDiagnostics": {
@@ -243,7 +273,14 @@ fn client_capabilities() -> Value {
                 "tagSupport": { "valueSet": [1, 2] }
             }
         },
-        "window": { "workDoneProgress": true }
+        "window": { "workDoneProgress": true },
+        // rust-analyzer offers its Run lens and its references/implementations lenses only to a
+        // client that says it can carry them out. Run goes to the editor's terminal; the lists open
+        // in Monaco's references peek (`useLanguageServer`, code lenses). No `debugSingle`: there is
+        // no Rust debug adapter to hand it to, and a lens that does nothing is worse than none.
+        "experimental": {
+            "commands": { "commands": ["rust-analyzer.runSingle", "rust-analyzer.showReferences"] }
+        }
     })
 }
 
@@ -379,9 +416,23 @@ pub async fn start(
                     // stale once it is warm, and only the editor can ask for them again. Emitted
                     // here rather than in `handle_server_request`, which has no `AppHandle` to emit
                     // with — it is also what the live tests drive.
-                    if method == "workspace/inlayHint/refresh" {
-                        let _ = reader_app
-                            .emit("lsp:refresh", json!({ "session_id": reader_id, "what": "inlayHint" }));
+                    let refreshed = match method {
+                        "workspace/inlayHint/refresh" => Some("inlayHint"),
+                        "workspace/semanticTokens/refresh" => Some("semanticTokens"),
+                        "workspace/codeLens/refresh" => Some("codeLens"),
+                        _ => None,
+                    };
+                    if let Some(what) = refreshed {
+                        let _ = reader_app.emit("lsp:refresh", json!({ "session_id": reader_id, "what": what }));
+                    }
+                    // An edit the server wants made — only the editor can make it, and only the editor
+                    // answers it (`lsp_respond`). `handle_server_request` leaves this one unanswered.
+                    if method == "workspace/applyEdit" {
+                        let params = message.get("params").cloned().unwrap_or(Value::Null);
+                        let _ = reader_app.emit(
+                            "lsp:applyEdit",
+                            json!({ "session_id": reader_id, "id": id, "params": params }),
+                        );
                     }
                 }
                 // A notification.
@@ -507,9 +558,9 @@ fn handle_server_request(session: &Session, method: &str, id: &Value, message: &
         // nothing.
         "client/registerCapability" | "client/unregisterCapability" => session.respond(id, Value::Null),
         "window/workDoneProgress/create" => session.respond(id, Value::Null),
-        // Server-driven edits are declared unsupported in `client_capabilities`, so this should
-        // never arrive; a server that sends it anyway gets an honest "no" rather than silence.
-        "workspace/applyEdit" => session.respond(id, json!({ "applied": false })),
+        // Answered by the editor once it has applied the edit — see the reader, which forwards it,
+        // and [`respond`], which carries the answer back.
+        "workspace/applyEdit" => {}
         "workspace/semanticTokens/refresh"
         | "workspace/codeLens/refresh"
         | "workspace/inlayHint/refresh"
@@ -556,6 +607,13 @@ pub async fn request(session_id: &str, method: &str, params: Value) -> Result<Va
     let session = session(session_id).ok_or_else(|| format!("no language server '{session_id}'"))?;
     used(session_id);
     session.request(method, params).await
+}
+
+/// Answers a request the server made of the client — the editor's reply to `workspace/applyEdit`.
+pub fn respond(session_id: &str, id: Value, result: Value) -> Result<(), String> {
+    let session = session(session_id).ok_or_else(|| format!("no language server '{session_id}'"))?;
+    session.respond(&id, result);
+    Ok(())
 }
 
 pub fn notify(session_id: &str, method: &str, params: Value) -> Result<(), String> {

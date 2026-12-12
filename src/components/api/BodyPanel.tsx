@@ -1,4 +1,6 @@
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
+import { inPlainField } from "../db/shortcutTargets";
 import Editor from "@monaco-editor/react";
 import { OVERFLOW_SAFE_OPTIONS } from "../../lib/monacoSetup";
 import type { editor as MonacoEditorNS } from "monaco-editor";
@@ -227,8 +229,23 @@ function Body({
     }
   };
 
+  // ⌥⇧F is Beautify, with the caret in the body or anywhere else in the request — except an ordinary
+  // field, where it types a character. Ours rather than Monaco's "Format Document": this one knows
+  // `{{variables}}` are not a JSON error.
+  const bodyRef = useRef<HTMLDivElement>(null);
+  useShortcutHandlers(
+    {
+      "api.formatBody": (e) => {
+        if (body.mode !== "raw" || (body.rawLanguage !== "json" && body.rawLanguage !== "xml")) return false;
+        if (inPlainField(e)) return false;
+        beautify();
+      },
+    },
+    { root: bodyRef },
+  );
+
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div ref={bodyRef} className="flex h-full min-h-0 flex-col">
       <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-[var(--cf-border)] px-3.5 py-1.5">
         {/* One control for the one choice. It scrolls sideways rather than wrapping when the editor
             is narrow: six options broken over two lines stop reading as a single choice. */}
@@ -320,7 +337,8 @@ function Body({
 
         {body.mode === "raw" && (
           <div className="flex h-full min-h-0 flex-col">
-            <div className="min-h-0 flex-1">
+            {/* `api.body`: the request's keys (⌘Enter sends) rank above the editor's own here. */}
+            <div data-shortcut-scope="api.body" className="min-h-0 flex-1">
               <Editor
                 height="100%"
                 // One model per tab, so two tabs editing raw bodies keep their own undo history

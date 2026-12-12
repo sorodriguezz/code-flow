@@ -1,4 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
+import { ownsChatKey } from "../chat/chatKeys";
 import { createPortal } from "react-dom";
 import { ArrowLeftRight, Check, ChevronDown, ChevronLeft, ChevronRight, Forward, Loader2, Lock, Settings2 } from "lucide-react";
 import { AI_PROVIDERS, isAgenticProvider, isLegacyModel, modelDisplayLabel, opencodeSource, opencodeSourceHeading } from "../../lib/aiProviders";
@@ -106,6 +108,7 @@ export function ChatModelPicker({
   tour,
   onLockedPick,
   allowSwitch = false,
+  keyboardOpen = false,
 }: {
   liveModel: string | null;
   chatActive: boolean;
@@ -140,6 +143,8 @@ export function ChatModelPicker({
   /** With `chatActive`: the conversation may move to another provider — its backend replays the
    *  transcript — so nothing is locked and the move is explained where it is made. */
   allowSwitch?: boolean;
+  /** A chat composer's picker: ⌘/ (`chat.changeModel`) opens it, in the chat the focus is in. */
+  keyboardOpen?: boolean;
 }) {
   const t = useT();
   const routedProvider = useTaskProvider(task);
@@ -241,6 +246,17 @@ export function ChatModelPicker({
     setOpen(true);
     if (Object.keys(statuses).length === 0) void checkAll();
   };
+
+  useShortcutHandlers(
+    {
+      "chat.changeModel": (event) => {
+        const anchor = triggerRef.current ?? splitRef.current;
+        if (!ownsChatKey(anchor, event)) return false;
+        openMenu();
+      },
+    },
+    { root: triggerRef, enabled: keyboardOpen },
+  );
 
   const browse = (id: string) => {
     setBrowsing(id);

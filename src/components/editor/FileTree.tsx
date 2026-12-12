@@ -46,7 +46,8 @@ import { startExplorerClipboardSync } from "../../lib/explorerClipboardSync";
 import { onWindowMessage, sendTo } from "../../lib/windowBus";
 import { WINDOW } from "../../lib/windowIdentity";
 import { renderFileTree, treeFileName } from "../../lib/fileTreeText";
-import { eventToChord, isTypingTarget } from "../../lib/keys";
+import { isModClick, isTypingTarget } from "../../lib/keys";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import { useExplorerClipboardStore, type ExplorerClipboardMode } from "../../state/explorerClipboardStore";
 import { ContextMenu, type MenuItem } from "../common/ContextMenu";
 import { ensureFlowContextEntries, flowMenuItems } from "../../state/flowContextStore";
@@ -484,14 +485,14 @@ const TreeNode = memo(function TreeNode({
           // A drag ends with a click on the row it started from; the tree must not also treat
           // that as a selection.
           if (suppressClick()) return;
-          // ⌘/Ctrl adds or removes one row, ⇧ takes the range — and neither opens the file, which
-          // is the point: you are picking rows out to do something to them, not reading them.
-          // `metaKey` and `ctrlKey` both, so the same gesture works on either platform.
+          // ⌘-click (Ctrl-click on Windows) adds or removes one row, ⇧ takes the range — and neither
+          // opens the file, which is the point: you are picking rows out to do something to them,
+          // not reading them. Not ⌃-click on a Mac, which is the right click.
           if (e.shiftKey) {
             onMarkRow(entry, "range");
             return;
           }
-          if (e.metaKey || e.ctrlKey) {
+          if (isModClick(e)) {
             onMarkRow(entry, "toggle");
             return;
           }
@@ -2325,8 +2326,49 @@ export const FileTree = memo(function FileTree({
   // on it.
   const rootEntries = rowsByDir.get("") ?? null;
 
+  /**
+   * The explorer's keys, from the shortcut registry, live only with the focus in the tree
+   * (`data-shortcut-scope="explorer"` below): F2 and ⌘⌫ / Delete on the focused row, ⌘C / ⌘X / ⌘V on
+   * the selected ones, ⌘K ⌘0 to fold every folder. Everywhere else those keys are the field's or the
+   * code's again — ⌘⌫ used to delete a file from any text field in the app.
+   *
+   * The name field inside the tree is still in the tree: there the copy keys decline (the field's
+   * own copy and paste go on), F2 does nothing, and ⌘⌫ does what it does in any field.
+   */
+  const rootRef = useRef<HTMLDivElement>(null);
+  useShortcutHandlers(
+    {
+      "editor.renamePath": (event) => {
+        if (!isTypingTarget(event.target)) startRenameRef.current();
+      },
+      "editor.deletePath": (event) => {
+        const field = event.target;
+        if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) {
+          deleteToLineStart(field);
+          return;
+        }
+        if (isTypingTarget(field)) return;
+        void deleteFocusedRef.current();
+      },
+      "explorer.copy": (event) => {
+        if (isTypingTarget(event.target)) return false;
+        copySelection("copy");
+      },
+      "explorer.cut": (event) => {
+        if (isTypingTarget(event.target)) return false;
+        copySelection("cut");
+      },
+      "explorer.paste": (event) => {
+        if (isTypingTarget(event.target)) return false;
+        void paste();
+      },
+      "explorer.collapseAll": () => collapseAll(),
+    },
+    { root: rootRef },
+  );
+
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div ref={rootRef} data-shortcut-scope="explorer" className="flex h-full min-h-0 flex-col">
       <div className={explorerHeadClass}>
         <span className={`${explorerTitleClass} mr-auto`}>
           <span className="truncate">{t("editor.explorer")}</span>
@@ -2375,18 +2417,12 @@ export const FileTree = memo(function FileTree({
         onMouseDown={(e) => {
           if (!isTypingTarget(e.target)) e.currentTarget.focus({ preventScroll: true });
         }}
-        // ⌘C / ⌘X / ⌘V on the selected rows, and Escape to drop a pending cut — handled here, on the
-        // tree, and deliberately not in the shortcut registry: a registry chord fires wherever the
-        // focus is, and these three have to go on meaning copy and paste everywhere else. Only
-        // while the tree has the focus, and never in the name field, where they are that field's.
+        // Escape drops a pending cut. ⌘C / ⌘X / ⌘V on the selected rows are registry commands now
+        // (`explorer.copy` and the rest, scoped to this tree — see the handlers above).
         onKeyDown={(e) => {
           if (isTypingTarget(e.target)) return;
-          const chord = eventToChord(e.nativeEvent);
-          if (chord === "Mod+C") copySelection("copy");
-          else if (chord === "Mod+X") copySelection("cut");
-          else if (chord === "Mod+V") void paste();
-          else if (chord === "Escape" && cutPaths.size > 0) useExplorerClipboardStore.getState().clear();
-          else return;
+          if (e.key !== "Escape" || cutPaths.size === 0) return;
+          useExplorerClipboardStore.getState().clear();
           e.preventDefault();
         }}
         // Clicking empty space below the tree targets the repo root, so a new file created
@@ -2482,6 +2518,18 @@ export const FileTree = memo(function FileTree({
     </div>
   );
 });
+
+/**
+ * ⌘⌫ in a name field of the tree, done by hand: the key is the explorer's delete there, and the
+ * dispatcher has already taken it from the field. Through `execCommand` so it lands on the field's
+ * own undo stack, like the keystroke would have.
+ */
+function deleteToLineStart(field: HTMLInputElement | HTMLTextAreaElement): void {
+  const start = field.selectionStart ?? 0;
+  const end = field.selectionEnd ?? 0;
+  if (start === end) field.setSelectionRange(0, end);
+  document.execCommand("delete");
+}
 
 /** A file the explorer offers «Preview in browser» for: a page, or a document a browser draws. */
 function isPreviewablePath(path: string): boolean {

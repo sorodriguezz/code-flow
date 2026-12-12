@@ -5,6 +5,7 @@ import type { FileDiffInfo } from "../../types/domain";
 import { useThemeStore } from "../../state/themeStore";
 import { useFileLanguage } from "../../lib/useFileLanguage";
 import { reconstructSides } from "../../lib/diffText";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 // The side effects Monaco needs before the first `<DiffEditor>` mounts — the bundled copy handed to
 // `@monaco-editor/react` (so nothing is fetched from a CDN), the language workers, and the 24 theme
 // definitions. `main.tsx` used to import this at startup; it doesn't any more, precisely so that a
@@ -71,6 +72,18 @@ export function SplitFileDiff({ file, height }: { file: FileDiffInfo; height: nu
   const editorRef = useRef<MonacoEditorNS.IStandaloneDiffEditor | null>(null);
   /** Where this file was left: scroll, folds, collapsed regions. Outlives the editor on purpose. */
   const viewStateRef = useRef<MonacoEditorNS.IDiffEditorViewState | null>(null);
+
+  // ⌥F5 / ⌥⇧F5 in a split diff: Monaco's own walk through the changes. Declines while the editor is
+  // not up (scrolled away in a list of files), so the key goes on to whoever else can take it.
+  const goToDiff = (target: "next" | "previous") => {
+    const editor = editorRef.current;
+    if (!editor) return false;
+    editor.goToDiff(target);
+  };
+  useShortcutHandlers(
+    { "git.nextHunk": () => goToDiff("next"), "git.prevHunk": () => goToDiff("previous") },
+    { root: holderRef },
+  );
 
   useEffect(() => {
     const el = holderRef.current;

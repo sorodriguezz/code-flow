@@ -9,6 +9,7 @@ import { confirmAction } from "../../state/confirmStore";
 import { promptAction } from "../../state/promptStore";
 import { pushErrorToast, pushSuccessToast } from "../../state/toastStore";
 import { useT } from "../../state/languageStore";
+import { isModClick } from "../../lib/keys";
 import { useWorkspaceStore } from "../../state/workspaceStore";
 import { parseCsvGrid, toCsv } from "../../lib/csv";
 import { readFileText, writeFileText } from "../../lib/tauri/commands";
@@ -406,7 +407,11 @@ export function TablesView() {
               aria-label={t("flows.tables.rowJson")}
               onChange={(event) => setEditing({ ...editing, text: event.target.value })}
               onKeyDown={(event) => {
-                if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) void saveRow();
+                // A long text box: ⌘Enter saves. Taken here, so it does not also run the flow.
+                if (event.key === "Enter" && isModClick(event) && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+                  event.preventDefault();
+                  void saveRow();
+                }
               }}
             />
             <div className="flex justify-end gap-2">

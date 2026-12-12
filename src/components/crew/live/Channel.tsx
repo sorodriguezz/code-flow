@@ -19,6 +19,7 @@ import { ExternalTag } from "./SharedRun";
 import { authorName } from "../../../lib/team/externalNotes";
 import { readableTeamText } from "../../../lib/team/teamText";
 import { QuestionReply } from "./QuestionReply";
+import { isImeKey, isSendKey } from "../../chat/chatKeys";
 
 function Message({ m, state, compact }: { m: TeamMessage; state: TeamRunState; compact?: boolean }) {
   const l = useL();
@@ -175,7 +176,7 @@ export function Channel({ state, memberId, compact }: { state: TeamRunState; mem
         // Two rows: what you write gets the whole width, and who it goes to sits with the buttons.
         // On one row the side rail left the text some ninety pixels, placeholder cut in half.
         <div className="flex shrink-0 flex-col gap-1.5 border-t border-[var(--cf-border)] p-2">
-          <input value={body} onChange={(e) => setBody(e.target.value)} onKeyDown={(e) => e.key === "Enter" && send()} placeholder={memberId ? l("Una nota para este miembro…", "A note for this member…") : l("Escribe una nota o un cambio al encargo…", "Write a note or a change to the request…")} className={`${field} h-[30px]`} />
+          <input value={body} onChange={(e) => setBody(e.target.value)} onKeyDown={(e) => e.key === "Enter" && !isImeKey(e) && send()} placeholder={memberId ? l("Una nota para este miembro…", "A note for this member…") : l("Escribe una nota o un cambio al encargo…", "Write a note or a change to the request…")} className={`${field} h-[30px]`} />
           <div className="flex items-center gap-1.5">
             {!memberId && (
               <>
@@ -200,7 +201,7 @@ export function Channel({ state, memberId, compact }: { state: TeamRunState; mem
         <div className="flex shrink-0 flex-col gap-1 border-t border-[var(--cf-border)] p-2">
           <span className="px-0.5 text-[11px] text-[var(--cf-text-faint)]">{l("Esta corrida terminó. Lo que escribas abre una de seguimiento con el mismo equipo, partiendo de lo que ya se integró.", "This run is over. What you write opens a follow-up run with the same team, starting from what was merged.")}</span>
           <div className="flex items-end gap-1.5">
-            <textarea rows={2} value={body} onChange={(e) => setBody(e.target.value)} onKeyDown={(e) => e.key === "Enter" && !e.shiftKey && (e.preventDefault(), void followUp())} placeholder={l("Pídele algo más al equipo…", "Ask the team for something else…")} className={`${field} h-auto min-h-[52px] resize-y py-1.5`} />
+            <textarea rows={2} value={body} onChange={(e) => setBody(e.target.value)} onKeyDown={(e) => isSendKey(e) && (e.preventDefault(), void followUp())} placeholder={l("Pídele algo más al equipo…", "Ask the team for something else…")} className={`${field} h-auto min-h-[52px] resize-y py-1.5`} />
             <Btn kind="primary" icon={Send} disabled={!body.trim() || asking} title={l("Abre una corrida de seguimiento con este pedido", "Opens a follow-up run with this request")} onClick={() => void followUp()}>{l("Seguir", "Follow up")}</Btn>
           </div>
         </div>

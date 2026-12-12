@@ -19,7 +19,9 @@
  * «Workspace», beside «Repositorio» in the toolbar, reads the same across every repository of
  * the workspace (`QualityWorkspace`).
  */
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
+import { isTypingTarget } from "../../lib/keys";
 import {
   ArrowUpRight,
   ChevronDown,
@@ -182,9 +184,33 @@ export function CommitStatus({ project, lead }: { project: Project; lead: ReactN
 
   const pick = (source: QualitySource) => useReviewerViewStore.getState().setSource(source);
   const verify = (ask: VerifyAsk) => void useVerifyStore.getState().start(project, ask);
+  const refresh = () => (scope === "workspace" ? setReload((n) => n + 1) : void useQualityStore.getState().load(project.id));
+
+  // The strip's buttons from the keyboard (scope `quality`): ⌘Enter is «Verificar» — the missing
+  // checks, or with none missing the menu that offers running them all again, as the press does —
+  // Esc stops a verification under way, ⌘R reads the results again.
+  const rootRef = useRef<HTMLDivElement>(null);
+  useShortcutHandlers(
+    {
+      "quality.verify": () => {
+        if (scope !== "repo" || busy) return false;
+        if (pending > 0) return verify("missing");
+        const button = rootRef.current?.querySelector<HTMLElement>('[data-tour="verify-all"]');
+        if (button) setMenu(button.getBoundingClientRect());
+      },
+      "quality.stop": (event) => {
+        // Not a field's Escape (a filter box clears itself), and nothing to stop when nothing runs.
+        if (scope !== "repo" || !busy || batch?.stopping || isTypingTarget(event.target)) return false;
+        useVerifyStore.getState().stop(project.id);
+      },
+      "quality.refresh": () => refresh(),
+    },
+    { root: rootRef },
+  );
 
   return (
-    <div className="flex h-full min-h-0 flex-col" data-tour="commit-status">
+    // Focusable as a whole, so a click anywhere on the screen keeps its keys in scope.
+    <div ref={rootRef} data-shortcut-scope="quality" tabIndex={-1} className="flex h-full min-h-0 flex-col outline-none" data-tour="commit-status">
       {/* The Revisor's own strip, to the pixel: the switch in `lead` must not move between its two screens. */}
       <div className="flex h-11 min-w-0 shrink-0 items-center gap-2 border-b border-[var(--cf-border)] px-3">
         {lead}
@@ -218,7 +244,7 @@ export function CommitStatus({ project, lead }: { project: Project; lead: ReactN
         )}
         <span className="flex-1" />
         <Tooltip label={t("quality.refresh")}>
-          <button type="button" aria-label={t("quality.refresh")} className={iconButtonClass()} onClick={() => (scope === "workspace" ? setReload((n) => n + 1) : void useQualityStore.getState().load(project.id))}>
+          <button type="button" aria-label={t("quality.refresh")} className={iconButtonClass()} onClick={refresh}>
             {loading ? <LoaderCircle size={14} className="animate-spin" /> : <RefreshCw size={14} />}
           </button>
         </Tooltip>

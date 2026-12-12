@@ -12,6 +12,8 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {}, emit: as
 
 const { SHORTCUT_COMMANDS, SHORTCUT_GROUP_LABELS } = await import("./shortcuts");
 const { tabsFor } = await import("./settingsCatalog");
+const { translations } = await import("./i18n/translations");
+const { es } = await import("./i18n/translations.es");
 
 const panes = tabsFor("keybindings");
 
@@ -26,7 +28,20 @@ describe("the Shortcuts panes", () => {
   it("are groups, named the way the groups name themselves", () => {
     for (const pane of panes) {
       expect(pane.id in SHORTCUT_GROUP_LABELS, `"${pane.id}" is not a shortcut group`).toBe(true);
-      expect(pane.labelKey).toBe(SHORTCUT_GROUP_LABELS[pane.id as keyof typeof SHORTCUT_GROUP_LABELS]);
+      const label = SHORTCUT_GROUP_LABELS[pane.id as keyof typeof SHORTCUT_GROUP_LABELS];
+      // A group named by a translation key: the same key. One named inline ({ es, en }) — the rail
+      // reads translation keys only — a key that says the same in both languages.
+      if (typeof label === "string") expect(pane.labelKey).toBe(label);
+      else {
+        expect(translations.en[pane.labelKey], pane.id).toBe(label.en);
+        expect((es as Record<string, string>)[pane.labelKey], pane.id).toBe(label.es);
+      }
+    }
+  });
+
+  it("cover every group, even one with no command yet", () => {
+    for (const group of Object.keys(SHORTCUT_GROUP_LABELS)) {
+      expect(panes.some((pane) => pane.id === group), `no pane for the "${group}" group`).toBe(true);
     }
   });
 });

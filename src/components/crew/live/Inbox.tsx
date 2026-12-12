@@ -12,6 +12,7 @@ import { translate } from "../../../state/languageStore";
 import { Btn, field } from "../kit/ui";
 import { useCrewStore, useL } from "../state";
 import { QuestionReply } from "./QuestionReply";
+import { useApprovalKeys } from "../../agents/approvalKeys";
 
 function gateTitle(run: TeamRun, l: (es: string, en: string) => string): string {
   if (run.gate.split(":")[2]?.startsWith("tests-")) return l("Revisar pruebas debilitadas", "Review weakened tests");
@@ -65,6 +66,12 @@ export function Inbox({ onClose }: { onClose: () => void }) {
     onClose();
   };
   const empty = gated.length + questions.length + flows.length + recoveries.length === 0;
+  // ⌘Enter / ⌘⌫ on the gated row the focus is in — its comment or its buttons — as its two buttons.
+  const decide = (run: TeamRun, approve: boolean) => void useTeamStore.getState().decide(run.id, approve, comment[run.id] ?? "", run.gate);
+  useApprovalKeys(box, (target) => {
+    const run = gated.find((candidate) => candidate.id === target.closest("[data-gate-run]")?.getAttribute("data-gate-run"));
+    return run ? { approve: () => decide(run, true), reject: () => decide(run, false) } : null;
+  });
 
   return (
     <motion.div
@@ -85,7 +92,7 @@ export function Inbox({ onClose }: { onClose: () => void }) {
           const note = states[run.id]?.run.gate_note ?? run.gate_note;
           const requiresReview = /^(impact|amend|amend_failed):/.test(run.gate);
           return (
-            <section key={`g:${run.id}`} className="flex flex-col gap-1.5 rounded-[10px] border border-[var(--cf-warning)] bg-[color-mix(in_oklab,var(--cf-warning)_6%,var(--cf-surface))] p-2.5">
+            <section key={`g:${run.id}`} {...(requiresReview ? {} : { "data-shortcut-scope": "agents.approval", "data-gate-run": run.id })} className="flex flex-col gap-1.5 rounded-[10px] border border-[var(--cf-warning)] bg-[color-mix(in_oklab,var(--cf-warning)_6%,var(--cf-surface))] p-2.5">
               <div className="flex items-center gap-1.5 text-[11.5px] text-[var(--cf-text-muted)]">
                 <b className="text-[12.5px] text-[var(--cf-text)]">{gateTitle(run, l)}</b>· <span className="min-w-0 flex-1 truncate">{run.title || run.goal} · {run.team_name}</span>
                 <button type="button" title={l("Abre la corrida", "Opens the run")} onClick={() => open(run.id)} className="grid h-6 w-6 place-items-center rounded-md hover:bg-[var(--cf-hover)]"><ExternalLink className="h-3.5 w-3.5" /></button>
@@ -94,8 +101,8 @@ export function Inbox({ onClose }: { onClose: () => void }) {
               {requiresReview ? <Btn small onClick={() => open(run.id)}>{l("Revisar en la corrida", "Review in the run")}</Btn> : <>
                 <input value={comment[run.id] ?? ""} onChange={(e) => setComment((c) => ({ ...c, [run.id]: e.target.value }))} placeholder={l("Comentario (opcional)", "Comment (optional)")} className={`${field} h-[28px]`} />
                 <div className="flex justify-end gap-1.5">
-                  <Btn small kind="ghost" onClick={() => void useTeamStore.getState().decide(run.id, false, comment[run.id] ?? "", run.gate)}>{run.gate.startsWith("deps:") ? l("Omitir la tarea", "Skip the task") : l("No", "No")}</Btn>
-                  <Btn small kind="primary" icon={CheckCircle2} onClick={() => void useTeamStore.getState().decide(run.id, true, comment[run.id] ?? "", run.gate)}>{run.gate.startsWith("deps:") ? l("Seguir sin ella", "Go on without it") : l("Aprobar", "Approve")}</Btn>
+                  <Btn small kind="ghost" onClick={() => decide(run, false)}>{run.gate.startsWith("deps:") ? l("Omitir la tarea", "Skip the task") : l("No", "No")}</Btn>
+                  <Btn small kind="primary" icon={CheckCircle2} onClick={() => decide(run, true)}>{run.gate.startsWith("deps:") ? l("Seguir sin ella", "Go on without it") : l("Aprobar", "Approve")}</Btn>
                 </div>
               </>}
             </section>

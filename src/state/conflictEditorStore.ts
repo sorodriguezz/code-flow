@@ -11,13 +11,26 @@ import { create } from "zustand";
 interface ConflictEditorState {
   path: string | null;
   ai: boolean;
+  /**
+   * The mounted places that can draw the modal, oldest first — `ConflictModalHost`. Only the first
+   * draws it. The banner is in every Changes panel, and the Changes screen and the editor's Changes
+   * dock can both be mounted (the screen stays mounted once visited); the modal is portalled, so
+   * each of them drawing it stacked two editors on the same file. The editor itself is a host too,
+   * for the «Comparar» lens over a conflict when no Changes panel is mounted at all.
+   */
+  hosts: number[];
   open: (path: string, ai?: boolean) => void;
   close: () => void;
+  claimHost: (id: number) => void;
+  releaseHost: (id: number) => void;
 }
 
 export const useConflictEditorStore = create<ConflictEditorState>((set) => ({
   path: null,
   ai: false,
+  hosts: [],
   open: (path, ai = false) => set({ path, ai }),
   close: () => set({ path: null, ai: false }),
+  claimHost: (id) => set((s) => (s.hosts.includes(id) ? s : { hosts: [...s.hosts, id] })),
+  releaseHost: (id) => set((s) => ({ hosts: s.hosts.filter((h) => h !== id) })),
 }));

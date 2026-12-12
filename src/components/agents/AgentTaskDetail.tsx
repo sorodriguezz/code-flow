@@ -59,6 +59,8 @@ import { useLanguageStore, useT } from "../../state/languageStore";
 import { scrollBehavior } from "../../lib/motion";
 import { revealInFileManager } from "../../lib/tauri/commands";
 import { openPathAsProject, worktreeProjectName } from "../../lib/openAsProject";
+import { isSendKey } from "../chat/chatKeys";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 
 const NO_FILES: ChatAttachment[] = [];
 const TeamChatContent = lazy(() => import("../crew/teams/TeamChatPane").then((m) => ({ default: m.TeamChatContent })));
@@ -572,6 +574,18 @@ export function AgentComposer({ taskId, onSend, busy, stopping = false, activeRu
     boxRef.current?.focus();
   };
   const dropOver = useImageDrop(composerRef, (paths) => void attachPaths(paths), () => true);
+  // Esc in the box stops the running task, as the chat composers stop their answer; anywhere else
+  // Esc keeps closing what is open (the task's pane).
+  useShortcutHandlers(
+    {
+      "agents.stop": (event) => {
+        if (!sending || cancelling || !(event.target instanceof Node) || !boxRef.current?.contains(event.target)) return false;
+        if (onStop) onStop();
+        else void useAgentsStore.getState().stop(taskId);
+      },
+    },
+    { root: composerRef },
+  );
   const onPaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const file = Array.from(event.clipboardData.items).find((entry) => entry.type.startsWith("image/"))?.getAsFile();
     if (!file || !conversationId) return;
@@ -617,7 +631,8 @@ export function AgentComposer({ taskId, onSend, busy, stopping = false, activeRu
             // accented input on some layouts), and sending there shipped half a word. `keyCode 229`
             // is the same condition for the WebKit builds that report it instead — the same guard
             // the chat and panel composers use.
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+            // Enter sends (⌘Enter with the setting on): `isSendKey`.
+            if (isSendKey(e)) {
               e.preventDefault();
               submit();
             }

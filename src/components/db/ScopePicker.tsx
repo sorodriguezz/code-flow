@@ -146,6 +146,8 @@ export function ScopePicker({
       <button
         type="button"
         ref={triggerRef}
+        // What the console's ⌘E (`db.changeScope`) looks for to open the pickers in turn.
+        data-db-scope-picker=""
         disabled={disabled}
         title={disabled ? disabledHint : value || t("db.default")}
         aria-haspopup="listbox"

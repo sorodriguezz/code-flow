@@ -8,6 +8,7 @@ import { Tooltip } from "../common/Tooltip";
 import { RUNTIME_LOGOS } from "../../lib/containers/logos";
 import type { BrandLogo } from "../../lib/icons/brandLogos";
 import { OVERFLOW_SAFE_OPTIONS } from "../../lib/monacoSetup";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import { useThemeStore } from "../../state/themeStore";
 import type { RuntimeId } from "../../types/containers";
 
@@ -157,8 +158,16 @@ export function DetailTabs<T extends string>({
   onChange: (id: T) => void;
   trailing?: ReactNode;
 }) {
+  const strip = useRef<HTMLDivElement>(null);
+  // ⌃Tab / ⌃⇧Tab walk the tabs of the page on screen — Logs, Terminal, Stats… — round the end.
+  const step = (by: 1 | -1) => {
+    if (tabs.length < 2) return false;
+    const at = tabs.findIndex((tab) => tab.id === value);
+    onChange(tabs[(at + by + tabs.length) % tabs.length].id);
+  };
+  useShortcutHandlers({ "containers.nextTab": () => step(1), "containers.prevTab": () => step(-1) }, { root: strip });
   return (
-    <div role="tablist" className="flex h-8 shrink-0 items-center gap-0.5 border-b border-[var(--cf-border)] px-2">
+    <div ref={strip} role="tablist" className="flex h-8 shrink-0 items-center gap-0.5 border-b border-[var(--cf-border)] px-2">
       {tabs.map((tab) => (
         <button
           key={tab.id}

@@ -17,6 +17,8 @@ import { useDiagramsStore } from "../../state/diagramsStore";
 import { useT } from "../../state/languageStore";
 import { useThemeStore } from "../../state/themeStore";
 import { pushErrorToast, pushSuccessToast } from "../../state/toastStore";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
+import { isShiftedZero } from "../../lib/shortcutCatalog/docs";
 
 /**
  * A Mermaid diagram: the source on the left, the drawing on the right, redrawn as you type.
@@ -162,10 +164,48 @@ export function MermaidEditor({
     void store.createWithDoc(folderId, title || "diagram", `${JSON.stringify(converted.doc, null, 2)}\n`, FORMAT_ARCHIFY);
   };
 
+  /**
+   * The canvas keys on the preview (scope `canvas.mermaid`, declared on it: ⌘= ⌘- ⇧1 ⇧0 with the
+   * preview focused), and ⇧⌘S for the toolbar's export menu from anywhere in the view.
+   */
+  const root = useRef<HTMLDivElement>(null);
+  const exportButton = useRef<HTMLButtonElement>(null);
+  const openExport = useRef<(at: { x: number; y: number }) => void>(() => {});
+  useShortcutHandlers(
+    {
+      "canvas.zoomIn": () => setZoom((z) => Math.min(4, (z || 1) * 1.25)),
+      "canvas.zoomOut": () => setZoom((z) => Math.max(0.25, (z || 1) / 1.25)),
+      "canvas.zoomFit": () => setZoom(0),
+      "canvas.zoom100": (event) => {
+        if (!isShiftedZero(event)) return false;
+        setZoom(1);
+      },
+      "diagrams.export": () => {
+        const box = exportButton.current?.getBoundingClientRect();
+        if (!box) return false;
+        openExport.current({ x: box.left, y: box.bottom + 4 });
+      },
+    },
+    { root },
+  );
+
   if (doc === null || text === null) return <ViewSkeleton />;
 
+  openExport.current = (at) =>
+    setMenu({
+      x: at.x,
+      y: at.y,
+      items: [
+        { label: t("diagrams.mermaidExport.svg"), disabled: !svg, onClick: () => void exportAs("svg") },
+        { label: t("diagrams.mermaidExport.png"), disabled: !svg, onClick: () => void exportAs("png") },
+        { label: t("diagrams.mermaidExport.pdf"), disabled: !svg, onClick: () => void exportAs("pdf") },
+        { label: t("diagrams.mermaidExport.mmd"), onClick: () => void exportAs("mermaid") },
+        { label: t("diagrams.mermaidToArchify"), separated: true, onClick: toArchify },
+      ],
+    });
+
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div ref={root} className="flex h-full min-h-0 flex-col">
       <div className="flex h-9 shrink-0 items-center gap-0.5 border-b border-[var(--cf-border)] px-2">
         <span className="mr-auto truncate text-[11px] text-[var(--cf-text-muted)]">Mermaid</span>
         {onAskAi && (
@@ -210,19 +250,10 @@ export function MermaidEditor({
           <button
             type="button"
             className={iconButtonClass()}
+            ref={exportButton}
             onClick={(event) => {
               const box = event.currentTarget.getBoundingClientRect();
-              setMenu({
-                x: box.left,
-                y: box.bottom + 4,
-                items: [
-                  { label: t("diagrams.mermaidExport.svg"), disabled: !svg, onClick: () => void exportAs("svg") },
-                  { label: t("diagrams.mermaidExport.png"), disabled: !svg, onClick: () => void exportAs("png") },
-                  { label: t("diagrams.mermaidExport.pdf"), disabled: !svg, onClick: () => void exportAs("pdf") },
-                  { label: t("diagrams.mermaidExport.mmd"), onClick: () => void exportAs("mermaid") },
-                  { label: t("diagrams.mermaidToArchify"), separated: true, onClick: toArchify },
-                ],
-              });
+              openExport.current({ x: box.left, y: box.bottom + 4 });
             }}
           >
             <Download size={14} />
@@ -259,7 +290,9 @@ export function MermaidEditor({
         </div>
         <ResizeHandle axis="x" value={width} min={220} max={900} onChange={setWidth} onCommit={setWidth} />
         <div className="relative flex min-w-0 flex-1 flex-col">
-          <div className="min-h-0 flex-1 overflow-auto bg-[var(--cf-surface)] p-4">
+          {/* Focusable, so the canvas keys (zoom) have somewhere to be pressed: a click on the
+              preview puts the focus here. */}
+          <div className="min-h-0 flex-1 overflow-auto bg-[var(--cf-surface)] p-4 outline-none" tabIndex={-1} data-shortcut-scope="canvas.mermaid">
             {svg ? (
               <div
                 className={`cf-mermaid-preview mx-auto ${zoom === 0 ? "[&>svg]:!h-auto [&>svg]:!max-w-full" : ""}`}

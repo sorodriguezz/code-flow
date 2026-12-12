@@ -114,8 +114,8 @@ export function useFocusTrap(ref: RefObject<HTMLElement | null>, active = true, 
     // on the close button instead of in the field the user is meant to type in.
     //
     // `data-no-initial-focus` takes a control out of the running for this one move (Tab still
-    // reaches it): the settings window's search box sits before its close button, and a field that
-    // took focus on every opening would wear its focus ring every time.
+    // reaches it): a search field above a list (the scaffold templates) would otherwise take focus,
+    // and wear its focus ring, on every opening.
     if (autoFocus && !container.contains(document.activeElement)) {
       const first = focusable(container).filter((element) => !element.hasAttribute("data-no-initial-focus"));
       // The container itself as a last resort, so a dialog with no controls at all (a spinner, a

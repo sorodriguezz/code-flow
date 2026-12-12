@@ -1,0 +1,116 @@
+/* The editor's test marks, the failure under a failed assertion, and the indentation colours.
+   Their own file, beside the hooks that draw them (`useTestLens`, `useIndentRainbow`). */
+
+/* ── Tests: ▶ / spinning / ✓ / ✗ in the lines lane (the script arrows' lane: see `.cf-script-glyph`) */
+.cf-test-glyph {
+  cursor: pointer;
+}
+.cf-test-glyph::before {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  line-height: 1;
+  transition: opacity 120ms ease, transform 120ms ease;
+}
+.cf-test-idle::before {
+  content: "▶";
+  font-size: 11px;
+  color: var(--cf-success);
+  opacity: 0.7;
+}
+.cf-test-glyph:hover::before {
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(1.15);
+}
+.cf-test-passed::before {
+  content: "✓";
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--cf-success);
+}
+.cf-test-failed::before {
+  content: "✕";
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--cf-danger);
+}
+/* A ring turning on the compositor: one transform, nothing that relays the line. */
+.cf-test-running::before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  margin: -5.5px 0 0 -5.5px;
+  transform: none;
+  border-radius: 50%;
+  border: 1.5px solid color-mix(in oklab, var(--cf-text-muted) 35%, transparent);
+  border-top-color: var(--cf-accent);
+  animation: cf-test-spin 0.8s linear infinite;
+}
+.cf-test-running:hover::before {
+  transform: none;
+}
+@keyframes cf-test-spin {
+  to {
+    rotate: 360deg;
+  }
+}
+:root[data-motion="off"] .cf-test-running::before {
+  animation: none;
+}
+
+/* ── The failure, under the line it failed on (a view zone) */
+.cf-test-failure {
+  display: flex;
+  align-items: center;
+  padding: 3px 0;
+  box-sizing: border-box;
+  pointer-events: auto;
+}
+.cf-test-failure-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  max-width: 100%;
+  padding: 2px 10px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in oklab, var(--cf-danger) 30%, transparent);
+  background: color-mix(in oklab, var(--cf-danger) 9%, transparent);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.cf-test-failure-message {
+  color: var(--cf-danger);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cf-test-failure-link {
+  flex: none;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--cf-text-muted);
+  font: inherit;
+  cursor: pointer;
+}
+.cf-test-failure-link:hover {
+  color: var(--cf-text);
+  text-decoration: underline;
+}
+
+/* ── Indentation colours: one faint tint per level, painted behind the leading whitespace */
+.cf-indent-0 {
+  background: color-mix(in oklab, #facc15 7%, transparent);
+}
+.cf-indent-1 {
+  background: color-mix(in oklab, #4ade80 7%, transparent);
+}
+.cf-indent-2 {
+  background: color-mix(in oklab, #60a5fa 8%, transparent);
+}
+.cf-indent-3 {
+  background: color-mix(in oklab, #f472b6 7%, transparent);
+}

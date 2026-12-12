@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import {
   AlertTriangle,
   ArrowDown,
@@ -189,7 +190,10 @@ function TreeRow({
   strong,
   drag,
   dropTarget,
+  rowRef,
 }: {
+  /** The row's element, for a caller that registers shortcut handlers tied to it. */
+  rowRef?: React.Ref<HTMLDivElement>;
   depth: number;
   /** Place among the rows it arrives with — all the entry animation needs to stagger. */
   at?: number;
@@ -209,7 +213,8 @@ function TreeRow({
   onOpen?: () => void;
   /** Single click. Only the connection rows take one — it is what the ordering arrows act on. */
   onSelect?: () => void;
-  /** Keys the row itself doesn't handle: `Alt`+arrows on a connection, and nothing anywhere else. */
+  /** Keys the row itself doesn't handle. Nothing passes any today — `Alt`+arrows on a connection
+   *  are registered commands (`db.moveConnectionUp`/`Down`) — but the hook stays for the next one. */
   onKeyDown?: (e: React.KeyboardEvent) => void;
   onContextMenu: (e: React.MouseEvent) => void;
   leading?: React.ReactNode;
@@ -234,6 +239,7 @@ function TreeRow({
 }) {
   return (
     <div
+      ref={rowRef}
       role="treeitem"
       aria-expanded={expandable ? expanded : undefined}
       aria-selected={active}
@@ -1163,6 +1169,27 @@ function ConnectionBranch({
 
   const move = (direction: -1 | 1) => void store.moveConnection(row.id, direction);
 
+  /**
+   * ⌥↑/⌥↓ move this connection — `Alt` rather than the bare arrows: bare up/down is how a tree moves
+   * the *cursor*, and a key that reorders the estate must not be the one a hand reaches for to look
+   * around. Registered commands now (they were a `keydown` on the row), tied to this row's element
+   * and declined unless the row itself has the focus, so every connection can register without the
+   * one on screen first taking the key for the others.
+   */
+  const branchRowRef = useRef<HTMLDivElement>(null);
+  const moveFromKeyboard = (e: KeyboardEvent, direction: -1 | 1) => {
+    if (e.target !== branchRowRef.current) return false;
+    store.selectConnection(row.id);
+    move(direction);
+  };
+  useShortcutHandlers(
+    {
+      "db.moveConnectionUp": (e) => moveFromKeyboard(e, -1),
+      "db.moveConnectionDown": (e) => moveFromKeyboard(e, 1),
+    },
+    { root: branchRowRef },
+  );
+
   /** Every folder the tree knows about — the rows the user made, plus any name a connection carries
    * without one — so "move to" can never be missing a group that is visibly on screen. */
   const groupNames = [
@@ -1387,15 +1414,8 @@ function ConnectionBranch({
         onToggle={() => void store.toggleNode(row.id, rootRef, key)}
         onOpen={() => store.newConsole(row.id)}
         onSelect={() => store.selectConnection(row.id)}
-        // `Alt` rather than the bare arrows: bare up/down is how a tree moves the *cursor*, and a
-        // key that reorders the estate must not be the one a hand reaches for to look around. It is
-        // also the gesture every editor uses to move the thing under the caret.
-        onKeyDown={(e) => {
-          if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
-          e.preventDefault();
-          store.selectConnection(row.id);
-          move(e.key === "ArrowUp" ? -1 : 1);
-        }}
+        // ⌥↑/⌥↓ reorder it: see `moveFromKeyboard` above.
+        rowRef={branchRowRef}
         onContextMenu={(e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -2207,6 +2227,24 @@ export function DbExplorer() {
    * only place to reach, now that it is gone. */
   const [treeMenu, setTreeMenu] = useState<{ x: number; y: number } | null>(null);
 
+  /**
+   * ⌘⇧N with the focus in the explorer: the `+`'s "which engine?" menu, under the head's buttons. The
+   * same chord is "new row" on a data tab; `db.explorer` is the more specific scope, so here it means
+   * a connection.
+   */
+  const explorerRef = useRef<HTMLDivElement>(null);
+  useShortcutHandlers(
+    {
+      "db.newConnection": () => {
+        const head = explorerRef.current?.querySelector('[data-tour="db-explorer-actions"]')?.getBoundingClientRect();
+        if (!head) return false;
+        setSection("explorer");
+        setDriverMenu({ x: head.left, y: head.bottom + 4 });
+      },
+    },
+    { root: explorerRef },
+  );
+
   // Folded: a thin bar the height of the panel, the whole of it one button that unfolds the explorer
   // at the suggested width (user, 2026-11-19). Dragging the seam well past the minimum folds it.
   if (fold.collapsed) {
@@ -2223,7 +2261,9 @@ export function DbExplorer() {
   return (
     <>
       <div
+        ref={explorerRef}
         data-tour="db-explorer"
+        data-shortcut-scope="db.explorer"
         style={{ width }}
         // `select-none` across the whole panel. Nothing in here is text you read *out of*: a row is
         // a thing you point at, its name is one "Copy the name" away in the context menu, and a

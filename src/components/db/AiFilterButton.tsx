@@ -134,6 +134,8 @@ export function AiFilterButton({ tab, onFilter }: { tab: DbDataTab; onFilter: (f
               // Its own keys: the bar is a form, and Enter here must generate, not submit the
               // filter that is about to be replaced.
               onKeyDown={(e) => {
+                // An IME's Enter confirms the composition; it is not the question.
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === "Enter") {
                   e.preventDefault();
                   e.stopPropagation();

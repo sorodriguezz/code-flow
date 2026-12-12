@@ -100,6 +100,7 @@ import {
   Library,
   Brain,
   PanelRight,
+  StickyNote,
 } from "lucide-react";
 import type { TranslationKey } from "./i18n/translations";
 import type { SettingsSectionId } from "../state/uiStore";
@@ -205,24 +206,39 @@ export const SETTINGS_SECTIONS: SettingsSectionDef[] = [
     icon: Keyboard,
     group: "app",
     color: "#4f46e5",
-    // One pane per group of commands, in the order the list used to run — a list that took six
-    // screens to scroll through. Ids are `ShortcutGroup`s and the labels the groups' own
-    // (`SHORTCUT_GROUP_LABELS`); a test holds the two lists to each other.
+    // One pane per group of commands — every `ShortcutGroup`, in the order the type lists them:
+    // the app-wide ones, then the repository's, then each app's. Ids are `ShortcutGroup`s and the
+    // labels say what the groups' own labels say (`SHORTCUT_GROUP_LABELS`); a test holds the two
+    // lists to each other, so a group cannot be left without a pane again (until 3.0.13 eleven of
+    // twenty-six had one, and every command in the other fifteen could not be rebound).
     tabs: [
       { id: "general", labelKey: "shortcuts.groupGeneral", hintKey: "shortcuts.recordHint", icon: Keyboard },
       { id: "panels", labelKey: "shortcuts.groupPanels", hintKey: "shortcuts.recordHint", icon: PanelsTopLeft },
+      { id: "postits", labelKey: "postits.title", hintKey: "shortcuts.recordHint", icon: StickyNote },
       { id: "views", labelKey: "shortcuts.groupViews", hintKey: "shortcuts.recordHint", icon: LayoutGrid },
-      { id: "editor", labelKey: "shortcuts.groupEditor", hintKey: "shortcuts.recordHint", icon: FileCode2 },
-      { id: "database", labelKey: "shortcuts.groupDatabase", hintKey: "shortcuts.recordHint", icon: Database },
       { id: "navigation", labelKey: "shortcuts.navigation", hintKey: "shortcuts.recordHint", icon: Compass },
       { id: "workspace", labelKey: "shortcuts.groupWorkspace", hintKey: "shortcuts.recordHint", icon: Briefcase },
+      { id: "editor", labelKey: "shortcuts.groupEditor", hintKey: "shortcuts.recordHint", icon: FileCode2 },
+      { id: "terminal", labelKey: "shortcuts.groupTerminal", hintKey: "shortcuts.recordHint", icon: TerminalSquare },
       { id: "git", labelKey: "shortcuts.groupGit", hintKey: "shortcuts.recordHint", icon: GitBranch },
-      // The three the old hand-written group list never had — so ⌘⏎, ⌘L, ⌘⇧H and ⌘⇧K could not be
-      // rebound at all. The pane list is this one now, which is what keeps a new group from being
-      // left out again.
+      { id: "pipelines", labelKey: "tabbar.pipelines", hintKey: "shortcuts.recordHint", icon: Route },
+      { id: "reviewer", labelKey: "tabbar.reviewer", hintKey: "shortcuts.recordHint", icon: ShieldCheck },
+      { id: "codemap", labelKey: "shortcuts.groupCodemap", hintKey: "shortcuts.recordHint", icon: Network },
       { id: "api", labelKey: "api.title", hintKey: "shortcuts.recordHint", icon: Wrench },
-      { id: "vault", labelKey: "tabbar.vault", hintKey: "shortcuts.recordHint", icon: KeyRound },
+      { id: "database", labelKey: "shortcuts.groupDatabase", hintKey: "shortcuts.recordHint", icon: Database },
       { id: "chat", labelKey: "tabbar.chat", hintKey: "shortcuts.recordHint", icon: MessageSquareText },
+      { id: "agents", labelKey: "shortcuts.groupAgents", hintKey: "shortcuts.recordHint", icon: Bot },
+      { id: "vault", labelKey: "tabbar.vault", hintKey: "shortcuts.recordHint", icon: KeyRound },
+      { id: "notes", labelKey: "shortcuts.groupNotes", hintKey: "shortcuts.recordHint", icon: NotebookPen },
+      { id: "stories", labelKey: "shortcuts.groupStories", hintKey: "shortcuts.recordHint", icon: ListChecks },
+      { id: "diagrams", labelKey: "shortcuts.groupDiagrams", hintKey: "shortcuts.recordHint", icon: Waypoints },
+      { id: "canvas", labelKey: "shortcuts.groupCanvas", hintKey: "shortcuts.recordHint", icon: SquarePen },
+      { id: "containers", labelKey: "shortcuts.groupContainers", hintKey: "shortcuts.recordHint", icon: Server },
+      { id: "remote", labelKey: "shortcuts.groupRemote", hintKey: "shortcuts.recordHint", icon: Smartphone },
+      { id: "toolbox", labelKey: "shortcuts.groupToolbox", hintKey: "shortcuts.recordHint", icon: Blocks },
+      { id: "quality", labelKey: "shortcuts.groupQuality", hintKey: "shortcuts.recordHint", icon: Gauge },
+      { id: "codi", labelKey: "shortcuts.groupCodi", hintKey: "shortcuts.recordHint", icon: AudioLines },
+      { id: "settings", labelKey: "shortcuts.groupSettings", hintKey: "shortcuts.recordHint", icon: Settings2 },
     ],
     searchKey: "settings.searchTermsKeys",
   },

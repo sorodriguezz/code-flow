@@ -187,6 +187,59 @@ fn walk_repo(repo: &Repository, root: &Path, limit: usize) -> Vec<String> {
     out
 }
 
+/// The folders «Buscar en todo» means by "dependencies": where package managers put other people's
+/// code inside the project. Only at the root — a nested `node_modules` is inside one of these.
+const DEPENDENCY_DIRS: &[&str] = &["node_modules", ".venv", "venv", "vendor"];
+
+/// Ceiling for the dependency listing. A real `node_modules` holds far more than the source does;
+/// this keeps the palette's corpus to what can be ranked on every keystroke.
+const MAX_DEPENDENCY_FILES: usize = 60_000;
+
+/// The files under the project's dependency folders, repo-relative — what "include dependencies"
+/// adds to «Buscar en todo». These are gitignored, so [`list_files`] never walks them.
+///
+/// Links are skipped rather than followed: pnpm's `node_modules` is mostly links into
+/// `node_modules/.pnpm`, which is walked anyway, and following them could loop.
+pub fn list_dependency_files(repo_path: &str) -> Result<Vec<String>, String> {
+    let root = Path::new(repo_path);
+    let mut out = Vec::new();
+    for dir in DEPENDENCY_DIRS {
+        if root.join(dir).is_dir() {
+            walk_plain(root, dir, &mut out, MAX_DEPENDENCY_FILES);
+        }
+    }
+    Ok(out)
+}
+
+/// [`walk`] without git: every file, no ignore rules, no links.
+fn walk_plain(root: &Path, rel: &str, out: &mut Vec<String>, limit: usize) {
+    if out.len() >= limit {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(root.join(rel)) else { return };
+    let mut names: Vec<_> = entries.flatten().collect();
+    names.sort_by_key(|e| e.file_name());
+    for entry in names {
+        if out.len() >= limit {
+            return;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == ".git" || name == ".cache" {
+            continue;
+        }
+        let Ok(file_type) = entry.file_type() else { continue };
+        if file_type.is_symlink() {
+            continue;
+        }
+        let child_rel = format!("{rel}/{name}");
+        if file_type.is_dir() {
+            walk_plain(root, &child_rel, out, limit);
+        } else {
+            out.push(child_rel);
+        }
+    }
+}
+
 /// Every non-ignored file in the repo, repo-relative, sorted.
 pub fn list_files(repo_path: &str) -> Result<Vec<String>, String> {
     let repo = Repository::open(repo_path).map_err(|e| e.message().to_string())?;
@@ -497,6 +550,20 @@ mod option_tests {
 
     fn paths(outcome: &SearchOutcome) -> Vec<String> {
         outcome.hits.iter().map(|h| format!("{}:{}", h.path, h.line_no)).collect()
+    }
+
+    #[test]
+    fn dependency_listing_walks_the_ignored_dependency_folders_only() {
+        let dir = repo(&[
+            (".gitignore", "node_modules/\n"),
+            ("src/a.ts", ""),
+            ("node_modules/zustand/index.d.ts", ""),
+            ("node_modules/.cache/x.json", ""),
+        ]);
+        let path = dir.to_str().unwrap();
+        assert_eq!(list_dependency_files(path).unwrap(), vec!["node_modules/zustand/index.d.ts".to_string()]);
+        assert!(!list_files(path).unwrap().iter().any(|p| p.starts_with("node_modules")));
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

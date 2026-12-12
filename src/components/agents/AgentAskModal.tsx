@@ -13,6 +13,7 @@ import { isMainWindow } from "../../lib/windowIdentity";
 import { useChatStore } from "../../state/chatStore";
 import { useWorkspaceChatStore } from "../../state/workspaceChatStore";
 import { useWorkspaceStore } from "../../state/workspaceStore";
+import { isImeKey, isSendKey } from "../chat/chatKeys";
 
 /**
  * What an agent asked through `cf`, in front of the user: a question (`cf ask`), a choice
@@ -127,10 +128,11 @@ export function AgentAskModal() {
           value={text}
           onChange={(event) => setText(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
-            // A typed answer to a choice is the answer; anywhere else Enter alone decides nothing.
+            if (event.key !== "Enter" || isImeKey(event)) return;
+            // A typed answer to a choice is the answer; anywhere else Enter alone decides nothing —
+            // ⌘Enter (Ctrl+Enter) approves, as on every approval in Agentes.
             if (choosing && text.trim()) answer(true, text);
-            else if (!choosing && (event.metaKey || event.ctrlKey)) answer(true, text, always);
+            else if (!choosing && isSendKey(event, "long")) answer(true, text, always);
           }}
           placeholder={t(choosing ? "agentcli.chooseOther" : "agentcli.askPlaceholder")}
           aria-label={t(choosing ? "agentcli.chooseOther" : "agentcli.askPlaceholder")}

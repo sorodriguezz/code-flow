@@ -1,0 +1,156 @@
+/*
+ * «Pósits» — the sticky-note board over the whole window. See `PostitsOverlay`.
+ *
+ * Everything that moves here moves on the compositor: the veil fades (opacity), the notes arrive
+ * with a transform and an opacity, and a dragged note is placed with `translate3d` written straight
+ * to its style. No blur behind the veil on purpose — a `backdrop-filter` over the whole app has to be
+ * recomputed whenever anything under it repaints (a caret blinking in the editor, a spinner, a
+ * terminal), and that is the stutter this board must never have. The app is dimmed, not blurred.
+ */
+
+.cf-postits-veil {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgb(6 7 12 / 0.56);
+  animation: cf-postits-in 0.16s ease-out both;
+  outline: none;
+}
+:root[data-theme="light"] .cf-postits-veil {
+  background: rgb(18 20 34 / 0.42);
+}
+.cf-postits-veil[data-closing] {
+  animation: cf-postits-out 0.14s ease-in both;
+  pointer-events: none;
+}
+:root[data-motion="full"] .cf-postits-veil[data-closing] {
+  animation-duration: 0.22s;
+}
+
+/* The note's box: placed by `transform` (and sized) from its share of the window — or, while a
+   pointer drags it, by the pointer. Its own layer only while it moves. */
+.cf-postit {
+  position: absolute;
+  left: 0;
+  top: 0;
+  contain: layout style;
+}
+.cf-postit.is-moving {
+  will-change: transform;
+}
+.cf-postit.is-moving .cf-postit-paper {
+  box-shadow:
+    0 28px 54px -14px rgb(0 0 0 / 0.6),
+    inset 0 1px 0 rgb(255 255 255 / 0.35);
+}
+
+.cf-postit-paper {
+  display: flex;
+  height: 100%;
+  flex-direction: column;
+  border-radius: 14px;
+  box-shadow:
+    0 12px 28px -10px rgb(0 0 0 / 0.5),
+    inset 0 1px 0 rgb(255 255 255 / 0.35);
+  animation: cf-postit-in 0.26s cubic-bezier(0.2, 0.9, 0.3, 1.15) both;
+  transition: box-shadow 0.12s ease;
+}
+
+.cf-postit { color: var(--postit-fg); }
+.cf-postit-paper { background: var(--postit-bg); }
+.cf-postit[data-color="0"] { --postit-bg: #fce68a; --postit-fg: #2a2310; }
+.cf-postit[data-color="1"] { --postit-bg: #f7bacb; --postit-fg: #2e1520; }
+.cf-postit[data-color="2"] { --postit-bg: #b9dbf7; --postit-fg: #10233a; }
+.cf-postit[data-color="3"] { --postit-bg: #c0e6b6; --postit-fg: #13280f; }
+.cf-postit[data-color="4"] { --postit-bg: #d8cbf6; --postit-fg: #211638; }
+.cf-postit[data-color="5"] { --postit-bg: #f9cba6; --postit-fg: #2e1a0b; }
+.cf-postit[data-color="6"] { --postit-bg: #363743; --postit-fg: #ececf3; }
+
+.cf-postit-swatch[data-color="0"] { background: #fce68a; }
+.cf-postit-swatch[data-color="1"] { background: #f7bacb; }
+.cf-postit-swatch[data-color="2"] { background: #b9dbf7; }
+.cf-postit-swatch[data-color="3"] { background: #c0e6b6; }
+.cf-postit-swatch[data-color="4"] { background: #d8cbf6; }
+.cf-postit-swatch[data-color="5"] { background: #f9cba6; }
+.cf-postit-swatch[data-color="6"] { background: #363743; }
+
+.cf-postit-grab {
+  display: flex;
+  height: 32px;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 5px;
+  cursor: grab;
+  touch-action: none;
+}
+.cf-postit.is-moving .cf-postit-grab {
+  cursor: grabbing;
+}
+
+.cf-postit-tool {
+  display: grid;
+  height: 26px;
+  width: 26px;
+  place-items: center;
+  border-radius: 7px;
+  color: inherit;
+  opacity: 0.5;
+  cursor: pointer;
+  transition: opacity 0.12s, background-color 0.12s;
+}
+.cf-postit:hover .cf-postit-tool {
+  opacity: 0.75;
+}
+.cf-postit-tool:hover,
+.cf-postit-tool:focus-visible {
+  opacity: 1 !important;
+  background: rgb(0 0 0 / 0.08);
+}
+.cf-postit[data-color="6"] .cf-postit-tool:hover,
+.cf-postit[data-color="6"] .cf-postit-tool:focus-visible {
+  background: rgb(255 255 255 / 0.1);
+}
+
+.cf-postit-text {
+  min-height: 0;
+  flex: 1;
+  resize: none;
+  border: 0;
+  background: transparent;
+  padding: 0 16px 14px;
+  color: inherit;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+  outline: none;
+  scrollbar-width: thin;
+}
+.cf-postit-text::placeholder {
+  color: currentColor;
+  opacity: 0.45;
+}
+
+.cf-postit-size {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  height: 16px;
+  width: 16px;
+  cursor: nwse-resize;
+  opacity: 0.35;
+  touch-action: none;
+}
+
+@keyframes cf-postits-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes cf-postits-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@keyframes cf-postit-in {
+  from { opacity: 0; transform: translateY(10px) scale(0.96); }
+  to { opacity: 1; transform: none; }
+}

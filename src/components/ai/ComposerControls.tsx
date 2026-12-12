@@ -70,7 +70,7 @@ export function ComposerControls({
         <div className="flex min-w-0 shrink items-center">
           {/* Both panel chats replay the transcript into the engine a conversation moves to, so the
               provider is not locked once it has answered. */}
-          <ChatModelPicker liveModel={liveModel} chatActive={chatActive} allowSwitch bound={{ provider, model, account }} onPick={onPickEngine} />
+          <ChatModelPicker keyboardOpen liveModel={liveModel} chatActive={chatActive} allowSwitch bound={{ provider, model, account }} onPick={onPickEngine} />
         </div>
         <TurnAbilities chat={chat} provider={provider} planMode={planMode} permissions={permissions} />
         <EffortPicker compact value={effort} supported={effortSupported} onPick={onEffort} />

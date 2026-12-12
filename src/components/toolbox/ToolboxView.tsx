@@ -31,7 +31,7 @@ import { Tooltip } from "../common/Tooltip";
 import { ErrorBoundary } from "../common/ErrorBoundary";
 import { ResizeHandle } from "../common/ResizeHandle";
 import { CollapsedPanelBar, useCollapsiblePanel } from "../common/CollapsedPanelBar";
-import { useFindShortcut } from "../../lib/useFindShortcut";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import { TOOL_COMPONENTS } from "./registry";
 import { ToolGuide, ToolHeader } from "./ToolFrame";
 import { ToolboxHome } from "./ToolboxHome";
@@ -79,7 +79,6 @@ export function ToolboxView() {
   useEffect(() => {
     ensureToolboxLoaded();
   }, []);
-  useFindShortcut(searchRef);
 
   const searching = query.trim().length > 0;
   const hits = useMemo(() => searchTools(query, (tool) => `${t(tool.titleKey)} ${t(tool.descriptionKey)}`), [query, t]);
@@ -139,6 +138,19 @@ export function ToolboxView() {
       })
       .catch(() => {});
   };
+
+  // ⌘P (and ⌘F, which did it before the registry) goes to the search box — unfolding the list when
+  // it is folded away — and ⌘⇧V is «Pegar y detectar».
+  const focusSearch = () => {
+    if (fold.collapsed) {
+      fold.expand();
+      requestAnimationFrame(() => requestAnimationFrame(() => searchRef.current?.focus()));
+      return;
+    }
+    searchRef.current?.focus();
+    searchRef.current?.select();
+  };
+  useShortcutHandlers({ "toolbox.searchTool": focusSearch, "toolbox.detectClipboard": detectClipboard });
 
   let index = -1;
   /** `nested`: a row inside an unfolded category — quieter than the category's own header, so the

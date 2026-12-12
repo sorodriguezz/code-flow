@@ -39,6 +39,7 @@ import {
   Wrench,
   Zap,
 } from "lucide-react";
+import { railAppsInOrder, repoTabsInOrder } from "./positionalViews";
 import { openInvestigate } from "../state/observeStore";
 import { TOOLS } from "./toolbox/catalog";
 import { appByKey, openRailApp } from "./railApps";
@@ -200,11 +201,27 @@ export function viewShortcutId(id: MainView, workspace?: ApiWorkspace): Shortcut
   return known[id] ?? null;
 }
 
-/** Key caps for a view row under the user's bindings; `undefined` when it has no chord. */
+/**
+ * Key caps for a view row under the user's bindings; `undefined` when it has no chord.
+ *
+ * The view's own command first — a user who gave Notas a key of its own sees that key. Otherwise the
+ * key that reaches it *by position* (`lib/positionalViews`): ⌘3 for the third repository tab, ⌘⌥4
+ * for the fourth app on the rail. That is how every view is reached by default since 3.0.13.
+ */
 export function viewRowKeys(id: MainView, workspace: ApiWorkspace | undefined, overrides: BindingOverrides): string[] | undefined {
   const shortcut = viewShortcutId(id, workspace);
-  const chord = shortcut ? bindingFor(shortcut, overrides) : null;
-  return chord ? chordKeycaps(chord) : undefined;
+  const own = shortcut ? bindingFor(shortcut, overrides) : null;
+  if (own) return chordKeycaps(own);
+  const tab = repoTabsInOrder().indexOf(id) + 1;
+  const app =
+    railAppsInOrder().findIndex((entry) => entry.id === id && (entry.workspace ?? undefined) === (id === "api" ? workspace ?? "requests" : entry.workspace)) + 1;
+  const positional =
+    tab > 0 && tab <= 9
+      ? bindingFor(`tab.${tab}` as ShortcutId, overrides)
+      : app > 0 && app <= 9
+        ? bindingFor(`rail.${app}` as ShortcutId, overrides)
+        : null;
+  return positional ? chordKeycaps(positional) : undefined;
 }
 
 /**

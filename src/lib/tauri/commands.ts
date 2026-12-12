@@ -2774,6 +2774,10 @@ export const revealInFileManager = (path: string) => invoke<void>("reveal_in_fil
 /** Every non-ignored file in the repo, repo-relative — the corpus "go to file" filters over. */
 export const listRepoFiles = (repoPath: string) => invoke<string[]>("list_repo_files", { repoPath });
 
+/** The files under the repo's dependency folders (`node_modules`, `.venv`, `vendor`) — gitignored, so
+ * `listRepoFiles` never has them. What «Buscar en todo» adds with "include dependencies". */
+export const listDependencyFiles = (repoPath: string) => invoke<string[]>("list_dependency_files", { repoPath });
+
 export interface SearchHit {
   path: string;
   /** 1-based. */
@@ -3079,6 +3083,10 @@ export const lspRequest = <T>(sessionId: string, method: string, params: unknown
 
 export const lspNotify = (sessionId: string, method: string, params: unknown) =>
   invoke<void>("lsp_notify", { sessionId, method, params });
+
+/** The editor's answer to a request the server made of it — `workspace/applyEdit`. */
+export const lspRespond = (sessionId: string, id: unknown, result: unknown) =>
+  invoke<void>("lsp_respond", { sessionId, id, result });
 
 /** A running server's `capabilities`, or `null` when nothing runs under that id — for a window that
  *  joins a server rather than starting one (`lib/lsp/client`'s `startForProject`). */

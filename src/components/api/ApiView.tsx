@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { Boxes, Download, Plus, Users, type LucideIcon } from "lucide-react";
 import { ApiSidebar } from "./ApiSidebar";
 import { DatabaseView } from "../db/DatabaseView";
@@ -31,6 +31,8 @@ import { useUiStore } from "../../state/uiStore";
 import { useToastStore } from "../../state/toastStore";
 import { confirmAction } from "../../state/confirmStore";
 import { useT } from "../../state/languageStore";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
+import { cycleId, inMonaco } from "../db/shortcutTargets";
 
 /**
  * The API client's shell: sidebar, tab strip, request builder, response pane and the code-snippet
@@ -133,7 +135,7 @@ export function ApiView() {
    * `App` ahead of this lazily-mounted view, and its `preventDefault` made the listener bail on
    * `defaultPrevented`. ⌘Enter and ⌘W did run, from that same listener, and were therefore
    * invisible: absent from the keybindings screen and from the cheat sheet, and impossible to
-   * rebind. They are ordinary registered commands now (`api.send`, `api.closeTab`), and this is the
+   * rebind. They are ordinary registered commands now (`api.send`, `editor.closeTab`), and this is the
    * one place that knows what they mean.
    */
   const apiCommand = useApiCommandStore((s) => s.request);
@@ -163,6 +165,38 @@ export function ApiView() {
     else tabActions(tabId)?.send();
   }, [apiCommand, closeActiveTab]);
 
+  /**
+   * The request workspace's own keys: ⌘N for a new request, ⌘D to duplicate the one on show, and
+   * ⌃Tab / ⌃⇧Tab through the tab strip. Tied to the workspace's element, so they are not asked
+   * while the database half is the one showing.
+   */
+  const requestsRef = useRef<HTMLDivElement>(null);
+  const cycleTab = (step: 1 | -1) => {
+    const store = useApiStore.getState();
+    const next = cycleId(store.tabOrder, store.activeTabId, step);
+    if (!next) return false;
+    store.setActiveTab(next);
+  };
+  useShortcutHandlers(
+    {
+      "api.newRequest": () => {
+        if (useApiModalStore.getState().modal !== null) return false;
+        useApiStore.getState().openScratchTab();
+      },
+      // The tab strip's «Duplicar»: a copy beside it, unsaved. Declined inside a code editor, where
+      // ⌘D is "add the next occurrence to the selection".
+      "api.duplicate": (e) => {
+        if (inMonaco(e) || useApiModalStore.getState().modal !== null) return false;
+        const store = useApiStore.getState();
+        if (!store.activeTabId || !store.openTabs.some((tab) => tab.id === store.activeTabId)) return false;
+        store.cloneTab(store.activeTabId);
+      },
+      "api.nextTab": () => cycleTab(1),
+      "api.prevTab": () => cycleTab(-1),
+    },
+    { root: requestsRef },
+  );
+
   return (
     <>
       <div className="flex h-full min-h-0 flex-col overflow-hidden bg-[var(--cf-surface)]">
@@ -178,6 +212,7 @@ export function ApiView() {
               where the two sit as sibling rows — the same control that opens this tab in the first
               place, so there is no second switcher to keep in step with it. */}
           <div
+            ref={requestsRef}
             className={`flex min-w-0 flex-1 overflow-hidden ${
               apiWorkspace === "requests" ? "" : "hidden"
             }`}

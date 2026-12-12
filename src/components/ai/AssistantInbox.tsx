@@ -365,6 +365,8 @@ export function AssistantInbox({ workspaceId }: { workspaceId: string }) {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => e.key === "Escape" && setQuery("")}
+              // Where ⌘P in the panel lands (`AiPanel`).
+              data-inbox-search
               placeholder={t("assistant.search")}
               aria-label={t("assistant.search")}
               // The recipe's padding, with room made on the left for the magnifier — inline, so it

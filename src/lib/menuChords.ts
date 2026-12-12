@@ -1,4 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { isTypingTarget } from "./keys";
+import { isMac } from "./platform";
 
 /**
  * The four ⌘-chords the macOS menu takes before the page sees them, given back to the page.
@@ -87,4 +89,53 @@ export function startMenuChords(): void {
   window.__codeflowMenuChord = (chord) => {
     if (isMenuChord(chord)) runMenuChord(chord);
   };
+  if (isMac()) startClipboardChords();
+}
+
+/**
+ * ⌘C, ⌘X and ⌘V for the app's own shortcuts, when the menu took the key.
+ *
+ * Cut, Copy and Paste stay predefined menu items (see `appmenu.rs`), so on macOS the key can end
+ * as AppKit's `copy:` — a DOM `copy` event — instead of a `keydown`. For text that is right. But
+ * the app also binds these keys where no text is selected: rows of the database grid, a vault
+ * entry, files in the explorer, nodes on a canvas. So when a clipboard event arrives with no text
+ * selection, outside any field, and no ⌘-keydown for it came first, the keystroke is replayed
+ * like the menu's other chords. If a shortcut takes it, the native clipboard action is cancelled.
+ */
+const CLIPBOARD_KEYS = { copy: ["c", "KeyC"], cut: ["x", "KeyX"], paste: ["v", "KeyV"] } as const;
+
+function startClipboardChords(): void {
+  let lastKey = { code: "", at: 0 };
+  window.addEventListener(
+    "keydown",
+    (e) => {
+      if (e.metaKey && e.isTrusted) lastKey = { code: e.code, at: performance.now() };
+    },
+    true,
+  );
+  for (const kind of Object.keys(CLIPBOARD_KEYS) as (keyof typeof CLIPBOARD_KEYS)[]) {
+    const [key, code] = CLIPBOARD_KEYS[kind];
+    document.addEventListener(
+      kind,
+      (e) => {
+        // The real keystroke reached the page: its shortcuts already had their turn.
+        if (lastKey.code === code && performance.now() - lastKey.at < 1000) return;
+        const target = document.activeElement ?? document.body;
+        if (isTypingTarget(target)) return;
+        const selection = window.getSelection();
+        if (selection && !selection.isCollapsed && selection.toString() !== "") return;
+        const replay = new KeyboardEvent("keydown", {
+          key,
+          code,
+          metaKey: true,
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+        });
+        target.dispatchEvent(replay);
+        if (replay.defaultPrevented) e.preventDefault();
+      },
+      true,
+    );
+  }
 }

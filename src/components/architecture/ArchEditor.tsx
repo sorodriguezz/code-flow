@@ -22,6 +22,7 @@ import { DiagramPanel } from "./panels/DiagramPanel";
 import { PanelFrame } from "./panels/PanelFrame";
 import { ReviewPanel } from "./panels/ReviewPanel";
 import { SimulatePanel } from "./panels/SimulatePanel";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 
 const LENS_ICON: Record<Lens, ReactNode> = {
   diagram: <Workflow size={14} />,
@@ -44,6 +45,16 @@ export function ArchEditor({ documentsControl }: { documentsControl: ReactNode }
   const setSize = useLayoutStore((s) => s.setSize);
   const commitSize = useLayoutStore((s) => s.commitSize);
   const detailsRef = useRef<HTMLElement>(null);
+  // ⌃Tab / ⌃⇧Tab walk the lenses, as the strip over the canvas lists them.
+  const root = useRef<HTMLDivElement>(null);
+  const stepLens = (by: number) => {
+    const at = LENSES.indexOf(useArchitectureViewStore.getState().lens);
+    setLens(LENSES[(at + by + LENSES.length) % LENSES.length]);
+  };
+  useShortcutHandlers(
+    { "architecture.nextLens": () => stepLens(1), "architecture.prevLens": () => stepLens(-1) },
+    { root, enabled: !!model },
+  );
 
   if (!model) return null;
   const envs = Object.entries(model.doc.meta?.environments ?? {});
@@ -54,7 +65,7 @@ export function ArchEditor({ documentsControl }: { documentsControl: ReactNode }
 
   return (
     <ArchModelContext.Provider value={model}>
-      <div className="flex min-h-0 flex-1 flex-col" data-tour="arch-editor">
+      <div ref={root} className="flex min-h-0 flex-1 flex-col" data-tour="arch-editor">
         <ArchDocumentToolbar model={model} documentsControl={documentsControl} />
         {/* «Hilo»: the stories, designs and notes this architecture is tied to. */}
         {model.docId && <RelatedChips target={`diagram:${model.docId}`} className="shrink-0 border-b border-[var(--cf-border)] bg-[var(--cf-surface)] px-3 py-1" />}

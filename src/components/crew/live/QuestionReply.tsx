@@ -4,6 +4,7 @@ import { useTeamStore } from "../../../state/teamStore";
 import type { TeamMessage } from "../../../types/team";
 import { Btn, field } from "../kit/ui";
 import { useL } from "../state";
+import { isSendKey } from "../../chat/chatKeys";
 
 export function QuestionReply({ message }: { message: TeamMessage }) {
   const l = useL();
@@ -50,7 +51,7 @@ export function QuestionReply({ message }: { message: TeamMessage }) {
         value={draft}
         onChange={(event) => setDraft(event.target.value)}
         onKeyDown={(event) => {
-          if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+          if (isSendKey(event)) {
             event.preventDefault();
             event.currentTarget.form?.requestSubmit();
           }

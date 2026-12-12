@@ -37,9 +37,10 @@ import { iconButtonClass } from "../common/Button";
  * The key cap comes from the binding registry through `hint`, never from a hand-written chord.
  *
  * What did move with it is the panel's way of pointing at it: hover anywhere on the projects panel,
- * folded or not, and the glyph turns the accent colour — the glyph alone, no ring and no pulse (the
- * user's call when the button moved: the seam disc's breathing ring was "para que el usuario sepa
- * dónde hacer clic", and a coloured icon says the same with less). `cf-sidebar-fold` is the hook
+ * folded or not, and the glyph turns the accent colour — the glyph alone, no ring (the user's call
+ * when the button moved: the seam disc's breathing ring was "para que el usuario sepa dónde hacer
+ * clic", and a coloured icon says the same with less). Since 2026-12-12 the glyph also breathes on
+ * the seam disc's rhythm («que parpadee como lo hace el de configuración»). `cf-sidebar-fold` is the hook
  * `index.css` reaches from the panel through the frame; see `.cf-sidebar-zone` there.
  */
 /**

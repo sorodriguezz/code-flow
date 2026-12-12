@@ -22,6 +22,7 @@ import { useDiagramsStore } from "../../state/diagramsStore";
 import { pushErrorToast, useToastStore } from "../../state/toastStore";
 import { useT } from "../../state/languageStore";
 import type { DbmlSchema } from "../../lib/dbml/types";
+import { isModClick } from "../../lib/keys";
 
 /**
  * **Rellenar con IA** — the second way to put rows in the scratch database.
@@ -246,7 +247,7 @@ export function SandboxAiFill({
               onKeyDown={(event) => {
                 // ⌘/Ctrl+Enter sends; Enter is a newline, because the field is prose and routinely
                 // two lines long.
-                if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                if (event.key === "Enter" && isModClick(event)) {
                   event.preventDefault();
                   void generate();
                 }

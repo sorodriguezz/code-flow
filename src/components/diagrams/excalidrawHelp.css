@@ -1,0 +1,95 @@
+/*
+ * Excalidraw's «Ayuda» dialog, fitted to a desktop window.
+ *
+ * As shipped it is two columns of 40px rows under four link buttons, which on a laptop is three
+ * screens of scrolling for a list people open to glance at — and it has no close button at all:
+ * Excalidraw draws its ✕ only in the phone-sized full-screen layout, so on a desktop the only ways
+ * out were Escape and a click outside, neither of which the dialog mentions. The ✕ is added by
+ * `ExcalidrawEditor` (`useHelpDialogClose`); this file is the layout and the ✕'s look.
+ *
+ * Scoped to `.cf-excalidraw`, the editor's own wrapper, so nothing here can reach another dialog.
+ */
+
+/* Wider, so three columns fit, and the outer padding down from 2.5rem. */
+.cf-excalidraw .HelpDialog .Modal__content {
+  max-width: min(1240px, calc(100vw - 4rem));
+}
+.cf-excalidraw .HelpDialog .Modal__content > .Island {
+  padding: 1.1rem 1.4rem 1.25rem;
+}
+
+.cf-excalidraw .HelpDialog .Dialog__title {
+  font-size: 1rem;
+  padding: 0 2rem 0.6rem 0;
+  margin-bottom: 0.75rem;
+}
+
+/* The documentation, blog, issue-tracker and YouTube links are Excalidraw's own channels, not this
+   app's — the same reason the main menu leaves out its GitHub, Twitter and Discord rows. */
+.cf-excalidraw .HelpDialog__header {
+  display: none;
+}
+
+.cf-excalidraw .HelpDialog h3 {
+  display: none;
+}
+
+/* The three lists flow through three columns instead of sitting in a fixed 2×2 grid, so the long
+   «Editor» list shares its height with the short ones rather than setting the dialog's. */
+.cf-excalidraw .HelpDialog__islands-container {
+  display: block;
+  columns: 3 300px;
+  column-gap: 1.25rem;
+}
+.cf-excalidraw .HelpDialog__island {
+  margin-bottom: 1rem;
+  break-inside: auto;
+}
+.cf-excalidraw .HelpDialog__island h4 {
+  font-size: 0.8125rem;
+  margin-bottom: 0.4rem;
+  break-after: avoid;
+}
+.cf-excalidraw .HelpDialog__island-content {
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.cf-excalidraw .HelpDialog__shortcut {
+  padding: 0.2rem 0.6rem;
+  font-size: 0.78rem;
+  line-height: 1.25;
+  min-height: 1.75rem;
+  break-inside: avoid;
+}
+.cf-excalidraw .HelpDialog__key {
+  padding: 0.25rem 0.4rem;
+  font-size: 0.6rem;
+}
+
+/* The ✕, where Excalidraw puts its own in the full-screen layout. */
+.cf-excalidraw .HelpDialog .cf-dialog-close {
+  position: absolute;
+  top: 0.85rem;
+  right: 0.85rem;
+  display: grid;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border: 0;
+  border-radius: 0.4rem;
+  background: transparent;
+  color: var(--color-gray-40);
+  cursor: pointer;
+}
+.cf-excalidraw .HelpDialog .cf-dialog-close:hover {
+  background: var(--color-surface-high, rgba(127, 127, 127, 0.15));
+  color: var(--text-primary-color);
+}
+.cf-excalidraw .HelpDialog .cf-dialog-close:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 1px;
+}
+.cf-excalidraw .HelpDialog .cf-dialog-close svg {
+  width: 1rem;
+  height: 1rem;
+}

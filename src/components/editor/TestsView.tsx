@@ -4,10 +4,9 @@ import { FileGlyph } from "../common/FileGlyph";
 import { Tooltip } from "../common/Tooltip";
 import { iconButtonClass } from "../common/Button";
 import { listRepoFiles, readFileText } from "../../lib/tauri/commands";
-import { testCommand, testLanguageOf, testNamesIn } from "../../lib/testCommand";
-import { findTestManifest, runTestCommand, type TestRunResult } from "../../lib/testRun";
-import { currentPlatform } from "../../lib/platform";
+import { testLanguageOf, testNamesIn } from "../../lib/testCommand";
 import { useManagerFor } from "../../lib/useManagerFor";
+import { testKey as keyOf, useTestResultsStore, type TestResultEntry } from "../../state/testResultsStore";
 import { pushErrorToast } from "../../state/toastStore";
 import { COVERAGE_FILES, coverageSummary, useCoverageStore } from "../../lib/coverage";
 import { useT } from "../../state/languageStore";
@@ -15,13 +14,9 @@ import { useT } from "../../state/languageStore";
 /** Test files listed at most — a monorepo with thousands is narrowed with the filter. */
 const MAX_FILES = 400;
 
-type Status = "running" | "passed" | "failed";
-
-/** One run's key: the file, or `file::test`. */
-const keyOf = (path: string, test?: string) => (test ? `${path}::${test}` : path);
-
-/** Results live for the window's session, per repository, so closing the panel loses nothing. */
-const results = new Map<string, Map<string, { status: Status; result?: TestRunResult }>>();
+/** Results live for the window's session, per repository, so closing the panel loses nothing —
+ *  in `testResultsStore`, which the editor's own ▶ over each test reads too (`useTestLens`). */
+const NO_RESULTS: Record<string, TestResultEntry> = {};
 
 /**
  * The Tests tab — VS Code's Testing view, as far as it goes without a runner extension per language:
@@ -39,16 +34,14 @@ export function TestsView({ repoPath, onOpen }: { repoPath: string; onOpen: (pat
   const [files, setFiles] = useState<string[] | null>(null);
   const [filter, setFilter] = useState("");
   const [open, setOpen] = useState<Record<string, { name: string; line: number }[] | null>>({});
-  const [, bump] = useState(0);
   const [shown, setShown] = useState<string | null>(null);
-  const store = useMemo(() => {
-    let map = results.get(repoPath);
-    if (!map) {
-      map = new Map();
-      results.set(repoPath, map);
-    }
-    return map;
-  }, [repoPath]);
+  const entries = useTestResultsStore((s) => s.byRepo[repoPath]) ?? NO_RESULTS;
+  const store = useMemo(() => new Map(Object.entries(entries)), [entries]);
+  // «Ver en Pruebas» from a failed test in the editor: its output opens here.
+  const reveal = useTestResultsStore((s) => s.reveal);
+  useEffect(() => {
+    if (reveal && reveal.repoPath === repoPath) setShown(reveal.key);
+  }, [reveal, repoPath]);
 
   /** Coverage over the code — the report the runner left behind, read when switched on and again
    *  after every run while it stays on. */
@@ -91,34 +84,9 @@ export function TestsView({ repoPath, onOpen }: { repoPath: string; onOpen: (pat
   };
 
   const run = async (path: string, test?: { name: string; line: number }) => {
-    const key = keyOf(path, test?.name);
-    if (store.get(key)?.status === "running") return;
-    const text = await readFileText(repoPath, path).catch(() => "");
-    const language = testLanguageOf(path, text);
-    if (!language) return;
-    const manifest = await findTestManifest(repoPath, path, language);
-    const command = testCommand({
-      language,
-      path,
-      text,
-      manifest,
-      packageManager: manager,
-      windows: currentPlatform() === "windows",
-      line: test?.line,
-    });
-    if (!command) {
-      pushErrorToast(t("tests.noRunner"));
-      return;
-    }
-    store.set(key, { status: "running" });
-    bump((n) => n + 1);
-    try {
-      const result = await runTestCommand(repoPath, command.cwd, command.command);
-      store.set(key, { status: result.code === 0 ? "passed" : "failed", result: { ...result, output: `$ ${command.command}\n\n${result.output}` } });
-    } catch (error) {
-      store.set(key, { status: "failed", result: { code: null, output: String(error), millis: 0 } });
-    }
-    bump((n) => n + 1);
+    const outcome = await useTestResultsStore.getState().run(repoPath, path, test, manager);
+    if (outcome === "noRunner") pushErrorToast(t("tests.noRunner"));
+    if (outcome !== "started") return;
     // A run with coverage on rewrote the report; the colours follow it.
     if (useCoverageStore.getState().shown) void useCoverageStore.getState().load(repoPath);
   };

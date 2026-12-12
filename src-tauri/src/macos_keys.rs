@@ -59,3 +59,52 @@ pub fn install() {
 
 #[cfg(not(target_os = "macos"))]
 pub fn install() {}
+
+/// The keyboard layout the user types with, as macOS names it — `com.apple.keylayout.Spanish`,
+/// `com.apple.keylayout.LatinAmerican`, `com.apple.keylayout.US`, … — for Settings › Atajos, which
+/// draws `/` as ⇧7 on a Spanish keyboard (`src/lib/keyboardLayout.ts`). Display only: matching keys
+/// never depends on it. `None` off macOS (Windows asks `navigator.keyboard` instead) or when the
+/// system has no answer.
+///
+/// Synchronous on purpose: a sync command runs on the main thread, and the Text Input Sources calls
+/// assert it on recent macOS releases.
+#[tauri::command]
+pub fn detect_keyboard_layout() -> Option<String> {
+    current_layout_id()
+}
+
+#[cfg(target_os = "macos")]
+fn current_layout_id() -> Option<String> {
+    use core_foundation::base::{CFRelease, TCFType};
+    use core_foundation::string::{CFString, CFStringRef};
+    use std::ffi::c_void;
+
+    #[link(name = "Carbon", kind = "framework")]
+    extern "C" {
+        fn TISCopyCurrentKeyboardLayoutInputSource() -> *mut c_void;
+        fn TISGetInputSourceProperty(source: *mut c_void, key: CFStringRef) -> *const c_void;
+        static kTISPropertyInputSourceID: CFStringRef;
+    }
+
+    // SAFETY: the copy is a +1 reference released below; the property is a CFString owned by the
+    // source (the get rule), retained by `wrap_under_get_rule` before the source is released.
+    unsafe {
+        let source = TISCopyCurrentKeyboardLayoutInputSource();
+        if source.is_null() {
+            return None;
+        }
+        let value = TISGetInputSourceProperty(source, kTISPropertyInputSourceID);
+        let id = if value.is_null() {
+            None
+        } else {
+            Some(CFString::wrap_under_get_rule(value as CFStringRef).to_string())
+        };
+        CFRelease(source as *const c_void);
+        id
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn current_layout_id() -> Option<String> {
+    None
+}

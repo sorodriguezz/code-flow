@@ -11,6 +11,7 @@ import {
   type ChatBubbleMessage,
 } from "./ChatMessageBubble";
 import { SelectionActions } from "./SelectionActions";
+import { ChatFindBar, useChatFind } from "./ChatFind";
 import { useTextMenu } from "../common/TextMenu";
 import { CompactionMark } from "./CompactionMark";
 import { COLUMN_GUTTER, READING_COLUMN, useLocale } from "./chatChrome";
@@ -235,10 +236,19 @@ export function ChatTranscript({
 
   const onSkipReveal = useCallback(() => skipReveal(activeId ?? ""), [skipReveal, activeId]);
 
+  // ⌘F: the same find bar the assistant's chats have, over this transcript.
+  const findRootRef = useRef<HTMLDivElement>(null);
+  const find = useChatFind({ rootRef: findRootRef, contentRef, scrollRef, conversationId: activeId ?? undefined });
+
   if (!activeId) return null;
 
   return (
-    <div className="relative min-h-0 flex-1">
+    <div ref={findRootRef} className="relative min-h-0 flex-1">
+      {find.open && (
+        <div className="absolute inset-x-0 top-0 z-10 bg-[var(--cf-surface)]">
+          <ChatFindBar find={find} />
+        </div>
+      )}
       {/* `cf-paper-scroll`: at the «completa» motion level, what scrolls rolls under the edges like
           paper round a roller — a ~5px band at each edge (index.css). */}
       <div ref={scrollRef} onScroll={onScroll} onContextMenu={textMenu.onText} className="cf-paper-scroll h-full overflow-y-auto">

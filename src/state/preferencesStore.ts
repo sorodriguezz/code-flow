@@ -42,6 +42,9 @@ const CHAT_AUTO_COMPACT_KEY = "chat_auto_compact";
  *  context meter's card. `0` or unset means no threshold. Frontend-only: the decision is taken in
  *  the chat stores, after the answer is in. */
 const CHAT_COMPACT_THRESHOLD_KEY = "chat_compact_threshold_k";
+/** Whether a chat composer sends with ⌘Enter / Ctrl+Enter (and Enter is a newline) instead of the
+ *  default Enter-sends, ⇧Enter-newline. Unset means off. Frontend-only. */
+const CHAT_SEND_WITH_MOD_ENTER_KEY = "chat_send_with_mod_enter";
 /** Whether the Revisor tab is shown. On unless explicitly hidden in Settings. */
 const REVIEWER_KEY = "reviewer_enabled";
 export const MIN_AUTO_FETCH_SECONDS = 10;
@@ -139,6 +142,12 @@ interface PreferencesState {
    */
   chatCompactThresholdK: number;
   /**
+   * Whether every chat composer sends with ⌘Enter (Ctrl+Enter on Windows) rather than Enter. Off by
+   * default: Enter sends and ⇧Enter is a newline, as in every chat app. On, Enter is a newline too —
+   * for people who write long messages and send by accident. See `components/chat/composerKeys`.
+   */
+  chatSendWithModEnter: boolean;
+  /**
    * Whether the Revisor tab sits beside Editor — the project's quality pipeline (build, tests,
    * SonarQube, Quality Gate).
    *
@@ -180,6 +189,7 @@ interface PreferencesState {
   setChatFileGenerationEnabled: (enabled: boolean) => Promise<void>;
   setChatAutoCompactEnabled: (enabled: boolean) => Promise<void>;
   setChatCompactThresholdK: (thousands: number) => Promise<void>;
+  setChatSendWithModEnter: (enabled: boolean) => Promise<void>;
   setReviewerEnabled: (enabled: boolean) => Promise<void>;
   /** Saves the list and adopts the normalised version the backend stored. */
   setLockedBranchRules: (rules: string[]) => Promise<void>;
@@ -217,6 +227,7 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
   chatFileGenerationEnabled: true,
   chatAutoCompactEnabled: true,
   chatCompactThresholdK: 0,
+  chatSendWithModEnter: false,
   notificationSoundEnabled: false,
   notificationSoundId: DEFAULT_NOTIFICATION_SOUND,
   notificationSoundVolume: DEFAULT_NOTIFICATION_VOLUME,
@@ -253,6 +264,7 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
         CHAT_FILE_GENERATION_KEY,
         CHAT_AUTO_COMPACT_KEY,
         CHAT_COMPACT_THRESHOLD_KEY,
+        CHAT_SEND_WITH_MOD_ENTER_KEY,
         REVIEWER_KEY,
       ]).catch(
         () => ({}) as Record<string, string>,
@@ -302,6 +314,7 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
         ? true
         : stored[CHAT_AUTO_COMPACT_KEY] === "true",
       chatCompactThresholdK: clampThresholdK(stored[CHAT_COMPACT_THRESHOLD_KEY]),
+      chatSendWithModEnter: stored[CHAT_SEND_WITH_MOD_ENTER_KEY] === "true",
       // Show the tab by default, preserving an explicit choice to hide it.
       reviewerEnabled: stored[REVIEWER_KEY] !== "false",
       lockedBranchRules: rules,
@@ -322,6 +335,11 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
   setChatAutoCompactEnabled: async (enabled) => {
     set({ chatAutoCompactEnabled: enabled });
     await setSetting(CHAT_AUTO_COMPACT_KEY, String(enabled));
+  },
+
+  setChatSendWithModEnter: async (enabled) => {
+    set({ chatSendWithModEnter: enabled });
+    await setSetting(CHAT_SEND_WITH_MOD_ENTER_KEY, String(enabled));
   },
 
   setChatCompactThresholdK: async (thousands) => {
@@ -446,6 +464,7 @@ watchSettings(
     CHAT_FILE_GENERATION_KEY,
     CHAT_AUTO_COMPACT_KEY,
     CHAT_COMPACT_THRESHOLD_KEY,
+    CHAT_SEND_WITH_MOD_ENTER_KEY,
     REVIEWER_KEY,
   ],
   () => usePreferencesStore.getState().init(),

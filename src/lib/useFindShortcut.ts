@@ -1,14 +1,21 @@
 import { useEffect, type RefObject } from "react";
 import { isMac } from "./platform";
 
-type FindKeystroke = Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "shiftKey" | "altKey" | "defaultPrevented" | "target">;
+type FindKeystroke = Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "shiftKey" | "altKey" | "defaultPrevented" | "target"> &
+  Partial<Pick<KeyboardEvent, "code">>;
 
 /** Whether a keystroke is the find chord a view should answer: ⌘F on macOS, Ctrl+F elsewhere,
  *  nothing else held, not already handled, and not inside a code editor or a terminal — those have
- *  their own find. */
+ *  their own find.
+ *
+ *  The F is read by *position* (`code`), the way the shortcut registry reads every letter
+ *  (`eventToChords`): `key` is whatever the layout and the modifiers made of the keystroke — under
+ *  ⌥ on a Mac it is a glyph, and on a non-Latin layout it is not an `f` at all. `key` is only the
+ *  fallback for the events that carry no `code`. */
 export function isViewFind(event: FindKeystroke, mac: boolean): boolean {
   const mod = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
-  if (!mod || event.shiftKey || event.altKey || event.defaultPrevented || event.key.toLowerCase() !== "f") return false;
+  const isF = event.code ? event.code === "KeyF" : event.key?.toLowerCase() === "f";
+  if (!mod || event.shiftKey || event.altKey || event.defaultPrevented || !isF) return false;
   const target = event.target;
   return !(typeof Element !== "undefined" && target instanceof Element && target.closest(".monaco-editor, .xterm"));
 }

@@ -18,6 +18,8 @@ export function ImageLightbox({ src, name, onClose }: { src: string; name: strin
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
+      // Bare keys only: ⌘0, ⌘= and ⌘- are the app's (zoom), not the picture's.
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === "+" || e.key === "=") setView((v) => settle(zoomAt(v, 1.25, 0, 0)));
       if (e.key === "-") setView((v) => settle(zoomAt(v, 0.8, 0, 0)));
       if (e.key === "0") setView(FIT);

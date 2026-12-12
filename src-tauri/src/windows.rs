@@ -449,6 +449,9 @@ pub async fn open_satellite(
         .devtools(cfg!(debug_assertions))
         // As the main window (see `lib.rs`): without it WebView2 refuses every clipboard read.
         .enable_clipboard_access()
+        // WebView2's own keys off (Windows only; a no-op elsewhere): F5 and Ctrl+R reloaded the whole app,
+        // Ctrl+F opened the browser's find bar and Ctrl+P its print dialog, ahead of the app's own shortcuts.
+        .browser_accelerator_keys(false)
         // Always, as the main window is (`tauri.conf.json`): the see-through setting can only be
         // switched live on a window that was built able to show it. See `glass`.
         .transparent(true)
@@ -946,6 +949,9 @@ pub async fn open_quick_ask(app: AppHandle) -> Result<String, String> {
         .devtools(cfg!(debug_assertions))
         // As the main window (see `lib.rs`): without it WebView2 refuses every clipboard read.
         .enable_clipboard_access()
+        // WebView2's own keys off (Windows only; a no-op elsewhere): F5 and Ctrl+R reloaded the whole app,
+        // Ctrl+F opened the browser's find bar and Ctrl+P its print dialog, ahead of the app's own shortcuts.
+        .browser_accelerator_keys(false)
         // As every other window — see `open_satellite`.
         .transparent(true)
         .title("CodeFlow")
@@ -1137,6 +1143,9 @@ pub async fn open_codi(app: AppHandle) -> Result<String, String> {
         // «Navegador»'s pages, `browser_window::open_in`).
         .devtools(cfg!(debug_assertions))
         .enable_clipboard_access()
+        // WebView2's own keys off (Windows only; a no-op elsewhere): F5 and Ctrl+R reloaded the whole app,
+        // Ctrl+F opened the browser's find bar and Ctrl+P its print dialog, ahead of the app's own shortcuts.
+        .browser_accelerator_keys(false)
         .transparent(true)
         .title("Codi")
         .inner_size(CODI_SIZE.0, CODI_SIZE.1)
@@ -1268,6 +1277,9 @@ pub async fn float_open(app: AppHandle, key: String, ref_id: String, title: Stri
         // «Navegador»'s pages, `browser_window::open_in`).
         .devtools(cfg!(debug_assertions))
         .enable_clipboard_access()
+        // WebView2's own keys off (Windows only; a no-op elsewhere): F5 and Ctrl+R reloaded the whole app,
+        // Ctrl+F opened the browser's find bar and Ctrl+P its print dialog, ahead of the app's own shortcuts.
+        .browser_accelerator_keys(false)
         .transparent(true)
         .title(&title)
         .min_inner_size(min_width, min_height)
@@ -1650,6 +1662,9 @@ pub async fn open_browser_window(app: &AppHandle) -> Result<tauri::Window, Strin
         .devtools(cfg!(debug_assertions))
         // As every window: without it WebView2 refuses every clipboard read — the address bar's paste.
         .enable_clipboard_access()
+        // WebView2's own keys off (Windows only; a no-op elsewhere): F5 and Ctrl+R reloaded the whole app,
+        // Ctrl+F opened the browser's find bar and Ctrl+P its print dialog, ahead of the app's own shortcuts.
+        .browser_accelerator_keys(false)
         .auto_resize();
     let size = window.inner_size().map_err(|e| e.to_string())?.to_logical::<f64>(window.scale_factor().unwrap_or(1.0));
     window
@@ -1700,6 +1715,9 @@ pub async fn open_attention(app: AppHandle) -> Result<String, String> {
         // «Navegador»'s pages, `browser_window::open_in`).
         .devtools(cfg!(debug_assertions))
         .enable_clipboard_access()
+        // WebView2's own keys off (Windows only; a no-op elsewhere): F5 and Ctrl+R reloaded the whole app,
+        // Ctrl+F opened the browser's find bar and Ctrl+P its print dialog, ahead of the app's own shortcuts.
+        .browser_accelerator_keys(false)
         .transparent(true)
         .title("CodeFlow")
         .inner_size(380.0, 320.0)

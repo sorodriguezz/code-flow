@@ -109,8 +109,24 @@ import type { DiffStaging } from "./StagingDiff";
 import { gitLfsTrack, type SubmoduleInfo } from "../../lib/tauri/gitCommands";
 import type { FileDiffInfo, FileStatusEntry, SecretHit } from "../../types/domain";
 import { useMultiDiffStore } from "../../state/multiDiffStore";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
+import type { ShortcutHandler } from "../../lib/shortcutTypes";
+import type { ShortcutId } from "../../lib/shortcuts";
 
 const LIST_MIN = 220;
+
+/** The commands the panel answers. Listed once so the hook above the early return can register them
+ *  all, whatever the render below it decides they do. */
+const PANEL_KEYS = [
+  "git.commit",
+  "git.commitAndPush",
+  "git.generateMessage",
+  "git.toggleStage",
+  "git.openFileDiff",
+  "git.discardFile",
+  "git.stageAll",
+  "git.unstageAll",
+] as const satisfies readonly ShortcutId[];
 const LIST_MAX = 520;
 
 /** 1-based line of the first change in a file's diff, so opening it in the editor lands on the
@@ -274,8 +290,11 @@ function FileRow({
   onContextMenu,
   submodule,
   windowed = false,
+  staged,
 }: {
   entry: FileStatusEntry;
+  /** Which of the two lists the row is in — what the keyboard's row key is made of. */
+  staged: boolean;
   selected: boolean;
   onSelect: () => void;
   actions: RowAction[];
@@ -301,6 +320,7 @@ function FileRow({
   const { dir, name } = displayName ? { dir: "", name: displayName } : splitPath(entry.path);
   return (
     <div
+      data-change-row={rowKey(entry.path, staged)}
       onClick={onSelect}
       onContextMenu={onContextMenu}
       /**
@@ -392,6 +412,11 @@ function FileRow({
       </span>
     </div>
   );
+}
+
+/** A row's identity in the DOM, for the keyboard: which list, and which file. */
+function rowKey(path: string, staged: boolean): string {
+  return `${staged ? "staged" : "working"}:${path}`;
 }
 
 /** One row's height in the change lists — what `WindowedRows` lays them out by. */
@@ -493,8 +518,11 @@ function FileTreeSection({
   onContextMenu,
   submoduleOf,
   scroller,
+  staged,
 }: {
   scroller: HTMLDivElement | null;
+  /** Which list this is — the Staged one or Changes. */
+  staged: boolean;
   entries: FileStatusEntry[];
   isSelected: (entry: FileStatusEntry) => boolean;
   onSelectEntry: (entry: FileStatusEntry) => void;
@@ -520,6 +548,7 @@ function FileTreeSection({
     <FileRow
       key={node.entry.path}
       entry={node.entry}
+      staged={staged}
       selected={isSelected(node.entry)}
       onSelect={() => onSelectEntry(node.entry)}
       actions={buildActions(node.entry)}
@@ -891,8 +920,10 @@ export function ChangesPanel({
   /** What clicking the row itself does. Selecting drives the diff pane beside the list, which
    * only exists on the standalone screen; docked, the click is the "open it" gesture. */
   const selectRow = (entry: FileStatusEntry, staged: boolean) => {
-    if (docked) openFile(entry.path, staged);
-    else setSelected({ path: entry.path, staged });
+    if (docked) {
+      setCursor({ path: entry.path, staged });
+      openFile(entry.path, staged);
+    } else setSelected({ path: entry.path, staged });
   };
 
   /** Leads every row's actions. On the standalone screen the row click already opens the diff
@@ -918,6 +949,29 @@ export function ChangesPanel({
     // Re-read whenever the box empties — a commit just landed and added one.
     [repoPath, message === ""],
   );
+  /**
+   * The row the keyboard acts on (Space, Enter, ⌘⌫, ↑/↓). On the standalone screen it is the
+   * selection — the row whose diff is beside the list. Docked, a click opens the file rather than
+   * selecting it, so the row is remembered here instead.
+   */
+  const [cursor, setCursor] = useState<{ path: string; staged: boolean } | null>(null);
+  const current = docked ? cursor : selected;
+  const isCurrent = (path: string, staged: boolean) => current?.path === path && current.staged === staged;
+  const panelRoot = useRef<HTMLDivElement>(null);
+  const diffPane = useRef<HTMLDivElement>(null);
+  /** What each key does, filled in below the early return — where the panel's actions are — and read
+   *  through here, because the hook has to sit above it. */
+  const keys = useRef<Partial<Record<ShortcutId, ShortcutHandler>>>({});
+  const panelHandlers = useMemo(
+    () =>
+      Object.fromEntries(
+        PANEL_KEYS.map((id) => [id, (event: KeyboardEvent) => keys.current[id]?.(event) ?? false]),
+      ) as Partial<Record<ShortcutId, ShortcutHandler>>,
+    [],
+  );
+  useShortcutHandlers(panelHandlers, { root: panelRoot });
+  keys.current = {};
+
   if (!status) {
     return <EmptyState icon={FileText} title={t("changes.noRepo")} />;
   }
@@ -1368,8 +1422,111 @@ export function ChangesPanel({
     await scanThenCommit(request);
   };
 
+  /** The keyboard's row, if it is still listed where it was. */
+  const currentEntry = (): { entry: FileStatusEntry; staged: boolean } | null => {
+    if (!current) return null;
+    const entry = (current.staged ? status.staged : unstagedAndUntracked).find((e) => e.path === current.path);
+    return entry ? { entry, staged: current.staged } : null;
+  };
+  /** A key that landed on a control inside the list is that control's: Space and Enter press a button. */
+  const onControl = (event: KeyboardEvent) =>
+    event.target instanceof Element && !!event.target.closest("button, a, input, textarea, select");
+  /** The Commit button's own test — the keys commit exactly when the button would. */
+  const commitReady = !busy && !aiBusy && !scanning && (amend ? true : !!message.trim() && status.staged.length > 0);
+
+  keys.current = {
+    "git.commit": () => {
+      if (!commitReady) return false;
+      afterCommit.current = "none";
+      void handleCommit();
+    },
+    "git.commitAndPush": () => {
+      if (!commitReady) return false;
+      afterCommit.current = "push";
+      void handleCommit();
+    },
+    "git.generateMessage": () => {
+      if (aiBusy) return;
+      if (status.staged.length === 0) {
+        useToastStore.getState().pushToast(t("changes.stageFirst"), "info");
+        return;
+      }
+      void generateWithAi();
+    },
+    "git.toggleStage": (event) => {
+      if (onControl(event)) return false;
+      const at = currentEntry();
+      if (!at) return false;
+      if (pending !== null) return;
+      const { entry, staged } = at;
+      if (staged) void runAction(entry.path, "unstage", () => unstageFile(entry.path));
+      else if (entry.status === "conflicted") void runAction(entry.path, "stage", () => markConflictResolved(entry.path));
+      else void runAction(entry.path, "stage", () => stageFile(entry.path));
+      // The selection follows the file across on its own (see the effect above); the docked row is
+      // moved by hand.
+      if (docked) setCursor({ path: entry.path, staged: !staged });
+    },
+    "git.openFileDiff": (event) => {
+      if (onControl(event)) return false;
+      const at = currentEntry();
+      if (!at) return false;
+      if (docked) {
+        if (!onOpenDiff) return false;
+        onOpenDiff(at.entry.path);
+        return;
+      }
+      // The diff is already beside the list for the selected row: Enter takes the focus into it, so
+      // ⌥F5 and the arrow keys go on from there.
+      setSelected({ path: at.entry.path, staged: at.staged });
+      requestAnimationFrame(() => diffPane.current?.focus());
+    },
+    "git.discardFile": (event) => {
+      if (onControl(event)) return false;
+      const at = currentEntry();
+      if (!at || at.staged || at.entry.status === "conflicted") return false;
+      if (pending !== null) return;
+      const { entry } = at;
+      void (async () => {
+        if (await confirmAction(t("changes.discardConfirm", { path: entry.path }))) {
+          void runAction(entry.path, "discard", () => discardFile(entry.path));
+        }
+      })();
+    },
+    // ⌃⇧G A / Q with the panel on screen: through the panel, so its own button shows the spinner.
+    // With nothing to do, the catalog's fallback says so.
+    "git.stageAll": () => {
+      if (status.unstaged.length + status.untracked.length === 0) return false;
+      if (pending !== null) return;
+      void runAction("__stage_all__", "all", () => stageAll());
+    },
+    "git.unstageAll": () => {
+      if (status.staged.length === 0) return false;
+      if (pending !== null) return;
+      void runAction("__unstage_all__", "all", () => unstageAll());
+    },
+  };
+
+  /** ↑/↓ in the focused list walk its rows, in the order they are drawn — the tree's too. */
+  const onListKey = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+    if (event.target !== event.currentTarget) return;
+    const rows = [...event.currentTarget.querySelectorAll<HTMLElement>("[data-change-row]")];
+    if (rows.length === 0) return;
+    event.preventDefault();
+    const down = event.key === "ArrowDown";
+    const at = current ? rows.findIndex((row) => row.dataset.changeRow === rowKey(current.path, current.staged)) : -1;
+    const next = at === -1 ? (down ? 0 : rows.length - 1) : Math.min(rows.length - 1, Math.max(0, at + (down ? 1 : -1)));
+    const raw = rows[next].dataset.changeRow ?? "";
+    const split = raw.indexOf(":");
+    const pick = { path: raw.slice(split + 1), staged: raw.slice(0, split) === "staged" };
+    if (docked) setCursor(pick);
+    else setSelected(pick);
+    rows[next].scrollIntoView({ block: "nearest" });
+  };
+
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div ref={panelRoot} data-shortcut-scope="git.changes" className="flex h-full min-h-0 flex-col">
       {/* Whenever git has something half done *or* the index holds conflicts — not only during a
           merge, which left a conflicted revert, cherry-pick, rebase or stash pop invisible. */}
       {(operation !== null || conflicts.length > 0) && <ConflictsBanner />}
@@ -1489,7 +1646,16 @@ export function ChangesPanel({
             </div>
           </div>
         )}
-        <div ref={setListScroller} className="flex-1 overflow-auto p-2">
+        {/* Focusable, so the keys for the selected row (Space, Enter, ⌘⌫) and ↑/↓ have somewhere to
+            land: a click on a row focuses the list. */}
+        <div
+          ref={setListScroller}
+          tabIndex={0}
+          data-shortcut-scope="git.changes.list"
+          aria-label={t("changes.changes")}
+          onKeyDown={onListKey}
+          className="flex-1 overflow-auto p-2 outline-none"
+        >
           <UnpushedCommitsSection />
 
           <div className="mb-3">
@@ -1517,7 +1683,8 @@ export function ChangesPanel({
             {viewMode === "tree" ? (
               <FileTreeSection
                 entries={stagedShown}
-                isSelected={(entry) => selected?.path === entry.path && !!selected.staged}
+                isSelected={(entry) => isCurrent(entry.path, true)}
+                staged
                 onSelectEntry={(entry) => selectRow(entry, true)}
                 buildActions={(entry) => buildStagedActions(entry)}
                 onContextMenu={(event, entry) => openFileMenu(event, entry, true)}
@@ -1535,7 +1702,8 @@ export function ChangesPanel({
                     <FileRow
                       entry={entry}
                       windowed
-                      selected={selected?.path === entry.path && selected.staged}
+                      staged
+                      selected={isCurrent(entry.path, true)}
                       onSelect={() => selectRow(entry, true)}
                       actions={buildStagedActions(entry)}
                       onContextMenu={(event) => openFileMenu(event, entry, true)}
@@ -1550,7 +1718,8 @@ export function ChangesPanel({
                   key={entry.path}
                   entry={entry}
                   at={at}
-                  selected={selected?.path === entry.path && selected.staged}
+                  staged
+                  selected={isCurrent(entry.path, true)}
                   onSelect={() => selectRow(entry, true)}
                   actions={buildStagedActions(entry)}
                   onContextMenu={(event) => openFileMenu(event, entry, true)}
@@ -1641,7 +1810,8 @@ export function ChangesPanel({
             {viewMode === "tree" ? (
               <FileTreeSection
                 entries={workingShown}
-                isSelected={(entry) => selected?.path === entry.path && !selected.staged}
+                isSelected={(entry) => isCurrent(entry.path, false)}
+                staged={false}
                 onSelectEntry={(entry) => selectRow(entry, false)}
                 buildActions={(entry) => buildUnstagedActions(entry)}
                 onContextMenu={(event, entry) => openFileMenu(event, entry, false)}
@@ -1659,7 +1829,8 @@ export function ChangesPanel({
                     <FileRow
                       entry={entry}
                       windowed
-                      selected={selected?.path === entry.path && !selected.staged}
+                      staged={false}
+                      selected={isCurrent(entry.path, false)}
                       onSelect={() => selectRow(entry, false)}
                       actions={buildUnstagedActions(entry)}
                       onContextMenu={(event) => openFileMenu(event, entry, false)}
@@ -1674,7 +1845,8 @@ export function ChangesPanel({
                   key={entry.path}
                   entry={entry}
                   at={at}
-                  selected={selected?.path === entry.path && !selected.staged}
+                  staged={false}
+                  selected={isCurrent(entry.path, false)}
                   onSelect={() => selectRow(entry, false)}
                   actions={buildUnstagedActions(entry)}
                   onContextMenu={(event) => openFileMenu(event, entry, false)}
@@ -1686,7 +1858,7 @@ export function ChangesPanel({
         </div>
 
         <div className="border-t border-[var(--cf-border)] p-2">
-          <div className="relative">
+          <div className="relative" data-shortcut-scope="git.changes.message">
             <textarea
               value={message}
               onChange={(e) => {
@@ -1833,7 +2005,7 @@ export function ChangesPanel({
             onCommit={(w) => commitSize("changesListWidth", w)}
           />
 
-          <div className="min-h-0 flex-1 overflow-hidden bg-[var(--cf-surface)]">
+          <div ref={diffPane} tabIndex={-1} className="min-h-0 flex-1 overflow-hidden bg-[var(--cf-surface)] outline-none">
             {/* The same wait the stash diff shows while its own fetch is out — a file's diff is a
                 round trip now rather than a slice of an array the watcher already paid for, and a
                 pane that blanks for it would read as broken. `null` is "on its way", `[]` is

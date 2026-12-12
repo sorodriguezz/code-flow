@@ -16,6 +16,94 @@ Cómo usarlo:
   y el workflow deja un aviso.
 -->
 
+## 3.0.13
+
+Los atajos de teclado se rehicieron en toda la app. Dejan de pisarse entre sí, funcionan igual en macOS y en Windows, y en teclados en español, latinoamericano e inglés. El editor ahora usa las teclas de VS Code. En esta lista, ⌘ es Ctrl en Windows y ⌥ es Alt.
+
+### ✨ Nuevo
+
+- **Buscar en todo.** ⇧⇧ (doble Shift) abre un buscador para todo el proyecto. Tiene pestañas para archivos, símbolos, texto y acciones, y una vista previa del código con la línea marcada. Acepta prefijos: `/` acciones, `#` símbolos, `:42` ir a una línea, `"` texto exacto y `?` ayuda. Se puede filtrar por lenguaje o por archivos con cambios, incluir las dependencias, y con la búsqueda vacía muestra lo reciente. ⌘P lo abre en Archivos y ⌘T en Símbolos (Ctrl en Windows): reemplaza las dos paletas de antes.
+- **Barra de paneles a la derecha del editor.** Tiene un botón para cada panel: Cambios, Esquema y Conflictos (este último aparece solo durante un merge). El Esquema muestra los símbolos del archivo, con filtro, opción de seguir el cursor y orden por posición o A–Z. Se abre con ⌥⌘⇧O (Ctrl+Alt+Shift+O en Windows). La barra de ruta ahora también muestra la función o clase donde está el cursor, y un clic salta a sus vecinas.
+- **Conflictos de merge dentro del archivo.** Cada bloque en conflicto se ve coloreado en el editor, con «Aceptar lo nuestro · Aceptar lo de ellos · Aceptar ambos · Comparar» encima. Cada aceptación se deshace con ⌘Z. El panel Conflictos acepta un lado para todo el archivo y lo marca como resuelto.
+- **ESLint del proyecto en el editor.** Si el repositorio tiene ESLint, el editor marca sus errores y avisos mientras escribes y los lista en Problemas. Desde la bombilla se puede arreglar un problema, toda una regla o todo el archivo, o desactivar la regla en esa línea. Corrige solo al guardar (se puede apagar en Ajustes › Editor) y muestra el conteo en la línea de estado. Usa el ESLint y la configuración del propio repositorio.
+- **Ejecutar y depurar cada prueba desde el código.** Sobre cada test aparece «Ejecutar · Depurar», y en el margen un ▶, ✓ o ✕ con el último resultado. Si un test falla, se ve la causa bajo la línea, con un enlace a la pestaña Pruebas.
+- **Más ayuda del servidor de lenguaje en Python, Rust, Go y los demás lenguajes:** arreglos rápidos con la bombilla (importar lo que falta, organizar imports, corregir todo), colores según el tipo de símbolo, plegado por bloques reales, expandir selección por sintaxis, muestras de color, enlaces clicables, los botones del servidor sobre el código (por ejemplo Run en Rust, que corre en la terminal) y los símbolos del servidor en ⌘T.
+- **Detalles del editor.**
+  - Los archivos `.env.local`, `.env.production` y similares se reconocen como dotenv y tienen colores.
+  - Las rutas de archivos se autocompletan en `src` y `href`, en `url()` de CSS, en los links de Markdown y en los imports relativos.
+  - En JSX, TSX, Vue y Svelte, la etiqueta de cierre se escribe sola.
+  - Nuevo ajuste opcional «Colores de sangría», que tiñe cada nivel de sangría.
+- **Pósits.** Un botón nuevo en la barra superior, o ⌥⌘P (Ctrl+Alt+P en Windows), oscurece la app y muestra encima tus notas adhesivas. Se escriben directo y son solo texto. Se arrastran desde la franja de arriba y se agrandan desde la esquina. El punto de color cambia el color, el basurero las borra y «Deshacer» las devuelve durante unos segundos. ⌘N o un doble clic en un espacio vacío crean una nueva. Esc, «Cerrar», el mismo atajo o el botón cierran el tablero y la app queda como estaba. Se guardan solas en este equipo, solo existen en la ventana principal y la IA no tiene acceso a ellas. Cuando la ventana cambia de tamaño, se reacomodan para seguir a la vista.
+- **Cada atajo actúa según dónde estás.** La misma tecla puede hacer cosas distintas en cada app sin chocar: ⌘N crea una consola en Bases de datos, una nota en Notas y un archivo en el Editor. ⌘R refresca la vista en Git y en Bases de datos. ⌘Enter ejecuta en la consola SQL y en Flujos. Siempre gana lo que tiene el foco.
+- **Atajos en dos pasos, como en VS Code.** Al pulsar la primera tecla de una combinación (por ejemplo ⌘K) aparece abajo un panel con lo que puede seguir. ⌘K ⌘S abre los atajos de teclado. En Git, ⌃⇧G (Ctrl+Shift+G en Windows) abre Cambios y sigue esperando una letra: F trae, P baja, U sube, A prepara todo y S guarda los cambios aparte. Esc o un clic cancelan.
+- **Ir a una pestaña o a una app por su posición.** ⌘1 a ⌘9 abren las pestañas del repositorio en el orden en que las tienes. ⌥⌘1 a ⌥⌘9 (Alt+1 a Alt+9 en Windows) abren las apps de la barra lateral. Al mantener la tecla aparecen los números sobre cada una.
+- **Muchas acciones que no tenían atajo ahora lo tienen.** Por ejemplo:
+  - **Git:** hacer commit, preparar o descartar un archivo, saltar entre cambios.
+  - **Pipelines y Revisor.**
+  - **API:** cancelar, formatear el cuerpo, copiar como cURL, duplicar.
+  - **Bases de datos:** explicar, exportar, filas nuevas, poner NULL, páginas.
+  - **Chat, Agentes, Bóveda y Codi.**
+  - **Notas:** negrita, cursiva, enlace, nota del día.
+  - **Historias, Diagramas, Flujos, Arquitectura y Diseño.**
+  - **Contenedores, Servicios, Remoto, Herramientas y Calidad.**
+- **Editor con las teclas de VS Code:**
+  - **Navegar:** ir a la definición (F12), echar un vistazo (⌥F12), referencias (⇧F12), símbolo del archivo (⌘⇧O), siguiente y anterior problema (F8 / ⇧F8).
+  - **Editar:** renombrar (F2), arreglo rápido (⌘.), insertar línea abajo o arriba (⌘Enter / ⌘⇧Enter), copiar línea (⌥⇧↑ / ⌥⇧↓), sangría (⌘] / ⌘[), comentar en bloque (⌥⇧A).
+  - **Seleccionar:** la línea (⌘L), todas las coincidencias (⌘⇧L), cursores arriba y abajo (⌥⌘↑ / ⌥⌘↓), ampliar la selección.
+  - **Plegar:** ⌥⌘[ / ⌥⌘] y ⌘K ⌘0 / ⌘K ⌘J.
+  - **Pestañas y archivos:** vista previa de Markdown (⌘⇧V), cambiar el lenguaje (⌘K M), cerrar todas (⌘K ⌘W), copiar la ruta (⌥⌘C).
+  - **Depurar y probar:** punto de interrupción (F9), y F5 inicia la depuración si no hay nada corriendo.
+- **Atajos propios de la terminal.** Buscar (⌘F), limpiar (⌘K; Ctrl+Shift+K en Windows), zoom, saltar entre comandos (⌘↑ / ⌘↓), dividir y copiar la última salida. En Windows el shell conserva sus teclas de control, como Ctrl+K, Ctrl+R y Ctrl+C.
+- **Ajustes › Atajos de teclado, renovado:**
+  - un panel por app;
+  - búsqueda por nombre o pulsando la tecla;
+  - grabar combinaciones de dos pasos y teclas alternativas;
+  - aviso cuando una tecla ya está en uso, con la opción de quitársela al otro;
+  - restablecer por grupo;
+  - importar tus atajos de VS Code.
+- **La ayuda de atajos (⌥⌘K) muestra primero los de la pantalla donde estás**, tiene búsqueda y un botón para cerrar.
+- **Enviar en el chat con Enter o con ⌘Enter.** Enter envía en todos los chats; en Ajustes › Tareas de IA › Chat puedes elegir que envíe ⌘Enter y que Enter haga un salto de línea.
+
+### 🚀 Mejorado
+
+- **Redimensionar paneles se siente vivo.** Al presionar cualquier división de la app, la línea se enciende desde donde la agarraste y dos pulsos de luz corren por ella. El agarre se estira, y unas flechas muestran hacia dónde la arrastras. Al soltar, todo se apaga suavemente. No afecta la fluidez del arrastre, y con las animaciones apagadas no aparece.
+- **El botón para plegar el panel de proyectos parpadea** cuando pasas sobre el panel, igual que el de Configuración, para que se vea dónde hacer clic.
+- **Teclados en español y latinoamericano.** Los atajos se leen por la posición de la tecla, así que ⌘[, ⌘\ o ⌘= funcionan aunque ese carácter esté en otro lugar o haga falta ⌥ para escribirlo. En Windows, AltGr sigue escribiendo @, # o [ sin disparar atajos. La distribución del teclado se detecta sola y se puede elegir en Ajustes › General.
+- **Los atajos ya no se disparan mientras escribes.** Las letras sueltas y las teclas con ⌃ en Mac, que en un campo mueven el cursor, quedan para el texto.
+- **El diagrama DBML responde mucho más rápido.** Hacer clic en una tabla, plegar o desplegar el inspector y escribir en el editor de al lado ya no hacen que se redibuje el diagrama entero: un clic en una tabla tarda menos de la mitad que antes. El zoom con la rueda sobre una tabla seleccionada vuelve a ser fluido. Mientras haces zoom, la tabla seleccionada se marca con un borde en lugar del halo difuso, que vuelve al soltar.
+- **Las pistas de los botones muestran la tecla que tienes configurada**, también en la consola SQL y en Arquitectura, y cambian al reasignarla.
+
+### 🐛 Corregido
+
+- **⌘S en Notas, Historias, Flujos y Diagramas guarda lo que tienes abierto** y no el archivo del Editor.
+- **⌘B, ⌘I y ⌘K dan formato en Notas** (negrita, cursiva y enlace) en vez de plegar la barra lateral o abrir el chat.
+- **⌘0, ⌘= y ⌘- ya no se quedan atrapados en el visor de imágenes** del chat.
+- **En la terminal con teclado en español, ⌘⇧0 ya no agranda el texto.**
+- **Diseño:** deshacer y rehacer usan ⌘Z y ⌘⇧Z (Ctrl+Z y Ctrl+Y en Windows), y ⌃Z en Mac ya no deshace. Traer adelante y enviar atrás del todo pasan a ⌥⌘] y ⌥⌘[, como en Figma.
+- **⌃-clic en Mac abre el menú contextual** en vez de actuar como ⌘-clic en el grafo de Git, el explorador de archivos, las grillas de datos y los enlaces de la terminal.
+- **Copiar, cortar y pegar con ⌘C, ⌘X y ⌘V** funcionan también sobre filas de la grilla, entradas de la Bóveda, archivos del explorador y nodos de los lienzos, no solo sobre texto.
+- **El diálogo de Ayuda de los diagramas a mano alzada** tiene botón para cerrar arriba a la derecha y ocupa mucho menos alto: los atajos van en tres columnas.
+
+### ⚠️ Importante
+
+- **Algunos atajos cambiaron.** Si los usabas, estos son los nuevos (todos se pueden reasignar en Ajustes):
+  - **Ayuda de atajos:** ⌥⌘K o `?`.
+  - **Terminal:** ⌘J o ⌃` (Ctrl+` en Windows).
+  - **Enfocar el chat:** ⌃⌘I o ⌘L (Ctrl+Alt+I o Ctrl+L).
+  - **Ir a la línea:** ⌃G (Ctrl+G).
+  - **Pestaña siguiente y anterior:** ⌥⌘→ / ⌥⌘← o ⌃Tab (Ctrl+PageDown / Ctrl+PageUp o Ctrl+Tab).
+  - **Guardar todo:** ⌥⌘S (Ctrl+K S).
+  - **Recientes:** ⌥⌘R.
+  - **Depurar:** ⌘⇧D.
+  - **Dividir hacia abajo:** ⌘K ⌘\.
+  - **Atrás y adelante:** ⌃- / ⌃⇧- (Alt+← / Alt+→).
+  - **Cambiar de espacio de trabajo:** ⌥⌘O.
+  - **Traer, bajar y subir en Git:** ⌃⇧G seguido de F, P o U.
+  - **Borrar un archivo en el explorador:** ⌘⌫ (Supr en Windows).
+- **En Flujos, ajustar a la vista pasa de F a ⇧1**, y las teclas del lienzo (deshacer, copiar, Tab) actúan cuando el lienzo tiene el foco: haz clic en él primero.
+- **Pegar JSON como código ya no tiene tecla por defecto**, porque ⌘⇧V es ahora la vista previa de Markdown, como en VS Code. Sigue en la paleta y puedes asignarle una.
+- **Las vistas del repositorio ya no tienen una tecla propia por defecto.** Ahora se abren por su posición con ⌘1 a ⌘9.
+
 ## 3.0.12
 
 ### 🚀 Mejorado

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Route } from "lucide-react";
 import { pipelineAvailability } from "../../lib/tauri/commands";
 import { selectedDetail, selectedDetailBusy, selectedDetailError, useCiStore } from "../../state/ciStore";
@@ -15,6 +15,8 @@ import { RunActions } from "./RunActions";
 import { RunGates } from "./RunGates";
 import { RunGraph } from "./RunGraph";
 import { RunList } from "./RunList";
+import { RunPipelineModal } from "./RunPipelineModal";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import type { PipelineAvailability, PipelineRun } from "../../types/domain";
 
 /**
@@ -120,6 +122,24 @@ export function PipelinesView() {
     setNow(Date.now());
   }, [runs, detail]);
 
+  // ⌘R and ⌘N. Here rather than in the runs list, which folds to a bar and takes its own «run» dialog
+  // with it — the keys work with the list folded too.
+  const root = useRef<HTMLDivElement>(null);
+  const [runOpen, setRunOpen] = useState(false);
+  useShortcutHandlers(
+    {
+      "pipelines.refresh": () => {
+        if (!projectId) return false;
+        void load(projectId);
+      },
+      "pipelines.run": () => {
+        if (!projectId) return false;
+        setRunOpen(true);
+      },
+    },
+    { root },
+  );
+
   if (!project) return null;
 
   if (availability && availability.provider !== null && !availability.connected) {
@@ -135,7 +155,8 @@ export function PipelinesView() {
   const job = detail?.jobs.find((candidate) => candidate.id === selection?.jobId);
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-[var(--cf-surface)]">
+    <div ref={root} className="flex h-full min-h-0 flex-col overflow-hidden bg-[var(--cf-surface)]">
+      {runOpen && <RunPipelineModal projectId={project.id} localPath={project.local_path} onClose={() => setRunOpen(false)} />}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {listFold.collapsed ? (
           <CollapsedPanelBar

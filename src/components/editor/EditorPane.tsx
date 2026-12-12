@@ -90,6 +90,8 @@ import { Segmented } from "../common/Segmented";
 import { buttonClass, iconButtonClass, Kbd } from "../common/Button";
 import type { BlameHunkInfo, FileDiffInfo, Project } from "../../types/domain";
 import { usePackageJsonLens } from "./usePackageJsonLens";
+import { useTestLens } from "./useTestLens";
+import { useAutoCloseTags, useIndentRainbow, usePathCompletion } from "./useEditorExtras";
 import { ContextMenu, type MenuItem } from "../common/ContextMenu";
 import { CsvSeparatorPicker } from "./CsvSeparatorPicker";
 import { useTypeScript } from "./useTypeScript";
@@ -97,8 +99,10 @@ import { formatModel, isComponentFile } from "./formatDocument";
 import { findAllImplementations, findAllReferences } from "./findReferences";
 import { installImplementationLens } from "./implementationLens";
 import { installHttpFileLens } from "./httpFileLens";
+import { installConflictLens } from "./conflictLens";
 import { useLanguageServer } from "./useLanguageServer";
 import { useReviewerMarkers } from "./useReviewerMarkers";
+import { useEslint } from "./useEslint";
 import { useInlineCompletion } from "./useInlineCompletion";
 import { useImportCost } from "./useImportCost";
 import { useManagerFor } from "../../lib/useManagerFor";
@@ -127,6 +131,8 @@ import { useEditorPanelStore } from "../../state/editorPanelStore";
 import { isNotebookPath, notebookKey } from "../../lib/notebook/host";
 import { notebookActions, useNotebookStore } from "../../state/notebookStore";
 import { structuredDataFormat, type StructuredDataFormat } from "../../lib/structuredDataFormat";
+import { SHORTCUT_BY_ID, shortcutName, type ShortcutId } from "../../lib/shortcuts";
+import { SymbolCrumbs } from "./SymbolCrumbs";
 
 /**
  * The notebook view for `.ipynb` files — its own chunk, fetched the first time a notebook is opened,
@@ -172,6 +178,17 @@ let dbmlParser: ((source: string) => DbmlSchema) | null = null;
  * are the same payload for the same viewer; what differs is only how the key is built, and a commit's
  * diff is immutable so its key needs no signature.
  */
+/** A registry command's name, for the Monaco actions that have no translation key of their own —
+ *  their names live inline in `shortcutCatalog/editor`. */
+function commandLabel(id: ShortcutId): string {
+  const command = SHORTCUT_BY_ID.get(id);
+  return command ? shortcutName(command) : id;
+}
+
+/** The last test run started from an editor, per project — what ⌘; L runs again. Module-level
+ *  because it is the repository's, not one pane's: a run from the left split reruns from the right. */
+const lastTestRun = new Map<string, { cwd: string; command: string; reuseKey: string; title: string }>();
+
 const fullDiffCache = new Map<string, { file: FileDiffInfo; lines: number }>();
 const FULL_DIFF_CACHE_LIMIT = 8;
 
@@ -589,6 +606,7 @@ function Breadcrumb({
   loading,
   compare,
   comparingDisk,
+  symbols,
 }: {
   path: string;
   dirty: boolean;
@@ -600,6 +618,8 @@ function Breadcrumb({
   /** The diff on screen is the disk against the buffer, not a git change — named for the same
    *  reason `compare` is. */
   comparingDisk: boolean;
+  /** The symbols the caret is in, after the file name — `SymbolCrumbs`. */
+  symbols?: React.ReactNode;
 }) {
   const t = useT();
   // A scratch tab (`lib/scratchTabs`) has no folders to lead to — its path is `/name` — so where they
@@ -622,6 +642,7 @@ function Breadcrumb({
       {/* The same dot the tab wears in its × slot, so "unsaved" is one mark wherever it shows. */}
       {dirty && <span aria-hidden className="ml-0.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--cf-accent-fill)]" />}
       {loading && <Loader2 size={12} className="ml-0.5 shrink-0 animate-spin" />}
+      {symbols}
       {compare && (
         <span className="ml-1.5 flex min-w-0 items-center gap-1.5">
           <GitCompare size={12} className="shrink-0" />
@@ -953,6 +974,12 @@ export function EditorPane({
   // editor instance and for the same reason: `registerInlineCompletionsProvider` is global.
   useInlineCompletion(editorReady ? monacoRef.current : null);
 
+  // The repository's own ESLint: squiggles, Problems, quick fixes and «Corregir todo» (`useEslint`).
+  useEslint(editorReady ? editorRef.current : null, editorReady ? monacoRef.current : null, {
+    repoPath: project.local_path,
+    projectId: project.id,
+  });
+
   // The last Revisor report's findings as squiggles, in every file it names.
   useReviewerMarkers(editorReady ? monacoRef.current : null, project);
 
@@ -991,6 +1018,23 @@ export function EditorPane({
     repoPath: project.local_path,
     activePath,
     enabled: importCost,
+  });
+
+  // «Ejecutar · Depurar» over each test, its ✓/✗, and why it failed (`useTestLens`); closing JSX
+  // tags, indentation colours and path completion (`useEditorExtras`).
+  const indentRainbow = useEditorDisplayStore((s) => s.indentRainbow);
+  useTestLens(editorReady ? editorRef.current : null, editorReady ? monacoRef.current : null, {
+    repoPath: project.local_path,
+    activePath,
+    packageManager: rootManager.manager ?? "npm",
+    t,
+  });
+  useAutoCloseTags(editorReady ? editorRef.current : null, editorReady ? monacoRef.current : null);
+  useIndentRainbow(editorReady ? editorRef.current : null, editorReady ? monacoRef.current : null, indentRainbow);
+  usePathCompletion(editorReady ? editorRef.current : null, editorReady ? monacoRef.current : null, {
+    repoPath: project.local_path,
+    activePath,
+    t,
   });
 
   usePackageJsonLens(editorReady ? editorRef.current : null, editorReady ? monacoRef.current : null, {
@@ -1637,7 +1681,7 @@ export function EditorPane({
       // edited would start the script *and* open the diff over it.
       const owned = ed
         .getLineDecorations(line)
-        ?.some((d) => d.options.linesDecorationsClassName === "cf-script-glyph");
+        ?.some((d) => /^cf-(script|test)-glyph/.test(d.options.linesDecorationsClassName ?? ""));
       if (owned) return;
       const mark = marksRef.current.find((m) => line >= m.start && line <= m.end);
       if (mark) openPeekRef.current(mark.blockIndex);
@@ -2267,14 +2311,16 @@ export function EditorPane({
       return;
     }
     const root = project.local_path.replace(/[\\/]+$/, "");
+    const opts = {
+      cwd: run.cwd ? `${root}/${run.cwd}` : root,
+      command: run.command,
+      reuseKey: `tests:${path}`,
+      title: run.title,
+    };
+    lastTestRun.set(project.id, opts);
     await useTerminalStore
       .getState()
-      .runCommand(project.id, {
-        cwd: run.cwd ? `${root}/${run.cwd}` : root,
-        command: run.command,
-        reuseKey: `tests:${path}`,
-        title: run.title,
-      })
+      .runCommand(project.id, opts)
       .catch((e: unknown) => pushErrorToast(String(e)));
   };
   const runTestsRef = useRef(runTests);
@@ -2451,6 +2497,8 @@ export function EditorPane({
     installImplementationLens();
     // «▶ Enviar» over the requests of a `.http`/`.rest` file.
     installHttpFileLens();
+    // Merge conflicts tinted in the file, with «Aceptar lo nuestro / lo de ellos / ambos» over each.
+    installConflictLens();
     // Typing or clicking in a pane is what makes it the active group — the same "focus follows
     // the editor you touched" rule VS Code uses to decide where the next file opens.
     editorInstance.onDidFocusEditorWidget(() => onFocusRef.current());
@@ -2461,13 +2509,13 @@ export function EditorPane({
     followViewState(editorInstance);
     // An action with an id rather than `addCommand` with a chord baked in. Still registered on the
     // editor, so it only ever fires with the caret in the code and Monaco swallows it before the
-    // browser or another panel sees it — but the *key* now comes from the shortcut registry via
-    // `installEditorShortcuts`, which is what makes it rebindable like everything else.
+    // browser or another panel sees it — but the *key* comes from the shortcut registry, whose
+    // dispatcher triggers the action by id (`monacoCommand`), which is what makes it rebindable.
     /**
      * Save, as an action on this editor.
      *
-     * No keybinding of its own: the chord comes from the registry through
-     * `installEditorShortcuts`, like every other editor key. What it buys is that a ⌘S pressed with
+     * No keybinding of its own: the chord comes from the registry (the dispatcher triggers it by
+     * id), like every other editor key. What it buys is that a ⌘S pressed with
      * the caret in the code saves *this* pane's file directly, instead of travelling through a
      * store and a guess about which group is active.
      */
@@ -2480,7 +2528,7 @@ export function EditorPane({
      * Word wrap on and off — VS Code's ⌥Z, and the same chord here. It flips the Editor's preference
      * (`editorDisplayStore`) rather than this pane alone, so every split and every window follows.
      *
-     * The chord comes from the registry through `installEditorShortcuts`, like the save above. The
+     * The chord comes from the registry, like the save above. The
      * Monaco keybinding is here as well for one platform's sake: on macOS ⌥Z types `Ω`, which the
      * registry's chords — compared by the character a keystroke produces — can never match, while
      * Monaco resolves the physical key. Moving the chord in settings takes this one off with it
@@ -2661,6 +2709,29 @@ export function EditorPane({
           .catch((e: unknown) => pushErrorToast(String(e)));
       },
     });
+    // VS Code's ⌘Enter / ⌘⇧Enter, as actions of the Editor's panes only (`editor.insertLineBelow`):
+    // in a SQL console or a request body the same key runs the query or sends the request, and an
+    // id those editors do not have lets the key fall through to them.
+    editorInstance.addAction({
+      id: "cf-insert-line-after",
+      label: commandLabel("editor.insertLineBelow"),
+      run: (ed) => ed.trigger("cf-shortcut", "editor.action.insertLineAfter", null),
+    });
+    editorInstance.addAction({
+      id: "cf-insert-line-before",
+      label: commandLabel("editor.insertLineAbove"),
+      run: (ed) => ed.trigger("cf-shortcut", "editor.action.insertLineBefore", null),
+    });
+    // F9: a breakpoint on the caret's line — the same toggle a click in the gutter makes.
+    editorInstance.addAction({
+      id: "cf-toggle-breakpoint",
+      label: commandLabel("editor.toggleBreakpoint"),
+      run: (ed) => {
+        const line = ed.getPosition()?.lineNumber;
+        const path = activeAbsolutePathRef.current;
+        if (line && path) useDebugStore.getState().toggleBreakpoint(path, line);
+      },
+    });
     applyIndentRef.current();
     editorInstance.onDidChangeModel(() => applyIndentRef.current());
     testFileKeyRef.current = editorInstance.createContextKey<boolean>("cfTestFile", false);
@@ -2672,6 +2743,21 @@ export function EditorPane({
       contextMenuGroupId: "1_ai",
       contextMenuOrder: 2,
       run: () => void runTestsRef.current(true),
+    });
+    // ⌘; L — the last run of the two above in this repository, from any file (VS Code's «Rerun Last
+    // Run»). No precondition: it is about the run, not about the file on screen.
+    editorInstance.addAction({
+      id: "cf-run-test-last",
+      label: commandLabel("editor.runTestLast"),
+      run: () => {
+        const project = projectRef.current;
+        const last = lastTestRun.get(project.id);
+        if (!last) return;
+        void useTerminalStore
+          .getState()
+          .runCommand(project.id, last)
+          .catch((e: unknown) => pushErrorToast(String(e)));
+      },
     });
     editorInstance.addAction({
       id: "cf-run-test-file",
@@ -2773,9 +2859,9 @@ export function EditorPane({
     setEditorReady((n) => n + 1);
   };
 
-  // Re-installed on every change to the overrides rather than once at mount: rebinding ⌘D in
-  // settings has to reach an editor that is already open, and the disposable is what takes the
-  // previous handler back out before the next one goes in.
+  // The keys themselves are the dispatcher's (`code` scope). What is left here is taking a key the
+  // user *moved* off Monaco's own table, so the old one stops doing the built-in — re-applied on
+  // every change to the overrides, the disposable taking the previous removals back out.
   const overrides = useShortcutsStore((s) => s.overrides);
   useEffect(() => {
     const monacoInstance = monacoRef.current;
@@ -3122,6 +3208,8 @@ export function EditorPane({
       // Capture-phase, so clicking anywhere in the group — a tab, the breadcrumb, the code —
       // makes it the active one before whatever was clicked handles the event.
       onMouseDownCapture={onFocus}
+      // What ⌘K ⌘← / ⌘K ⌘→ look the group's code up by (`EditorView`).
+      data-editor-group={groupId}
       className={`flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--cf-surface)] ${
         // An inset ring rather than a border, now that the layout is flush: a resting border on
         // every pane would sit against the seam between two of them and draw a second line. The
@@ -3293,6 +3381,14 @@ export function EditorPane({
             // editable file would be the worst possible way to find that invariant had broken.
             compare={viewMode === "diff" ? compare : null}
             comparingDisk={viewMode === "diff" && diskText !== null}
+            symbols={
+              <SymbolCrumbs
+                editor={editorReady && !activeTab.loading && !notice && !showNotebook && (viewMode === "code" || viewMode === "split") ? editorRef.current : null}
+                focused={focused}
+                groupId={groupId}
+                path={activeTab.path}
+              />
+            }
           />
           {activeTab.diskChanged && dirty && (
             <PaneNotice

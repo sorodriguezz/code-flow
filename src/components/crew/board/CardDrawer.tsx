@@ -45,6 +45,7 @@ import { fieldClass } from "../../common/recipes";
 import { money, useCrewStore, useL } from "../state";
 import { RelatedChips } from "../../links/RelatedChips";
 import { HIDE } from "../../links/RelatedPanel";
+import { isImeKey } from "../../chat/chatKeys";
 
 const NO_PROJECTS: never[] = [];
 
@@ -290,7 +291,7 @@ function Criteria({ criteria, onChange }: { criteria: Criterion[]; onChange: (ne
         </AnimatePresence>
       </div>
       <div className="flex gap-1.5">
-        <input value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && add()} placeholder={l("Dado… cuando… entonces…", "Given… when… then…")} className={field} />
+        <input value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && !isImeKey(e) && add()} placeholder={l("Dado… cuando… entonces…", "Given… when… then…")} className={field} />
         <Btn icon={Plus} onClick={add} disabled={!text.trim()} title={l("Añade el criterio (Enter)", "Adds the criterion (Enter)")}>{l("Añadir", "Add")}</Btn>
       </div>
     </section>
@@ -327,7 +328,7 @@ function Subtasks({ parent }: { parent: BacklogItem }) {
         </button>
       ))}
       <div className="flex gap-1.5">
-        <input value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void add()} placeholder={l("Una tarea de esta historia", "A task of this story")} className={field} />
+        <input value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && !isImeKey(e) && void add()} placeholder={l("Una tarea de esta historia", "A task of this story")} className={field} />
         <Btn icon={Plus} onClick={() => void add()} disabled={!text.trim()} title={l("Crea la subtarea en esta historia (Enter)", "Creates the subtask in this story (Enter)")}>{l("Crear", "Create")}</Btn>
       </div>
     </section>
@@ -532,7 +533,7 @@ export function CardDrawer({ cardId }: { cardId: string }) {
                   </button>
                 </Chip>
               ))}
-              <input value={labelText} onChange={(e) => setLabelText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && addLabel()} onBlur={addLabel} placeholder={l("+ etiqueta", "+ label")} title={l("Escribe y pulsa Enter para añadirla", "Type and press Enter to add it")} className={fieldClass({ size: "sm", className: "w-[130px]" })} />
+              <input value={labelText} onChange={(e) => setLabelText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && !isImeKey(e) && addLabel()} onBlur={addLabel} placeholder={l("+ etiqueta", "+ label")} title={l("Escribe y pulsa Enter para añadirla", "Type and press Enter to add it")} className={fieldClass({ size: "sm", className: "w-[130px]" })} />
             </div>
           </section>
 

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { CircleAlert, CircleHelp, Copy, Globe, Pencil, Pin, PinOff, Play, Radio, X } from "lucide-react";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import { Button, iconButtonClass } from "../common/Button";
 import { Checkbox } from "../common/Checkbox";
 import { Select } from "../common/Select";
@@ -285,6 +286,18 @@ export default function NodeInspector({ nodeId, onClose }: { nodeId: string; onC
     };
   }, [inputs, nodeNames, connections, nodeId, nodeOutputs, variables, want]);
 
+  // ⌘Enter (and ⇧⌘Enter) in here test this node — from any of its fields, the code ones included
+  // (`CodeField` declares `flows.code`, which puts these keys ahead of Monaco's own).
+  const root = useRef<HTMLDivElement>(null);
+  const testKey = () => {
+    if (!node || useFlowRunsStore.getState().current[flowId]?.run.status === "running") return false;
+    void (async () => {
+      await useFlowsStore.getState().flush();
+      void useFlowRunsStore.getState().start(flowId, { kind: "step", node: nodeId });
+    })();
+  };
+  useShortcutHandlers({ "flows.run": testKey, "flows.testNode": testKey }, { root });
+
   if (!node || !descriptor) return null;
 
   const isTrigger = descriptor.family === "trigger";
@@ -348,6 +361,7 @@ export default function NodeInspector({ nodeId, onClose }: { nodeId: string; onC
   const status = record?.status;
   return (
     <div
+      ref={root}
       className="absolute inset-2 z-30 flex min-h-0 flex-col overflow-hidden rounded-xl border border-[var(--cf-border)] bg-[var(--cf-surface)] shadow-[var(--cf-shadow)]"
       role="dialog"
       aria-label={node.name}

@@ -17,8 +17,9 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { ContextMenu, type MenuItem } from "../common/ContextMenu";
-import { isViewFind } from "../../lib/useFindShortcut";
-import { isMac } from "../../lib/platform";
+import { useShortcutHandlers } from "../../lib/shortcutHandlers";
+import { isModClick } from "../../lib/keys";
+import { inMonaco } from "./shortcutTargets";
 import {
   arrangeColumns,
   EMPTY_LAYOUT,
@@ -398,23 +399,26 @@ export function ResultGrid({
     setActive(null);
   }, [columns, rows]);
 
-  // ⌘F / Ctrl+F while the grid has focus or the pointer — the result's own search instead of the
-  // webview's, which only sees the rows that happen to be rendered.
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      const root = rootRef.current;
-      if (!root || root.offsetParent === null || !isViewFind(event, isMac())) return;
-      if (!hovered.current && !root.contains(document.activeElement)) return;
-      event.preventDefault();
-      setFind((current) => current ?? { text: "", at: 0 });
-      requestAnimationFrame(() => {
-        findRef.current?.focus();
-        findRef.current?.select();
-      });
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  // ⌘F while the grid has the focus or the pointer — the result's own search instead of the
+  // webview's, which only sees the rows that happen to be rendered. A registered command
+  // (`db.find`) rather than a `window` listener comparing `e.key`, so it can be rebound; declined
+  // inside a code editor, whose find is its own, and anywhere the grid is not what the key is about.
+  useShortcutHandlers(
+    {
+      "db.find": (event) => {
+        const root = rootRef.current;
+        if (!root || inMonaco(event)) return false;
+        if (event.target instanceof Element && event.target.closest(".xterm")) return false;
+        if (!hovered.current && !root.contains(document.activeElement)) return false;
+        setFind((current) => current ?? { text: "", at: 0 });
+        requestAnimationFrame(() => {
+          findRef.current?.focus();
+          findRef.current?.select();
+        });
+      },
+    },
+    { root: rootRef },
+  );
 
   const widthOf = (column: string) => widths[column] ?? DEFAULT_COLUMN_WIDTH;
   // Which columns are drawn, and where — see `lib/db/gridColumns`. `restColumns` scroll and are
@@ -615,7 +619,7 @@ export function ResultGrid({
                 */}
                 <button
                   type="button"
-                  onClick={(e) => onSort?.(column.name, e.shiftKey || e.metaKey || e.ctrlKey)}
+                  onClick={(e) => onSort?.(column.name, e.shiftKey || isModClick(e))}
                   disabled={!onSort}
                   title={onSort ? t("db.sortHint") : column.name}
                   aria-label={column.name}
@@ -719,7 +723,7 @@ export function ResultGrid({
                           // The shortcut for a click that would otherwise only select the cell.
                           // Plain clicks are left alone — see `onFollowForeignKey`.
                           const key = foreignKeys?.get(column.name);
-                          if (!key || !onFollowForeignKey || !(e.metaKey || e.ctrlKey)) return;
+                          if (!key || !onFollowForeignKey || !isModClick(e)) return;
                           e.preventDefault();
                           onFollowForeignKey(key, value);
                         }}
@@ -807,9 +811,15 @@ export function ResultGrid({
     // inside the grid. They are ordered against each other, not against the rest of the app, and
     // left un-isolated they climb into the page's stacking context and paint over whatever chrome
     // sits alongside the panel, the resize seams included.
+    //
+    // Focusable (`tabIndex={-1}`, out of the Tab order) and a shortcut scope of its own: a click on a
+    // cell — a plain `div` — puts the focus here, which is what makes the grid's keys (⌘C on the
+    // picked rows, ⌥←/→ through the pages, ⌘⌫ for NULL) mean the grid and nothing else.
     <div
       ref={rootRef}
-      className="relative isolate flex h-full min-h-0 flex-col overflow-hidden"
+      tabIndex={-1}
+      data-shortcut-scope="db.grid"
+      className="relative isolate flex h-full min-h-0 flex-col overflow-hidden outline-none"
       onPointerEnter={() => {
         hovered.current = true;
       }}
@@ -977,9 +987,14 @@ export function ResultGrid({
                         onPointerDown={(e) => {
                           onSelectRow(row, {
                             range: e.shiftKey,
-                            toggle: e.metaKey || e.ctrlKey,
+                            toggle: isModClick(e),
                           });
-                          if (!e.shiftKey) sweep.start(e, row, e.metaKey || e.ctrlKey);
+                          // The sweep cancels the press's default, focus included: put it on the
+                          // grid by hand, so ⌘C copies the rows just picked.
+                          if (!rootRef.current?.contains(document.activeElement)) {
+                            rootRef.current?.focus({ preventScroll: true });
+                          }
+                          if (!e.shiftKey) sweep.start(e, row, isModClick(e));
                         }}
                         title={t("db.selectRowHint")}
                         // The button *is* the gutter cell — full width, full height, and it owns the
@@ -1153,6 +1168,18 @@ export function CellEditor({
     inputRef.current?.select();
   }, []);
 
+  // ⌘⌫ commits NULL — the one value a text box cannot type. A registered command (`db.setNull`), so
+  // it can be rebound; only while this editor has the focus, which leaves ⌘⌫ to every other field.
+  useShortcutHandlers(
+    {
+      "db.setNull": () => {
+        if (document.activeElement !== inputRef.current) return false;
+        onCommit(null);
+      },
+    },
+    { root: inputRef },
+  );
+
   return (
     <input
       ref={inputRef}
@@ -1167,9 +1194,6 @@ export function CellEditor({
         } else if (e.key === "Escape") {
           e.preventDefault();
           onCancel();
-        } else if ((e.metaKey || e.ctrlKey) && (e.key === "Backspace" || e.key === "Delete")) {
-          e.preventDefault();
-          onCommit(null);
         }
       }}
       className="h-full w-full min-w-0 border-0 bg-[var(--cf-field)] px-0 font-mono text-[12px] text-[var(--cf-text)] outline-none ring-1 ring-inset ring-[var(--cf-accent)]"
