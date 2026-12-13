@@ -9,7 +9,7 @@ let exit: (e: Exit) => void = () => {};
 const opened: Array<{ resolve: (id: string) => void; reject: (e: unknown) => void }> = [];
 const closeTerminal = vi.fn((_id: string) => Promise.resolve());
 const refreshList = vi.fn(() => Promise.resolve());
-const pushSuccessToast = vi.fn();
+const notify = vi.fn();
 
 vi.mock("../lib/tauri/events", () => ({
   onTerminalOutput: (handler: (e: Output) => void) => {
@@ -29,7 +29,13 @@ const marketUpJob = vi.fn((_id: string) => Promise.resolve("s-market"));
 vi.mock("../lib/tauri/containersMarketCommands", () => ({ containersMarketUpJob: (id: string) => marketUpJob(id) }));
 vi.mock("./terminalStore", () => ({ disownTerminalBacklog: vi.fn() }));
 vi.mock("./containersStore", () => ({ useContainersStore: { getState: () => ({ refreshList }) } }));
-vi.mock("./toastStore", () => ({ pushSuccessToast: (text: string) => pushSuccessToast(text) }));
+vi.mock("./notificationStore", () => ({ notify: (input: unknown) => notify(input) }));
+vi.mock("../lib/notifyGaps", () => ({
+  activeWorkspaceId: () => "w1",
+  errorDetail: (e: unknown) => String(e),
+  joinDetail: (...parts: Array<string | null | undefined>) => parts.filter(Boolean).join(" — ") || undefined,
+  viewOnScreen: () => false,
+}));
 
 const { jobBacklog, onJobEnd, useContainersJobsStore } = await import("./containersJobsStore");
 
@@ -46,7 +52,7 @@ describe("a job outlives the page that started it", () => {
     opened.length = 0;
     closeTerminal.mockClear();
     refreshList.mockClear();
-    pushSuccessToast.mockClear();
+    notify.mockClear();
   });
 
   it("keeps what printed before its id was known, and what printed after", async () => {
@@ -64,7 +70,7 @@ describe("a job outlives the page that started it", () => {
     expect(store().jobs[0]).toMatchObject({ sessionId: "s-1", ended: false });
   });
 
-  it("does what it was told when it ends — read the lists again, say so — and is remembered", async () => {
+  it("does what it was told when it ends — read the lists again, file it — and is remembered", async () => {
     const started = store().start("Descargando nginx", pull("nginx:alpine"), { refresh: ["images"], done: "Descargado", runImage: "nginx:alpine", meta: { tag: "nginx:alpine" } });
     await settle();
     opened[0].resolve("s-2");
@@ -73,11 +79,13 @@ describe("a job outlives the page that started it", () => {
 
     expect(store().jobs[0]).toMatchObject({ ended: true, code: 0 });
     expect(refreshList).toHaveBeenCalledWith("docker", "images");
-    expect(pushSuccessToast).toHaveBeenCalledWith("Descargado");
+    expect(notify).toHaveBeenCalledWith(
+      expect.objectContaining({ source: "containers", status: "success", titleKey: "notifications.gaps.containerJobDone", params: { what: "Descargado" }, target: { view: "containers" } }),
+    );
     expect(store().history[0]).toMatchObject({ kind: "pull", runtime: "docker", code: 0, meta: { tag: "nginx:alpine" } });
   });
 
-  it("a failure reads the lists again but says nothing good", async () => {
+  it("a failure reads the lists again and is filed as one", async () => {
     const started = store().start("Levantando tienda", { kind: "composeUp", runtime: "docker", context: null, target: "tienda" }, { refresh: ["containers"], done: "Levantado" });
     await settle();
     opened[0].resolve("s-3");
@@ -86,7 +94,8 @@ describe("a job outlives the page that started it", () => {
 
     expect(store().jobs[0]).toMatchObject({ ended: true, code: 1 });
     expect(refreshList).toHaveBeenCalledWith("docker", "containers");
-    expect(pushSuccessToast).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ status: "error", titleKey: "notifications.gaps.containerJobFailed", detail: "exit 1" }));
   });
 
   it("an end heard before the id arrived still ends it", async () => {

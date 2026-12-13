@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { invoke } from "@tauri-apps/api/core";
 import { isMainWindow } from "../lib/windowIdentity";
 
 /**
@@ -8,10 +9,14 @@ import { isMainWindow } from "../lib/windowIdentity";
  * coloured paper, laid out by hand. Two rules shape where this lives:
  *
  * - **The main window only.** The overlay is mounted by `App`, and `toggle` refuses anywhere else.
- * - **Nothing the models can read.** The notes are kept in this window's `localStorage` and nowhere
- *   else: not in the settings table (the chat's app gateway can read any key there with
- *   `get_setting`), not in a repository, not in any context the AI is handed. Nothing in the backend
- *   knows they exist.
+ * - **Nothing the models can read.** The notes are worked on from this window's `localStorage`: not
+ *   in the settings table (the chat's app gateway can read any key there with `get_setting`), not in
+ *   a repository, not in any context the AI is handed.
+ *
+ * Each write is also mirrored to a table of its own (`postits.rs`), blocked from the chat's
+ * `app_call` and from the phone, only so the notes travel with the backup (2026-12-12): a restored
+ * or new computer arrived without them. At startup the database's copy wins when they differ —
+ * that is a restore having happened — and a board that was never mirrored is mirrored then.
  */
 
 export interface Postit {
@@ -143,12 +148,22 @@ function readStored(): Stored {
 
 let timer: ReturnType<typeof setTimeout> | null = null;
 
+const inTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+/** The backup's copy. Fire and forget: the board works from `localStorage` whatever this answers. */
+function mirror(json: string) {
+  if (!inTauri() || !isMainWindow()) return;
+  invoke("postits_save", { data: json }).catch(() => {});
+}
+
 function write(state: Stored) {
+  const json = JSON.stringify({ notes: state.notes, colorSeq: state.colorSeq });
   try {
-    localStorage.setItem(POSTITS_STORAGE_KEY, JSON.stringify({ notes: state.notes, colorSeq: state.colorSeq }));
+    localStorage.setItem(POSTITS_STORAGE_KEY, json);
   } catch {
     // A full or unavailable store loses the last few keystrokes, never the app.
   }
+  mirror(json);
 }
 
 /** Writes are batched: a burst of typing is one write, not one per key. */
@@ -256,3 +271,38 @@ if (typeof window !== "undefined") {
   window.addEventListener("pagehide", flushPostits);
   window.addEventListener("beforeunload", flushPostits);
 }
+
+/**
+ * Lines the window's board up with the database's at startup. The two only differ after a restore
+ * (the backup brought its board back) or on the first start of a build that mirrors, so: a row that
+ * differs replaces the board, and no row at all means this board was never mirrored — it is then.
+ * Skipped if the person already started editing, whose keystrokes win over anything.
+ */
+export async function syncPostitsWithDatabase(): Promise<void> {
+  if (!inTauri() || !isMainWindow()) return;
+  const before = usePostitsStore.getState();
+  const local = JSON.stringify({ notes: before.notes, colorSeq: before.colorSeq });
+  let stored: string | null = null;
+  try {
+    stored = await invoke<string | null>("postits_load");
+  } catch {
+    return;
+  }
+  const now = usePostitsStore.getState();
+  if (timer || now.notes !== before.notes) return;
+  if (stored === null) {
+    if (before.notes.length > 0) mirror(local);
+    return;
+  }
+  const parsed = parsePostits(stored);
+  const canonical = JSON.stringify(parsed);
+  if (canonical === local) return;
+  usePostitsStore.setState({ notes: parsed.notes, colorSeq: parsed.colorSeq });
+  try {
+    localStorage.setItem(POSTITS_STORAGE_KEY, canonical);
+  } catch {
+    // The board in memory is right; the next write tries again.
+  }
+}
+
+void syncPostitsWithDatabase();

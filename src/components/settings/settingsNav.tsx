@@ -205,11 +205,25 @@ export function RailSection({
  * block but the first. For panes that keep together what is read together — General's preferences,
  * its help and updates — rather than giving every block a pane of its own.
  */
-export function PaneBlock({ title, hint, children }: { title: string; hint?: ReactNode; children: ReactNode }) {
+export function PaneBlock({
+  title,
+  hint,
+  action,
+  children,
+}: {
+  title: string;
+  hint?: ReactNode;
+  /** Beside the heading, on the right: a «Restablecer», say. */
+  action?: ReactNode;
+  children: ReactNode;
+}) {
   return (
     <div className="mt-5 border-t border-[var(--cf-border)] pt-4 first:mt-0 first:border-t-0 first:pt-0">
       {/* Without a hint under it, the heading keeps the gap the hint would have left. */}
-      <h3 className={`text-[13px] font-semibold text-[var(--cf-text)] ${hint ? "mb-1" : "mb-2.5"}`}>{title}</h3>
+      <div className={`flex items-center justify-between gap-3 ${hint ? "mb-1" : "mb-2.5"}`}>
+        <h3 className="text-[13px] font-semibold text-[var(--cf-text)]">{title}</h3>
+        {action}
+      </div>
       {hint && <p className="mb-3 max-w-[62ch] text-[12px] leading-snug text-[var(--cf-text-muted)]">{hint}</p>}
       {children}
     </div>

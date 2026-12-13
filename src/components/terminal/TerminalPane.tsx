@@ -37,6 +37,7 @@ import { isModClick } from "../../lib/keys";
 import { ensureTerminalPrefsLoaded, terminalFontFamily, useTerminalPrefsStore, type TerminalPrefs } from "../../state/terminalPrefsStore";
 import { useFontStore } from "../../state/fontStore";
 import { notify } from "../../state/notificationStore";
+import { terminalOpenAction } from "../../state/terminalAgentStore";
 import { useUiStore } from "../../state/uiStore";
 import { useWorkspaceStore } from "../../state/workspaceStore";
 import { pushSuccessToast } from "../../state/toastStore";
@@ -551,12 +552,14 @@ export function TerminalPane({
       source: "terminal",
       workspaceId: useWorkspaceStore.getState().workspaceOfProject(owner.projectId),
       target: { projectId: owner.projectId },
+      // The dock is no view a target can name: the button brings this very shell back.
+      actions: [terminalOpenAction(owner.projectId, sessionId)],
       titleKey: failed ? "notifications.terminalFailed" : "notifications.terminalDone",
       params: { name: owner.title, time: formatDuration(done.ms), code: done.exit ?? "?" },
       status: failed ? "error" : "success",
       detail: done.command ? (done.command.length > 120 ? `${done.command.slice(0, 120)}…` : done.command) : undefined,
     });
-  }, []);
+  }, [sessionId]);
 
   /** Everything the pane holds, as text — what "Save output…" writes and the restore keeps. */
   const allText = useCallback(() => (termRef.current ? bufferText(termRef.current.buffer.active) : ""), []);

@@ -17,6 +17,7 @@ import { boardLabelKey } from "../lib/boardLabel";
 import { isCancellation, newRunId, useAiRunStore } from "./aiRunStore";
 import { translate } from "./languageStore";
 import { pushErrorToast, useToastStore } from "./toastStore";
+import { useUiStore } from "./uiStore";
 import { notify } from "./notificationStore";
 import type { TranslationKey } from "../lib/i18n/translations";
 import { useWorkspaceStore } from "./workspaceStore";
@@ -1623,6 +1624,8 @@ async function runFor(session: RunSession, stage: WorkItemReviewStage, storyText
       // a notification that doesn't name the story is no use to someone who set three aside.
       detail: session.title,
       workspaceId: session.workspaceId,
+      // The cards landed in front of the user: a record, not a second announcement.
+      seenHere: onScreen && reviewTabOnScreen(),
     });
   } catch (e: unknown) {
     // A stopped run is not a failure: nothing was written, and the previous answer is still on
@@ -1633,7 +1636,8 @@ async function runFor(session: RunSession, stage: WorkItemReviewStage, storyText
     if (!isCancellation(e)) {
       // The toast only where there is a screen to put it on. The notification always — for a run
       // the user walked away from, that is the only way they learn it failed.
-      if (store().sessionId === session.id) pushErrorToast(parseClaudeError(String(e)).message);
+      const watching = store().sessionId === session.id && reviewTabOnScreen();
+      if (watching) pushErrorToast(parseClaudeError(String(e)).message);
       notify({
         source: "review",
         titleKey: "notifications.huFailed",
@@ -1641,6 +1645,8 @@ async function runFor(session: RunSession, stage: WorkItemReviewStage, storyText
         status: "error",
         detail: session.title,
         workspaceId: session.workspaceId,
+        // The toast was the answer; the row is the record.
+        seenHere: watching,
       });
     }
   } finally {
@@ -1784,4 +1790,11 @@ export function criterionText(criterion: CriterionProposal): string {
 /** Whether a proposal rewrites one of the story's own criteria, which the screen colours. */
 export function isRewrite(criterion: CriterionProposal, criteriaCount: number): boolean {
   return criterion.replaces > 0 && criterion.replaces <= criteriaCount;
+}
+
+/** The review tab of the stories section is what the window shows, with the window visible. */
+function reviewTabOnScreen(): boolean {
+  if (typeof document !== "undefined" && document.visibilityState !== "visible") return false;
+  const ui = useUiStore.getState();
+  return !ui.settingsOpen && ui.activeView === "stories" && ui.storiesMode === "review";
 }

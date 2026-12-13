@@ -1,6 +1,8 @@
 import { defineShortcuts } from "../shortcutTypes";
 import { useTerminalStore } from "../../state/terminalStore";
 import { usePostitsStore } from "../../state/postitsStore";
+import { answerWaitingNotice, dismissAllNotices, openLastNotice } from "../noticeCommands";
+import { togglePresentation } from "../noticePresentation";
 
 /**
  * The shell (tab strip, rail, status bar, cheat sheet)'s commands. See `lib/shortcuts.ts` for the core ones and `lib/shortcutTypes.ts`
@@ -38,6 +40,60 @@ export const SHELL_SHORTCUTS = defineShortcuts([
     scope: "global",
     label: { es: "Notificaciones", en: "Notifications" },
     defaultChord: "Mod+Alt+N",
+  },
+  {
+    // Focus mode: the bell keeps recording, nothing interrupts except what is waiting on the user.
+    // Registered by the bell (`NotificationBell`), like the panel above.
+    id: "shell.notificationsFocus",
+    group: "panels",
+    scope: "global",
+    label: { es: "Modo concentración", en: "Focus mode" },
+    defaultChord: "Mod+Alt+Shift+N",
+  },
+  {
+    // The floating notices (2026-12-12, Ajustes › Notificaciones). ⌥⌘⇧ like focus mode beside them;
+    // X for close. What waits on an answer stays: closing it would lose the question.
+    id: "notices.dismissAll",
+    group: "panels",
+    scope: "global",
+    label: { es: "Cerrar todos los avisos", en: "Close all notices" },
+    defaultChord: "Mod+Alt+Shift+X",
+    run: () => dismissAllNotices(),
+  },
+  {
+    // What the newest notification is about, card on screen or not.
+    id: "notices.openLast",
+    group: "panels",
+    scope: "global",
+    label: { es: "Abrir el último aviso", en: "Open the latest notice" },
+    defaultChord: "Mod+Alt+Shift+G",
+    run: () => openLastNotice(),
+  },
+  {
+    // Answering is unbound until the user binds it: a stray chord must never approve something.
+    id: "notices.approve",
+    group: "panels",
+    scope: "global",
+    label: { es: "Aprobar lo que espera", en: "Approve what is waiting" },
+    defaultChord: null,
+    run: () => answerWaitingNotice(true),
+  },
+  {
+    id: "notices.reject",
+    group: "panels",
+    scope: "global",
+    label: { es: "Rechazar lo que espera", en: "Reject what is waiting" },
+    defaultChord: null,
+    run: () => answerWaitingNotice(false),
+  },
+  {
+    // Presentation mode: notices say their title only. H for hide.
+    id: "notices.presentation",
+    group: "panels",
+    scope: "global",
+    label: { es: "Modo presentación de avisos", en: "Notice presentation mode" },
+    defaultChord: "Mod+Alt+Shift+H",
+    run: () => togglePresentation(),
   },
   {
     // The bottom dock's «Servicios» panel — the status bar's running-services badge, from the

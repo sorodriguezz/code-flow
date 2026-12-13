@@ -90,8 +90,9 @@ import { FileHistoryModal } from "./FileHistoryModal";
 import { fileStatusColor, fileStatusLabelKey, fileStatusLetter } from "../../lib/fileStatus";
 import { buildFileTree, type FileTreeNode } from "../../lib/buildFileTree";
 import { splitPath } from "../../lib/splitPath";
-import { translate, useLanguageStore, useT } from "../../state/languageStore";
+import { useLanguageStore, useT } from "../../state/languageStore";
 import { notify } from "../../state/notificationStore";
+import { viewOnScreen } from "../../lib/notifyOnScreen";
 import { ConflictsBanner } from "./ConflictsBanner";
 import { SecretScanModal } from "./SecretScanModal";
 import { useUiStore } from "../../state/uiStore";
@@ -2088,9 +2089,10 @@ export function ChangesPanel({
  *
  * It used to say nothing: the message appeared in the box of the repository it was for, which is
  * exactly the one the user had left while the model thought (user, 2026-11-05: «al generar commit
- * con IA y me pongo en otro repositorio no avisa»). So it is filed in the notification centre —
- * which leads back to that repository's Changes — and, when another repository is on screen, also
- * said as a toast with the way back. On the repository itself the box filling in is the news.
+ * con IA y me pongo en otro repositorio no avisa»). So it is filed in the notification centre, whose
+ * card leads back to that repository's Changes. On the repository itself, on screen, the box filling
+ * in is the news: the row is only a record. (It used to add a toast with the way back as well — two
+ * cards for one event.)
  */
 function announceCommitMessage(repoPath: string, workspaceId: string | null, status: "success" | "error"): void {
   const repo = repoDisplayName(repoPath);
@@ -2102,26 +2104,8 @@ function announceCommitMessage(repoPath: string, workspaceId: string | null, sta
     detail: repo,
     workspaceId: where?.workspaceId ?? workspaceId,
     target: where ? { projectId: where.projectId, view: "changes" } : undefined,
+    seenHere: useRepoStore.getState().repoPath === repoPath && viewOnScreen("changes"),
   });
-  if (useRepoStore.getState().repoPath === repoPath) return;
-  useToastStore.getState().pushToast(
-    translate(status === "success" ? "changes.commitMessageReadyIn" : "changes.commitMessageFailedIn", { repo }),
-    status === "success" ? "success" : "error",
-    where
-      ? {
-          action: {
-            label: translate("changes.backToRepo", { repo }),
-            run: () => {
-              void useWorkspaceStore
-                .getState()
-                .focusProject(where.workspaceId, where.projectId)
-                .then(() => useUiStore.getState().setActiveView("changes"));
-            },
-          },
-          lifetimeMs: 10_000,
-        }
-      : undefined,
-  );
 }
 
 function projectAt(repoPath: string): { workspaceId: string; projectId: string } | null {

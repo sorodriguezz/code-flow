@@ -9,7 +9,7 @@ import { chipClass, fieldClass } from "../common/recipes";
 import { DateField } from "../common/DateField";
 import { useT } from "../../state/languageStore";
 import { useWorkspaceStore } from "../../state/workspaceStore";
-import { pushErrorToast, pushSuccessToast } from "../../state/toastStore";
+import { pushErrorToast, pushInfoToast, pushSuccessToast } from "../../state/toastStore";
 import {
   aiMemoryConfirm,
   aiMemoryCreate,
@@ -560,7 +560,7 @@ export function AiMemorySettings() {
       // The same title was already there: say what became of it rather than pretend it is new.
       if (outcome === "approved") pushSuccessToast(t("memory.approvedExisting", { title: memory.title }));
       else if (outcome === "updated") pushSuccessToast(t("memory.updated", { title: memory.title }));
-      else if (outcome === "already_known") pushSuccessToast(t("memory.alreadyKnown", { title: memory.title }));
+      else if (outcome === "already_known") pushInfoToast(t("memory.alreadyKnown", { title: memory.title }));
     });
   };
 

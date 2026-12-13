@@ -20,6 +20,7 @@ import { useSharedRunStore, useSeatOf } from "../../../state/sharedRunStore";
 import { useAgentsStore } from "../../../state/agentsStore";
 import { confirmAction } from "../../../state/confirmStore";
 import { pushErrorToast, pushSuccessToast } from "../../../state/toastStore";
+import { translate } from "../../../state/languageStore";
 import { isOnline } from "../../../state/sharedChatStore";
 import { engineName } from "../../../lib/sharedChat";
 import type { TeamRunState } from "../../../types/team";
@@ -95,7 +96,7 @@ export function RunShareControls({ state }: { state: TeamRunState }) {
   const invite = async () => {
     try {
       const link = await useSharedRunStore.getState().invite(view.session.id);
-      await copy(link, l("Link de invitación copiado (un solo uso)", "Invitation link copied (single use)"));
+      await copy(link, translate("toast.collab.inviteCopied"));
     } catch (e) {
       pushErrorToast(String(e));
     }
@@ -192,7 +193,7 @@ function ShareRunDialog({ state, onClose }: { state: TeamRunState; onClose: () =
       await project.ensureKey();
       const made = await useSharedRunStore.getState().share({ runId: state.run.id, projectUrl: project.url.trim(), nick: nick.trim(), seats: picked });
       setLink(made);
-      await copy(made, l("Link de invitación copiado (un solo uso)", "Invitation link copied (single use)"));
+      await copy(made, translate("toast.collab.inviteCopied"));
     } catch (e) {
       pushErrorToast(String(e));
     } finally {
@@ -223,7 +224,7 @@ function ShareRunDialog({ state, onClose }: { state: TeamRunState; onClose: () =
           <div className="flex items-center gap-2 rounded-[9px] border border-[var(--cf-border)] bg-[var(--cf-sunken)] px-2.5 py-1.5 font-mono text-[11px]">
             <Link2 className="h-3.5 w-3.5 shrink-0" />
             <span className="min-w-0 flex-1 truncate">{link}</span>
-            <Btn small onClick={() => void copy(link, l("Copiado", "Copied"))}>{l("Copiar", "Copy")}</Btn>
+            <Btn small onClick={() => void copy(link, translate("common.copied"))}>{l("Copiar", "Copy")}</Btn>
           </div>
         </div>
       ) : (
@@ -264,7 +265,7 @@ function ShareRunDialog({ state, onClose }: { state: TeamRunState; onClose: () =
           <button
             type="button"
             className="self-start text-[11.5px] text-[var(--cf-accent)] hover:underline"
-            onClick={() => void collabInstallSql().then((sql) => copy(sql, l("SQL copiado: córrelo en el SQL editor del proyecto (se puede repetir)", "SQL copied: run it in the project's SQL editor (safe to repeat)")))}
+            onClick={() => void collabInstallSql().then((sql) => copy(sql, translate("toast.collab.sqlCopiedRepeat")))}
           >
             {l("Copiar el SQL de colaboración (versión 3)", "Copy the collaboration SQL (version 3)")}
           </button>
@@ -299,7 +300,7 @@ function SeatsDialog({ sessionId, state, seats, onClose }: { sessionId: string; 
     setBusy(true);
     try {
       await useSharedRunStore.getState().setSeats(sessionId, picked);
-      pushSuccessToast(l("Puestos actualizados", "Seats updated"));
+      pushSuccessToast(translate("toast.crew.seatsUpdated"));
       onClose();
     } catch (e) {
       pushErrorToast(String(e));

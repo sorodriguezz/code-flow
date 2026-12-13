@@ -38,6 +38,7 @@ import { chooseAction, confirmAction } from "./confirmStore";
 import { promptAction } from "./promptStore";
 import { translate, useLanguageStore } from "./languageStore";
 import { notify } from "./notificationStore";
+import { humanizeRaw } from "../lib/rawErrors";
 import { pushErrorToast, pushSuccessToast } from "./toastStore";
 import { useWorkspaceStore } from "./workspaceStore";
 import { registerIslandApp } from "../lib/islandSync";
@@ -368,7 +369,6 @@ export const useFlowsStore = create<FlowsState>((set, get) => {
           else delete next[flowId];
           return { aiByFlow: next };
         });
-      const stillHere = () => get().workspaceId === workspaceId;
       try {
         const notes = Object.fromEntries(
           get().catalog.map((descriptor) => [descriptor.typeId, translate(`flows.nodeDesc.${descriptor.typeId}` as TranslationKey)]),
@@ -394,13 +394,14 @@ export const useFlowsStore = create<FlowsState>((set, get) => {
       } catch (error) {
         settle(null);
         if (!isCancellation(error)) {
-          if (stillHere()) pushErrorToast(String(error));
+          // One card, not a toast as well: building takes long enough to have walked away.
+          const said = humanizeRaw(String(error).trim().split("\n")[0] ?? "", useLanguageStore.getState().language === "es");
           notify({
             source: "flows",
             titleKey: "notifications.flowBuildFailed",
             target: { view: "flows" },
             status: "error",
-            detail: flowName,
+            detail: said ? `${flowName} — ${said.length > 160 ? `${said.slice(0, 159)}…` : said}` : flowName,
             workspaceId,
           });
         }

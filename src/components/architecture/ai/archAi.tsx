@@ -22,6 +22,8 @@ import { useArchitectureViewStore } from "../../../state/architectureViewStore";
 import { isCancellation, newRunId, useAiRunStore } from "../../../state/aiRunStore";
 import { translate, useLanguageStore, useT } from "../../../state/languageStore";
 import { pushErrorToast, pushSuccessToast } from "../../../state/toastStore";
+import { notify } from "../../../state/notificationStore";
+import { errorDetail, joinDetail, viewOnScreen } from "../../../lib/notifyGaps";
 import { Markdown } from "../../common/Markdown";
 import { QuestionCard } from "../../chat/QuestionCard";
 import { ThinkingOrb } from "../../common/ThinkingOrb";
@@ -64,6 +66,18 @@ export const useArchAskStore = create<AskState>((set) => ({
   setRunning: (docId, runId) => set((s) => ({ running: { ...s.running, [docId]: runId } })),
 }));
 
+/** Where an answer about `docId` is read, and whether the person is reading that document now. */
+function archNotice(docId: string, title: string, workspaceId: string | null) {
+  return {
+    source: "diagrams" as const,
+    workspaceId,
+    detail: title || undefined,
+    target: { view: "architecture" as const },
+    key: `archAsk:${docId}`,
+    seenHere: viewOnScreen("architecture") && useArchitectureStore.getState().draft?.id === docId,
+  };
+}
+
 /** Sends one turn. The person's words go into the thread first, the answer after, both by document. */
 export async function askArchitecture(model: ArchModel, action: ArchAiActionId, question: string): Promise<void> {
   const store = useArchitectureStore.getState();
@@ -103,8 +117,13 @@ export async function askArchitecture(model: ArchModel, action: ArchAiActionId, 
     const { text: withoutBlocks, changes, doc } = splitAnswer(raw);
     const { text, questions } = splitQuestions(withoutBlocks);
     useArchAskStore.getState().push(docId, { role: "assistant", text, action, questions, changes, patchBase: changes.length ? draft.text : undefined, doc });
+    notify({ ...archNotice(docId, title, store.workspaceId), titleKey: "notifications.gaps.archAnswerReady", status: "success" });
   } catch (error) {
-    if (!isCancellation(error)) pushErrorToast(String(error));
+    if (!isCancellation(error)) {
+      const notice = archNotice(docId, title, store.workspaceId);
+      if (notice.seenHere) pushErrorToast(String(error));
+      notify({ ...notice, titleKey: "notifications.gaps.archAnswerFailed", detail: joinDetail(title, errorDetail(error)), status: "error" });
+    }
   } finally {
     useAiRunStore.getState().finish(runId);
     useArchAskStore.getState().setRunning(docId, undefined);

@@ -38,7 +38,7 @@ import {
   skipChainStep,
   upsertChainTemplate,
 } from "../lib/tauri/commands";
-import { AUTO_RESUME_QUOTA_KEY, isEnginePause, quotaResumeAt } from "../lib/chainPause";
+import { AUTO_RESUME_QUOTA_KEY, isEnginePause, isReviewerStop, quotaResumeAt } from "../lib/chainPause";
 import {
   approveHybridPlan,
   createHybridTask,
@@ -51,9 +51,18 @@ import { deleteWithUndo } from "../lib/undoableDelete";
 import { useAgentsStore } from "./agentsStore";
 import { newRunId, useAiRunStore } from "./aiRunStore";
 import { translate } from "./languageStore";
-import { notify } from "./notificationStore";
+import {
+  notify,
+  reconcileNotifications,
+  registerNotificationAction,
+  resolveNotification,
+  useNotificationStore,
+  type NotificationAction,
+  type NotificationTarget,
+} from "./notificationStore";
 import { pushErrorToast, useToastStore } from "./toastStore";
 import { useWorkspaceStore } from "./workspaceStore";
+import type { TranslationKey } from "../lib/i18n/translations";
 import type {
   AgentChain,
   AgentChainStep,
@@ -130,8 +139,8 @@ interface ChainState {
    * status bar, which is the app's single answer to "is anything waiting on me?" — and a gate is a
    * plan that has *stopped*. Scoped like the rest, a plan parked in workspace A vanished from that
    * bar the moment the user looked at B, and when it was the only row the indicator unmounted
-   * altogether. Nothing else would have said so either: a gate deliberately files no notification,
-   * because it is a state to be resolved rather than an event that happened.
+   * altogether. Each gate is also an `action` row in the notification centre (`syncGateRows`),
+   * resolved when the gate clears by any path — this list is what both read.
    *
    * Read whole from the backend rather than filtered out of `chains`, since `chains` holds one
    * workspace by construction. Deliberately **not** cleared by `setWorkspace`.
@@ -498,6 +507,10 @@ export const useChainStore = create<ChainState>((set, get) => ({
     if (seq !== gatesSeq) return;
     if (gates) set({ gatedChains: gates });
     if (parked) set({ parkedChains: parked });
+    if (isMainWindow()) {
+      if (gates) syncGateRows(gates);
+      if (parked) syncParkedRows(parked);
+    }
   },
 
   reloadChains: async () => {
@@ -841,6 +854,7 @@ export const useChainStore = create<ChainState>((set, get) => ({
     // work whose plan is gone.
     const orphaned = await deleteChain(chainId);
     if (orphaned.length > 0) useAgentsStore.getState().forget(orphaned);
+    resolveChainRows(chainId);
     set((s) => {
       const { [chainId]: _dropped, ...stepsByChain } = s.stepsByChain;
       const { [chainId]: _droppedBriefs, ...briefsByChain } = s.briefsByChain;
@@ -1045,6 +1059,152 @@ function adoptDetail(detail: ChainDetail, startedIn: string | null, set: SetStat
   );
 }
 
+// ------------------------------------------------------------------------------- notifications
+//
+// What waits on the person — a gate, a pause on the engine, a reviewer that stopped the loop — is an
+// `action` row (a spent quota, which may resume by itself, a `warning`), filed from the two
+// cross-workspace lists `refreshGates` reads: every local transition and every phone's
+// (`state:invalidate` → `reloadChains`) ends in that read, so a gate approved anywhere leaves the bell
+// through the same `reconcile`. Main window only.
+
+const GATE_PREFIX = "chainGate:";
+/** Stopped by the reviewer: accept, one more lap, or stop. */
+const STOPPED_PREFIX = "chainStopped:";
+/** Parked on an engine the person has to fix: signed out, no CLI, local model down. */
+const ENGINE_PREFIX = "chainEngine:";
+/** Parked on a spent quota — not blocked on the person when the automatic resume is armed. */
+const QUOTA_PREFIX = "chainQuota:";
+/** How long a quota pause must last before it is said: a backup provider usually takes the step
+ *  within a beat (`afterQuotaPark`), and that one is not news. */
+const QUOTA_SETTLE_MS = 5_000;
+
+const gateKey = (gate: GatedChain) => `${GATE_PREFIX}${gate.chain_id}:${gate.step_id ?? ""}`;
+
+/** Gate keys and parked chains as the last read had them; `null` before the first read. A wait seen
+ *  at the first read is filed only when nothing was ever filed for it — it may have been answered
+ *  in a previous session, and opening the app is not news. */
+let knownGates: Set<string> | null = null;
+let knownParked: Map<string, string> | null = null;
+
+function hasRow(key: string): boolean {
+  return useNotificationStore.getState().items.some((item) => item.key === key);
+}
+
+function chainTarget(chainId: string, projectId: string): NotificationTarget {
+  return { view: "agents", projectId: projectId || undefined, select: { kind: "chain", id: chainId } };
+}
+
+function syncGateRows(gates: GatedChain[]): void {
+  registerChainActions();
+  const live = gates.map(gateKey);
+  gates.forEach((gate, index) => {
+    const key = live[index];
+    const fresh = knownGates ? !knownGates.has(key) : !hasRow(key);
+    if (!fresh) return;
+    // Only an ordinary plan's gate is a plain "go on"; a story run's plan and a hybrid run's are
+    // reviewed in their own dialog, with choices a button cannot make.
+    const plain = !gate.kind || gate.kind === "chain";
+    const actions: NotificationAction[] = [{ id: "follow", labelKey: "notifications.needs.review", primary: true }];
+    if (plain) {
+      actions.push({
+        id: "chainGateApprove",
+        labelKey: "notifications.needs.approve",
+        data: { chainId: gate.chain_id, stepId: gate.step_id ?? "" },
+        phone: { kind: "chainGate", id: gate.chain_id, gate: gate.step_id || undefined, approve: true },
+      });
+    }
+    notify({
+      source: "agents",
+      // The chain's own home (see `GatedChain.workspace_id`), not the step's repository's.
+      workspaceId: gate.workspace_id,
+      titleKey: "notifications.needs.chainGate",
+      detail: gate.title || gate.goal,
+      status: "action",
+      key,
+      target: chainTarget(gate.chain_id, gate.project_id),
+      actions,
+    });
+  });
+  knownGates = new Set(live);
+  reconcileNotifications(GATE_PREFIX, live);
+}
+
+function parkedKey(parked: ParkedChain): string {
+  if (isReviewerStop(parked.reason)) return `${STOPPED_PREFIX}${parked.chain_id}`;
+  if (parked.reason === "chain.pausedQuota") return `${QUOTA_PREFIX}${parked.chain_id}`;
+  return `${ENGINE_PREFIX}${parked.chain_id}`;
+}
+
+function fileParked(parked: ParkedChain): void {
+  const key = parkedKey(parked);
+  const quota = key.startsWith(QUOTA_PREFIX);
+  const titleKey = isReviewerStop(parked.reason)
+    ? "notifications.needs.chainStopped"
+    : quota
+      ? "notifications.needs.chainQuota"
+      : parked.reason === "chain.pausedAuth"
+        ? "notifications.needs.chainSignIn"
+        : "notifications.needs.chainEngine";
+  const name = parked.title || parked.goal;
+  const why = isReviewerStop(parked.reason) || isEnginePause(parked.reason) ? translate(parked.reason as TranslationKey) : "";
+  notify({
+    source: "agents",
+    workspaceId: parked.workspace_id,
+    titleKey,
+    detail: why ? `${name} — ${why}` : name,
+    status: quota ? "warning" : "action",
+    key,
+    target: chainTarget(parked.chain_id, parked.project_id),
+    actions: [{ id: "follow", labelKey: "notifications.needs.review", primary: true }],
+  });
+}
+
+function syncParkedRows(parked: ParkedChain[]): void {
+  const previous = knownParked;
+  for (const entry of parked) {
+    const key = parkedKey(entry);
+    const fresh = previous ? previous.get(entry.chain_id) !== entry.reason : !hasRow(key);
+    if (!fresh) continue;
+    if (key.startsWith(QUOTA_PREFIX) && previous) {
+      setTimeout(() => {
+        const still = useChainStore.getState().parkedChains.some((p) => p.chain_id === entry.chain_id && p.reason === entry.reason);
+        if (still) fileParked(entry);
+      }, QUOTA_SETTLE_MS);
+    } else {
+      fileParked(entry);
+    }
+  }
+  knownParked = new Map(parked.map((entry) => [entry.chain_id, entry.reason]));
+  const live = parked.map(parkedKey);
+  reconcileNotifications(STOPPED_PREFIX, live);
+  reconcileNotifications(ENGINE_PREFIX, live);
+}
+
+/** A deleted chain stops waiting on anyone. */
+function resolveChainRows(chainId: string): void {
+  for (const item of useNotificationStore.getState().items) {
+    const key = item.key;
+    if (!key || item.status !== "action" || item.resolvedAt !== undefined) continue;
+    if (key.startsWith(`${GATE_PREFIX}${chainId}:`) || key === `${STOPPED_PREFIX}${chainId}` || key === `${ENGINE_PREFIX}${chainId}`) {
+      resolveNotification(key);
+    }
+  }
+}
+
+let chainActionsRegistered = false;
+
+function registerChainActions(): void {
+  if (chainActionsRegistered) return;
+  chainActionsRegistered = true;
+  registerNotificationAction("chainGateApprove", async (_item, action) => {
+    const chainId = action.data?.chainId;
+    if (!chainId) return;
+    // `""` sends the message frozen at the gate, as the detail pane's approve does untouched; the
+    // step goes with it as the precondition, so a gate that moved on is refused, not forced.
+    await useChainStore.getState().approve(chainId, "", action.data?.stepId || undefined);
+  });
+}
+
 /** Buckets the workspace-wide load by chain. The backend already ordered it by chain then step
  * index, so each bucket comes out in step order. */
 function groupBriefs(briefs: ChainStepBrief[]): Record<string, ChainStepBrief[]> {
@@ -1180,12 +1340,8 @@ async function settleStep(
   // "agent task finished" through `agentsStore`, but a ten-step chain is the longest-running thing
   // in the app and "they are all done" is the only one of those eleven notifications the user was
   // actually waiting for. `aborted` is the user's own stop, so it stays silent like every other
-  // cancelled run; `gated` and an ordinary `paused` are still in flight and say nothing yet.
-  //
-  // The exception is a plan the engine could not run (quota, sign-in, missing CLI): it parks and
-  // waits for the user, mid-plan, with the user usually elsewhere — the one pause nobody is watching
-  // arrive. Said once, like the end of the plan.
-  const enginePause = chain?.status === "paused" && isEnginePause(chain.last_reason);
+  // cancelled run. A gate and a pause that waits on the person (engine, reviewer) are filed from
+  // the cross-workspace lists instead (`syncGateRows`, `syncParkedRows`), so they can be resolved.
   if (chain && (chain.status === "done" || chain.status === "failed")) {
     // The flows that start when a chain ends ("Evento de CodeFlow"). Best effort: a refusal here
     // must not stop the notification below.
@@ -1196,14 +1352,10 @@ async function settleStep(
       projectId: chain.project_id,
     }).catch(() => {});
   }
-  if (chain && (chain.status === "done" || chain.status === "failed" || enginePause)) {
+  if (chain && (chain.status === "done" || chain.status === "failed")) {
     notify({
       source: "agents",
-      titleKey: enginePause
-        ? "notifications.chainPaused"
-        : chain.status === "done"
-          ? "notifications.chainDone"
-          : "notifications.chainFailed",
+      titleKey: chain.status === "done" ? "notifications.chainDone" : "notifications.chainFailed",
       // A chain carries no workspace column of its own — every one of its queries reaches the
       // workspace through the first repository of its set — so this is where the stamp comes from,
       // the same route `pump` uses for the run itself. It answers `null` for a workspace this
@@ -1212,7 +1364,7 @@ async function settleStep(
       // on the right plan once the workspace it belongs to has been resolved from the repository.
       workspaceId: useWorkspaceStore.getState().workspaceOfProject(chain.project_id),
       target: { view: "agents", projectId: chain.project_id, select: { kind: "chain", id: chain.id } },
-      status: chain.status === "done" ? "success" : enginePause ? "info" : "error",
+      status: chain.status === "done" ? "success" : "error",
       detail: chain.title,
     });
   }

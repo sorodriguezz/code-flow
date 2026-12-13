@@ -7,6 +7,8 @@ vi.mock("./agentsStore", () => ({ useAgentsStore: { getState: () => ({}) } }));
 vi.mock("./uiStore", () => ({ useUiStore: { getState: () => ({}) } }));
 vi.mock("./toastStore", () => ({ pushErrorToast: vi.fn() }));
 vi.mock("../lib/windowIdentity", () => ({ isMainWindow: () => true }));
+vi.mock("./workspaceStore", () => ({ useWorkspaceStore: { getState: () => ({ activeWorkspaceId: null }) } }));
+vi.mock("./notificationStore", () => ({ notify: vi.fn(), registerNotificationAction: vi.fn(), resolveNotification: vi.fn() }));
 
 import { cardKey, withCard } from "./createdCardsStore";
 

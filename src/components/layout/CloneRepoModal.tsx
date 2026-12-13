@@ -8,6 +8,8 @@ import type { DuplicateProject } from "../../lib/tauri/commands";
 import { onGitProgress } from "../../lib/tauri/events";
 import { useWorkspaceStore } from "../../state/workspaceStore";
 import { pushErrorToast } from "../../state/toastStore";
+import { notify } from "../../state/notificationStore";
+import { windowVisible } from "../../lib/notifyGaps";
 import { useT } from "../../state/languageStore";
 import { describeGitError } from "../../lib/gitErrors";
 import { currentPlatform } from "../../lib/platform";
@@ -50,6 +52,14 @@ export function CloneRepoModal({
   const [name, setName] = useState("");
   const [nameEdited, setNameEdited] = useState(false);
   const [cloning, setCloning] = useState(false);
+  // A large repository clones for minutes; whether this modal is still there to show the end.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const [lines, setLines] = useState<string[]>([]);
   /** The repository this workspace already holds, when the URL turns out to name it. Kept in the
    *  modal rather than pushed as a toast: the answer is about the URL still in the field, and it
@@ -142,12 +152,33 @@ export function CloneRepoModal({
         gitlab_project: null,
         gitlab_host: null,
       });
+      notify({
+        source: "git",
+        workspaceId,
+        titleKey: "notifications.gaps.cloneDone",
+        detail: effectiveName,
+        status: "success",
+        target: { view: "graph", projectId: project.id },
+        key: `clone:${dest}`,
+        seenHere: mounted.current && windowVisible(),
+      });
       onCloned?.(project);
       onClose();
     } catch (e) {
       // "No such repository", "the remote refused your credentials", "no network" — the clone's
       // failures are the remote ones, and `describeGitError` turns each into what to do about it.
-      pushErrorToast(describeGitError(e, t));
+      const why = describeGitError(e, t);
+      const here = mounted.current && windowVisible();
+      if (here) pushErrorToast(why);
+      notify({
+        source: "git",
+        workspaceId,
+        titleKey: "notifications.gaps.cloneFailed",
+        detail: `${effectiveName || url.trim()} — ${why}`,
+        status: "error",
+        key: `clone:${dest}`,
+        seenHere: here,
+      });
     } finally {
       setCloning(false);
       unlistenProgress?.();

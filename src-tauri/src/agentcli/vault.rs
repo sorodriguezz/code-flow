@@ -80,6 +80,7 @@ pub async fn secret(request: &Request, app: &AppHandle) -> Reply {
     };
     let session = app.state::<crate::keyvault::session::VaultSession>();
     if !session.is_unlocked() {
+        vault_locked(app, &item.title, &request.cwd, place.workspace_id.as_deref());
         return Reply::no("the Llavero is locked — ask the user to unlock it in the app, then run this again");
     }
 
@@ -94,7 +95,10 @@ pub async fn secret(request: &Request, app: &AppHandle) -> Reply {
     let plain = match crate::commands::keyvault_cmd::keyvault_get_item(app.state::<Db>(), app.state::<crate::keyvault::session::VaultSession>(), item.id.clone()) {
         Ok(Some(plain)) => plain,
         Ok(None) => return Reply::no("that Llavero entry is gone"),
-        Err(error) if error.contains("locked") => return Reply::no("the Llavero locked before the command ran — ask the user to unlock it"),
+        Err(error) if error.contains("locked") => {
+            vault_locked(app, &item.title, &request.cwd, place.workspace_id.as_deref());
+            return Reply::no("the Llavero locked before the command ran — ask the user to unlock it");
+        }
         Err(error) => return Reply::no(error),
     };
     let value = match secret_field(&plain.secret, field.as_deref()) {
@@ -135,6 +139,12 @@ pub async fn secret(request: &Request, app: &AppHandle) -> Reply {
         text.push_str(&format!("\n[exit code {}]", output.status.code().map_or_else(|| "signal".to_string(), |c| c.to_string())));
         Reply::no(text.trim().to_string())
     }
+}
+
+/// Tells the window an agent was turned away because the Llavero is locked, so the user hears of it
+/// where they are instead of only through the agent's reply — which they may not be reading.
+fn vault_locked(app: &AppHandle, entry: &str, cwd: &str, workspace_id: Option<&str>) {
+    let _ = app.emit("agentcli:vault-locked", json!({ "entry": entry, "cwd": cwd, "workspaceId": workspace_id }));
 }
 
 /// Which value of an entry a command gets: the field asked for, or the first a credential of its kind

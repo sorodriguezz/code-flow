@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { loader } from "@monaco-editor/react";
+import { getMonacoInstance } from "./monacoInstance";
 import type { editor as MonacoEditor } from "monaco-editor";
 import { SHORTCUT_BY_ID, SHORTCUT_COMMANDS, type ShortcutCommand, type ShortcutId } from "./shortcuts";
 import { bindingsFor, type BindingOverrides } from "../state/shortcutsStore";
@@ -67,7 +67,7 @@ export function cancelShortcutSequence(): void {
 /** The Monaco editor an event landed in, if any. */
 function editorAt(target: EventTarget | null): MonacoEditor.ICodeEditor | null {
   if (typeof Node === "undefined" || !(target instanceof Node)) return null;
-  const monaco = loader.__getMonacoInstance();
+  const monaco = getMonacoInstance();
   if (!monaco) return null;
   return (
     monaco.editor.getEditors().find((candidate: MonacoEditor.ICodeEditor) => candidate.getDomNode()?.contains(target)) ??

@@ -218,7 +218,10 @@ describe("load", () => {
       status: "error",
       titleKey: "pipelines.notifyFailed",
       target: { view: "pipelines", projectId: "p-announce", select: { kind: "pipelineRun", id: "p-announce:github:1" } },
+      actions: [{ id: "follow", primary: true }],
     });
+    // Regrouped per pipeline, so a flaky one does not stack a row per run.
+    expect(notify.mock.calls[0][0].key).toMatch(/^pipeline:p-announce:/);
   });
 
   it("does not announce a run that only started moving", async () => {

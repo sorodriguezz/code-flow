@@ -37,6 +37,8 @@ import { useArchitectureViewStore } from "../../../state/architectureViewStore";
 import { isCancellation, newRunId, useAiRunStore } from "../../../state/aiRunStore";
 import { useLanguageStore, useT } from "../../../state/languageStore";
 import { pushErrorToast } from "../../../state/toastStore";
+import { notify } from "../../../state/notificationStore";
+import { errorDetail, viewOnScreen, windowVisible } from "../../../lib/notifyGaps";
 import { useWorkspaceStore } from "../../../state/workspaceStore";
 import { ChatModelPicker } from "../../ai/ChatModelPicker";
 import { ApiModal, GhostButton } from "../../api/ApiModal";
@@ -193,6 +195,34 @@ function Dialog({ mode }: { mode: Mode }) {
     setFailure("");
     const runId = newRunId("arch");
     setRunning(runId);
+    const subject = mode === "update" ? title : refs.map((r) => r.name).join(", ");
+    // A generation reads every source and can take minutes; the dialog may be closed by the end.
+    // Its failure line is still set for a dialog left open, and the notification records it — quiet
+    // while that dialog is on screen saying the same thing.
+    const fail = (message: string) => {
+      setFailure(message);
+      notify({
+        source: "diagrams",
+        workspaceId,
+        titleKey: "notifications.gaps.archGenerateFailed",
+        detail: [subject, errorDetail(message)].filter(Boolean).join(" — "),
+        status: "error",
+        target: { view: "architecture" },
+        key: `archGenerate:${workspaceId}`,
+        seenHere: useArchSourceDialog.getState().mode !== null && windowVisible(),
+      });
+    };
+    const succeed = () =>
+      notify({
+        source: "diagrams",
+        workspaceId,
+        titleKey: mode === "update" ? "notifications.gaps.archUpdateReady" : "notifications.gaps.archGenerated",
+        detail: subject || undefined,
+        status: "success",
+        target: { view: "architecture" },
+        key: `archGenerate:${workspaceId}`,
+        seenHere: viewOnScreen("architecture"),
+      });
     useAiRunStore.getState().start(runId, { kindKey: "arch.gen.runKind", detail: mode === "update" ? title : refs.map((r) => r.name).join(", "), workspaceId, target: { view: "architecture" } });
     try {
       const raw = await architectureGenerate({
@@ -205,19 +235,20 @@ function Dialog({ mode }: { mode: Mode }) {
       });
       const store = useArchitectureStore.getState();
       if (store.workspaceId !== workspaceId) {
-        setFailure(t("arch.ai.proposalStale"));
+        fail(t("arch.ai.proposalStale"));
         return;
       }
       const { text, changes, doc } = splitAnswer(raw);
       if (mode === "new") {
-        if (!doc) { setFailure(text || t("arch.gen.noDocument")); return; }
+        if (!doc) { fail(text || t("arch.gen.noDocument")); return; }
         await useArchitectureStore.getState().createFrom(stampSources(doc, refs, brief), doc.meta?.title);
         useArchitectureViewStore.getState().setLens("review");
         close();
+        succeed();
         return;
       }
       if (!base || store.opening || store.draft?.id !== base.id || store.draft.text !== base.text) {
-        setFailure(t("arch.ai.proposalStale"));
+        fail(t("arch.ai.proposalStale"));
         return;
       }
       mutate((d) => stampSources(d, refs, brief));
@@ -226,8 +257,9 @@ function Dialog({ mode }: { mode: Mode }) {
       useArchAskStore.getState().push(base.id, { role: "assistant", text, action: "design", changes, patchBase: changes.length ? patchBase : undefined, doc: changes.length ? null : doc });
       useArchitectureViewStore.getState().setLens("ask");
       close();
+      succeed();
     } catch (error) {
-      if (!isCancellation(error)) setFailure(String(error));
+      if (!isCancellation(error)) fail(String(error));
     } finally {
       useAiRunStore.getState().finish(runId);
       setRunning(null);

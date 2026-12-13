@@ -55,20 +55,47 @@ export async function requestNativePermission(): Promise<Permission> {
   }
 }
 
+/** A button on a system notification: its id comes back in the action event. */
+export interface NativeButton {
+  id: string;
+  title: string;
+}
+
 /**
- * Posts one notification, if we are allowed and the user wants them.
+ * Posts one notification, if we are allowed: `id` is the notification centre's row id, and comes
+ * back with a press (`onNativeNotificationAction`) — `tap` for the notification itself, a button's
+ * id for a button. The buttons show on macOS (two or more under an "Options" menu) and Windows.
  *
- * Never throws and never awaits anything the caller depends on: it is called from `notify`, which
- * runs inside a zustand `set` on a path that must not be able to fail.
+ * Never throws and never awaits anything the caller depends on.
  */
-export function sendNativeNotification(title: string, body: string): void {
+export function sendNativeNotification(id: string, title: string, body: string, buttons: NativeButton[] = []): void {
   void (async () => {
     try {
       if (granted === null) await nativePermission();
       if (!granted) return;
-      await invoke("plugin:notification|notify", { options: { title, body } });
+      await invoke("native_notice_show", { id, title, body, buttons });
     } catch {
       // See the header: silence is the correct failure mode here.
     }
   })();
+}
+
+/** A press on one of this app's system notifications: the row id and `tap` or the button's id. */
+export function onNativeNotificationAction(listener: (press: { id: string; action: string }) => void): void {
+  void import("@tauri-apps/api/event")
+    .then(({ listen }) => listen<{ id: string; action: string }>("native-notice:action", (event) => listener(event.payload)))
+    .catch(() => undefined);
+}
+
+/**
+ * The count on the Dock icon (macOS) or the taskbar (where the platform has one): how many things
+ * are waiting on the user. Zero takes it away.
+ */
+export function setAttentionBadge(count: number): void {
+  void invoke("attention_badge", { count }).catch(() => undefined);
+}
+
+/** Bounces the Dock icon / flashes the taskbar once — for something that is waiting on the user. */
+export async function requestAttention(): Promise<void> {
+  await invoke("attention_request").catch(() => undefined);
 }

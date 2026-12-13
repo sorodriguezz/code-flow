@@ -25,6 +25,9 @@ import {
 import { formatBytes } from "../../lib/db/drivers";
 import { confirmAction } from "../../state/confirmStore";
 import { useT } from "../../state/languageStore";
+import { notify } from "../../state/notificationStore";
+import { useDbStore } from "../../state/dbStore";
+import { errorDetail, windowVisible } from "../../lib/notifyGaps";
 import type { DbKind } from "../../types/database";
 
 /** Lines of tool output kept on screen; the tail is what says how it ended. */
@@ -62,6 +65,15 @@ export function BackupModal({
   const [outcome, setOutcome] = useState<DbBackupOutcome | null>(null);
   const cancelled = useRef(false);
   const logEnd = useRef<HTMLDivElement>(null);
+  // Still on screen when the tool ends — a dump of a large database runs for minutes, and the window
+  // may be hidden by then.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     let live = true;
@@ -115,13 +127,31 @@ export function BackupModal({
         ? await dbRestoreRun(connectionId, database, path, id)
         : await dbBackupRun(connectionId, database, path, hasFormatChoice(kind) ? format : null, id);
       setOutcome(done);
+      announce("success", done.path.split(/[\\/]/).pop() ?? done.path);
     } catch (e) {
       setError(cancelled.current ? t(restore ? "db.backup.restoreCancelled" : "db.backup.cancelled") : String(e));
+      if (!cancelled.current) announce("error", errorDetail(e));
     } finally {
       unlisten();
       setRunId(null);
     }
   };
+
+  /** Files how it ended: quiet while this modal is on screen showing the same thing. */
+  function announce(status: "success" | "error", what: string) {
+    notify({
+      source: "db",
+      workspaceId: useDbStore.getState().workspaceId,
+      titleKey: restore
+        ? status === "success" ? "notifications.gaps.dbRestoreDone" : "notifications.gaps.dbRestoreFailed"
+        : status === "success" ? "notifications.gaps.dbBackupDone" : "notifications.gaps.dbBackupFailed",
+      detail: [database, what].filter(Boolean).join(" — "),
+      status,
+      target: { view: "api" },
+      key: `dbBackup:${connectionId}:${database ?? ""}`,
+      seenHere: mounted.current && windowVisible(),
+    });
+  }
 
   const cancel = () => {
     if (!runId) return;

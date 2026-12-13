@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { repoChatCompact, repoChatCompaction, repoChatUncompact, type RepoChatCompaction } from "../../lib/tauri/commands";
 import { newRunId, useAiRunStore } from "../../state/aiRunStore";
 import { pushErrorToast } from "../../state/toastStore";
+import { notify } from "../../state/notificationStore";
+import { errorDetail, windowVisible } from "../../lib/notifyGaps";
 
 /**
  * A repository conversation's compaction, for its context meter: whether a summary stands in for
@@ -29,6 +31,15 @@ export function useRepoChatCompaction(opts: {
   const { projectId, conversationId, workspaceId, title, engine, sending, hasTurns } = opts;
   const [compaction, setCompaction] = useState<RepoChatCompaction | null>(null);
   const [compacting, setCompacting] = useState(false);
+  // Whether the conversation's meter is still on screen when the summary lands — writing one reads
+  // the whole conversation and can outlast the user's stay on it.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (sending || !hasTurns) return;
@@ -51,10 +62,20 @@ export function useRepoChatCompaction(opts: {
       target: { openAiPanel: true, projectId, select: { kind: "chatConversation", id: conversationId } },
       workspaceId,
     });
+    const base = {
+      source: "chat" as const,
+      workspaceId,
+      target: { openAiPanel: true, projectId, select: { kind: "chatConversation" as const, id: conversationId } },
+      key: `compact:${conversationId}`,
+    };
     try {
-      setCompaction(await repoChatCompact(projectId, conversationId, engine ?? null, runId));
+      const done = await repoChatCompact(projectId, conversationId, engine ?? null, runId);
+      if (mounted.current) setCompaction(done);
+      notify({ ...base, titleKey: "notifications.gaps.chatCompacted", detail: title, status: "success", seenHere: mounted.current && windowVisible() });
     } catch (error) {
-      pushErrorToast(String(error));
+      const here = mounted.current && windowVisible();
+      if (here) pushErrorToast(String(error));
+      notify({ ...base, titleKey: "notifications.gaps.chatCompactFailed", detail: `${title} — ${errorDetail(error)}`, status: "error", seenHere: here });
     } finally {
       setCompacting(false);
       useAiRunStore.getState().finish(runId);

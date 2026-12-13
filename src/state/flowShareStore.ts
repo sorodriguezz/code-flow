@@ -29,6 +29,8 @@ import type { UsableConnection } from "../components/api/CollaborationPanel";
 import { isMainWindow } from "../lib/windowIdentity";
 import { translate } from "./languageStore";
 import { pushErrorToast, pushSuccessToast } from "./toastStore";
+import { notify } from "./notificationStore";
+import { useWorkspaceStore } from "./workspaceStore";
 
 /**
  * Flows shared through the user's own Supabase project (`flows::share`). **Flujos keeps its own
@@ -287,7 +289,17 @@ export function startFlowSharing(onShared: (event: FlowSharedEvent) => void): vo
   // A teammate's version that can no longer be armed switches the flow off — say so, with the reason: otherwise the
   // flow just stops listening and nobody knows why.
   void listen<{ flowId: string; error: string }>("flows:shared-disarmed", (event) => {
-    pushErrorToast(translate("flows.share.disarmed", { error: event.payload.error }));
+    // Every window hears it; the main one files it, once.
+    if (!isMainWindow()) return;
+    notify({
+      source: "flows",
+      workspaceId: useWorkspaceStore.getState().activeWorkspaceId,
+      titleKey: "notifications.needs.flowShareDisarmed",
+      detail: describeShareError(event.payload.error),
+      status: "warning",
+      key: `flowShareDisarmed:${event.payload.flowId}`,
+      target: { view: "flows" },
+    });
   });
   if (polling || !isMainWindow()) return;
   polling = true;

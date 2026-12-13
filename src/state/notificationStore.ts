@@ -1,7 +1,9 @@
 import { create } from "zustand";
 import { translate, useLanguageStore } from "./languageStore";
 import { usePreferencesStore } from "./preferencesStore";
-import { sendNativeNotification } from "../lib/nativeNotify";
+import { onNativeNotificationAction, requestAttention, sendNativeNotification, setAttentionBadge } from "../lib/nativeNotify";
+import { decideDelivery, trimHistory, type Delivery, type NotificationLevel } from "../lib/notificationPolicy";
+import { focusActive, startFocusWatch } from "../lib/notificationFocus";
 import { remotectlPublishNotifications } from "../lib/tauri/commands";
 import { isMainWindow, MAIN_LABEL } from "../lib/windowIdentity";
 import { onWindowMessage, sendTo } from "../lib/windowBus";
@@ -10,6 +12,8 @@ import { useUiStore, type MainView, type StoriesMode } from "./uiStore";
 import { useWorkspaceStore } from "./workspaceStore";
 import type { TranslationKey } from "../lib/i18n/translations";
 import { teamChatIdOf } from "../types/team";
+
+export type { NotificationLevel } from "../lib/notificationPolicy";
 
 /**
  * Where a notification came from, named as the menu the user would go to for more.
@@ -54,7 +58,20 @@ export type NotificationSource =
   /** A command in a dock terminal that ran a long while and finished out of sight — needs the
    *  shell integration's marks to know a command ended at all. */
   | "terminal"
-  | "integrations";
+  | "integrations"
+  /** Container jobs (pull, build, compose) and containers that stop on their own. */
+  | "containers"
+  /** Dev services that crash or keep restarting. */
+  | "services"
+  /** The Design app's AI: screens generated, visual reviews. */
+  | "design"
+  /** Local models: downloads, the knowledge index, training and evaluations. */
+  | "models"
+  /** Automatic backups failing and recovering, manual backups and imports. Its own source so that
+   *  muting the integrations' noise can never hide that backups have stopped. */
+  | "backups"
+  /** CodeFlow itself: an update ready to restart into, a failed download, a generated skill. */
+  | "app";
 
 /**
  * The menu each source is called in the rest of the app.
@@ -81,6 +98,12 @@ export const NOTIFICATION_SOURCE_LABEL: Record<NotificationSource, TranslationKe
   flows: "tabbar.flows",
   terminal: "terminal.title",
   integrations: "settings.integrationsTitle",
+  containers: "tabbar.containers",
+  services: "notifications.sourceServices",
+  design: "tabbar.design",
+  models: "notifications.sourceModels",
+  backups: "notifications.sourceBackups",
+  app: "notifications.sourceApp",
 };
 
 /**
@@ -158,115 +181,238 @@ export interface AppNotification {
   /**
    * The workspace the work belonged to.
    *
-   * Stamped at push time from whatever was active. The panel lists every workspace's entries and
-   * names this one on each row, rather than hiding the ones that aren't the active workspace's: a
-   * generation the user walked away from is worth knowing about whichever workspace they came back
-   * to, and a notification you can only find by guessing which workspace to switch to first is one
-   * that arrives after it mattered. Following the row crosses back over — see
-   * [`followNotification`]. `null` only for work that started before a workspace was chosen.
+   * The panel lists every workspace's entries and names this one on each row, rather than hiding
+   * the ones that aren't the active workspace's (it can be narrowed to the active one by hand).
+   * Following the row crosses back over — see [`followNotification`]. `null` only for work that
+   * started before a workspace was chosen, or that belongs to none.
    */
   workspaceId: string | null;
   /** Where to go. Absent when the work has nowhere to come back to. */
   target?: NotificationTarget;
   /**
-   * What happened, as a key translated at render time rather than a finished string.
-   *
-   * Storing the rendered text would freeze each entry in whatever language was active when its run
-   * finished, so a list built before a language switch would come back half in the other one.
+   * What happened, as a key translated at render time rather than a finished string, so a list
+   * built before a language switch does not come back half in the other language.
    */
   titleKey: TranslationKey;
   /** Interpolation for `titleKey`. */
   params?: Record<string, string | number>;
   /** The thing it acted on — a branch, a batch title, a task name. User data, never translated. */
   detail?: string;
-  status: "success" | "error" | "info";
-  /** When the work finished, which is also when this was pushed. */
+  /**
+   * How much it matters. `action` is the one that changes behaviour everywhere: a row that is
+   * waiting on the user — an approval, a gate, a question. It is never swallowed by focus mode or a
+   * muted source, it is not cleared by "mark all read" or "clear", and it stays until whoever owns
+   * it calls [`resolveNotification`] with its `key`.
+   */
+  status: NotificationLevel;
+  /** When it happened — for a regrouped row, the latest time. */
   finishedAt: number;
-  /** Cleared for everything at once when the panel closes — see `markAllSeen`. */
   seen: boolean;
+  /**
+   * Identity across repeats. A row pushed with the key of one already in the list replaces it and
+   * bumps `count` instead of stacking a copy — new commits upstream, a flaky pipeline, the third
+   * answer in a row. For an `action` row the key is also how it is resolved, and a repeat of a
+   * pending one updates it silently: the thing is still the same thing waiting.
+   */
+  key?: string;
+  /** How many times this key has happened; 1 for a row without one. */
+  count: number;
+  /** Buttons on the row, its card and — where `phone` is set — on a paired phone. */
+  actions?: NotificationAction[];
+  /** An `action` row that is no longer waiting: answered, withdrawn or expired. */
+  resolvedAt?: number;
+  /** Why it stopped waiting, when that is worth saying ("expired"). */
+  outcome?: "done" | "expired";
+  /** When an `action` row stops waiting on its own (an approval the agent gives up on). */
+  deadline?: number;
 }
 
 /**
- * What a caller supplies; the store stamps the rest — except the workspace, which it no longer can.
+ * A button on a notification.
  *
- * `workspaceId` used to be optional and default to "wherever the user is now". That default was
- * right for work that finishes while they are still standing there, and wrong for every piece of
- * work that outlives it — which is the only kind this panel exists for. Nine callers passed it and
- * twenty-one did not, so twenty-one kinds of finished work were filed under whichever workspace the
- * user happened to have wandered into.
- *
- * Required now, and still nullable: `null` is the honest answer for work that belongs to no
- * workspace, and the panel renders it as such. What is no longer possible is *forgetting*.
+ * A description, not a callback: rows are saved, handed between windows and published to phones,
+ * none of which a closure survives. `id` names a handler registered with
+ * [`registerNotificationAction`] by the module that owns the thing; `follow` is built in.
  */
-export type NotificationInput = Omit<AppNotification, "id" | "finishedAt" | "seen">;
+export interface NotificationAction {
+  id: string;
+  labelKey: TranslationKey;
+  params?: Record<string, string | number>;
+  primary?: boolean;
+  danger?: boolean;
+  /** What the handler needs (an ask id, a run id). */
+  data?: Record<string, string>;
+  /**
+   * What a paired phone runs for this button (`notification_act` in `remotectl/dispatch.rs`). Only
+   * on what a phone may decide: never a saved credential being used, never a multiple choice.
+   */
+  phone?: PhoneAction;
+}
 
-/** Older entries fall off the end. Nobody scrolls a notification list this far back, and the store
- * lives for the whole session — without a cap a long day of auto-fetches would grow forever. */
-const MAX_ITEMS = 100;
+export interface PhoneAction {
+  kind: "agentcliAsk" | "chainGate" | "teamGate";
+  id: string;
+  approve: boolean;
+  /** `teamGate`: the gate the phone was shown — the engine refuses if the run has moved on. */
+  gate?: string;
+}
+
+/**
+ * What a caller supplies; the store stamps the rest.
+ *
+ * `workspaceId` is required and nullable: `null` is the honest answer for work that belongs to no
+ * workspace; forgetting is what is no longer possible.
+ */
+export type NotificationInput = Omit<AppNotification, "id" | "finishedAt" | "seen" | "count" | "resolvedAt" | "outcome"> & {
+  /**
+   * The caller knows the user is looking at the thing right now — the answer is on screen, the
+   * command ran in the pane they are typing in. Recorded already read, without a card, a sound or
+   * a banner. Ignored for `action` rows, which wait for an answer whoever is looking.
+   */
+  seenHere?: boolean;
+  /** Set by `notify` in a satellite window: whether that window was on screen. Internal. */
+  originVisible?: boolean;
+  /** The settings' test button: delivered as a finished job would be, whatever the source's
+   *  mute and card preferences say — a test that a preference can silence proves nothing. */
+  test?: boolean;
+};
 
 interface NotificationState {
   /** Newest first, which is the order the panel renders. */
   items: AppNotification[];
+  /** The bell's panel is open: arrivals show up in it instead of as cards. Set by the bell. */
+  panelOpen: boolean;
+  setPanelOpen: (open: boolean) => void;
   push: (input: NotificationInput) => void;
   remove: (id: string) => void;
-  clear: () => void;
-  /** Called when the panel closes rather than when it opens: while it is open, the entries that
-   * were new stay marked so the user can tell which ones they hadn't read yet. */
+  /** Removes everything that is not waiting on the user, and returns it — for "undo". */
+  clear: () => AppNotification[];
+  /** Puts back what `clear` returned. */
+  restore: (items: AppNotification[]) => void;
+  markSeen: (id: string) => void;
   markAllSeen: () => void;
+  resolve: (key: string, outcome?: "done" | "expired") => void;
+  reconcile: (prefix: string, liveKeys: readonly string[]) => void;
+}
+
+/** Pending `action` rows — the count the Dock shows and the bell paints in the accent. */
+export const pendingActions = (items: readonly AppNotification[]): AppNotification[] =>
+  items.filter((item) => item.status === "action" && item.resolvedAt === undefined);
+
+const STORAGE_KEY = "cf.notifications.v2";
+
+/**
+ * Asks from the agent CLI die with the process that asked; a saved one that is still "waiting" after
+ * a restart is waiting on nothing. Their keys start with this.
+ */
+export const ASK_KEY_PREFIX = "ask:";
+
+function loadSaved(): AppNotification[] {
+  if (typeof localStorage === "undefined" || !isMainWindow()) return [];
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as AppNotification[];
+    if (!Array.isArray(parsed)) return [];
+    const now = Date.now();
+    const items = parsed
+      .filter((item) => item && typeof item.id === "string" && typeof item.titleKey === "string")
+      .map((item) => {
+        const normal = { ...item, count: item.count ?? 1 };
+        // The process that asked is gone: the question is no longer waiting on anything.
+        if (normal.status === "action" && normal.resolvedAt === undefined && normal.key?.startsWith(ASK_KEY_PREFIX)) {
+          return { ...normal, resolvedAt: now, outcome: "expired" as const, seen: true, actions: undefined };
+        }
+        return normal;
+      });
+    return trimHistory(items, now);
+  } catch {
+    return [];
+  }
 }
 
 /**
- * The notification centre: background work reporting that it finished.
+ * The notification centre: what happened while the user was elsewhere, and what is waiting on them.
  *
- * This is for things the user started and then looked away from — a generation, a verification, a
- * fetch. It is not an error channel: a failure that the user is watching already gets a toast, and
- * one they aren't watching lands here *as well* so the screen they come back to can tell them.
+ * Kept for a week (or the last 200 rows) across restarts, in the main window's local storage — this
+ * is "what happened while I was away", which a restart in the middle of a long run should not wipe.
+ * Rows waiting on the user are never trimmed.
  *
- * Session-scoped on purpose. Nothing here is persisted, so a restart starts empty — these are
- * "what happened while I was away from this screen", not an audit log. The durable record of a run
- * is its own history (`jobsStore`, the batch rows, git itself).
+ * How each row reaches the user is not decided here but in `decideDelivery`; this store records,
+ * regroups and resolves, and tells the bell, the cards and the voice what to do.
  */
-export const useNotificationStore = create<NotificationState>((set) => ({
-  items: [],
+export const useNotificationStore = create<NotificationState>((set, get) => ({
+  items: loadSaved(),
+  panelOpen: false,
 
-  push: (input) =>
-    set((s) => {
-      // A muted source is not recorded at all, rather than recorded and hidden: the unread badge
-      // has to agree with the list it opens, and a count that includes rows the panel filters out
-      // is a badge that never clears. See `mutedNotificationSources`.
-      if (usePreferencesStore.getState().mutedNotificationSources.includes(input.source)) return s;
+  setPanelOpen: (open) => set({ panelOpen: open }),
 
-      const item: AppNotification = {
-        ...input,
-        // No fallback to the active workspace. It used to be here, and it was the single line that
-        // turned every forgotten stamp into a row filed under the wrong workspace — silently, and
-        // exactly for the work that had outlived the screen it was started from. See
-        // `NotificationInput`: the field is required now, so there is nothing left to default.
-        id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
-        finishedAt: Date.now(),
-        seen: false,
-      };
-      raiseNative(item);
-      // After the set: a listener that reads the store sees the row it is being told about.
-      queueMicrotask(() => {
-        for (const listener of pushed) listener(item);
-      });
-      return { items: [item, ...s.items].slice(0, MAX_ITEMS) };
-    }),
+  push: (input) => fileRow(input),
 
   remove: (id) => set((s) => ({ items: s.items.filter((n) => n.id !== id) })),
 
-  clear: () => set({ items: [] }),
+  clear: () => {
+    const removed = get().items.filter((n) => !(n.status === "action" && n.resolvedAt === undefined));
+    set((s) => ({ items: s.items.filter((n) => n.status === "action" && n.resolvedAt === undefined) }));
+    return removed;
+  },
+
+  restore: (items) =>
+    set((s) => {
+      const have = new Set(s.items.map((n) => n.id));
+      const merged = [...s.items, ...items.filter((n) => !have.has(n.id))].sort((a, b) => b.finishedAt - a.finishedAt);
+      return { items: trimHistory(merged, Date.now()) };
+    }),
+
+  markSeen: (id) =>
+    set((s) => (s.items.some((n) => n.id === id && !n.seen) ? { items: s.items.map((n) => (n.id === id ? { ...n, seen: true } : n)) } : s)),
 
   markAllSeen: () =>
     set((s) => (s.items.some((n) => !n.seen) ? { items: s.items.map((n) => ({ ...n, seen: true })) } : s)),
+
+  resolve: (key, outcome = "done") =>
+    set((s) => {
+      if (!s.items.some((n) => n.key === key && n.status === "action" && n.resolvedAt === undefined)) return s;
+      const now = Date.now();
+      return {
+        items: s.items.map((n) =>
+          n.key === key && n.status === "action" && n.resolvedAt === undefined
+            ? { ...n, resolvedAt: now, outcome, seen: true, actions: undefined }
+            : n,
+        ),
+      };
+    }),
+
+  reconcile: (prefix, liveKeys) =>
+    set((s) => {
+      const live = new Set(liveKeys);
+      const stale = (n: AppNotification) =>
+        n.status === "action" && n.resolvedAt === undefined && !!n.key?.startsWith(prefix) && !live.has(n.key);
+      if (!s.items.some(stale)) return s;
+      const now = Date.now();
+      return { items: s.items.map((n) => (stale(n) ? { ...n, resolvedAt: now, outcome: "done" as const, seen: true, actions: undefined } : n)) };
+    }),
 }));
 
+/** One arrival, and how it was delivered — what the cards, the bell's sound and the voice follow. */
+export interface Announcement {
+  item: AppNotification;
+  delivery: Delivery;
+}
+
+const announced = new Set<(announcement: Announcement) => void>();
 const pushed = new Set<(item: AppNotification) => void>();
 
+/** Hears every arrival with its delivery — the cards (`card`) and the bell (`sound`). */
+export function onNotificationAnnounced(listener: (announcement: Announcement) => void): () => void {
+  announced.add(listener);
+  return () => announced.delete(listener);
+}
+
 /**
- * Hears every row as it is filed — how the reading aloud says a notification without this store
+ * Hears the arrivals that may be read aloud — how the voice says a notification without this store
  * knowing there is a voice (`speechStore` registers itself; importing it here would be a cycle).
+ * Not called for rows recorded quietly: seen on screen, or during focus mode.
  */
 export function onNotificationPushed(listener: (item: AppNotification) => void): () => void {
   pushed.add(listener);
@@ -274,39 +420,160 @@ export function onNotificationPushed(listener: (item: AppNotification) => void):
 }
 
 /**
- * Raises the operating system's own notification for a row that was just filed, when the user has
- * asked for them.
- *
- * Called from inside the `set` above, which is why it can neither throw nor await:
- * `sendNativeNotification` swallows everything and returns immediately. The visibility check is `document.hidden`, which
- * covers the two states that matter — the window minimised, and the window hidden to the tray,
- * which is this app's own close behaviour — and deliberately not focus: a window sitting visible on
- * a second monitor is one the user can see.
+ * Whether the user is already looking at where this leads: the app on screen, the row's view the
+ * one showing, and the work not the assistant's (the assistant's panel is a rail over any view, so
+ * its view says nothing). Only for good news and information — a failure in the view being looked
+ * at still gets its card, since looking at a list is not reading every row of it.
+ */
+function lookingAtTarget(input: NotificationInput, appVisible: boolean): boolean {
+  if (!appVisible || typeof document === "undefined" || document.hidden) return false;
+  if (input.status !== "success" && input.status !== "info") return false;
+  const target = input.target;
+  if (!target?.view || target.openAiPanel) return false;
+  const ui = useUiStore.getState();
+  return !ui.settingsOpen && ui.activeView === target.view;
+}
+
+function fileRow(input: NotificationInput): void {
+  const prefs = usePreferencesStore.getState();
+  const isAction = input.status === "action";
+  // A muted source is not recorded at all, so the badge agrees with the list it opens — except for
+  // what is waiting on the user, which muting a source must never lose.
+  if (!isAction && !input.test && prefs.mutedNotificationSources.includes(input.source)) return;
+
+  const state = useNotificationStore.getState();
+  const now = Date.now();
+  const previous = input.key ? state.items.find((n) => n.key === input.key) : undefined;
+  const { seenHere, originVisible, test, ...fields } = input;
+
+  // The same thing, still waiting: refreshed in place, not announced again.
+  if (previous && isAction && previous.status === "action" && previous.resolvedAt === undefined) {
+    useNotificationStore.setState({
+      items: state.items.map((n) => (n.id === previous.id ? { ...n, ...fields, id: n.id, count: n.count, seen: n.seen, finishedAt: n.finishedAt } : n)),
+    });
+    return;
+  }
+
+  const appVisible = (typeof document !== "undefined" && !document.hidden) || originVisible === true;
+  const delivery = decideDelivery({
+    level: input.status,
+    appVisible,
+    panelOpen: state.panelOpen,
+    focus: focusActive(),
+    seenHere: Boolean(seenHere) || lookingAtTarget(input, appVisible),
+    cardless: !test && prefs.cardlessNotificationSources.includes(input.source),
+    silent: !test && prefs.silentNotificationSources.includes(input.source),
+    soundEnabled: prefs.notificationSoundEnabled,
+    nativeEnabled: prefs.nativeNotificationsEnabled,
+    nativeOnlyBackground: prefs.nativeNotificationsOnlyBackground,
+    nativeMuted: !test && prefs.nativeMutedNotificationSources.includes(input.source),
+  });
+
+  const regrouped = previous && !(previous.status === "action" && previous.resolvedAt !== undefined && isAction);
+  const item: AppNotification = {
+    ...fields,
+    id: `${now}-${Math.random().toString(36).slice(2)}`,
+    finishedAt: now,
+    seen: delivery.seen,
+    count: regrouped ? previous.count + 1 : 1,
+  };
+  const rest = previous ? state.items.filter((n) => n.id !== previous.id) : state.items;
+  useNotificationStore.setState({ items: trimHistory([item, ...rest], now) });
+
+  if (delivery.native) raiseNative(item);
+  if (delivery.attention) void requestAttention();
+  // After the write: a listener that reads the store sees the row it is being told about.
+  queueMicrotask(() => {
+    for (const listener of announced) listener({ item, delivery });
+    if (delivery.speak) for (const listener of pushed) listener(item);
+  });
+}
+
+/** The title a row is shown with, in the current language. */
+export const notificationTitle = (item: AppNotification): string => translate(item.titleKey, item.params);
+
+/**
+ * The operating system's own notification for a row, with its buttons where the platform has them.
+ * Fire and forget: a platform without a notification service, or a user who said no, is silence —
+ * the bell already has the row.
  */
 function raiseNative(item: AppNotification): void {
-  const prefs = usePreferencesStore.getState();
-  if (!prefs.nativeNotificationsEnabled) return;
-  if (prefs.nativeNotificationsOnlyBackground && !document.hidden) return;
-  const title = translate(item.titleKey, item.params);
-  sendNativeNotification(title, item.detail ?? "");
+  const actions = (item.actions ?? []).slice(0, 3).map((action) => ({ id: action.id, title: translate(action.labelKey, action.params) }));
+  sendNativeNotification(item.id, notificationTitle(item), item.detail ?? "", actions);
 }
 
 /**
- * Report finished background work, from anywhere — stores, plain modules, event handlers.
+ * Report something that happened, from anywhere — stores, plain modules, event handlers.
  *
- * Mirrors `pushErrorToast`: the point is that a caller deep in a store doesn't have to reach for
- * the hook or thread the store through. A toast says it *now*; this says it *later*, and most
- * completions deserve both.
+ * Say what happened and, when you know it, that the user saw it happen (`seenHere`); how loudly it
+ * is announced is decided centrally (`decideDelivery`). Do not also push a toast for the same event:
+ * the card *is* the toast. A toast is for the immediate answer to something the user just did — and
+ * then the notification goes with `seenHere: true`, so the record exists without a second card.
  */
 export function notify(input: NotificationInput): void {
   if (!isMainWindow() && inTauri()) {
-    sendTo(MAIN_LABEL, { kind: "notification", input }).catch(() => fileHere(input));
+    const forwarded: NotificationInput = { ...input, originVisible: typeof document !== "undefined" && !document.hidden };
+    sendTo(MAIN_LABEL, { kind: "notification", input: forwarded }).catch(() => fileHere(forwarded));
     return;
   }
   fileHere(input);
 }
 
-/** Files and announces a row in this window: the panel's unread mark, the bell, its sound. */
+/**
+ * The thing an `action` row was waiting on is settled — answered here, on the phone, from the
+ * system's notification, or withdrawn. Takes it out of «Te necesitan», off the Dock's count and off
+ * screen. Safe to call for a key nobody filed.
+ */
+export function resolveNotification(key: string, outcome: "done" | "expired" = "done"): void {
+  if (!isMainWindow() && inTauri()) {
+    sendTo(MAIN_LABEL, { kind: "notification-resolve", key, outcome }).catch(() => undefined);
+    return;
+  }
+  useNotificationStore.getState().resolve(key, outcome);
+}
+
+/**
+ * Resolves every pending row whose key starts with `prefix` and is not among `liveKeys` — for the
+ * owner of a kind of wait to call when it learns the full list (on load, after a refresh), so a
+ * gate that was settled while nobody was listening does not wait in the bell forever.
+ */
+export function reconcileNotifications(prefix: string, liveKeys: readonly string[]): void {
+  if (!isMainWindow() && inTauri()) return;
+  useNotificationStore.getState().reconcile(prefix, liveKeys);
+}
+
+type ActionHandler = (item: AppNotification, action: NotificationAction) => void | Promise<void>;
+/**
+ * The registry lives behind a hoisted function, not a module-level `const`: owners register at
+ * module load (`repoStore`, the chains), and an import cycle back into this module can reach
+ * `registerNotificationAction` before this module's body has run — a `const` would still be in its
+ * temporal dead zone there and throw.
+ */
+function actionHandlers(): Map<string, ActionHandler> {
+  const holder = actionHandlers as typeof actionHandlers & { map?: Map<string, ActionHandler> };
+  return (holder.map ??= new Map());
+}
+
+/**
+ * Registers what a button does, under the `id` its `NotificationAction`s carry. Registered by the
+ * module that owns the thing (the agent CLI's asks, the chains' gates), in the main window.
+ */
+export function registerNotificationAction(id: string, handler: ActionHandler): () => void {
+  actionHandlers().set(id, handler);
+  return () => {
+    if (actionHandlers().get(id) === handler) actionHandlers().delete(id);
+  };
+}
+
+/** Runs a row's button: marks the row read, then the handler — or, with none, follows the row. */
+export async function runNotificationAction(item: AppNotification, action: NotificationAction): Promise<void> {
+  useNotificationStore.getState().markSeen(item.id);
+  const handler = action.id === "follow" ? undefined : actionHandlers().get(action.id);
+  if (handler) await handler(item, action);
+  else await followNotification(item);
+}
+
+/** Files and announces a row in this window. */
 function fileHere(input: NotificationInput): void {
   markAssistantUnread(input);
   useNotificationStore.getState().push(input);
@@ -318,18 +585,14 @@ function inTauri(): boolean {
 
 /**
  * A result that landed in the assistant, filed as unread on the tab it belongs to — unless that tab
- * is the one on screen.
- *
- * Done here because a notification with an assistant target is exactly "a result arrived that the
- * user may not be looking at", and every completion path already raises one. Deliberately before
- * the mute check in `push`: muting the notification centre is about the list and the sound, not
- * about losing track of which conversation has an answer waiting.
+ * is the one on screen. Deliberately before the mute check in `push`: muting the notification centre
+ * is about the list and the sound, not about losing track of which conversation has an answer.
  */
 function markAssistantUnread(input: NotificationInput): void {
   const target = input.target;
-  if (!target?.openAiPanel || !target.select || input.status === "info") return;
+  if (!target?.openAiPanel || !target.select || input.status === "info" || input.status === "action") return;
   const { select } = target;
-  const status = input.status === "error" ? "error" : "success";
+  const status = input.status === "error" || input.status === "warning" ? "error" : "success";
   void import("../lib/aiPanelNav").then(({ tabKeyForSelect }) => {
     const key = tabKeyForSelect(select);
     if (key) void import("./aiPanelStore").then(({ useAiPanelStore }) =>
@@ -473,6 +736,9 @@ async function showJobInAiPanel(jobId: string, finding?: string | null): Promise
  * and importing them back at module scope would close the cycle.
  */
 export async function followNotification(notification: AppNotification): Promise<void> {
+  // Following is reading: the row it came from stops counting as unread, wherever it was followed
+  // from — the panel, a card, the system's notification, Codi.
+  useNotificationStore.getState().markSeen(notification.id);
   const { target } = notification;
   if (!target) return;
   await followTarget(notification.workspaceId, target);
@@ -621,18 +887,14 @@ export async function followTarget(
  * Hands the list to paired phones, whenever it changes (`list_notifications` in
  * `src-tauri/src/remotectl/dispatch.rs`).
  *
- * The list lives here and nowhere else — session state, never persisted — so a phone has nothing to
- * read unless this window publishes it. Rendered in this window's language, because the phone's own
- * string table has none of these keys; and republished when the language changes, so the copy never
- * drifts into the one the user just left.
- *
- * The main window only: the bell and its list are its, and a satellite's store is a partial copy.
- * Coalesced to one handover per burst — a run of jobs finishing together is one publish, not ten —
- * and skipped outside Tauri, where there is no server to publish to.
+ * Rendered in this window's language, because the phone's own string table has none of these keys;
+ * republished when the language changes. A row waiting on the user carries the buttons a phone may
+ * press (`PhoneAction`): the backend runs them only if they are in the list published here, so a
+ * phone cannot invent an approval for something the desktop never showed it.
  */
 function publishToPhones(): void {
   remotectlPublishNotifications(
-    useNotificationStore.getState().items.map((item) => ({
+    useNotificationStore.getState().items.slice(0, 100).map((item) => ({
       id: item.id,
       source: translate(NOTIFICATION_SOURCE_LABEL[item.source]),
       title: translate(item.titleKey, item.params),
@@ -640,25 +902,65 @@ function publishToPhones(): void {
       status: item.status,
       finishedAt: item.finishedAt,
       workspaceId: item.workspaceId,
+      count: item.count,
+      resolved: item.resolvedAt !== undefined,
+      actions:
+        item.status === "action" && item.resolvedAt === undefined
+          ? (item.actions ?? []).flatMap((action) =>
+              action.phone ? [{ label: translate(action.labelKey, action.params), ...action.phone }] : [],
+            )
+          : [],
     })),
   );
 }
 
 if (isMainWindow() && inTauri()) {
-  // A floating window's finished work, announced where the bell and its sound are — see `notify`.
+  // A floating window's work, announced where the bell, the cards and the sound are — see `notify`.
   onWindowMessage((message) => {
     if (message.kind === "notification") fileHere(message.input);
+    else if (message.kind === "notification-resolve") useNotificationStore.getState().resolve(message.key, message.outcome);
   });
-}
 
-if (isMainWindow() && typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+  // A press on the system's notification: the window is already brought forward by the backend.
+  // `tap` is the notification itself — go where it leads; anything else is one of its buttons.
+  onNativeNotificationAction(({ id, action }) => {
+    const item = useNotificationStore.getState().items.find((n) => n.id === id);
+    if (!item) return;
+    const button = action === "tap" ? undefined : item.actions?.find((candidate) => candidate.id === action);
+    const run = button ? runNotificationAction(item, button) : followNotification(item);
+    void run.catch((e: unknown) => console.warn("notification action failed", e));
+  });
+
+  startFocusWatch();
+
   let pending: ReturnType<typeof setTimeout> | undefined;
   const schedule = () => {
     clearTimeout(pending);
     pending = setTimeout(publishToPhones, 250);
   };
+  let saving: ReturnType<typeof setTimeout> | undefined;
+  let badge = -1;
   useNotificationStore.subscribe((state, previous) => {
-    if (state.items !== previous.items) schedule();
+    if (state.items === previous.items) return;
+    schedule();
+    // Saved a beat later, once per burst: a run of jobs finishing together is one write.
+    clearTimeout(saving);
+    saving = setTimeout(() => {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(useNotificationStore.getState().items));
+      } catch {
+        // A full or unavailable storage loses the history, not the app.
+      }
+    }, 400);
+    const waiting = pendingActions(state.items).length;
+    if (waiting !== badge) {
+      badge = waiting;
+      setAttentionBadge(waiting);
+    }
   });
+  const waiting = pendingActions(useNotificationStore.getState().items).length;
+  badge = waiting;
+  setAttentionBadge(waiting);
   useLanguageStore.subscribe(schedule);
+  schedule();
 }

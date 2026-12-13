@@ -20,6 +20,17 @@ export function isEnginePause(reason: string): boolean {
   return (ENGINE_PAUSE_REASONS as readonly string[]).includes(reason.trim());
 }
 
+/**
+ * The three reasons the reviewer stops a plan's loop (`chain_review::Stop`): the laps are spent,
+ * nothing changed, the findings are not going down. The chain is `paused` like an engine pause, but
+ * what it waits for is a decision — accept, one more lap, or stop — not something fixed outside.
+ */
+export const REVIEWER_STOP_REASONS = ["chain.lapsExhausted", "chain.noProgress", "chain.stalled"] as const;
+
+export function isReviewerStop(reason: string): boolean {
+  return (REVIEWER_STOP_REASONS as readonly string[]).includes(reason.trim());
+}
+
 /** Setting that turns the standing consent on or off. On unless it reads `"false"`. */
 export const AUTO_RESUME_QUOTA_KEY = "chain_auto_resume_quota";
 

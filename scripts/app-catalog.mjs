@@ -103,6 +103,10 @@ const HDP_DOORS = /^harness_(?:accept_incomplete|set_strict|approve_exception)$/
  *  (`links::resolve`), so through `app_call` these would be a way around it (2026-12-05). */
 const PERSONS_VIEW = /^links_/;
 
+/** «Pósits» (`postits.rs`): the person's own sticky notes, kept in the database only so they travel
+ *  with the backup. Nothing a model reads, by design (2026-12-12). */
+const PRIVATE_NOTES = /^postits_/;
+
 /** Keeping a run of a check («Calidad») is done by what ran the check — the app after a scan, the
  *  API client after a collection run. A model that could write one could leave «tests passed on
  *  this commit» where nothing ran (2026-12-05). Reading them is open, like any other read.
@@ -269,7 +273,7 @@ const NOUNS = [
 export function riskOf(name) {
   if (WITH_A_YES.test(name)) return "destructive";
   if (OPENED.has(name)) return OPENED.get(name);
-  if (SECRET.test(name) || SELF.test(name) || BROWSER_PLUMBING.test(name) || INVITATION.test(name) || MEMORY_PANE.test(name) || REPOINTS.test(name) || HANDS_OVER.test(name) || PERSONS_VIEW.test(name) || EVIDENCE.test(name) || STORY_REVIEW.test(name) || SENT_TURN.test(name) || DOCS_CLICK.test(name) || DATA_FILES_USER.test(name) || HDP_DOORS.test(name)) return "blocked";
+  if (SECRET.test(name) || SELF.test(name) || BROWSER_PLUMBING.test(name) || INVITATION.test(name) || MEMORY_PANE.test(name) || REPOINTS.test(name) || HANDS_OVER.test(name) || PERSONS_VIEW.test(name) || PRIVATE_NOTES.test(name) || EVIDENCE.test(name) || STORY_REVIEW.test(name) || SENT_TURN.test(name) || DOCS_CLICK.test(name) || DATA_FILES_USER.test(name) || HDP_DOORS.test(name)) return "blocked";
   if (EXECUTES.test(name) || OUTWARD.test(name) || SPAWNS.test(name) || CONSUMES.test(name) || LISTENS.test(name)) return "destructive";
   if (LOOKS.has(name)) return "read";
   let plain = name;

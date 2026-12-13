@@ -195,6 +195,8 @@ mod terminal;
 mod tool_gateway;
 mod tsserver;
 mod tray;
+mod native_notice;
+mod postits;
 /// The update check that needs no webview: the tray's "Check for updates…" and the boot watchdog.
 mod updates;
 mod watcher;
@@ -761,6 +763,8 @@ pub fn run() {
             // The loopback endpoint `cf` calls: one socket and one task, bound to 127.0.0.1 on a
             // port the OS picks. See `agentcli`.
             agentcli::start(app.handle());
+            // Presses on the system's notifications, handed back to the bell — see `native_notice`.
+            native_notice::init(app.handle());
             // The active flows' triggers: schedules, webhooks, watchers, pollers, chords. After the
             // takeover check, so a launch that is only answering a recovery question arms nothing.
             flows::triggers::start(app.handle());
@@ -1285,6 +1289,11 @@ sharded_invoke_handler! {
         commands::backup_cmd::backup_pick_folder,
         commands::backup_cmd::backup_reveal_folder,
         agentcli::agentcli_answer,
+        native_notice::native_notice_show,
+        native_notice::attention_badge,
+        native_notice::attention_request,
+        postits::postits_save,
+        postits::postits_load,
         agentcli::agentcli_focus,
         windows::open_satellite,
         windows::float_open,

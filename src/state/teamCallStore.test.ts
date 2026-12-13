@@ -78,8 +78,10 @@ describe("team call", () => {
     expect(api.notify).toHaveBeenCalledWith(expect.objectContaining({
       titleKey: "notifications.teamCallStarted", params: { team: "Equipo Agenda" }, workspaceId: "ws", detail: "Outbox",
       target: { view: "agents", select: { kind: "teamRun", id: "run-1" } },
+      actions: [expect.objectContaining({ id: "follow", labelKey: "notifications.openTeamRun" })],
     }));
-    expect(useToastStore.getState().toasts).toHaveLength(1);
+    // The row's card is the announcement: no toast beside it.
+    expect(useToastStore.getState().toasts).toEqual([]);
     // Said once: the same state again says nothing more.
     acceptCallState(call({ phase: "started", runId: "run-1" }));
     expect(api.notify).toHaveBeenCalledTimes(1);

@@ -13,6 +13,9 @@ import {
 } from "../lib/tauri/evalsCommands";
 import { onAiEval } from "../lib/tauri/events";
 import { pushErrorToast } from "./toastStore";
+import { notify } from "./notificationStore";
+import { isMainWindow } from "../lib/windowIdentity";
+import { activeWorkspaceId, errorDetail, settingsButton, settingsOnScreen } from "../lib/notifyGaps";
 
 /**
  * The bench and the model registry, for Settings › Diagnóstico and the local-model pane's tool
@@ -40,6 +43,39 @@ interface EvalStore {
 
 let subscribed = false;
 
+/**
+ * Subscribes to the bench's feed once for the life of the window. Called by `load` and, in the main
+ * window, at start (`startBackgroundNotices`): a run outlives the pane, and how it ended is filed
+ * whether or not the pane was ever opened since.
+ */
+export function ensureEvalFeed(): void {
+  if (subscribed) return;
+  subscribed = true;
+  void onAiEval((event) => {
+    const store = useEvalStore;
+    if (event.state === "progress") {
+      store.setState({ running: true, progress: event.progress });
+      return;
+    }
+    store.setState({ running: false, progress: null, runningModel: null, lastError: event.state === "failed" ? event.error : event.error ?? null });
+    if (isMainWindow()) {
+      const ok = event.state === "done";
+      notify({
+        source: "models",
+        workspaceId: activeWorkspaceId(),
+        titleKey: ok ? "notifications.gaps.evalDone" : "notifications.gaps.evalFailed",
+        params: { score: event.score != null ? `${Math.round(event.score * 100)}%` : "–" },
+        detail: ok ? (event.model ?? undefined) : errorDetail(event.error ?? ""),
+        status: ok ? "success" : "error",
+        key: `eval:${event.evaluationId ?? event.model ?? "run"}`,
+        actions: [settingsButton("claude", "diagnostics")],
+        seenHere: ok && settingsOnScreen(),
+      });
+    }
+    void store.getState().load();
+  });
+}
+
 export const useEvalStore = create<EvalStore>((set, get) => ({
   running: false,
   progress: null,
@@ -49,17 +85,7 @@ export const useEvalStore = create<EvalStore>((set, get) => ({
   lastError: null,
 
   load: async () => {
-    if (!subscribed) {
-      subscribed = true;
-      void onAiEval((event) => {
-        if (event.state === "progress") {
-          set({ running: true, progress: event.progress });
-          return;
-        }
-        set({ running: false, progress: null, runningModel: null, lastError: event.state === "failed" ? event.error : event.error ?? null });
-        void get().load();
-      });
-    }
+    ensureEvalFeed();
     try {
       const [status, history, registry] = await Promise.all([aiEvalStatus(), aiEvalList(50), aiModelRegistryList()]);
       set({ running: status.running, progress: status.progress, runningModel: status.model, history, registry });

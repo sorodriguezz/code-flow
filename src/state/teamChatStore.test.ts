@@ -6,7 +6,13 @@ import type { ChatAttachment } from "../lib/tauri/chatCommands";
 const api = vi.hoisted(() => ({ open: vi.fn(), state: vi.fn(), send: vi.fn(), cancel: vi.fn(), remove: vi.fn(), notify: vi.fn(), follow: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: async () => null }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {}, emit: async () => {}, emitTo: async () => {} }));
-vi.mock("./notificationStore", () => ({ notify: api.notify, followTarget: api.follow }));
+vi.mock("./notificationStore", () => ({
+  notify: api.notify,
+  followTarget: api.follow,
+  followNotification: async () => {},
+  registerNotificationAction: () => () => {},
+  resolveNotification: () => {},
+}));
 vi.mock("../lib/tauri/teamCommands", async (original) => ({
   ...await original<typeof import("../lib/tauri/teamCommands")>(),
   teamChatOpen: api.open, teamChatState: api.state, teamChatSend: api.send, teamChatCancel: api.cancel, teamChatDelete: api.remove,
@@ -122,7 +128,7 @@ describe("team chat", () => {
     expect(useAgentsStore.getState().live.task.sending).toBe(false);
   });
 
-  it("says so in the bell, in a toast and on the folded window when a turn ends out of sight", async () => {
+  it("says so in the bell (one card, no toast beside it) and on the folded window when a turn ends out of sight", async () => {
     useTeamChatWindowStore.getState().open("chat", "team");
     useTeamChatWindowStore.getState().minimize(useTeamChatWindowStore.getState().windows[0].key);
     await sent();
@@ -135,16 +141,27 @@ describe("team chat", () => {
       detail: "Revisa el esquema",
       // The conversation's own window, which floats over any view: no view is named.
       target: { select: { kind: "teamChat", id: "chat" } },
+      // The way back the toast used to offer is the row's button now.
+      actions: [expect.objectContaining({ id: "follow", labelKey: "notifications.openTeamChat" })],
     }));
     expect(useTeamChatWindowStore.getState().windows[0].unread).toBe("done");
-    const [toast] = useToastStore.getState().toasts;
-    expect(toast.type).toBe("success");
-    toast.action?.run();
-    expect(api.follow).toHaveBeenCalledWith("ws", { select: { kind: "teamChat", id: "chat" } });
+    expect(useToastStore.getState().toasts).toEqual([]);
 
     // Once: what arrives later about the same finished turn says nothing more.
     useTeamChatStore.getState().accept(answered(4));
     expect(api.notify).toHaveBeenCalledTimes(1);
+  });
+
+  it("says a failing refresh once per reason, however often the pane polls", async () => {
+    api.state.mockRejectedValue("offline");
+    await useTeamChatStore.getState().refresh("chat");
+    await useTeamChatStore.getState().refresh("chat");
+    await useTeamChatStore.getState().refresh("chat");
+    expect(useToastStore.getState().toasts).toHaveLength(1);
+    api.state.mockRejectedValue("gone");
+    await useTeamChatStore.getState().refresh("chat");
+    expect(useToastStore.getState().toasts).toHaveLength(2);
+    api.state.mockReset();
   });
 
   it("marks a turn that ended badly as one", async () => {
@@ -154,7 +171,7 @@ describe("team chat", () => {
     failed.chat.error = "El proveedor no respondió.";
     useTeamChatStore.getState().accept(failed);
     expect(api.notify).toHaveBeenCalledWith(expect.objectContaining({ titleKey: "notifications.teamChatFailed", status: "error" }));
-    expect(useToastStore.getState().toasts[0].type).toBe("error");
+    expect(useToastStore.getState().toasts).toEqual([]);
   });
 
   it("says nothing about a turn that is being watched, was stopped, or was sent from another window", async () => {

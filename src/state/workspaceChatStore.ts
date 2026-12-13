@@ -75,8 +75,9 @@ import {
 import { traceOf } from "./conversationStore";
 import { useChatPinsStore } from "./chatPinsStore";
 import { translate } from "./languageStore";
-import { notify } from "./notificationStore";
-import { pushErrorToast, pushSuccessToast } from "./toastStore";
+import { notify, resolveNotification } from "./notificationStore";
+import { assistantChatOnScreen, chatReplyKey, isSignInFailure, quotaResumeKey, signInKey } from "../lib/chatTurnNotice";
+import { pushErrorToast, pushInfoToast, pushSuccessToast } from "./toastStore";
 import { useWorkspaceStore } from "./workspaceStore";
 import { useUiStore } from "./uiStore";
 import { workspaceEditorState } from "../lib/wsChatEditor";
@@ -528,7 +529,7 @@ function addSteersToQuestion(conversationId: string, texts: readonly string[]): 
  *  reached the model, which then reads it and the question shows it. */
 function retractOffered(key: string, itemId: string): void {
   void retractQueued(queuedMessages(key).find((item) => item.id === itemId) ?? null).then((retracted) => {
-    if (!retracted) pushSuccessToast(translate("chat.queueSteerTooLate"));
+    if (!retracted) pushInfoToast(translate("chat.queueSteerTooLate"));
   });
 }
 
@@ -1614,7 +1615,11 @@ export const useWorkspaceChatStore = create<WsChatState>((set, get) => {
             workspaceId,
             status: "success",
             detail: title,
+            // Read as it landed when this chat is the one on screen; unread answers regroup.
+            key: chatReplyKey(conversationId),
+            seenHere: assistantChatOnScreen("ws", conversationId, workspaceId),
           });
+          resolveNotification(signInKey(conversationId));
           speakAnswer(reply.text, workspaceId);
           void get().loadList(workspaceId);
           // Past the user's own line (the threshold in the meter's card), the conversation is
@@ -1672,9 +1677,10 @@ export const useWorkspaceChatStore = create<WsChatState>((set, get) => {
           }
           const cancelled = isCancellation(e);
           holdChatQueue(wsChatQueueKey(conversationId), cancelled ? "stopped" : "error");
+          let quotaScheduled: Promise<void> = Promise.resolve();
           if (!cancelled) {
             const failureText = String(e);
-            void scheduleQuotaResumeIfLimited(failureText, {
+            quotaScheduled = scheduleQuotaResumeIfLimited(failureText, {
               queueKey: wsChatQueueKey(conversationId),
               surface: WORKSPACE_CHAT_RESUME_SURFACE,
               conversationId,
@@ -1705,7 +1711,27 @@ export const useWorkspaceChatStore = create<WsChatState>((set, get) => {
             streamText: "",
           }));
           if (!cancelled) {
-            notify({ source: "chat", titleKey: "notifications.chatFailed", target, workspaceId, status: "error", detail: title });
+            const failureText = String(e);
+            // Once the quota check has answered: a turn that retries by itself is a wait, not a failure.
+            void quotaScheduled
+              .catch(() => undefined)
+              .then(() => {
+                if (hasQuotaResume(wsChatQueueKey(conversationId))) {
+                  notify({ source: "chat", titleKey: "notifications.chatQuotaWaiting", target, workspaceId, status: "warning", detail: title, key: quotaResumeKey(conversationId) });
+                  return;
+                }
+                const signIn = isSignInFailure(failureText);
+                notify({
+                  source: "chat",
+                  titleKey: signIn ? "notifications.chatSignIn" : "notifications.chatFailed",
+                  target,
+                  workspaceId,
+                  status: signIn ? "action" : "error",
+                  detail: title,
+                  key: signIn ? signInKey(conversationId) : undefined,
+                  seenHere: !signIn && assistantChatOnScreen("ws", conversationId, workspaceId),
+                });
+              });
           }
           void get().loadList(workspaceId);
           // What the failed or stopped turn left changed on disk, filed under the persisted answer's
@@ -1778,6 +1804,15 @@ async function resumeWorkspaceChatAfterQuota(entry: QuotaResumeEntry): Promise<v
   if (!lastTurnFailed) return;
   requeueChatMessageFirst(entry.queueKey, entry.retry);
   useWorkspaceChatStore.getState().resumeQueue(entry.conversationId);
+  notify({
+    source: "chat",
+    titleKey: "notifications.chatQuotaResumed",
+    target: { openAiPanel: true, select: { kind: "workspaceChat", id: `${entry.ownerId}::${entry.conversationId}` } },
+    workspaceId: entry.ownerId,
+    status: "info",
+    detail: session.title || undefined,
+    key: quotaResumeKey(entry.conversationId),
+  });
 }
 
 registerQuotaResumeHandler(WORKSPACE_CHAT_RESUME_SURFACE, resumeWorkspaceChatAfterQuota);

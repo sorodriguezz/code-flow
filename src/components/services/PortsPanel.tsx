@@ -33,13 +33,17 @@ export function PortsPanel({ onOpenService, onClose }: { onOpenService: (id: str
   const [onlyServices, setOnlyServices] = useState(true);
   const [busy, setBusy] = useState<number | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  /** Why the last reading failed — said in the panel, not as a toast: this re-reads every few
+   *  seconds, and a toast each time was a red card every three seconds for as long as it lasted. */
+  const [readError, setReadError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     setRefreshing(true);
     try {
       setRows(await listeningPorts());
+      setReadError(null);
     } catch (err) {
-      pushErrorToast(String(err));
+      setReadError(String(err));
     } finally {
       setRefreshing(false);
     }
@@ -144,8 +148,13 @@ export function PortsPanel({ onOpenService, onClose }: { onOpenService: (id: str
         )}
       </div>
 
+      {readError && (
+        <div role="alert" className="shrink-0 border-b border-[var(--cf-border)] bg-[color-mix(in_oklab,var(--cf-danger)_8%,transparent)] px-3 py-1.5 text-[11.5px] text-[var(--cf-danger)]">
+          {t("services.ports.readFailed", { error: readError })}
+        </div>
+      )}
       <div className="min-h-0 flex-1 overflow-auto">
-        {rows === null ? (
+        {rows === null && readError ? null : rows === null ? (
           <div className="flex h-full items-center justify-center text-[var(--cf-text-muted)]">
             <LoaderCircle size={16} className="animate-spin" />
           </div>

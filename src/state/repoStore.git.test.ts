@@ -48,6 +48,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {}, emit: as
 
 const { useRepoStore } = await import("./repoStore");
 const { useToastStore } = await import("./toastStore");
+const { useNotificationStore } = await import("./notificationStore");
 const { useConfirmStore } = await import("./confirmStore");
 const { usePromptStore } = await import("./promptStore");
 const { useGitDialogStore } = await import("./gitDialogStore");
@@ -138,7 +139,10 @@ describe("commit", () => {
 });
 
 describe("auto-fetch", () => {
-  it("reports an offline failure once, then stays quiet until a fetch works", async () => {
+  const rows = () => useNotificationStore.getState().items;
+  beforeEach(() => useNotificationStore.setState({ items: [] }));
+
+  it("reports an offline failure once, without a toast, then stays quiet until a fetch works", async () => {
     let online = false;
     handlers.git_fetch = () => {
       if (!online) throw "GIT_REMOTE: network\ngit fetch failed: Could not resolve host: example.com";
@@ -148,18 +152,40 @@ describe("auto-fetch", () => {
     await fetch({ auto: true });
     await fetch({ auto: true });
     await fetch({ auto: true });
-    expect(errorToasts()).toHaveLength(1);
+    expect(errorToasts()).toHaveLength(0);
+    expect(rows().map((n) => [n.status, n.key])).toEqual([["warning", "fetchFailing:/repo"]]);
 
-    // A fetch the user asked for always answers.
+    // A fetch the user asked for always answers, with a toast — and a record, not a second card.
     await fetch();
-    expect(errorToasts()).toHaveLength(2);
+    expect(errorToasts()).toHaveLength(1);
+    expect(rows()[0]).toMatchObject({ status: "error", titleKey: "notifications.gitFetchFailed" });
 
-    // Back online: the next failure is news again.
+    // Back online: the next failure is news again, regrouped with the first.
     online = true;
     await fetch({ auto: true });
     online = false;
     await fetch({ auto: true });
-    expect(errorToasts()).toHaveLength(3);
+    expect(errorToasts()).toHaveLength(1);
+    expect(rows().find((n) => n.key === "fetchFailing:/repo")?.count).toBe(2);
+  });
+
+  it("files nothing for a fetch that brought nothing, and one row when upstream moved", async () => {
+    const head = useRepoStore.getState().branches[0];
+    handlers.git_fetch = () => null;
+    handlers.list_branches = () => [head];
+    await useRepoStore.getState().fetch({ auto: true });
+    expect(rows()).toHaveLength(0);
+
+    handlers.list_branches = () => [{ ...head, behind: 4 }];
+    await useRepoStore.getState().fetch({ auto: true });
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0]).toMatchObject({
+      status: "info",
+      key: "upstream:/repo:main",
+      titleKey: "notifications.gitUpstreamCommits",
+      params: { n: 4, upstream: "origin/main" },
+    });
+    expect(rows()[0].actions?.[0].id).toBe("git.pull");
   });
 });
 
@@ -198,6 +224,14 @@ describe("pull", () => {
     expect(errorToasts()).toHaveLength(0);
     expect(useRepoStore.getState().operation).toBe("merge");
     expect(useRepoStore.getState().conflicts).toEqual([{ path: "a.txt" }]);
+    const waiting = useNotificationStore.getState().items.find((n) => n.key === "pullConflicts:/repo");
+    expect(waiting).toMatchObject({ status: "action", target: { view: "changes" } });
+    expect(waiting?.resolvedAt).toBeUndefined();
+
+    // Conflicts gone: no longer waiting.
+    handlers.get_operation_state = () => ({ kind: null, sequenced: false, conflicts: [], message: null });
+    await useRepoStore.getState().refreshMergeState();
+    expect(useNotificationStore.getState().items.find((n) => n.key === "pullConflicts:/repo")?.resolvedAt).toBeDefined();
   });
 });
 

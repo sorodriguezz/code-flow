@@ -28,6 +28,8 @@ import { isCancellation, newRunId, useAiRunStore } from "./aiRunStore";
 import { translate } from "./languageStore";
 import { pushErrorToast, useToastStore } from "./toastStore";
 import { notify } from "./notificationStore";
+import { useUiStore } from "./uiStore";
+import { viewOnScreen } from "../lib/notifyOnScreen";
 import type {
   BoardProvider,
   CriterionVerdict,
@@ -488,12 +490,17 @@ export const useStoriesStore = create<StoriesState>((set, get) => ({
         params: { n: detail.stories.length },
         status: "success",
         detail: where,
+        seenHere: batchOnScreen(get, batchId, startedIn),
       });
     } catch (e: unknown) {
       const cancelled = isCancellation(e);
       // A run the user stopped is not news — they were there, they stopped it. Only a genuine
-      // failure is worth finding in the panel afterwards.
+      // failure is worth finding in the panel afterwards. One card: the toast where the batch is
+      // on screen (the row then only records it), the row's own card anywhere else — the raw toast
+      // it used to raise unconditionally could land over another workspace.
       if (!cancelled) {
+        const seen = batchOnScreen(get, batchId, startedIn);
+        if (seen) pushErrorToast(String(e));
         notify({
           source: "stories",
           titleKey: "notifications.storiesGenerateFailed",
@@ -501,6 +508,7 @@ export const useStoriesStore = create<StoriesState>((set, get) => ({
           target: { view: "stories", storiesMode: "batches", select: { kind: "batch", id: batchId } },
           status: "error",
           detail: where,
+          seenHere: seen,
         });
       }
       set((s) => ({
@@ -516,7 +524,6 @@ export const useStoriesStore = create<StoriesState>((set, get) => ({
             : b,
         ),
       }));
-      if (!cancelled) pushErrorToast(String(e));
     } finally {
       useAiRunStore.getState().finish(runId);
       set((s) => {
@@ -659,10 +666,12 @@ export const useStoriesStore = create<StoriesState>((set, get) => ({
         target: { view: "stories", storiesMode: "batches", select: { kind: "batch", id: batchId } },
         status: "success",
         detail: where,
+        seenHere: batchOnScreen(get, batchId, startedIn),
       });
     } catch (e: unknown) {
       if (!isCancellation(e)) {
-        pushErrorToast(String(e));
+        const seen = batchOnScreen(get, batchId, startedIn);
+        if (seen) pushErrorToast(String(e));
         notify({
           source: "stories",
           titleKey: "notifications.storiesVerifyFailed",
@@ -670,6 +679,7 @@ export const useStoriesStore = create<StoriesState>((set, get) => ({
           target: { view: "stories", storiesMode: "batches", select: { kind: "batch", id: batchId } },
           status: "error",
           detail: where,
+          seenHere: seen,
         });
       }
     } finally {
@@ -845,3 +855,10 @@ registerIslandApp(["stories"], {
     if (selected && useStoriesStore.getState().batches.some((batch) => batch.id === selected)) void useStoriesStore.getState().select(selected);
   },
 });
+
+/** The batch is the one open in the stories section on screen, in the workspace it ran in. */
+function batchOnScreen(get: () => StoriesState, batchId: string, workspaceId: string | null): boolean {
+  const state = get();
+  if (state.selectedId !== batchId || state.workspaceId !== workspaceId) return false;
+  return viewOnScreen("stories") && useUiStore.getState().storiesMode === "batches";
+}

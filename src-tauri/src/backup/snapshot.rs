@@ -104,6 +104,8 @@ pub const TABLES: &[&str] = &[
     // the ones made by words alone come back with the next scan either way.
     "note_relations",
     "voice_profiles",
+    // «Pósits»: the sticky notes over the app — one row, the whole board (`postits`).
+    "postits",
     // The Diagrams workspace, with its own switch for the same reasons the Notes one has. Folders
     // before diagrams: a diagram points at the folder it is filed in. Templates last — they point
     // only at the workspace.
@@ -641,6 +643,9 @@ pub const GROUPS: &[Group] = &[
         tables: &["doc_versions"],
     },
     Group { key: "cookies", tables: &["api_cookies"] },
+    // The sticky notes. Their own switch: personal scribbles somebody keeping backups on a shared
+    // drive may reasonably want to leave out, and nothing else depends on them.
+    Group { key: "postits", tables: &["postits"] },
 ];
 
 /// Which groups go into the file. Every field defaults to `true`, which is what makes an install
@@ -669,6 +674,8 @@ pub struct Selection {
     pub cookies: bool,
     /// Memories, knowledge folders, experiences and bench reports — see the `aiLearning` group.
     pub ai_learning: bool,
+    /// The sticky notes («Pósits») — see the `postits` group.
+    pub postits: bool,
     /// Not a table group: the repositories' folders themselves — working tree, `.git` and
     /// uncommitted changes (see `backup::repositories`). The projects' *entries* (name, remote URL,
     /// the branch they were on) are core and travel either way; with this off a restore points each
@@ -698,6 +705,7 @@ impl Default for Selection {
             agent_work: true,
             cookies: true,
             ai_learning: true,
+            postits: true,
             repositories: true,
             excluded_repositories: Vec::new(),
         }
@@ -721,6 +729,7 @@ impl Selection {
             "agentWork" => self.agent_work,
             "cookies" => self.cookies,
             "aiLearning" => self.ai_learning,
+            "postits" => self.postits,
             // A group added to `GROUPS` without a field here would silently never be written.
             // Defaulting to "included" makes that failure a too-large backup rather than a
             // too-small one, which is the direction with a symptom.

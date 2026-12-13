@@ -16,6 +16,9 @@ import {
 } from "../../lib/tauri/dbCommands";
 import { autoMapColumns } from "../../lib/db/csvMapping";
 import { useT } from "../../state/languageStore";
+import { notify } from "../../state/notificationStore";
+import { useDbStore } from "../../state/dbStore";
+import { errorDetail, windowVisible } from "../../lib/notifyGaps";
 import type { DbNode, DbNodeRef } from "../../types/database";
 
 /** The separators the picker offers; `""` is "detect". */
@@ -70,6 +73,13 @@ export function ImportCsvModal({
   const [progress, setProgress] = useState(0);
   const [outcome, setOutcome] = useState<DbImportOutcome | null>(null);
   const opened = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   const names = useMemo(() => columns.map((column) => column.name), [columns]);
 
@@ -128,6 +138,20 @@ export function ImportCsvModal({
   const mapped = mapping.filter((target) => target !== null).length;
   const running = runId !== null;
 
+  /** Files how the import ended — a large file runs for minutes. Quiet while this modal shows it. */
+  const announce = (status: "success" | "warning" | "error", titleKey: "notifications.gaps.csvImportDone" | "notifications.gaps.csvImportPartial" | "notifications.gaps.csvImportFailed", params: Record<string, number>, detail?: string) =>
+    notify({
+      source: "db",
+      workspaceId: useDbStore.getState().workspaceId,
+      titleKey,
+      params,
+      detail: [node.name, detail].filter(Boolean).join(" — "),
+      status,
+      target: { view: "api" },
+      key: `csvImport:${connectionId}:${node.name ?? ""}`,
+      seenHere: mounted.current && windowVisible(),
+    });
+
   const run = async () => {
     if (!path || !preview || mapped === 0) return;
     const id = `dbimport-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -150,9 +174,14 @@ export function ImportCsvModal({
       );
       setOutcome(done);
       if (done.committed && done.inserted > 0) onImported();
+      if (!done.committed) announce("error", "notifications.gaps.csvImportFailed", { inserted: 0 }, done.failures[0]?.error);
+      else if (done.failures.length) announce("warning", "notifications.gaps.csvImportPartial", { inserted: done.inserted, failed: done.failures.length });
+      else announce("success", "notifications.gaps.csvImportDone", { inserted: done.inserted });
     } catch (e) {
       // Cancelling closes the import's own session, which the server answers with a rollback.
-      setError(String(e) === "Query cancelled" ? t("db.importCancelled") : String(e));
+      const cancelled = String(e) === "Query cancelled";
+      setError(cancelled ? t("db.importCancelled") : String(e));
+      if (!cancelled) announce("error", "notifications.gaps.csvImportFailed", { inserted: 0 }, errorDetail(e));
     } finally {
       setRunId(null);
     }

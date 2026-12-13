@@ -1,64 +1,50 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { X } from "lucide-react";
 import {
   followNotification,
   NOTIFICATION_SOURCE_LABEL,
+  onNotificationAnnounced,
+  runNotificationAction,
   useNotificationStore,
   type AppNotification,
 } from "../../state/notificationStore";
-import { useT } from "../../state/languageStore";
+import { useLanguageStore, useT } from "../../state/languageStore";
 import { useWorkspaceStore } from "../../state/workspaceStore";
 import { pushErrorToast } from "../../state/toastStore";
-import { MorphToast, useMorphStack } from "../common/MorphToast";
+import { MorphToast, MORPH_WIDTH, useMorphStack } from "../common/MorphToast";
+import { NoticeCard, NoticeMotionBox, NoticePeek, noticeWidth, SwipeBox, useDeckOpen, useDeckSelection, type NoticeProgress } from "../common/NoticeCard";
 import { NoticeStack, useNoticePlacement } from "../common/NoticeDock";
 import type { NoticeAlign, NoticeEdge } from "../../state/noticePositionStore";
+import { noticeDuration, piecesFor, useNoticeAppearanceStore, type NoticeAppearance, type NoticeClick, type NoticePieces } from "../../state/noticeAppearanceStore";
+import { usePresentationActive } from "../../lib/noticePresentation";
+import { onNoticeCommand } from "../../lib/noticeCommands";
 
 /**
- * The small card that rises when something finishes, and takes itself away again.
+ * The card that rises when something happens while the user is elsewhere in the window.
  *
- * # Why this watches the store instead of being pushed to
+ * Which arrivals get one is not decided here: the notification centre's policy (`decideDelivery`)
+ * says so per arrival — not when the user is already looking at the thing, not in focus mode, not
+ * while the bell's panel is open, not with the window hidden (that is the system's notification) —
+ * and this listens for those verdicts (`onNotificationAnnounced`). It used to diff the list instead,
+ * which re-raised the three newest old rows whenever the newest one was removed.
  *
- * There are already twenty-odd `notify(...)` call sites, and the app also has a separate toast
- * channel that several of them use as well. Adding a third thing for each of them to remember
- * would guarantee that some completions get a popup and some do not, for no reason a user could
- * work out — and would have missed the newest source entirely, since notifications raised by a
- * paired phone come from an event handler that no call site knows about.
- *
- * Subscribing to the store instead means every notification gets this, including ones added later,
- * and no existing code changes. The entry stays in the bell's history either way: this is a second
- * *view* of the same rows, not a second store.
- *
- * # Why it is not the existing toast
- *
- * A toast is for something that just failed in front of you and needs acknowledging. This is for
- * work that finished while you were looking elsewhere — a different lifetime, its own corner, and
- * it carries the source and the target so it can be followed. Merging them would mean one of the
- * two behaving wrongly. They share a *look* (`MorphToast`) and nothing else: the pill says what
- * finished, and where it happened melts out below it.
+ * Cards are views of live rows, by id: a row regrouped, resolved or removed updates or takes its
+ * card with it. A row waiting on the user (`action`) keeps its card until it is settled, and carries
+ * its buttons; anything else leaves on its own.
  */
+
+/** "Until settled": far longer than anyone leaves an approval on screen. */
+const DWELL_PINNED_MS = 24 * 60 * 60 * 1000;
 
 /**
- * How long a card stays.
- *
- * The title is in the pill for the whole of it; the body — the detail, the source and the
- * workspace — melts out 150 ms in and folds back two seconds before the end, so these are the old
- * dwell times (measured on the longest strings, the `remote.action.*` ones) plus those two seconds.
- * An error stays longer: it is the one kind you may want to act on, and re-opening the bell to
- * re-read something that vanished is the failure this whole component exists to avoid.
+ * How long a card stays is the user's «Duración» (`noticeDuration`); how many at once, «Cuántos a la
+ * vez» — over it, the oldest that is not waiting on the user leaves early.
  */
-const DWELL_MS = 6000;
-const DWELL_ERROR_MS = 8000;
+const dwellFor = (appearance: Pick<NoticeAppearance, "duration" | "errorsSticky">) => (item: AppNotification) =>
+  item.status === "action" && item.resolvedAt === undefined ? DWELL_PINNED_MS : noticeDuration(appearance, item.status);
 
-/**
- * How many cards can be on screen at once.
- *
- * A burst — a chain finishing five steps, or a phone doing several things in a row — must not
- * become a column that covers the window it is reporting on. Beyond this the oldest is retired
- * early; it is still in the bell. Only the newest holds its body open, so even a full stack is
- * mostly pills.
- */
-const MAX_VISIBLE = 3;
-
-const dwellOf = (item: AppNotification) => (item.status === "error" ? DWELL_ERROR_MS : DWELL_MS);
+/** Waiting on the user: stays until settled, and is never tucked behind the pile in «Mazo». */
+const pinnedOf = (item: AppNotification) => item.status === "action" && item.resolvedAt === undefined;
 
 function Popup({
   item,
@@ -70,46 +56,37 @@ function Popup({
   onDismiss,
   align,
   edge,
+  pieces,
+  externalMotion,
+  progress,
+  locale,
+  duration,
+  bare,
+  clickAction,
 }: {
   align: NoticeAlign;
   edge: NoticeEdge;
   item: AppNotification;
-  /** The workspace the click will land in, by name and colour — resolved by the parent's
-   *  [`homeOf`], not read off the stamp, so the card names where it is actually going. `null` when
-   *  there is no such workspace to name, and also when the one it resolves to has since been
-   *  deleted — the card has nothing truthful to draw in either case, exactly as the bell's row
-   *  does not. */
   workspace: { name: string; color: string } | null;
-  /** Finished somewhere other than the workspace on screen. This is the whole reason the card
-   *  carries the attribution at all: without it, work that landed in another workspace is drawn
-   *  identically to work that landed here, and the click moves the window with no warning. */
   foreign: boolean;
   leaving: boolean;
-  /** This card's turn to hold its body open — the stack's newest, or the one under the pointer. */
   open: boolean;
   onHoverChange: (hovering: boolean) => void;
   onDismiss: () => void;
+  pieces: NoticePieces;
+  externalMotion: boolean;
+  progress: NoticeProgress | null;
+  locale: string;
+  duration: number;
+  /** Presentation mode: the title only — no detail, no source or workspace. */
+  bare: boolean;
+  /** What pressing a card without buttons does. */
+  clickAction: NoticeClick;
 }) {
   const t = useT();
-  const title = t(item.titleKey, item.params);
-
-  /**
-   * Whether the card is still offering to take you there — the bell's guard, applied here too.
-   *
-   * `enterWorkspace` throws `notifications.workspaceGone` when the destination workspace has been
-   * deleted since the run finished, and its comment calls that path unreachable because the bell
-   * hides its go button. It counted one of the two ways in: this card followed unconditionally, so
-   * a deleted workspace became a rejected promise nobody was holding while the card slid away as
-   * though the jump had worked — the failure invisible, and the entry already gone from the screen
-   * that reported it. The row stays in the bell either way; it is still a true record.
-   *
-   * Because the parent resolves the destination the same way `enterWorkspace` will, this is the
-   * exact negation of that throw's condition rather than an approximation of it: `foreign` is its
-   * `crossing`, and a `null` workspace is its "not in the list".
-   */
+  const title = item.count > 1 ? `${t(item.titleKey, item.params)} ×${item.count}` : t(item.titleKey, item.params);
   const followable = Boolean(item.target) && !(foreign && workspace === null);
-  /* Foreign work says so before the click, because following it moves the whole window — and a card
-     that cannot be followed says why, rather than looking like a button that does nothing. */
+  const actions = item.resolvedAt === undefined ? (item.actions ?? []) : [];
   const goLabel = followable
     ? foreign && workspace
       ? t("notifications.goOtherWorkspace", { name: workspace.name })
@@ -118,70 +95,155 @@ function Popup({
       ? t("notifications.workspaceGone")
       : undefined;
 
+  const follow = () => {
+    if (followable) void followNotification(item).catch((e: unknown) => pushErrorToast(String(e)));
+    onDismiss();
+  };
+  const activate = actions.length > 0 || clickAction === "nothing" ? undefined : clickAction === "dismiss" ? onDismiss : follow;
+  const activateTitle = clickAction === "dismiss" ? t("common.close") : goLabel;
+
+  if (pieces.shape !== "goo") {
+    // Lowercase and quieter than the detail: where it came from is context, not the message.
+    const meta = (
+      <>
+        <span className="shrink-0">{t(NOTIFICATION_SOURCE_LABEL[item.source])}</span>
+        {workspace && (
+          <>
+            <span aria-hidden>·</span>
+            <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: workspace.color }} />
+            <span className="min-w-0 truncate" title={workspace.name}>
+              {workspace.name}
+            </span>
+            {foreign && (
+              <span className="shrink-0 rounded-full bg-[color-mix(in_oklab,var(--cf-notice-title)_12%,transparent)] px-1.5 text-[10.5px] font-medium">
+                {t("agents.liveElsewhere")}
+              </span>
+            )}
+          </>
+        )}
+      </>
+    );
+    return (
+      <NoticeCard
+        kind="card"
+        pieces={pieces}
+        tone={item.status}
+        title={title}
+        body={bare ? undefined : item.detail}
+        meta={bare ? undefined : meta}
+        when={new Date(item.finishedAt).toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" })}
+        actions={
+          actions.length > 0 ? (
+            <>
+              {actions.map((action) => (
+                <button
+                  key={action.id}
+                  type="button"
+                  data-primary={action.primary ? "true" : undefined}
+                  className="cf-notice-btn"
+                  onClick={() => {
+                    void runNotificationAction(item, action).catch((e: unknown) => pushErrorToast(String(e)));
+                    if (item.status !== "action") onDismiss();
+                  }}
+                >
+                  {t(action.labelKey, action.params)}
+                </button>
+              ))}
+              {followable && (
+                <button type="button" className="cf-notice-btn" onClick={follow} title={goLabel}>
+                  {t("notifications.go")}
+                </button>
+              )}
+            </>
+          ) : undefined
+        }
+        onDismiss={onDismiss}
+        closeLabel={t("common.close")}
+        onActivate={activate}
+        activateLabel={activateTitle}
+        urgent={item.status === "error" || item.status === "action"}
+        progress={progress}
+        onHoverChange={onHoverChange}
+      />
+    );
+  }
+
   return (
     <MorphToast
       tone={item.status}
       title={title}
-      titleKey={title}
+      titleKey={`${item.id}|${title}`}
       align={align}
       edge={edge}
-      duration={dwellOf(item)}
-      canExpand={open}
+      duration={duration}
+      canExpand={open && (!bare || actions.length > 0)}
       leaving={leaving}
-      urgent={item.status === "error"}
+      urgent={item.status === "error" || item.status === "action"}
       onHoverChange={onHoverChange}
-      activateLabel={goLabel}
-      onActivate={() => {
-        // Following closes the card: the thing it was pointing at is now on screen, so leaving a
-        // duplicate of the pointer floating over it is noise. A card with nowhere to go is still
-        // worth being able to get rid of, so the click stays and only the jump is dropped.
-        //
-        // Awaited through `void … .catch(...)` rather than fired and forgotten: the jump crosses
-        // workspaces and loads the destination's stores, so it can fail long after this handler
-        // has returned, and the only place left to say so is a toast.
-        if (followable) void followNotification(item).catch((e: unknown) => pushErrorToast(String(e)));
-        onDismiss();
-      }}
+      activateLabel={activateTitle}
+      externalMotion={externalMotion}
+      plainTitle={!pieces.titleTone}
+      closeAlways={pieces.close === "always"}
+      // A card with buttons cannot itself be one button: the buttons go in the body, and the card
+      // offers "Ir" among them when it has somewhere to go.
+      onActivate={activate}
+      trailing={
+        actions.length > 0 ? (
+          <button type="button" onClick={onDismiss} aria-label={t("common.close")} title={t("common.close")} className="cf-morph-close">
+            <X size={12} strokeWidth={2.5} />
+          </button>
+        ) : undefined
+      }
       body={
         <>
-          {item.detail && <span className="block truncate">{item.detail}</span>}
-          {/* Where it came from, and — since a run outlives the screen it was started from — where
-              it happened. The workspace closes the line rather than opening it because the source
-              is the field the eye scans; the dot is the workspace's own identity colour, the same
-              one the switcher, the sidebar and the status bar's live rows draw it with, so the two
-              halves of "a wiki page finished, in Cliente B" are recognised without being read.
-
-              Nothing is drawn for a notification stamped with no workspace, matching the bell's
-              row: unlike a *live* row in the status bar, a card that is gone in seconds has nothing
-              to disambiguate itself against, and an italic "No workspace" on a phone-driven run
-              would be the longest thing on the line. */}
-          <span
-            className={`flex items-center gap-1 text-[10.5px] leading-4 text-[var(--cf-toast-faint)] ${
-              item.detail ? "mt-1" : ""
-            }`}
-          >
-            <span className="shrink-0 font-semibold uppercase tracking-wide">
-              {t(NOTIFICATION_SOURCE_LABEL[item.source])}
-            </span>
+          {item.detail && !bare && <span className="block line-clamp-2 break-words">{item.detail}</span>}
+          {!bare && <span className={`flex items-center gap-1 text-[10.5px] leading-4 text-[var(--cf-toast-faint)] ${item.detail ? "mt-1" : ""}`}>
+            <span className="shrink-0 font-semibold uppercase tracking-wide">{t(NOTIFICATION_SOURCE_LABEL[item.source])}</span>
             {workspace && (
               <>
-                <span
-                  aria-hidden
-                  className="ml-1 h-1.5 w-1.5 shrink-0 rounded-full"
-                  style={{ background: workspace.color }}
-                />
+                <span aria-hidden className="ml-1 h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: workspace.color }} />
                 <span className="min-w-0 truncate" title={workspace.name}>
                   {workspace.name}
                 </span>
                 {foreign && (
-                  // The one thing the name alone cannot say: this is not where you are standing.
                   <span className="shrink-0 rounded-full bg-[color-mix(in_oklab,var(--cf-toast-ink)_16%,transparent)] px-1.5 font-semibold uppercase tracking-wide text-[var(--cf-toast-ink)]">
                     {t("agents.liveElsewhere")}
                   </span>
                 )}
               </>
             )}
-          </span>
+          </span>}
+          {actions.length > 0 && (
+            <span className={`${bare ? "" : "mt-2 "}flex flex-wrap gap-1.5`}>
+              {actions.map((action) => (
+                <button
+                  key={action.id}
+                  type="button"
+                  onClick={() => {
+                    void runNotificationAction(item, action).catch((e: unknown) => pushErrorToast(String(e)));
+                    if (item.status !== "action") onDismiss();
+                  }}
+                  className={`h-[24px] rounded-md px-2.5 text-[12px] font-medium ${
+                    action.primary
+                      ? "bg-[var(--cf-accent-fill)] text-[var(--cf-on-accent)] hover:opacity-90"
+                      : "border border-[var(--cf-toast-edge)] text-[var(--cf-text)] hover:bg-[var(--cf-hover)]"
+                  }`}
+                >
+                  {t(action.labelKey, action.params)}
+                </button>
+              ))}
+              {followable && (
+                <button
+                  type="button"
+                  onClick={follow}
+                  title={goLabel}
+                  className="h-[24px] rounded-md border border-[var(--cf-toast-edge)] px-2.5 text-[12px] font-medium text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)]"
+                >
+                  {t("notifications.go")}
+                </button>
+              )}
+            </span>
+          )}
         </>
       }
     />
@@ -190,32 +252,13 @@ function Popup({
 
 export function NotificationPopups() {
   const items = useNotificationStore((s) => s.items);
-  /* Resolved here rather than in the card so the list is read once per render instead of once per
-     card, and — more to the point — so a workspace renamed or deleted while three cards are on
-     screen updates all of them: they are views of the same selectors, not of a name each one copied
-     when it arrived. */
   const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
   const workspaces = useWorkspaceStore((s) => s.workspaces);
-  /* Every workspace's project list this session has loaded — the map that turns a target's
-     `projectId` into the workspace it belongs to. Read for the same reason `enterWorkspace` reads
-     it: see [`homeOf`]. */
   const projectsByWorkspace = useWorkspaceStore((s) => s.projectsByWorkspace);
 
   /**
-   * Where a notification lives, resolved exactly the way following it will resolve it.
-   *
-   * The stamp alone is not that answer. `enterWorkspace` takes `workspaceOfProject(target.projectId)
-   * ?? stamp` — a project knows which workspace it is in, and that outranks a stamp recorded from
-   * wherever the user happened to be standing. A card that resolved only the stamp would get both
-   * of its jobs wrong in the case the stamp is the stale half: it would label a jump "here" that is
-   * about to move the window to the project's workspace, and — worse, because this card acts and
-   * then vanishes — its `followable` guard would refuse a jump that `enterWorkspace` would have
-   * made, on the grounds that a workspace nothing is going to navigate to has been deleted.
-   *
-   * Resolving it here makes the name on the card a promise the click keeps, and makes the guard
-   * below the exact negation of the throw it exists to avoid. `AgentActivity`'s `homeOf` does the
-   * same for the live rows; the bell's row resolves the stamp only, which is survivable there
-   * because the row stays on screen and the arrow is the only thing riding on it.
+   * Where a notification lives, resolved exactly the way following it will resolve it: a project
+   * knows its workspace, and that outranks the stamp (see `enterWorkspace`).
    */
   const homeOf = useMemo(() => {
     const byId = new Map(workspaces.map((w) => [w.id, w] as const));
@@ -228,65 +271,123 @@ export function NotificationPopups() {
     return (item: AppNotification) => {
       const projectId = item.target?.projectId;
       const home = (projectId ? workspaceOfProject(projectId) : null) ?? item.workspaceId;
-      return {
-        // `null` both for a notification stamped with no workspace and for one naming a workspace
-        // deleted since — the two cases the card has nothing truthful to draw, and the two the
-        // guard below treats alike.
-        workspace: home ? (byId.get(home) ?? null) : null,
-        foreign: home !== null && home !== activeWorkspaceId,
-      };
+      return { workspace: home ? (byId.get(home) ?? null) : null, foreign: home !== null && home !== activeWorkspaceId };
     };
   }, [workspaces, projectsByWorkspace, activeWorkspaceId]);
-  const [visible, setVisible] = useState<AppNotification[]>([]);
-  /**
-   * The newest id this component has already shown.
-   *
-   * Initialised on the first render rather than to `null`, so that opening a window onto a store
-   * that already has history does not fire twenty cards at once. Only what arrives *after* mount
-   * is new.
-   */
-  const seenUpTo = useRef<string | null>(null);
-  const initialised = useRef(false);
 
-  useEffect(() => {
-    if (!initialised.current) {
-      initialised.current = true;
-      seenUpTo.current = items[0]?.id ?? null;
-      return;
-    }
-    // `items` is newest-first, so everything ahead of the last id we showed is new. An id that is
-    // no longer present (the entry was removed, or fell off the 100-item cap) means everything on
-    // screen is new — taking the whole list would be wrong, so it is clamped to the cap.
-    const index = items.findIndex((item) => item.id === seenUpTo.current);
-    const fresh = index === -1 ? items.slice(0, MAX_VISIBLE) : items.slice(0, index);
-    if (fresh.length === 0) return;
-    seenUpTo.current = items[0]?.id ?? null;
-    // Oldest of the batch first, so a burst reads top-to-bottom in the order it happened.
-    setVisible((current) => [...current, ...fresh.slice().reverse()].slice(-MAX_VISIBLE));
-  }, [items]);
+  /** The ids on screen, oldest first. */
+  const [visibleIds, setVisibleIds] = useState<string[]>([]);
+  const maxVisible = useNoticeAppearanceStore((s) => s.maxVisible);
 
-  const retire = useCallback(
-    (id: string) => setVisible((current) => current.filter((entry) => entry.id !== id)),
+  useEffect(
+    () =>
+      onNotificationAnnounced(({ item, delivery }) => {
+        if (!delivery.card) return;
+        setVisibleIds((current) => {
+          const state = useNotificationStore.getState().items;
+          const byId = new Map(state.map((n) => [n.id, n]));
+          // A regrouped row replaces its earlier card instead of stacking a copy.
+          const kept = current.filter((id) => {
+            const row = byId.get(id);
+            return row !== undefined && !(item.key && row.key === item.key);
+          });
+          const next = [...kept, item.id];
+          // Over the limit, the oldest card that is not waiting on the user leaves first.
+          const limit = useNoticeAppearanceStore.getState().maxVisible;
+          while (next.length > limit) {
+            const drop = next.findIndex((id) => byId.get(id)?.status !== "action");
+            next.splice(drop === -1 ? 0 : drop, 1);
+          }
+          return next;
+        });
+      }),
     [],
   );
+
+  // The limit lowered in Settings: the cards over it leave now, waits last.
+  useEffect(() => {
+    setVisibleIds((current) => {
+      if (current.length <= maxVisible) return current;
+      const byId = new Map(useNotificationStore.getState().items.map((n) => [n.id, n]));
+      const next = [...current];
+      while (next.length > maxVisible) {
+        const drop = next.findIndex((id) => byId.get(id)?.status !== "action");
+        next.splice(drop === -1 ? 0 : drop, 1);
+      }
+      return next;
+    });
+  }, [maxVisible]);
+
+  // «Cerrar todos» (its shortcut): every card goes, but not what waits on the user — that stays
+  // until it is answered, as it always has.
+  useEffect(
+    () =>
+      onNoticeCommand((command) => {
+        if (command !== "dismissAll") return;
+        setVisibleIds((current) => {
+          const byId = new Map(useNotificationStore.getState().items.map((n) => [n.id, n]));
+          return current.filter((id) => {
+            const row = byId.get(id);
+            return row?.status === "action" && row.resolvedAt === undefined;
+          });
+        });
+      }),
+    [],
+  );
+
+  // A card follows its row: gone when the row is removed, resolved (for a wait) or read elsewhere.
+  const visible = useMemo(() => {
+    const byId = new Map(items.map((n) => [n.id, n]));
+    return visibleIds.flatMap((id) => {
+      const row = byId.get(id);
+      if (!row) return [];
+      if (row.status === "action" && row.resolvedAt !== undefined) return [];
+      return [row];
+    });
+  }, [items, visibleIds]);
+
+  const retire = (id: string) => setVisibleIds((current) => current.filter((entry) => entry !== id));
   const placement = useNoticePlacement("popups");
+  const appearance = useNoticeAppearanceStore();
+  const { motion, speed, grouping, progress, swipe, clickAction } = appearance;
+  const pieces = piecesFor(appearance, "cards");
+  const dwellOf = dwellFor(appearance);
+  const bare = usePresentationActive();
+  const locale = useLanguageStore((s) => (s.language === "es" ? "es-ES" : "en-US"));
   const stack = useMorphStack(visible, {
     keyOf: (item) => item.id,
-    // `visible` is oldest-first, so the newest card is the one at the end.
     orderOf: (item) => visible.indexOf(item),
     durationOf: dwellOf,
     onExpire: (item) => retire(item.id),
   });
+  const [peekHovered, setPeekHovered] = useState(false);
+  const deckOpen = useDeckOpen(stack.paused || peekHovered);
+  const deck = useDeckSelection(stack.entries, grouping === "deck" && !deckOpen, pinnedOf);
 
   if (stack.entries.length === 0) return null;
 
+  const behind = Math.min(2, deck.behind);
   return (
-    // At the spot chosen for the bell's notifications; sent to the toasts' spot, the two share one
-    // column with the toasts nearest the edge (`NoticeDock`).
     <NoticeStack kind="popups" placement={placement}>
-      {stack.entries.map(({ key, item, leaving }) => {
+      {Array.from({ length: behind }, (_, i) => (
+        <NoticePeek
+          key={`peek-${i}`}
+          pieces={pieces}
+          depth={(behind - i) as 1 | 2}
+          edge={placement.edge}
+          width={noticeWidth(pieces, "card", MORPH_WIDTH)}
+          onHoverChange={setPeekHovered}
+        />
+      ))}
+      {deck.shown.map(({ key, item, leaving }) => {
         const { workspace, foreign } = homeOf(item);
-        return (
+        // By importance, an error or what waits on the user may wear pieces of its own.
+        const own = piecesFor(appearance, "cards", item.status);
+        const goo = own.shape === "goo";
+        // A wait cannot be thrown away: it stays until it is answered.
+        const onSwipe = swipe && !pinnedOf(item) ? () => retire(item.id) : undefined;
+        const duration = dwellOf(item);
+        const popup = (
           <Popup
             key={key}
             item={item}
@@ -298,7 +399,37 @@ export function NotificationPopups() {
             onDismiss={() => retire(item.id)}
             align={placement.align}
             edge={placement.edge}
+            pieces={own}
+            externalMotion={goo && motion !== "unfold"}
+            progress={progress && !pinnedOf(item) ? { duration, paused: stack.paused, cycle: String(stack.cycle) } : null}
+            locale={locale}
+            duration={duration}
+            bare={bare}
+            clickAction={clickAction}
           />
+        );
+        if (goo && motion === "unfold") {
+          return onSwipe ? (
+            <SwipeBox key={key} onSwipe={leaving ? undefined : onSwipe}>
+              {popup}
+            </SwipeBox>
+          ) : (
+            popup
+          );
+        }
+        return (
+          <NoticeMotionBox
+            key={key}
+            motion={motion}
+            speed={speed}
+            edge={placement.edge}
+            align={placement.align}
+            leaving={leaving}
+            collapse={!goo}
+            onSwipe={onSwipe}
+          >
+            {popup}
+          </NoticeMotionBox>
         );
       })}
     </NoticeStack>

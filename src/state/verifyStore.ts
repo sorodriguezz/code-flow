@@ -9,6 +9,8 @@ import { runTestCommand } from "../lib/testRun";
 import { useDepsStore } from "./depsStore";
 import { overviewOf, useQualityStore } from "./qualityStore";
 import { EMPTY_PROJECT_CONFIG, effectiveCommands, useReviewerStore } from "./reviewerStore";
+import { notify } from "./notificationStore";
+import { projectViewOnScreen, workspaceOfProject } from "../lib/notifyGaps";
 
 /**
  * «Verificar todo»: the expected checks of one repository, started one press at a time and
@@ -142,6 +144,34 @@ export const useVerifyStore = create<VerifyState>((set, get) => {
     }
   };
 
+  /**
+   * One line for the whole press, filed when it ends: «Verificar todo» runs for minutes and its steps
+   * used to end in silence, each kept only in its own check. A step that ran and found problems is
+   * read from what it kept (the quality runs); one that could not start is `failed` here.
+   */
+  const summarize = async (project: Project) => {
+    const steps = (get().batches[project.id]?.steps ?? []).filter((step) => !step.skip);
+    if (steps.length === 0) return;
+    await useQualityStore.getState().load(project.id).catch(() => {});
+    const runs = overviewOf(useQualityStore.getState(), project.id)?.runs ?? [];
+    const found = steps.filter((step) => step.state === "done" && runs.some((run) => run.source === step.source && !run.stale && !run.elsewhere && run.status !== "passed")).length;
+    const broken = steps.filter((step) => step.state === "failed").length;
+    const stopped = steps.filter((step) => step.state === "stopped").length;
+    const failed = found + broken;
+    notify({
+      source: "reviewer",
+      workspaceId: workspaceOfProject(project.id),
+      titleKey: failed > 0 ? "notifications.gaps.verifyFailed" : stopped > 0 ? "notifications.gaps.verifyStopped" : "notifications.gaps.verifyPassed",
+      params: { failed, total: steps.length, stopped },
+      detail: project.name,
+      status: failed > 0 ? "error" : stopped > 0 ? "warning" : "success",
+      target: { view: "reviewer", projectId: project.id },
+      key: `verify:${project.id}`,
+      // The batch's own list shows every step's end to someone looking at it.
+      seenHere: projectViewOnScreen("reviewer", project.id),
+    });
+  };
+
   return {
     batches: {},
 
@@ -157,6 +187,7 @@ export const useVerifyStore = create<VerifyState>((set, get) => {
           steps: steps.map((step) => ({ source: step.source, state: step.skip ? "skipped" : "queued", skip: step.skip, error: "" })),
         }));
         await Promise.all([runLane(project, steps, "local", facts), runLane(project, steps, "network", facts)]);
+        await summarize(project);
       } finally {
         patch(project.id, (batch) => ({ ...batch, running: false, stopping: false }));
       }

@@ -66,6 +66,8 @@ import {
 } from "../lib/db/dropObject";
 import { firstRefusedRedisCommand } from "../lib/db/redisGuards";
 import { notify } from "./notificationStore";
+import { WINDOW } from "../lib/windowIdentity";
+import { useUiStore } from "./uiStore";
 import { translate } from "./languageStore";
 import { pushErrorToast, useToastStore } from "./toastStore";
 import { useWorkspaceStore } from "./workspaceStore";
@@ -2154,6 +2156,10 @@ export const useDbStore = create<DbState>((set, get) => ({
         titleKey: "notifications.chatDone",
         status: "success",
         detail: question,
+        target: DB_TARGET,
+        // Per console tab: several answers left unread regroup into one row.
+        key: `dbAi:${tabId}`,
+        seenHere: dbTabOnScreen(get, tabId),
       });
     } catch (e) {
       // A stop is not a failure. The panel goes back to how it was, with whatever it was showing
@@ -2171,6 +2177,8 @@ export const useDbStore = create<DbState>((set, get) => ({
           titleKey: "notifications.chatFailed",
           status: "error",
           detail: question,
+          target: DB_TARGET,
+          seenHere: dbTabOnScreen(get, tabId),
         });
       }
     } finally {
@@ -3295,7 +3303,24 @@ function notifyIfAway(
     titleKey: failed ? "notifications.dbQueryFailed" : "notifications.dbQueryDone",
     status: failed ? "error" : "success",
     detail: statement.length > 120 ? `${statement.slice(0, 120)}…` : statement,
+    target: DB_TARGET,
   });
+}
+
+/**
+ * The Databases app. A view only: a notification target has no way to name the database half of
+ * the API tab nor one console tab, so following lands on the tab bar's own memory of which half.
+ */
+const DB_TARGET = { view: "api" as const };
+
+/** Whether a console tab is what the user is looking at: the window on screen, the Databases half
+ *  showing (or this being its own window), and that tab the active one. */
+function dbTabOnScreen(get: () => DbState, tabId: string): boolean {
+  if (typeof document !== "undefined" && document.visibilityState !== "visible") return false;
+  if (get().activeTabId !== tabId) return false;
+  if (WINDOW.satellite) return WINDOW.satellite.kind === "app";
+  const ui = useUiStore.getState();
+  return ui.activeView === "api" && ui.apiWorkspace === "database" && !ui.settingsOpen;
 }
 
 function findTab<T extends DbTab>(

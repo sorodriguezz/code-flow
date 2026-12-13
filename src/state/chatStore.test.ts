@@ -65,7 +65,12 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {}, emit: as
 // module of the cycle before it has finished initialising ("Cannot access … before
 // initialization"), as an unhandled rejection after the test that caused it has passed. The app
 // has all of it loaded long before; the queue tests below have no use for notifications at all.
-vi.mock("./notificationStore", () => ({ notify: () => {} }));
+vi.mock("./notificationStore", () => ({
+  notify: () => {},
+  resolveNotification: () => {},
+  registerNotificationAction: () => () => {},
+  followNotification: async () => {},
+}));
 vi.mock("./confirmStore", () => ({
   confirmAction: async (message: string) => {
     backend.confirmed.push(message);

@@ -27,6 +27,9 @@ import {
 import { onDebugOutput, onDebugPaused, onDebugResumed, onDebugTerminated } from "../lib/tauri/events";
 import { useWorkspaceStore } from "./workspaceStore";
 import { translate } from "./languageStore";
+import { notify } from "./notificationStore";
+import { isMainWindow } from "../lib/windowIdentity";
+import { activeWorkspaceId, viewOnScreen } from "../lib/notifyGaps";
 
 /** Paths cross three boundaries here (editor, store, V8) and each has its own opinion about
  * separators. Everything is compared and stored slash-normalized; the backend accepts both. */
@@ -410,6 +413,24 @@ export const useDebugStore = create<DebugState>((set, get) => {
           pauseDescription: event.description ?? null,
           ...freshStop(),
         });
+        // A breakpoint or an exception hit while the user is not looking at the editor — a service
+        // running behind another view, the window hidden — is worth telling. A step is the user's own
+        // doing, and a stop in front of them needs no announcement. Warning rather than info for the
+        // breakpoint: info never reaches the system's banner, which is the whole point with the
+        // window hidden. Filed by the main window alone, since every window hears the event.
+        if ((event.reason === "breakpoint" || event.reason === "exception") && isMainWindow() && !viewOnScreen("editor")) {
+          const top = event.frames[0];
+          const where = top ? `${top.file.split(/[\\/]/).pop() ?? top.file}:${top.line}` : undefined;
+          notify({
+            source: "editor",
+            workspaceId: activeWorkspaceId(),
+            titleKey: event.reason === "exception" ? "notifications.gaps.debugException" : "notifications.gaps.debugBreakpoint",
+            detail: event.reason === "exception" && event.description ? [event.description.split("\n")[0], where].filter(Boolean).join(" — ") : where,
+            status: event.reason === "exception" ? "error" : "warning",
+            target: { view: "editor" },
+            key: `debugStop:${get().serviceId ?? "editor"}`,
+          });
+        }
         // The top frame's locals are what anyone looks at first, so they're fetched without asking.
         void get().selectFrame(0);
         // The editor follows every stop, as an IDE's does — a Step Into another file used to leave it

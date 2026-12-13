@@ -18,10 +18,10 @@ import { scrollBehavior } from "../../../lib/motion";
 import { dictationInputs, type MicInput } from "../../../lib/tauri/dictationCommands";
 import { micOptions } from "../../../lib/dictation/micOptions";
 import { offerMicSettings, useDictationStore } from "../../../state/dictationStore";
-import { useT } from "../../../state/languageStore";
+import { translate, useT } from "../../../state/languageStore";
 import { ensureSpeechEvents, useSpeechStore } from "../../../state/speechStore";
 import { callMicLevel, useTeamCallStore } from "../../../state/teamCallStore";
-import { useToastStore } from "../../../state/toastStore";
+import { pushSuccessToast } from "../../../state/toastStore";
 import { iconButtonClass } from "../../common/Button";
 import { ContextMenu, type MenuItem } from "../../common/ContextMenu";
 import { ProviderGlyph } from "../../ai/ProviderGlyph";
@@ -690,7 +690,7 @@ export function CallRoom({ call, grip, controls, shown = true, onClose }: {
   const phaseTone = call.phase === "ended" ? "var(--cf-text-muted)" : "var(--cf-accent)";
   const copy = () => {
     void navigator.clipboard?.writeText(transcriptText(lines, l)).then(
-      () => useToastStore.getState().pushToast(l("Transcripción copiada", "Transcript copied"), "success"),
+      () => pushSuccessToast(translate("toast.crew.transcriptCopied")),
       () => undefined,
     );
   };

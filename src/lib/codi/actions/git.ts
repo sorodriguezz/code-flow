@@ -89,7 +89,14 @@ function reasonOf(error: unknown): string {
 
 /** The bell's line for work done on a repository not on screen — what the store files for its own. */
 function filed(project: Project, branch: string | null | undefined, titleKey: Parameters<typeof notify>[0]["titleKey"], ok: boolean) {
-  notify({ source: "git", titleKey, status: ok ? "success" : "error", detail: [project.name, branch].filter(Boolean).join(" · "), workspaceId: project.workspace_id });
+  notify({
+    source: "git",
+    titleKey,
+    status: ok ? "success" : "error",
+    detail: [project.name, branch].filter(Boolean).join(" · "),
+    target: { view: "graph", projectId: project.id },
+    workspaceId: project.workspace_id,
+  });
 }
 
 /** `work`'s answer, or «sigo con el pull…» and its answer told when it lands (`shared.answerOrTell`). */

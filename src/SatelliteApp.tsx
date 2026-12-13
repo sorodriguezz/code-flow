@@ -761,8 +761,10 @@ export default function SatelliteApp() {
    */
   const kind = spec?.kind ?? null;
 
-  // No title bar, no toasts, no modals: see `QuickWindow`. Everything below it belongs to a window
-  // that is holding a screen, and this one is holding a question.
+  // No title bar, no modals: see `QuickWindow`. Everything below it belongs to a window that is
+  // holding a screen, and this one is holding a question. Toasts do stay: a turn that fails to start
+  // reports through them, and without a renderer here that error was said to nobody (720 px wide is
+  // room enough for a card).
   if (ready && spec && kind === "quick") {
     return (
       // One sheet and no frame, so see-through it is a single layer — see `.cf-glass-solo`.
@@ -770,6 +772,7 @@ export default function SatelliteApp() {
       // draws the same curve and its hairline — see `.cf-round-shell`.
       <div className="cf-round-shell cf-glass-solo flex h-screen flex-col overflow-hidden">
         <QuickWindow refId={spec.refId} />
+        <ToastContainer />
         <TitleTooltips />
       </div>
     );

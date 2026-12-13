@@ -7,9 +7,8 @@ import {
   supabaseWatermark,
   type SyncResult,
 } from "../tauri/apiCommands";
-import { useToastStore } from "../../state/toastStore";
-import { translations } from "../i18n/translations";
-import { useLanguageStore } from "../../state/languageStore";
+import { notify } from "../../state/notificationStore";
+import { isMainWindow } from "../windowIdentity";
 import type { ApiCollection, ApiFolder, ApiRequestRow } from "../../types/api";
 import { useUiStore } from "../../state/uiStore";
 
@@ -238,18 +237,17 @@ async function detachIfGone(collectionId: string, url: string) {
 
   const share = useCollabStore.getState().shareFor(collectionId);
   await useCollabStore.getState().leave(collectionId);
-  useToastStore
-    .getState()
-    .pushToast(
-      translate("api.collab.shareGone").replace("{name}", share?.name || share?.remote_name || ""),
-      "info",
-    );
-}
-
-/** Same lookup `useT()` does, minus the hook — this module is not a component. */
-function translate(key: keyof (typeof translations)["en"]): string {
-  const language = useLanguageStore.getState().language;
-  return translations[language][key] ?? translations.en[key] ?? key;
+  // Found by the background poll, so the user may be anywhere: a notification, not a toast. Nothing
+  // is blocked — the collection is still here, only no longer shared.
+  notify({
+    source: "integrations",
+    workspaceId: share?.workspace_id ?? useWorkspaceStore.getState().activeWorkspaceId,
+    titleKey: "api.collab.shareGone",
+    params: { name: share?.name || share?.remote_name || "" },
+    status: "warning",
+    key: `collectionDetached:${collectionId}`,
+    target: { view: "api" },
+  });
 }
 
 let sinceLastProbe = 0;
@@ -349,6 +347,9 @@ function schedulePush() {
 /** Idempotent — called from `ensureApiStoreLoaded`, which several entry points race into. */
 export function startSyncWatcher() {
   if (started) return;
+  // One poller per machine: a satellite polling too would sync every share twice and report a
+  // detached one from each window.
+  if (!isMainWindow()) return;
   started = true;
 
   void useCollabStore.getState().refresh();

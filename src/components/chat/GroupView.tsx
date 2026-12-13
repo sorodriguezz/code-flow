@@ -6,7 +6,7 @@ import { ProviderGlyph } from "../ai/ProviderGlyph";
 import { relativeTime } from "../notes/notesChrome";
 import { useConversationStore } from "../../state/conversationStore";
 import { useAiProviderStore, useTaskProvider } from "../../state/aiProviderStore";
-import { pushErrorToast } from "../../state/toastStore";
+import { pushErrorToast, pushFailureToast } from "../../state/toastStore";
 import { useT } from "../../state/languageStore";
 import type { ChatGroup } from "../../lib/tauri/chatCommands";
 import { buttonClass } from "../common/Button";
@@ -86,14 +86,19 @@ export function GroupView({ group }: { group: ChatGroup }) {
   const addContext = useCallback(async () => {
     const picked = await openDialog({ multiple: true });
     const paths = typeof picked === "string" ? [picked] : Array.isArray(picked) ? picked : [];
+    const failures: unknown[] = [];
     for (const path of paths) {
       try {
         await attachContext(group.id, path);
       } catch (e) {
-        pushErrorToast(String(e));
+        failures.push(e);
       }
     }
-  }, [attachContext, group.id]);
+    // One card for the whole pick: ten unreadable files are one problem, not ten toasts.
+    if (failures.length === 1) pushErrorToast(String(failures[0]));
+    else if (failures.length > 1)
+      pushFailureToast(t("toast.chat.attachFailedMany", { n: failures.length, total: paths.length }), failures[0]);
+  }, [attachContext, group.id, t]);
 
   return (
     /*

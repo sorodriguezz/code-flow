@@ -96,7 +96,7 @@ import { startUsageTracking } from "./lib/usageTracker";
 import { useBlameStore } from "./state/blameStore";
 import { useChainStore } from "./state/chainStore";
 import { useAgentsStore } from "./state/agentsStore";
-import { followTarget, notify } from "./state/notificationStore";
+import { followTarget, notify, type NotificationTarget } from "./state/notificationStore";
 import { pushErrorToast, pushSuccessToast } from "./state/toastStore";
 import { confirmAction } from "./state/confirmStore";
 import type { Project } from "./types/domain";
@@ -110,7 +110,7 @@ import { modalExitMs } from "./lib/motion";
 import { startWindowBoundsTracking } from "./lib/windowControls";
 import { backgroundFetch } from "./lib/backgroundFetch";
 import { startWatching, stopWatching } from "./lib/tauri/commands";
-import { isOwnOrigin, onAppForeground, onRepoFsChanged, onStateInvalidate, onTrayOpenApp } from "./lib/tauri/events";
+import { isOwnOrigin, onAppForeground, onRepoFsChanged, onStateInvalidate, onTrayOpenApp, type StateInvalidateEvent } from "./lib/tauri/events";
 import { openRailAppFromTray } from "./lib/railApps";
 import { buttonClass } from "./components/common/Button";
 import { MultiDiffHost } from "./components/git/MultiDiffHost";
@@ -433,6 +433,43 @@ function NotARepoPanel({ project }: { project: Project }) {
       }
     />
   );
+}
+
+const REMOTE_GIT_ACTIONS = new Set([
+  "remote.action.commit",
+  "remote.action.push",
+  "remote.action.pull",
+  "remote.action.fetch",
+  "remote.action.checkout",
+  "remote.action.branch",
+  "remote.action.stashApplied",
+  "remote.action.stashPopped",
+]);
+
+const REMOTE_CHAIN_ACTIONS = new Set([
+  "remote.action.gateApproved",
+  "remote.action.stepSkipped",
+  "remote.action.chainAborted",
+  "remote.action.chainResumed",
+  "remote.action.stepRetried",
+]);
+
+/**
+ * Where a row about something a phone did takes you: the result it produced, the repository it
+ * touched, the chain it moved. Without one the row is inert — "it says it happened and nothing
+ * happens".
+ */
+function remoteActionTarget(e: StateInvalidateEvent): NotificationTarget | undefined {
+  if (e.job && e.project) return { openAiPanel: true, projectId: e.project, select: { kind: "job", id: e.job } };
+  const action = e.action ?? "";
+  if (REMOTE_GIT_ACTIONS.has(action) && e.project) {
+    return { view: "graph", projectId: e.project };
+  }
+  if (REMOTE_CHAIN_ACTIONS.has(action) && e.chain) return { view: "agents", select: { kind: "chain", id: e.chain } };
+  if (action === "remote.action.chat" && e.project && e.conversation) {
+    return { openAiPanel: true, projectId: e.project, select: { kind: "chatConversation", id: e.conversation } };
+  }
+  return undefined;
 }
 
 /** Whether the view on screen is the repository's rather than the workspace's — `SwitchMotion` brings
@@ -1301,10 +1338,7 @@ export default function App() {
           // row is inert — which is most of what "it says it happened and nothing happens" meant.
           // The job id is the one the run filed its output under, so selecting it opens the very
           // review or analysis the phone asked for.
-          target:
-            e.job && e.project
-              ? { openAiPanel: true, projectId: e.project, select: { kind: "job", id: e.job } }
-              : undefined,
+          target: remoteActionTarget(e),
           // Whatever the frame itself says, and nothing more. Only `Invalidate::Chains` carries a
           // workspace today (see `StateInvalidateEvent.workspace`), so most of these are honestly
           // `null`: the action happened on a phone, and this window has no business deciding it

@@ -26,6 +26,8 @@ import {
 import { onLocalAiDownload, onLocalExecEngine, type LocalAiDownloadEvent } from "../lib/tauri/events";
 import { watchSettings } from "../lib/settingsSync";
 import { pushErrorToast } from "./toastStore";
+import { notify } from "./notificationStore";
+import { activeWorkspaceId, settingsButton, settingsOnScreen } from "../lib/notifyGaps";
 import { translate } from "./languageStore";
 import type { TranslationKey } from "../lib/i18n/translations";
 
@@ -216,11 +218,17 @@ export const useLocalExecStore = create<LocalExecStore>((set, get) => ({
     set((current) => ({
       progress: { ...current.progress, [modelId]: { model_id: modelId, phase: "downloading", done: 0, total: 0 } },
     }));
+    // Gigabytes: the user has usually left Settings long before it ends, so it is filed either way —
+    // quietly when Settings, where the bar is, is still on screen.
+    const label = get().state?.models.find((model) => model.id === modelId)?.label ?? modelId;
+    const base = { source: "models" as const, workspaceId: activeWorkspaceId(), detail: label, key: `modelDownload:${modelId}`, actions: [settingsButton("claude", "localModel")] };
     try {
       await localExecDownloadModel(modelId);
+      notify({ ...base, titleKey: "notifications.gaps.modelDownloaded", status: "success", seenHere: settingsOnScreen() });
     } catch (error) {
       const message = String(error);
       if (!message.includes("cancelled")) {
+        notify({ ...base, titleKey: "notifications.gaps.modelDownloadFailed", detail: `${label} — ${localExecErrorText(error)}`, status: "error", seenHere: settingsOnScreen() });
         set((current) => ({
           progress: {
             ...current.progress,

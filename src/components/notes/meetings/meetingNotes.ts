@@ -7,7 +7,9 @@ import { builtInTemplates, fillTemplate } from "../../../lib/notes/templates";
 import { freshLines, mergePreparation, type PrepLabels } from "../../../lib/notes/prepMerge";
 import { notesGetNote, notesPrepareMeeting, notesSaveNote } from "../../../lib/tauri/notesCommands";
 import { isCancellation, newRunId, useAiRunStore } from "../../../state/aiRunStore";
-import { pushErrorToast, useToastStore } from "../../../state/toastStore";
+import { useToastStore } from "../../../state/toastStore";
+import { notify } from "../../../state/notificationStore";
+import { errorDetail, viewOnScreen } from "../../../lib/notifyGaps";
 
 /**
  * The notes a meeting starts from: one that is recording the moment it exists («Reunión ahora», and
@@ -146,11 +148,22 @@ export async function proposeFromEarlier(noteId: string, topic: string): Promise
     }
     const cited = new Set([...result.proposal.known, ...result.proposal.questions, ...result.proposal.decisions, ...result.proposal.risks].map((line) => line.from).filter(Boolean)).size;
     if (added === 0) toast(translate("notes.prep.empty", { topic: subject }), "info");
-    else toast(cited === 1 ? translate("notes.prep.doneOne") : translate("notes.prep.done", { count: Math.max(cited, 1) }), "success");
+    else if (useNotesStore.getState().draft?.id === noteId && viewOnScreen("notes")) toast(cited === 1 ? translate("notes.prep.doneOne") : translate("notes.prep.done", { count: Math.max(cited, 1) }), "success");
+    // Left meanwhile: the toast would expire somewhere else; the notification opens the note.
+    else notify({ source: "notes", workspaceId, titleKey: "notifications.gaps.notePrepDone", detail: subject, status: "success", target: { view: "notes", select: { kind: "note", id: noteId } }, key: `notePrep:${noteId}` });
   } catch (error) {
     if (!isCancellation(error)) {
+      // The model can take a while: a failure is filed where it can still be read and followed back.
       const text = String(error);
-      pushErrorToast(text.includes("MEETINGS_LOCAL_UNAVAILABLE") ? translate("meetings.ai.localUnavailable") : text);
+      notify({
+        source: "notes",
+        workspaceId,
+        titleKey: "notifications.gaps.notePrepFailed",
+        detail: text.includes("MEETINGS_LOCAL_UNAVAILABLE") ? translate("meetings.ai.localUnavailable") : errorDetail(text),
+        status: "error",
+        target: { view: "notes", select: { kind: "note", id: noteId } },
+        key: `notePrep:${noteId}`,
+      });
     }
   } finally {
     useAiRunStore.getState().finish(runId);

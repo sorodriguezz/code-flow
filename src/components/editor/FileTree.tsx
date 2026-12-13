@@ -81,7 +81,7 @@ import { askInRepoChat } from "../../lib/aiPanelNav";
 import { mentionPaths } from "../../lib/askChat";
 import { useRowHoverStore } from "../../state/rowHoverStore";
 import { canDropInto, useTreeDragStore, type TreeDrag } from "../../state/treeDragStore";
-import { pushErrorToast, useToastStore } from "../../state/toastStore";
+import { pushErrorToast, pushWarningToast, useToastStore } from "../../state/toastStore";
 import { useTerminalStore } from "../../state/terminalStore";
 import { useT } from "../../state/languageStore";
 import { riseDelay } from "../../lib/rise";
@@ -1433,8 +1433,17 @@ export const FileTree = memo(function FileTree({
     }
     const cut = clipboard.mode === "cut";
     const { steps, refused } = planPaste(clipboard.paths, target);
-    for (const source of refused) {
-      pushErrorToast(tRef.current("editor.pasteIntoItself", { name: source.split("/").pop() ?? source }));
+    // One card however many were refused: a column of identical refusals buries the paste itself.
+    if (refused.length === 1) {
+      pushWarningToast(tRef.current("editor.pasteIntoItself", { name: refused[0].split("/").pop() ?? refused[0] }));
+    } else if (refused.length > 1) {
+      const names = refused.map((source) => source.split("/").pop() ?? source);
+      pushWarningToast(
+        tRef.current("toast.editor.pasteIntoItselfMany", {
+          n: refused.length,
+          names: names.length > 3 ? `${names.slice(0, 3).join(", ")}…` : names.join(", "),
+        }),
+      );
     }
     if (steps.length === 0) return;
 

@@ -37,9 +37,11 @@ import { translate } from "./languageStore";
 import { learnedKey } from "../lib/memoryToast";
 import { leavesContextAsIs, passesCompactThreshold } from "../lib/contextWindow";
 import { usePreferencesStore } from "./preferencesStore";
-import { pushErrorToast, pushSuccessToast } from "./toastStore";
+import { pushErrorToast, pushInfoToast, pushSuccessToast } from "./toastStore";
 import { confirmAction } from "./confirmStore";
-import { notify } from "./notificationStore";
+import { followNotification, notify, registerNotificationAction, resolveNotification } from "./notificationStore";
+import { assistantChatOnScreen, chatReplyKey, isSignInFailure, quotaResumeKey, sessionPauseKey, signInKey } from "../lib/chatTurnNotice";
+import { guardModelLabel, isGuardProvider, useSessionGuardStore } from "./sessionGuardStore";
 import { useWorkspaceStore } from "./workspaceStore";
 import { parseTrace, traceIdOf } from "../lib/turnTrace";
 import { isQueuedCancellation, whenRepoFree } from "../lib/repoQueue";
@@ -103,6 +105,8 @@ const retryAfterStop = new Set<string>();
 
 /** Conversations whose running turn was paused rather than stopped — see `pause`. */
 const pausing = new Set<string>();
+/** Of those, the ones the session guard paused (`ai-session-guard-paused`) rather than a click. */
+const guardPaused = new Set<string>();
 /** «Enviar ahora»: the queued message to send the moment a pause lands, by conversation. */
 const sendNowAfterPause = new Map<string, { projectId: string; itemId: string }>();
 
@@ -989,7 +993,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     if (!item) return;
     void retractQueued(item).then((retracted) => {
       if (!retracted) {
-        pushSuccessToast(translate("chat.queueSteerTooLate"));
+        pushInfoToast(translate("chat.queueSteerTooLate"));
         return;
       }
       const live = get().byConversation[conversationId];
@@ -1022,6 +1026,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   dismissPause: async (conversationId) => {
+    resolveNotification(sessionPauseKey(conversationId));
     await repoChatPauseClear(conversationId);
     set((s) => ({ pauses: { ...s.pauses, [conversationId]: null } }));
   },
@@ -1116,6 +1121,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
       return;
     }
     cancelQuotaResume(queueOf(conversationId));
+    // Any next turn answers a session-limit pause, whatever it says (`chat_pause.rs`).
+    resolveNotification(sessionPauseKey(conversationId));
 
     // Asking a question is the strongest possible "I am using this one", so it counts for the
     // memory cap's recency just as opening it does.
@@ -1284,7 +1291,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
           workspaceId,
           status: "success",
           detail: base.title || liveTitle(trimmed),
+          // Read as it landed when the conversation is the one on screen; several unread answers
+          // of the same conversation regroup into one row.
+          key: chatReplyKey(conversationId),
+          seenHere: assistantChatOnScreen("panel", conversationId, workspaceId),
         });
+        // An answer means the login works again.
+        resolveNotification(signInKey(conversationId));
         // Read aloud when the user asked for answers to be (Settings › Voz y sonido).
         speakAnswer(reply.text, workspaceId ?? null);
         const sendNow = sendNowAfterPause.get(conversationId);
@@ -1300,6 +1313,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         if (pausing.delete(conversationId)) {
           holdChatQueue(queueOf(conversationId), "stopped");
           void get().loadPause(conversationId);
+          if (guardPaused.delete(conversationId)) void fileSessionPause(projectId, conversationId, workspaceId, base.title || liveTitle(trimmed));
           return;
         }
         // Past the user's own line (the threshold in the meter's card), Claude's own `/compact`
@@ -1360,10 +1374,17 @@ export const useChatStore = create<ChatState>((set, get) => ({
         }
         const cancelled = isCancellation(e);
         // A pause: its mark (and the session to carry on in) is on disk now — the banner reads it.
-        if (pausing.delete(conversationId) && cancelled) void get().loadPause(conversationId);
+        if (pausing.delete(conversationId) && cancelled) {
+          void get().loadPause(conversationId);
+          // Paused by the session guard, not by a click: nobody may be looking, and the turn waits
+          // on a choice — the lighter model, or carrying on as it was.
+          if (guardPaused.delete(conversationId)) void fileSessionPause(projectId, conversationId, workspaceId, base.title || liveTitle(trimmed));
+        }
+        guardPaused.delete(conversationId);
+        let quotaScheduled: Promise<void> = Promise.resolve();
         if (!cancelled) {
           const failureText = String(e);
-          void scheduleQuotaResumeIfLimited(failureText, {
+          quotaScheduled = scheduleQuotaResumeIfLimited(failureText, {
             queueKey: queueOf(conversationId),
             surface: REPO_CHAT_RESUME_SURFACE,
             conversationId,
@@ -1451,18 +1472,42 @@ export const useChatStore = create<ChatState>((set, get) => ({
           // Persisted for the same reason the activity list is reloaded: a failure is a row too,
           // and a phone's copy of the transcript is as stale after one as after a success.
           notifyStateChange("chat", projectId, conversationId);
-          notify({
-            source: "chat",
-            titleKey: "notifications.chatFailed",
-            target: {
-              openAiPanel: true,
-              projectId,
-              select: { kind: "chatConversation", id: conversationId },
-            },
-            workspaceId,
-            status: "error",
-            detail: base.title || liveTitle(trimmed),
-          });
+          const failureText = String(e);
+          const target = {
+            openAiPanel: true,
+            projectId,
+            select: { kind: "chatConversation" as const, id: conversationId },
+          };
+          const detail = base.title || liveTitle(trimmed);
+          // Filed once the quota check has answered: a turn that will be retried by itself when the
+          // limit reopens is a wait, not a failure.
+          void quotaScheduled
+            .catch(() => undefined)
+            .then(() => {
+              if (hasQuotaResume(queueOf(conversationId))) {
+                notify({
+                  source: "chat",
+                  titleKey: "notifications.chatQuotaWaiting",
+                  target,
+                  workspaceId,
+                  status: "warning",
+                  detail,
+                  key: quotaResumeKey(conversationId),
+                });
+                return;
+              }
+              const signIn = isSignInFailure(failureText);
+              notify({
+                source: "chat",
+                titleKey: signIn ? "notifications.chatSignIn" : "notifications.chatFailed",
+                target,
+                workspaceId,
+                status: signIn ? "action" : "error",
+                detail,
+                key: signIn ? signInKey(conversationId) : undefined,
+                seenHere: !signIn && assistantChatOnScreen("panel", conversationId, workspaceId),
+              });
+            });
         }
         // A stop that was a retry: the same question again, as it was asked. The queue the stop
         // just held is let go first — a retry is the user carrying on, not pausing.
@@ -1477,6 +1522,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         sendNowAfterPause.delete(conversationId);
         // Nor is a pause that came too late: the turn answered, and there is nothing to carry on.
         pausing.delete(conversationId);
+        guardPaused.delete(conversationId);
         runToConversation.delete(runId);
         useAiRunStore.getState().finish(runId);
       });
@@ -1639,7 +1685,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // One offered to the running turn is taken back from it too — unless it already reached the
     // model, which then reads it and the question shows it.
     void retractQueued(queuedMessages(key).find((item) => item.id === itemId) ?? null).then((retracted) => {
-      if (!retracted) pushSuccessToast(translate("chat.queueSteerTooLate"));
+      if (!retracted) pushInfoToast(translate("chat.queueSteerTooLate"));
     });
     return takeQueuedChatMessage(key, itemId);
   },
@@ -1973,7 +2019,67 @@ async function resumeRepoChatAfterQuota(entry: QuotaResumeEntry): Promise<void> 
   if (!lastTurnFailed) return;
   requeueChatMessageFirst(entry.queueKey, entry.retry);
   useChatStore.getState().resumeQueue(entry.conversationId, entry.ownerId);
+  // Replaces the "waiting for the limit" row: the same key, now saying it went on by itself.
+  notify({
+    source: "chat",
+    titleKey: "notifications.chatQuotaResumed",
+    target: { openAiPanel: true, projectId: entry.ownerId, select: { kind: "chatConversation", id: entry.conversationId } },
+    workspaceId: useWorkspaceStore.getState().workspaceOfProject(entry.ownerId),
+    status: "info",
+    detail: session.title || undefined,
+    key: quotaResumeKey(entry.conversationId),
+  });
 }
+
+/** «Continuar con Sonnet» on a session-limit pause's row — the banner's lighter-model path. */
+const CHAT_PAUSE_LIGHTER = "chat.sessionPause.lighter";
+
+/**
+ * A turn the session guard paused, filed as waiting on the user: the banner over the composer says
+ * the same, but only to whoever is looking at that conversation.
+ */
+async function fileSessionPause(projectId: string, conversationId: string, workspaceId: string | null, detail: string): Promise<void> {
+  const guard = useSessionGuardStore.getState();
+  if (!guard.loaded) await guard.load().catch(() => undefined);
+  const state = useChatStore.getState();
+  const engine = engineFor(state.byConversation[conversationId], state.engineByConversation[conversationId]);
+  const provider = engine?.provider ?? "";
+  const lighter = isGuardProvider(provider) ? useSessionGuardStore.getState().settings[provider].target : null;
+  const model = lighter ? guardModelLabel(provider, lighter) : "";
+  notify({
+    source: "chat",
+    titleKey: lighter ? "notifications.sessionPaused" : "notifications.sessionPausedPlain",
+    params: lighter ? { model } : undefined,
+    detail,
+    status: "action",
+    key: sessionPauseKey(conversationId),
+    target: { openAiPanel: true, projectId, select: { kind: "chatConversation", id: conversationId } },
+    actions: [
+      ...(lighter
+        ? [{ id: CHAT_PAUSE_LIGHTER, labelKey: "sessionGuard.continueWith" as const, params: { model }, primary: true, data: { projectId, conversationId, model: lighter } }]
+        : []),
+      { id: "follow", labelKey: "notifications.go", primary: !lighter },
+    ],
+    workspaceId,
+  });
+}
+
+registerNotificationAction(CHAT_PAUSE_LIGHTER, async (item, action) => {
+  const { projectId, conversationId, model } = action.data ?? {};
+  if (!projectId || !conversationId || !model) return;
+  await useChatStore.getState().ensureLoaded(projectId, conversationId);
+  const state = useChatStore.getState();
+  const session = state.byConversation[conversationId];
+  const picked = state.engineByConversation[conversationId];
+  const engine = engineFor(session, picked);
+  if (!engine || session?.sending) return;
+  // The account stays the one it ran as: a lighter model of the same login, as the banner offers.
+  const ranAs = [...(session?.messages ?? [])].reverse().find((m) => m.role === "assistant" && m.accountId !== undefined)?.accountId;
+  state.setEngine(conversationId, { provider: engine.provider, model, account: picked?.account ?? ranAs ?? null });
+  if (engine.model) await useSessionGuardStore.getState().setSwitched(`panel::${projectId}::${conversationId}`, engine.model);
+  await useChatStore.getState().continuePaused(projectId, conversationId);
+  await followNotification(item);
+});
 
 registerQuotaResumeHandler(REPO_CHAT_RESUME_SURFACE, resumeRepoChatAfterQuota);
 
@@ -1984,6 +2090,7 @@ if (typeof window !== "undefined") {
     const conversationId = runToConversation.get(event.payload.runId);
     if (conversationId && useChatStore.getState().byConversation[conversationId]?.runId === event.payload.runId) {
       pausing.add(conversationId);
+      guardPaused.add(conversationId);
     }
   }).catch(() => undefined);
 }

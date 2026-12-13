@@ -26,7 +26,12 @@ vi.mock("@tauri-apps/api/event", () => ({
   },
   emit: async () => {},
 }));
-vi.mock("./notificationStore", () => ({ notify: () => {} }));
+vi.mock("./notificationStore", () => ({
+  notify: () => {},
+  resolveNotification: () => {},
+  registerNotificationAction: () => () => {},
+  followNotification: async () => {},
+}));
 
 const { notebookActions, useNotebookStore, reduceKernelEvents, pickKernel, assistRequest } = await import("./notebookStore");
 const { registerNotebookHost, notebookKey } = await import("../lib/notebook/host");

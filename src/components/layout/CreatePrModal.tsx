@@ -12,6 +12,8 @@ import { displayKey } from "../../lib/tickets/ticketKeys";
 import { isCancellation, newRunId, useAiRunStore } from "../../state/aiRunStore";
 import { usePrStore } from "../../state/prStore";
 import { pushErrorToast } from "../../state/toastStore";
+import { notify } from "../../state/notificationStore";
+import { errorDetail, windowVisible } from "../../lib/notifyGaps";
 import { useWorkspaceStore } from "../../state/workspaceStore";
 import { useT } from "../../state/languageStore";
 import { describeGitError } from "../../lib/gitErrors";
@@ -52,6 +54,13 @@ export function CreatePrModal({ project, initial, onClose, onCreated }: CreatePr
   const [workItems, setWorkItems] = useState<WorkItem[]>([]);
   const isAzure = Boolean(project.ado_org);
   const [generating, setGenerating] = useState(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const [creating, setCreating] = useState(false);
   const [publishing, setPublishing] = useState(false);
 
@@ -176,14 +185,27 @@ export function CreatePrModal({ project, initial, onClose, onCreated }: CreatePr
       // and no further; there is no panel page for a draft that lives in a modal.
       target: { projectId: project.id },
     });
+    // Reading a whole branch diff can take a minute; the window may be hidden by then. The draft lands
+    // in this form, so a success is only worth telling while the form is still there to hold it.
+    const base = {
+      source: "git" as const,
+      workspaceId: useWorkspaceStore.getState().workspaceOfProject(project.id),
+      target: { projectId: project.id },
+      key: `prDescription:${project.id}`,
+    };
     try {
       const draftText = await generatePrDescription(project.id, source, target, runId);
       if (draftText.title.trim()) setTitle(draftText.title.trim());
       setDescription(draftText.body);
+      if (mounted.current) notify({ ...base, titleKey: "notifications.gaps.prDescriptionReady", detail: `${source} → ${target}`, status: "success", seenHere: windowVisible() });
     } catch (e) {
       // Stopping it from the status bar is now possible, and a stop is a decision rather than a
       // failure — the form keeps whatever the user had already typed and says nothing.
-      if (!isCancellation(e)) pushErrorToast(String(e));
+      if (!isCancellation(e)) {
+        const here = mounted.current && windowVisible();
+        if (here) pushErrorToast(String(e));
+        notify({ ...base, titleKey: "notifications.gaps.prDescriptionFailed", detail: `${source} → ${target} — ${errorDetail(e)}`, status: "error", seenHere: here });
+      }
     } finally {
       useAiRunStore.getState().finish(runId);
       setGenerating(false);

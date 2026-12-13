@@ -289,14 +289,29 @@ fn reader(path: Option<&str>) -> Option<rusqlite::Connection> {
     Some(conn)
 }
 
+/// The scheduled backup failed with an error it had not failed with before — the frontend files one
+/// warning per distinct cause (`backupFailing`), not one every half hour for the same offline folder.
+pub const FAILING_EVENT: &str = "backup:failing";
+/// A scheduled backup was written after one or more that failed: the warning has run its course.
+pub const RECOVERED_EVENT: &str = "backup:recovered";
+
 /// Records a failed automatic run so it is visible in settings rather than only in a toast that
-/// nobody was there to see.
-fn remember_error(app: &AppHandle, message: &str) {
+/// nobody was there to see. Answers whether it is a new cause — not the one already recorded.
+fn remember_error(app: &AppHandle, message: &str) -> bool {
     let db = app.state::<Db>();
-    let Ok(conn) = db.0.lock() else { return };
+    let Ok(conn) = db.0.lock() else { return false };
     let mut settings = super::load_settings(&conn);
+    let new_cause = settings.last_error != message;
     settings.last_error = message.to_string();
     let _ = super::save_settings(&conn, &settings);
+    new_cause
+}
+
+/// The error the last automatic run left, or empty.
+fn last_error(app: &AppHandle) -> String {
+    let Some(db) = app.try_state::<Db>() else { return String::new() };
+    let Ok(conn) = db.0.lock() else { return String::new() };
+    super::load_settings(&conn).last_error
 }
 
 /// Whether enough time has passed since the last successful run.
@@ -343,11 +358,20 @@ pub fn spawn(app: AppHandle) {
             if !is_due {
                 continue;
             }
-            // A failed scheduled backup stays quiet in the interface: it runs unattended, and a
-            // toast every half hour because a synced folder went offline would be worse than the
-            // missed write. `last_error` in settings is what makes it visible.
-            if let Err(message) = run(&app, false).await {
-                remember_error(&app, &message);
+            // A failed scheduled backup is not a toast every half hour because a synced folder went
+            // offline: `last_error` in settings records it, and the frontend is told once per
+            // distinct cause (a warning in the notification centre) and once when it recovers.
+            let failing_before = !last_error(&app).is_empty();
+            match run(&app, false).await {
+                Err(message) => {
+                    if remember_error(&app, &message) {
+                        let _ = app.emit(FAILING_EVENT, serde_json::json!({ "error": message }));
+                    }
+                }
+                Ok(outcome) if outcome.wrote && failing_before => {
+                    let _ = app.emit(RECOVERED_EVENT, serde_json::json!({ "path": outcome.path }));
+                }
+                Ok(_) => {}
             }
         }
     });

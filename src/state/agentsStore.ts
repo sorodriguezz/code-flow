@@ -31,6 +31,8 @@ import { translate } from "./languageStore";
 import { deleteWithUndo } from "../lib/undoableDelete";
 import { pushErrorToast, useToastStore } from "./toastStore";
 import { notify } from "./notificationStore";
+import { useUiStore } from "./uiStore";
+import { WINDOW } from "../lib/windowIdentity";
 import { useWorkspaceStore } from "./workspaceStore";
 import type { AgentDraft, AgentProject, AgentTask, AgentTaskStatus, WorkspaceAgent } from "../types/domain";
 import { reorderWorkspaceAgents, saveWorkspaceAgent } from "../lib/tauri/crewCommands";
@@ -636,6 +638,8 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
       return;
     }
     const current = get().live[taskId] ?? EMPTY_LIVE;
+    // A step of a chain: `chainStore.pump` hands its own description, pointing at the chain.
+    const chainStep = opts?.about?.target?.select?.kind === "chain";
 
     const runId = opts?.runId ?? newRunId("agent");
     // A turn is the strongest possible "I am using this task", so it counts for the memory cap's
@@ -781,8 +785,9 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
         // emit is the only thing that tells a phone the transcript grew.
         notifyStateChange("chat", task.project_id, task.conversation_id);
         // The reason this whole panel exists: an agent turn is the longest-running thing the app
-        // does, and the user is usually somewhere else by the time it lands.
-        notify({
+        // does, and the user is usually somewhere else by the time it lands. Not for a chain's step:
+        // a ten-step plan filed ten rows plus its own; the chain says when it ends, fails or waits.
+        if (!chainStep) notify({
           source: "agents",
           titleKey: "notifications.agentDone",
           // The task's own workspace, not the one on screen when the reply lands. `task` was
@@ -798,6 +803,7 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
           },
           status: "success",
           detail: task.title,
+          seenHere: taskOnScreen(get, taskId),
         });
       })
       .catch((e: unknown) => {
@@ -864,8 +870,9 @@ export const useAgentsStore = create<AgentsState>((set, get) => ({
         opts?.onSettle?.(
           cancelled ? { kind: "cancelled" } : { kind: "error", message: String(e), busy: false },
         );
-        // Same rule as everywhere else: a stopped turn is the user's own doing, not news.
-        if (!cancelled) {
+        // Same rule as everywhere else: a stopped turn is the user's own doing, not news. A chain's
+        // step is the chain's to report — it fails or pauses, and says so.
+        if (!cancelled && !chainStep) {
           notify({
             source: "agents",
             titleKey: "notifications.agentFailed",
@@ -1136,4 +1143,16 @@ if (typeof window !== "undefined") {
   void listen<{ workspaceId: string }>("crew:roster", (event) => {
     if (event.payload.workspaceId === useAgentsStore.getState().workspaceId) void useAgentsStore.getState().reloadRoster();
   }).catch(() => undefined);
+}
+
+/**
+ * Whether a task's transcript is what the user is looking at: the window on screen, the Agents view
+ * (or its own window) showing, and that task the one selected.
+ */
+function taskOnScreen(get: () => AgentsState, taskId: string): boolean {
+  if (typeof document !== "undefined" && document.visibilityState !== "visible") return false;
+  if (get().selectedId !== taskId) return false;
+  if (WINDOW.satellite) return WINDOW.satellite.kind === "app" && WINDOW.satellite.refId === "agents";
+  const ui = useUiStore.getState();
+  return ui.activeView === "agents" && !ui.settingsOpen;
 }

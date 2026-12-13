@@ -3,6 +3,36 @@ import { readFileText } from "../lib/tauri/commands";
 import { testCommand, testLanguageOf } from "../lib/testCommand";
 import { findTestManifest, runTestCommand, type TestRunResult } from "../lib/testRun";
 import { currentPlatform } from "../lib/platform";
+import { notify } from "./notificationStore";
+import { useWorkspaceStore } from "./workspaceStore";
+import { projectViewOnScreen } from "../lib/notifyGaps";
+
+/** A run shorter than this was waited for; a longer one the user has likely walked away from. */
+const LONG_RUN_MS = 20_000;
+
+/**
+ * Files how a long test run ended when its results are not on screen — the editor of that repository,
+ * where the gutter and the Tests tab show them. A short one, or one in front of the user, says
+ * nothing beyond the ✓ or ✗ it draws.
+ */
+function announceRun(repoPath: string, path: string, test: string | undefined, passed: boolean, millis: number) {
+  if (millis < LONG_RUN_MS) return;
+  const { projectsByWorkspace } = useWorkspaceStore.getState();
+  const project = Object.values(projectsByWorkspace)
+    .flat()
+    .find((p) => p.local_path === repoPath);
+  if (project && projectViewOnScreen("editor", project.id)) return;
+  const file = path.split(/[\\/]/).pop() ?? path;
+  notify({
+    source: "editor",
+    workspaceId: project?.workspace_id ?? useWorkspaceStore.getState().activeWorkspaceId,
+    titleKey: passed ? "notifications.gaps.testsPassed" : "notifications.gaps.testsFailed",
+    detail: test ? `${file} › ${test}` : file,
+    status: passed ? "success" : "error",
+    target: project ? { view: "editor", projectId: project.id } : { view: "editor" },
+    key: `testRun:${repoPath}:${testKey(path, test)}`,
+  });
+}
 
 /**
  * The result of every test run in this window, per repository — what the Tests tab lists and what
@@ -69,8 +99,10 @@ export const useTestResultsStore = create<TestResultsState>((set, get) => ({
     });
     if (!command) return "noRunner";
     set((state) => setEntry(state, repoPath, key, { status: "running" }));
+    const startedAt = Date.now();
     try {
       const result = await runTestCommand(repoPath, command.cwd, command.command);
+      announceRun(repoPath, path, test?.name, result.code === 0, Date.now() - startedAt);
       set((state) =>
         setEntry(state, repoPath, key, {
           status: result.code === 0 ? "passed" : "failed",
@@ -79,6 +111,7 @@ export const useTestResultsStore = create<TestResultsState>((set, get) => ({
       );
     } catch (error) {
       set((state) => setEntry(state, repoPath, key, { status: "failed", result: { code: null, output: String(error), millis: 0 } }));
+      announceRun(repoPath, path, test?.name, false, Date.now() - startedAt);
     }
     return "started";
   },

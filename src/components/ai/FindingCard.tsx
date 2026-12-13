@@ -54,6 +54,7 @@ import { useResolutionsStore, resolutionRunKey, type RunningResolution } from ".
 import { confirmAction } from "../../state/confirmStore";
 import { pushErrorToast } from "../../state/toastStore";
 import { notify } from "../../state/notificationStore";
+import { aiTargetOnScreen } from "../../lib/aiPanelOnScreen";
 import { useT } from "../../state/languageStore";
 import { useTaskProvider } from "../../state/aiProviderStore";
 import { isAgenticProvider } from "../../lib/aiProviders";
@@ -162,12 +163,15 @@ async function runFix({
     // of failing when one of those holds it.
     const result = await whenRepoFree(projectId, id, () => resolveFindingWithAi(projectId, prompt, id, verifyCommand));
     onDone(result);
-    notify({ source: "review", titleKey: "notifications.fixDone", workspaceId, target, status: "success", detail: label });
+    notify({ source: "review", titleKey: "notifications.fixDone", workspaceId, target, status: "success", detail: label, seenHere: aiTargetOnScreen(target, workspaceId) });
   } catch (e) {
     // Stopping is a decision, not a failure — no error toast for it.
     if (!isCancellation(e)) {
-      pushErrorToast(String(e));
-      notify({ source: "review", titleKey: "notifications.fixFailed", workspaceId, target, status: "error", detail: label });
+      // One card: the toast when the finding is on screen (the row only records it), the row's
+      // own card when the user has moved on while the fix ran.
+      const seen = aiTargetOnScreen(target, workspaceId);
+      if (seen) pushErrorToast(String(e));
+      notify({ source: "review", titleKey: "notifications.fixFailed", workspaceId, target, status: "error", detail: label, seenHere: seen });
     }
   } finally {
     useAiRunStore.getState().finish(id);

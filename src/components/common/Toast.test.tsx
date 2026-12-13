@@ -17,6 +17,11 @@ describe("groupToasts", () => {
     ]);
   });
 
+  it("keeps every toast apart when repeats are not grouped", () => {
+    const groups = groupToasts([toast("a", "offline"), toast("b", "offline")], { repeats: false });
+    expect(groups.map((g) => g.ids)).toEqual([["a"], ["b"]]);
+  });
+
   it("never merges toasts that carry an action: each one undoes a different thing", () => {
     const withAction = (id: string) => ({ ...toast(id, "Task deleted", "info"), action: { label: "Undo", run: () => {} } });
     expect(groupToasts([withAction("a"), withAction("b")])).toHaveLength(2);
@@ -80,5 +85,13 @@ describe("MorphToast", () => {
   it("is one button when it goes somewhere, labelled by where", () => {
     const html = card({ onActivate: () => {}, activateLabel: "Go there" });
     expect(html).toMatch(/<button type="button" class="cf-morph-hit" title="Go there">/);
+  });
+});
+
+describe("groupToasts and the raw detail", () => {
+  it("carries the raw detail into the card, which then always has something to open", () => {
+    const [group] = groupToasts([{ ...toast("a", "Short"), detail: "fatal: Could not resolve host: x" }]);
+    expect(group.fits).toBe(true);
+    expect(group.detail).toBe("fatal: Could not resolve host: x");
   });
 });

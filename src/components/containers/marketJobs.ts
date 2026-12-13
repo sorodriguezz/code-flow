@@ -5,7 +5,8 @@ import { useApiStore } from "../../state/apiStore";
 import { onJobEnd, useContainersJobsStore } from "../../state/containersJobsStore";
 import { useDbStore } from "../../state/dbStore";
 import { translate } from "../../state/languageStore";
-import { pushErrorToast, pushSuccessToast } from "../../state/toastStore";
+import { notify } from "../../state/notificationStore";
+import { viewOnScreen } from "../../lib/notifyGaps";
 import { marketJobToast } from "./marketModel";
 import type { StackView } from "../../types/containersMarket";
 
@@ -50,7 +51,20 @@ onJobEnd("marketUp", (job, code, error) => {
     .then(async (stacks) => {
       const stack = stacks.find((s) => s.id === job.request.target);
       const toast = marketJobToast(name, stack, code, error);
-      if (toast) (toast.tone === "success" ? pushSuccessToast : pushErrorToast)(translate(toast.key, toast.params));
+      // A stack's `up` can take minutes: a notification, not a toast — the user may be anywhere.
+      if (toast) {
+        const jobs = useContainersJobsStore.getState();
+        notify({
+          source: "containers",
+          workspaceId: stack?.workspaceId ?? null,
+          titleKey: toast.key,
+          params: toast.params,
+          status: toast.tone === "success" ? "success" : "error",
+          target: { view: "containers" },
+          key: `marketUp:${job.request.target}`,
+          seenHere: jobs.shown === job.key && !jobs.folded && viewOnScreen("containers"),
+        });
+      }
       if (stack && code === 0) await refreshModules(stack.workspaceId);
     });
 });

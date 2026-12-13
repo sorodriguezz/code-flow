@@ -8,7 +8,7 @@ import { motion } from "framer-motion";
 import { BookMarked, Bot, Copy, Eye, FolderGit2, MessageSquare, Pencil, Plus, RefreshCw, Search, SquareTerminal, Trash2, Users, WandSparkles, Inbox } from "lucide-react";
 import { draftOf, useAgentsStore } from "../../../state/agentsStore";
 import { useLibraryStore } from "../../../state/libraryStore";
-import { useLanguageStore } from "../../../state/languageStore";
+import { translate, useLanguageStore } from "../../../state/languageStore";
 import { useTeamStore } from "../../../state/teamStore";
 import { confirmAction } from "../../../state/confirmStore";
 import { pushErrorToast, pushSuccessToast } from "../../../state/toastStore";
@@ -159,7 +159,7 @@ function AgentCard({ agent, index, onSync }: { agent: WorkspaceAgent; index: num
     const body: AgentTemplateBody = { v: 1, role: agent.role, prompt: agent.prompt, provider: agent.provider, model: agent.model, effort: agent.effort ?? "", edits: agent.edits ?? true, run_in: agent.run_in ?? "headless", max_parallel: agent.max_parallel ?? 1, model_ladder: agent.model_ladder ?? [] };
     try {
       await useLibraryStore.getState().save({ id: "", kind: "agent", name: agent.name, description: agent.role, icon: agent.icon ?? "", color: agent.color ?? "", tags: [], body, based_on: "", version: 0, sort_order: 0, created_at: "", updated_at: "" });
-      pushSuccessToast(l(`«${agent.name}» quedó en la biblioteca, para todos tus workspaces.`, `«${agent.name}» is in the library now, for all your workspaces.`));
+      pushSuccessToast(translate("toast.crew.agentInLibrary", { name: agent.name }));
     } catch (e) {
       pushErrorToast(String(e));
     }

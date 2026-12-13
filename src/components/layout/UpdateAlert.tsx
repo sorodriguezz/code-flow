@@ -1,8 +1,10 @@
+import { useEffect } from "react";
 import { motion, useReducedMotionConfig } from "framer-motion";
 import { ArrowUp, Loader2, RotateCw, TriangleAlert, X } from "lucide-react";
 import { useUpdateStore } from "../../state/updateStore";
 import { useT } from "../../state/languageStore";
 import { buttonClass } from "../common/Button";
+import { startBackgroundNotices } from "../../lib/backgroundNotices";
 
 /**
  * The whole update flow, in a card parked above the status bar's left corner.
@@ -30,6 +32,10 @@ export function UpdateAlert() {
   const openNotes = useUpdateStore((s) => s.openNotes);
   const dismissedVersion = useUpdateStore((s) => s.dismissedVersion);
   const dismiss = useUpdateStore((s) => s.dismiss);
+
+  // Mounted once, in the main window, for the app's whole life — the place the listeners for work
+  // behind every screen (crashed containers, training runs, scheduled backups) are started from.
+  useEffect(() => startBackgroundNotices(), []);
 
   if (!update || update.version === dismissedVersion) return null;
 

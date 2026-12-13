@@ -14,19 +14,24 @@ export interface TeamDesigned {
   newAgents: number;
 }
 
-/** The toast's line: what happened, and what it cost the roster. */
-export function teamDesignedMessage({ team, updated, newAgents }: TeamDesigned, spanish: boolean): string {
-  const seats = team.members.length;
+/** What a team costs the roster: its seats, and how many agents had to be made for it. `had` is
+ *  the tense of "agents you already have" — a team made is past, a proposal is not. */
+export function teamShape(seats: number, newAgents: number, spanish: boolean, had: boolean): string {
   if (spanish) {
-    const what = updated ? `El chat actualizó el equipo «${team.name}»` : `El chat creó el equipo «${team.name}»`;
     const size = `${seats} ${seats === 1 ? "puesto" : "puestos"}`;
-    const made = newAgents === 0 ? "con agentes que ya tenías" : newAgents === 1 ? "1 agente nuevo" : `${newAgents} agentes nuevos`;
-    return `${what}: ${size}, ${made}.`;
+    const made = newAgents === 0 ? `con agentes que ya ${had ? "tenías" : "tienes"}` : newAgents === 1 ? "1 agente nuevo" : `${newAgents} agentes nuevos`;
+    return `${size}, ${made}`;
   }
-  const what = updated ? `The chat updated the team «${team.name}»` : `The chat created the team «${team.name}»`;
   const size = `${seats} ${seats === 1 ? "seat" : "seats"}`;
-  const made = newAgents === 0 ? "with agents you already had" : newAgents === 1 ? "1 new agent" : `${newAgents} new agents`;
-  return `${what}: ${size}, ${made}.`;
+  const made = newAgents === 0 ? `with agents you already ${had ? "had" : "have"}` : newAgents === 1 ? "1 new agent" : `${newAgents} new agents`;
+  return `${size}, ${made}`;
+}
+
+/** The whole line: what happened, and what it cost the roster. */
+export function teamDesignedMessage({ team, updated, newAgents }: TeamDesigned, spanish: boolean): string {
+  const shape = teamShape(team.members.length, newAgents, spanish, true);
+  if (spanish) return `${updated ? `El chat actualizó el equipo «${team.name}»` : `El chat creó el equipo «${team.name}»`}: ${shape}.`;
+  return `${updated ? `The chat updated the team «${team.name}»` : `The chat created the team «${team.name}»`}: ${shape}.`;
 }
 
 export const TEAM_PROPOSED_EVENT = "crew:team-proposed";
@@ -42,14 +47,9 @@ export interface TeamProposed {
 }
 
 export function teamProposedMessage({ name, seats, newAgents, updating }: TeamProposed, spanish: boolean): string {
-  if (spanish) {
-    const what = updating ? `El chat propone cambiar el equipo «${name}»` : `El chat propone el equipo «${name}»`;
-    const made = newAgents === 0 ? "con agentes que ya tienes" : newAgents === 1 ? "1 agente nuevo" : `${newAgents} agentes nuevos`;
-    return `${what}: ${seats} ${seats === 1 ? "puesto" : "puestos"}, ${made}. Tú decides si se crea.`;
-  }
-  const what = updating ? `The chat proposes changing the team «${name}»` : `The chat proposes the team «${name}»`;
-  const made = newAgents === 0 ? "with agents you already have" : newAgents === 1 ? "1 new agent" : `${newAgents} new agents`;
-  return `${what}: ${seats} ${seats === 1 ? "seat" : "seats"}, ${made}. You decide whether it is created.`;
+  const shape = teamShape(seats, newAgents, spanish, false);
+  if (spanish) return `${updating ? `El chat propone cambiar el equipo «${name}»` : `El chat propone el equipo «${name}»`}: ${shape}. Tú decides si se crea.`;
+  return `${updating ? `The chat proposes changing the team «${name}»` : `The chat proposes the team «${name}»`}: ${shape}. You decide whether it is created.`;
 }
 
 /** Opens a proposal's review in Agentes › Equipos. */
@@ -68,7 +68,7 @@ export async function openTeamProposal(workspaceId: string, id: string): Promise
 
 /** Opens the team in Agentes › Equipos — in its own workspace, when the user has moved to another
  * since. Loaded on demand: the stores it touches import this one's. */
-export async function openDesignedTeam(team: Team): Promise<void> {
+export async function openDesignedTeam(team: Pick<Team, "id" | "workspace_id">): Promise<void> {
   const [{ followTarget }, { useCrewStore }, { useTeamStore }] = await Promise.all([
     import("../../state/notificationStore"),
     import("../../components/crew/crewStore"),

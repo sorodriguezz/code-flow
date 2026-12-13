@@ -22,6 +22,14 @@ const MUTED_SOURCES_KEY = "muted_notification_sources";
 const SILENT_SOURCES_KEY = "silent_notification_sources";
 /** Sources the thinking mark reads aloud (› Voz) — none until chosen. */
 const SPOKEN_SOURCES_KEY = "spoken_notification_sources";
+/** Sources that are recorded and may sound, but never raise a card in the window. */
+const CARDLESS_SOURCES_KEY = "cardless_notification_sources";
+/** Sources that never reach the operating system's notifications, whatever the global switch says. */
+const NATIVE_MUTED_SOURCES_KEY = "native_muted_notification_sources";
+/** Focus mode turning itself on during a team call, a meeting being recorded, or a dictation. */
+const FOCUS_AUTO_KEY = "notification_focus_auto";
+/** Focus mode turned on by hand, from the bell or its shortcut. Survives a restart. */
+const FOCUS_MANUAL_KEY = "notification_focus_manual";
 const PIPELINE_POLL_KEY = "pipeline_poll_seconds";
 const KEY = "auto_fetch_interval_seconds";
 const SECRET_SCAN_KEY = "secret_scan_enabled";
@@ -95,6 +103,14 @@ interface PreferencesState {
   silentNotificationSources: string[];
   /** Sources whose arrivals the thinking mark says aloud — the «Voz» column. Off for all by default. */
   spokenNotificationSources: string[];
+  /** Sources recorded in the bell without a card in the window — see `CARDLESS_SOURCES_KEY`. */
+  cardlessNotificationSources: string[];
+  /** Sources kept out of the system's notifications — see `NATIVE_MUTED_SOURCES_KEY`. */
+  nativeMutedNotificationSources: string[];
+  /** Focus mode follows calls, recordings and dictation. On unless turned off. */
+  notificationFocusAuto: boolean;
+  /** Focus mode turned on by hand. */
+  notificationFocusManual: boolean;
   /**
    * How often a live pipeline run is re-read, in seconds.
    *
@@ -184,6 +200,10 @@ interface PreferencesState {
   setNotificationSourceMuted: (source: string, muted: boolean) => Promise<void>;
   setNotificationSourceSilent: (source: string, silent: boolean) => Promise<void>;
   setNotificationSourceSpoken: (source: string, spoken: boolean) => Promise<void>;
+  setNotificationSourceCardless: (source: string, cardless: boolean) => Promise<void>;
+  setNotificationSourceNativeMuted: (source: string, muted: boolean) => Promise<void>;
+  setNotificationFocusAuto: (enabled: boolean) => Promise<void>;
+  setNotificationFocusManual: (enabled: boolean) => Promise<void>;
   setPipelinePollSeconds: (seconds: number) => Promise<void>;
   setBlameAnnotationEnabled: (enabled: boolean) => Promise<void>;
   setChatFileGenerationEnabled: (enabled: boolean) => Promise<void>;
@@ -236,6 +256,10 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
   mutedNotificationSources: [],
   silentNotificationSources: [],
   spokenNotificationSources: [],
+  cardlessNotificationSources: [],
+  nativeMutedNotificationSources: [],
+  notificationFocusAuto: true,
+  notificationFocusManual: false,
   pipelinePollSeconds: 5,
   blameAnnotationEnabled: false,
   reviewerEnabled: true,
@@ -259,6 +283,10 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
         MUTED_SOURCES_KEY,
         SILENT_SOURCES_KEY,
         SPOKEN_SOURCES_KEY,
+        CARDLESS_SOURCES_KEY,
+        NATIVE_MUTED_SOURCES_KEY,
+        FOCUS_AUTO_KEY,
+        FOCUS_MANUAL_KEY,
         PIPELINE_POLL_KEY,
         BLAME_ANNOTATION_KEY,
         CHAT_FILE_GENERATION_KEY,
@@ -302,6 +330,11 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
       mutedNotificationSources: sourceList(stored[MUTED_SOURCES_KEY]),
       silentNotificationSources: sourceList(stored[SILENT_SOURCES_KEY]),
       spokenNotificationSources: sourceList(stored[SPOKEN_SOURCES_KEY]),
+      cardlessNotificationSources: sourceList(stored[CARDLESS_SOURCES_KEY]),
+      nativeMutedNotificationSources: sourceList(stored[NATIVE_MUTED_SOURCES_KEY]),
+      // On unless explicitly turned off: a card popping up over a call is the case this exists for.
+      notificationFocusAuto: (stored[FOCUS_AUTO_KEY] ?? null) === null ? true : stored[FOCUS_AUTO_KEY] === "true",
+      notificationFocusManual: stored[FOCUS_MANUAL_KEY] === "true",
       // Same one-liner, same reason: unset and explicit-false are both "don't blame anything".
       blameAnnotationEnabled: stored[BLAME_ANNOTATION_KEY] === "true",
       // Unset is on, like `secretScanEnabled` and unlike most of the booleans above: this one is a
@@ -406,6 +439,32 @@ export const usePreferencesStore = create<PreferencesState>((set, get) => ({
       : get().spokenNotificationSources.filter((entry) => entry !== source);
     set({ spokenNotificationSources: next });
     await setSetting(SPOKEN_SOURCES_KEY, next.join(","));
+  },
+
+  setNotificationSourceCardless: async (source, cardless) => {
+    const next = cardless
+      ? Array.from(new Set([...get().cardlessNotificationSources, source]))
+      : get().cardlessNotificationSources.filter((entry) => entry !== source);
+    set({ cardlessNotificationSources: next });
+    await setSetting(CARDLESS_SOURCES_KEY, next.join(","));
+  },
+
+  setNotificationSourceNativeMuted: async (source, muted) => {
+    const next = muted
+      ? Array.from(new Set([...get().nativeMutedNotificationSources, source]))
+      : get().nativeMutedNotificationSources.filter((entry) => entry !== source);
+    set({ nativeMutedNotificationSources: next });
+    await setSetting(NATIVE_MUTED_SOURCES_KEY, next.join(","));
+  },
+
+  setNotificationFocusAuto: async (enabled) => {
+    set({ notificationFocusAuto: enabled });
+    await setSetting(FOCUS_AUTO_KEY, String(enabled));
+  },
+
+  setNotificationFocusManual: async (enabled) => {
+    set({ notificationFocusManual: enabled });
+    await setSetting(FOCUS_MANUAL_KEY, String(enabled));
   },
 
   // Optimistic like the three above, and for the reason spelled out below `setLockedBranchRules`:

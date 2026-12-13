@@ -19,6 +19,7 @@ import { readLayout } from "../../lib/dbml/layout";
 import { EMPTY_SCHEMA, type DbmlSchema } from "../../lib/dbml/types";
 import { useDiagramsStore, type DiagramAiResult } from "../../state/diagramsStore";
 import { notify } from "../../state/notificationStore";
+import { viewOnScreen } from "../../lib/notifyOnScreen";
 import { pushErrorToast } from "../../state/toastStore";
 import { useT } from "../../state/languageStore";
 import { buttonClass } from "../common/Button";
@@ -228,6 +229,9 @@ export function DiagramAiPanel({ diagramId, onClose }: { diagramId: string; onCl
      * the value that changed underneath us.
      */
     const stillInWorkspace = () => useDiagramsStore.getState().workspaceId === workspaceId;
+    /** The diagram is the one open, on screen: the result (or the failure's toast) is seen there. */
+    const watching = () =>
+      stillInWorkspace() && useDiagramsStore.getState().activeId === diagramId && viewOnScreen("diagrams");
     /** The answer, if one arrives. Parked against the diagram in the `finally`. */
     let answer: DiagramAiResult | null = null;
     useAiRunStore.getState().start(id, {
@@ -271,7 +275,8 @@ export function DiagramAiPanel({ diagramId, onClose }: { diagramId: string; onCl
         // exactly what the bell is for — and leaving it out made the two ways this can fail behave
         // differently for no reason a user could see. The reason travels in `detail`, because "could
         // not draw the diagram" on its own does not say whether to retry or to reword.
-        if (stillInWorkspace()) pushErrorToast(t(`diagrams.ai.error.${parsed.error}`));
+        const seen = watching();
+        if (seen) pushErrorToast(t(`diagrams.ai.error.${parsed.error}`));
         notify({
           source: "diagrams",
           titleKey: "notifications.diagramDrawFailed",
@@ -279,6 +284,7 @@ export function DiagramAiPanel({ diagramId, onClose }: { diagramId: string; onCl
           status: "error",
           detail: `${title} · ${t(`diagrams.ai.error.${parsed.error}`)}`,
           workspaceId,
+          seenHere: seen,
         });
         return;
       }
@@ -290,11 +296,13 @@ export function DiagramAiPanel({ diagramId, onClose }: { diagramId: string; onCl
         status: "success",
         detail: title,
         workspaceId,
+        seenHere: watching(),
       });
     } catch (error) {
       // Stopping it yourself is not a failure worth a red toast.
       if (!isCancellation(error)) {
-        if (stillInWorkspace()) pushErrorToast(String(error));
+        const seen = watching();
+        if (seen) pushErrorToast(String(error));
         notify({
           source: "diagrams",
           titleKey: "notifications.diagramDrawFailed",
@@ -302,6 +310,7 @@ export function DiagramAiPanel({ diagramId, onClose }: { diagramId: string; onCl
           status: "error",
           detail: title,
           workspaceId,
+          seenHere: seen,
         });
       }
     } finally {

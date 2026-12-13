@@ -15,7 +15,7 @@ import {
   applyCredentialCheck, expiryOf, expiryWarningDays, statusOf,
   type CredentialCheck, type CredentialHealth,
 } from "../lib/integrationCredentialStatus";
-import { notify } from "./notificationStore";
+import { notify, resolveNotification } from "./notificationStore";
 import { usePreferencesStore } from "./preferencesStore";
 
 const HEALTH_KEY = "integration_credential_health";
@@ -221,22 +221,32 @@ function publishNotices() {
     const revision = revisionOf(credential);
     const params = { provider: provider.label, account: credential.account };
     const target = { integration: credential.provider };
+    // Per credential, not per provider: two accounts of one host are two things to renew.
+    const rejectedKey = `credentialRejected:${credential.provider}:${credential.account}`;
+    const status = statusOf(health, now);
+    // A credential that works again — replaced, or renewed — settles the row that was waiting on it.
+    if (status === "valid" || status === "expiring") resolveNotification(rejectedKey);
     const days = expiryWarningDays(health, now);
     if (days !== undefined) {
+      // Needs attention before it stops working, nothing blocked yet. The 72, 48 and 24 hour
+      // warnings are one row that counts down, not three.
       notify({
-        source: "integrations", workspaceId: null, target, status: "info",
+        source: "integrations", workspaceId: null, target, status: "warning",
         titleKey: days === 1 ? "integrations.credential.warningOneDay" : "integrations.credential.warningDays",
         params: { ...params, days },
+        key: `credentialExpiring:${credential.provider}:${credential.account}`,
       });
       changed = update(key, revision, (entry) => ({ ...entry, warnedDays: days })) || changed;
       continue;
     }
-    const status = statusOf(health, now);
     if (!health.lossReported && (status === "rejected" || status === "missing")) {
+      // Everything that uses it is blocked until a working one is saved.
       notify({
-        source: "integrations", workspaceId: null, target, status: "error",
+        source: "integrations", workspaceId: null, target, status: "action",
         titleKey: status === "missing" ? "integrations.credential.warningMissing" : "integrations.credential.warningRejected",
         params,
+        key: rejectedKey,
+        actions: [{ id: "follow", labelKey: "notifications.credentialFix", primary: true }],
       });
       changed = update(key, revision, (entry) => ({ ...entry, lossReported: true })) || changed;
     }

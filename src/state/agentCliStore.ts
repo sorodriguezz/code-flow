@@ -28,6 +28,19 @@ import { useToastStore } from "./toastStore";
 import { useUiStore } from "./uiStore";
 import { useWorkspaceStore } from "./workspaceStore";
 import { translate } from "./languageStore";
+import { listen } from "@tauri-apps/api/event";
+import {
+  ASK_KEY_PREFIX,
+  notify,
+  followNotification,
+  registerNotificationAction,
+  resolveNotification,
+  useNotificationStore,
+  type NotificationAction,
+  type NotificationSource,
+  type NotificationTarget,
+} from "./notificationStore";
+import type { TranslationKey } from "../lib/i18n/translations";
 
 /**
  * The window's half of `cf` — the command an agent runs inside one of this app's shells.
@@ -62,6 +75,10 @@ interface AgentCliState {
   /** Answers the question on screen and shows the next. `yes` is what `cf` exits 0 on; `always` is
    *  "allow in this terminal" where the question offered it. */
   answer: (yes: boolean, text: string, always?: boolean) => void;
+  /** Answers one question by id, wherever it is in the queue — a notification's button, which may
+   *  be pressed for a question that is not the one on screen. Never "always": that choice is the
+   *  dialog's checkbox, read with the command in front of the user. */
+  answerById: (id: string, yes: boolean) => void;
 }
 
 let started = false;
@@ -105,6 +122,189 @@ function settle(id: string): void {
   refresh();
 }
 
+// ------------------------------------------------------------------------------- notifications
+//
+// A question is also a row in «Te necesitan»: the dialog only reaches someone looking at this
+// window, and a shell blocked on a question nobody saw used to time out in silence ten minutes
+// later. Filed by the main window only — every window hears `agentcli:ask`.
+
+/** How long `cf ask` waits before giving up (`ASK_TIMEOUT` in `agentcli.rs`). */
+const ASK_TIMEOUT_MS = 10 * 60_000;
+/** How long before that the user is warned once more. */
+const ASK_WARN_BEFORE_MS = 2 * 60_000;
+/** Timers of the "about to expire" warning, by question id. */
+const expiring = new Map<string, ReturnType<typeof setTimeout>>();
+
+const askKey = (id: string) => `${ASK_KEY_PREFIX}${id}`;
+const expiringKey = (id: string) => `askExpiring:${id}`;
+
+/** Where the question can be read in context: the chat whose turn asked, or the task whose folder
+ *  the shell is in. */
+function askTarget(ask: AgentCliAsk): NotificationTarget | undefined {
+  const chat = ask.chat;
+  if (chat?.kind === "repo" && chat.projectId) {
+    return { openAiPanel: true, projectId: chat.projectId, select: { kind: "chatConversation", id: chat.conversationId } };
+  }
+  if (chat?.kind === "workspace") {
+    return { openAiPanel: true, select: { kind: "workspaceChat", id: `${chat.workspaceId}::${chat.conversationId}` } };
+  }
+  if (chat?.kind === "chat") return { view: "chat", select: { kind: "chatAppConversation", id: chat.conversationId } };
+  const task = ask.cwd ? taskForCwd(useAgentsStore.getState().tasks, ask.cwd) : null;
+  return task ? { view: "agents", select: { kind: "agentTask", id: task.id } } : undefined;
+}
+
+/** The dialog's own titles, so the row and the dialog say the same thing. */
+const ASK_TITLE: Record<AgentCliAsk["kind"], TranslationKey> = {
+  ask: "agentcli.askTitle",
+  choose: "agentcli.chooseTitle",
+  guard: "agentcli.guardTitle",
+  secret: "agentcli.secretTitle",
+  db: "agentcli.dbTitle",
+  http: "agentcli.httpTitle",
+  tool: "agentcli.toolTitle",
+};
+
+/** The command, statement or question, cut to what a row and a system banner can show. */
+function askDetail(ask: AgentCliAsk): string {
+  const parts = [ask.question, ask.detail].map((part) => (part ?? "").trim()).filter(Boolean);
+  const text = parts.join(" — ").replace(/\s+/g, " ");
+  return text.length > 240 ? `${text.slice(0, 239)}…` : text;
+}
+
+function askSource(ask: AgentCliAsk): NotificationSource {
+  if (!ask.chat) return "agents";
+  return ask.chat.kind === "chat" ? "chatApp" : "chat";
+}
+
+function askActions(ask: AgentCliAsk, target: NotificationTarget | undefined): NotificationAction[] {
+  const actions: NotificationAction[] = [];
+  // A choice needs one of its options, and a typed one at that: only the dialog can take it.
+  if (ask.kind !== "choose") {
+    const approval = ask.kind !== "ask";
+    // Saved credentials are used from the desk only; a phone may answer a question, a tool use or
+    // the guard (see `notification_act` in `remotectl/dispatch.rs`).
+    const phone = ask.kind === "ask" || ask.kind === "tool" || ask.kind === "guard";
+    actions.push(
+      {
+        id: "agentcliAllow",
+        labelKey: approval ? "agentcli.allow" : "agentcli.yes",
+        primary: true,
+        danger: ask.kind === "guard",
+        data: { id: ask.id },
+        phone: phone ? { kind: "agentcliAsk", id: ask.id, approve: true } : undefined,
+      },
+      {
+        id: "agentcliDeny",
+        labelKey: approval ? "agentcli.deny" : "agentcli.no",
+        data: { id: ask.id },
+        phone: phone ? { kind: "agentcliAsk", id: ask.id, approve: false } : undefined,
+      },
+    );
+  }
+  if (target || ask.chat) actions.push({ id: "agentcliShow", labelKey: "notifications.needs.open", primary: ask.kind === "choose", data: { id: ask.id } });
+  return actions;
+}
+
+function workspaceOfAsk(ask: AgentCliAsk): string | null {
+  if (ask.chat) return ask.chat.workspaceId;
+  const task = ask.cwd ? taskForCwd(useAgentsStore.getState().tasks, ask.cwd) : null;
+  return task?.workspace_id ?? useWorkspaceStore.getState().activeWorkspaceId;
+}
+
+function fileAsk(ask: AgentCliAsk): void {
+  const target = askTarget(ask);
+  const deadline = Date.now() + ASK_TIMEOUT_MS;
+  notify({
+    source: askSource(ask),
+    workspaceId: workspaceOfAsk(ask),
+    titleKey: ASK_TITLE[ask.kind] ?? ASK_TITLE.ask,
+    detail: askDetail(ask),
+    status: "action",
+    key: askKey(ask.id),
+    target,
+    actions: askActions(ask, target),
+    deadline,
+  });
+  expiring.set(
+    ask.id,
+    setTimeout(() => {
+      expiring.delete(ask.id);
+      if (!pending.some((candidate) => candidate.id === ask.id)) return;
+      notify({
+        source: askSource(ask),
+        workspaceId: workspaceOfAsk(ask),
+        titleKey: "notifications.needs.askExpiring",
+        detail: askDetail(ask),
+        status: "warning",
+        key: expiringKey(ask.id),
+        target,
+      });
+    }, ASK_TIMEOUT_MS - ASK_WARN_BEFORE_MS),
+  );
+}
+
+/** The question stopped waiting: its row leaves «Te necesitan», and a warning that it was about to
+ *  expire — moot now — goes with it. */
+function settleAskRow(id: string, expired: boolean): void {
+  const timer = expiring.get(id);
+  if (timer !== undefined) clearTimeout(timer);
+  expiring.delete(id);
+  resolveNotification(askKey(id), expired ? "expired" : "done");
+  const notifications = useNotificationStore.getState();
+  const warned = notifications.items.find((item) => item.key === expiringKey(id));
+  if (warned && !expired) notifications.remove(warned.id);
+}
+
+let askActionsRegistered = false;
+
+function registerAskActions(): void {
+  if (askActionsRegistered) return;
+  askActionsRegistered = true;
+  registerNotificationAction("agentcliAllow", (_item, action) => {
+    if (action.data?.id) useAgentCliStore.getState().answerById(action.data.id, true);
+  });
+  registerNotificationAction("agentcliDeny", (_item, action) => {
+    if (action.data?.id) useAgentCliStore.getState().answerById(action.data.id, false);
+  });
+  // A chat in a window of its own shows its question there: that window is the one to bring up.
+  // Anywhere else, the conversation or the task is opened behind the dialog.
+  registerNotificationAction("agentcliShow", async (item, action) => {
+    const ask = pending.find((candidate) => candidate.id === action.data?.id);
+    const conversation = ask?.chat?.conversationId;
+    const island = conversation
+      ? useWindowStore.getState().satellites.find((satellite) => satellite.kind === "chat" && parseChatIslandRef(satellite.ref_id)?.conversationId === conversation)
+      : undefined;
+    if (island && claimed.has(ask!.id)) {
+      await useWindowStore.getState().focus(island.label);
+      return;
+    }
+    if (item.target) await followNotification(item);
+  });
+}
+
+/** The Llavero was locked when an agent needed one of its entries (`agentcli/vault.rs`). One row
+ *  for however many agents were turned away; it leaves when the Llavero opens. */
+async function watchVault(): Promise<void> {
+  // One left from the previous run asked on behalf of an agent that is gone with it.
+  resolveNotification("vaultLocked");
+  const { useVaultStore } = await import("./vaultStore");
+  void listen<{ entry: string; cwd: string; workspaceId: string | null }>("agentcli:vault-locked", (event) => {
+    notify({
+      source: "agents",
+      workspaceId: event.payload.workspaceId ?? useWorkspaceStore.getState().activeWorkspaceId,
+      titleKey: "notifications.needs.vaultLocked",
+      detail: event.payload.entry,
+      status: "action",
+      key: "vaultLocked",
+      target: { view: "vault" },
+      actions: [{ id: "follow", labelKey: "notifications.needs.unlock", primary: true }],
+    });
+  });
+  useVaultStore.subscribe((state, previous) => {
+    if (state.unlocked && !previous.unlocked) resolveNotification("vaultLocked");
+  });
+}
+
 export const useAgentCliStore = create<AgentCliState>((_set, get) => ({
   asks: [],
 
@@ -144,8 +344,13 @@ export const useAgentCliStore = create<AgentCliState>((_set, get) => ({
       useToastStore.getState().pushToast(said ? translate("agentcli.doneWith", { text: said }) : translate("agentcli.done"), "info");
     });
 
+    registerAskActions();
+    void watchVault();
+
     void onAgentCliAsk((ask) => {
-      pending = [...pending, { ...ask, kind: ask.kind ?? "ask" }];
+      const normal = { ...ask, kind: ask.kind ?? "ask" };
+      pending = [...pending, normal];
+      fileAsk(normal);
       // A chat's own window gets a moment to take its question; if it does not, it is shown here.
       if (heldByIsland(ask, islandConversations())) {
         window.setTimeout(() => {
@@ -159,7 +364,27 @@ export const useAgentCliStore = create<AgentCliState>((_set, get) => ({
       }
       refresh();
     });
-    void onAgentCliAnswered(settle);
+    // Said by the backend just before `answered` when nobody answered in time.
+    const expired = new Set<string>();
+    void listen<string>("agentcli:expired", (event) => {
+      const id = event.payload;
+      expired.add(id);
+      const ask = pending.find((candidate) => candidate.id === id);
+      settleAskRow(id, true);
+      notify({
+        source: ask ? askSource(ask) : "agents",
+        workspaceId: ask ? workspaceOfAsk(ask) : useWorkspaceStore.getState().activeWorkspaceId,
+        titleKey: "notifications.needs.askExpired",
+        detail: ask ? askDetail(ask) : undefined,
+        status: "warning",
+        key: `askExpired:${id}`,
+        target: ask ? askTarget(ask) : undefined,
+      });
+    });
+    void onAgentCliAnswered((id) => {
+      if (!expired.delete(id)) settleAskRow(id, false);
+      settle(id);
+    });
     // A chat's window whose page started over has forgotten what it had on screen.
     void onAskIslandReady((conversationId) => {
       for (const id of forgottenBy(pending, conversationId)) {
@@ -223,6 +448,12 @@ export const useAgentCliStore = create<AgentCliState>((_set, get) => ({
     if (!open) return;
     settle(open.id);
     void agentCliAnswer(open.id, yes, text, always && open.always).catch(() => undefined);
+  },
+
+  answerById: (id, yes) => {
+    if (!pending.some((ask) => ask.id === id)) return;
+    settle(id);
+    void agentCliAnswer(id, yes, "", false).catch(() => undefined);
   },
 }));
 

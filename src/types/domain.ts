@@ -2407,10 +2407,25 @@ export interface RemoteNotice {
   source: string;
   title: string;
   detail: string | null;
-  status: "success" | "error" | "info";
+  /** `action` is waiting on the user — an approval, a gate. */
+  status: "success" | "error" | "info" | "warning" | "action";
   /** Milliseconds since the epoch. */
   finishedAt: number;
   workspaceId: string | null;
+  /** How many times it happened (a regrouped row). Absent from a desktop older than 3.0.14. */
+  count?: number;
+  /** An `action` row that is no longer waiting. */
+  resolved?: boolean;
+  /** Buttons a phone may press on a row waiting on the user (`notification_act`). */
+  actions?: RemoteNoticeAction[];
+}
+
+export interface RemoteNoticeAction {
+  label: string;
+  kind: "agentcliAsk" | "chainGate" | "teamGate";
+  id: string;
+  approve: boolean;
+  gate?: string | null;
 }
 
 /**

@@ -43,7 +43,9 @@ import { watchSettings } from "../lib/settingsSync";
 import { setNotificationSoundsSuppressed } from "../lib/notificationSound";
 import { isMainWindow } from "../lib/windowIdentity";
 import { translate } from "./languageStore";
-import { pushErrorToast, useToastStore } from "./toastStore";
+import { pushErrorToast } from "./toastStore";
+import { notify, registerNotificationAction, resolveNotification } from "./notificationStore";
+import { activeWorkspaceId, errorDetail, settingsButton, settingsOnScreen, windowVisible } from "../lib/notifyGaps";
 import { useConfirmStore } from "./confirmStore";
 import { useWorkspaceStore } from "./workspaceStore";
 import { useUiStore } from "./uiStore";
@@ -153,7 +155,7 @@ interface MeetingsState {
   notesWith: Set<string>;
   notesWithWorkspace: string | null;
   /** A call app using the microphone, offered for notes. */
-  suggestion: { name: string } | null;
+  suggestion: { name: string; noticeKey?: string } | null;
   /** Unfolded meeting panels, by meeting id. Folded is the default (user, 2026-11-09): a note is
    *  opened to be read or written far more often than to replay its meeting. */
   expanded: Record<string, boolean>;
@@ -185,7 +187,8 @@ interface MeetingsState {
   importFile: (noteId: string, workspaceId: string, path: string, language: string) => Promise<void>;
   install: (item: "vad" | "voices") => Promise<void>;
   cancelInstall: () => Promise<void>;
-  dismissSuggestion: () => void;
+  /** `expired`: nobody answered — the notification filed for it (window hidden) says so. */
+  dismissSuggestion: (outcome?: "done" | "expired") => void;
   toggleExpanded: (meetingId: string) => void;
   /** Opens a transcript at a line: unfolds its meeting's panel and puts the line in view. */
   jumpToLine: (noteId: string, meetingId: string, atMs: number) => void;
@@ -463,7 +466,11 @@ export const useMeetingsStore = create<MeetingsState>((set, get) => ({
     await meetingsCancelInstall().catch(() => {});
   },
 
-  dismissSuggestion: () => set({ suggestion: null }),
+  dismissSuggestion: (outcome = "done") => {
+    const key = get().suggestion?.noticeKey;
+    set({ suggestion: null });
+    if (key) resolveNotification(key, outcome);
+  },
 
   toggleExpanded: (meetingId) => set((state) => ({ expanded: { ...state.expanded, [meetingId]: !state.expanded[meetingId] } })),
 
@@ -488,6 +495,13 @@ function pushMeter(meter: MeterBlocks, rms: number, peak: number): MeterBlocks {
 }
 
 let listening = false;
+
+/** How long a detected call is offered for notes before the offer goes away by itself. */
+export const MEETING_SUGGESTION_MS = 60_000;
+/** The buttons of the notification a detected call files with the window hidden — "Record" is
+ *  registered by `MeetingSuggestion`, which knows how to start one; "Not now" here. */
+export const MEETING_RECORD_ACTION = "meetingCall.record";
+const MEETING_DISMISS_ACTION = "meetingCall.dismiss";
 
 /** Attaches the event listeners once per window. */
 export function ensureMeetingEvents() {
@@ -535,6 +549,21 @@ export function ensureMeetingEvents() {
   });
   void onMeetingDownload((event) => {
     store.setState((state) => ({ downloads: { ...state.downloads, [event.item]: event } }));
+    // The inline state is cleared a beat after the end, so a failure would vanish with it: filed in
+    // the main window (every window hears the event), quiet when Settings — where it was started —
+    // is on screen and it went well.
+    if ((event.phase === "done" || event.phase === "failed") && isMainWindow()) {
+      notify({
+        source: "models",
+        workspaceId: activeWorkspaceId(),
+        titleKey: event.phase === "done" ? "notifications.gaps.meetingModelReady" : "notifications.gaps.meetingModelFailed",
+        detail: event.phase === "failed" && event.error ? errorDetail(event.error) : undefined,
+        status: event.phase === "done" ? "success" : "error",
+        key: `modelDownload:meetings-${event.item}`,
+        actions: [settingsButton("voice", "meetings")],
+        seenHere: event.phase === "done" && settingsOnScreen(),
+      });
+    }
     if (event.phase === "done" || event.phase === "failed" || event.phase === "cancelled") {
       void store.getState().refreshStatus();
       window.setTimeout(() => store.setState((state) => ({ downloads: { ...state.downloads, [event.item]: undefined } })), 1500);
@@ -572,21 +601,68 @@ export function ensureMeetingEvents() {
         return { progress };
       });
     }
+    // A transcription can take minutes after the call ends: a notification that opens the note,
+    // not a toast that expires while the user is elsewhere. The policy keeps it quiet when Notes is
+    // the view on screen.
     if (status === "ready" && isMainWindow()) {
-      useToastStore.getState().pushToast(translate("meetings.readyToast"), "success");
+      notify({
+        source: "notes",
+        workspaceId: activeWorkspaceId(),
+        titleKey: "notifications.gaps.meetingReady",
+        status: "success",
+        target: { view: "notes", select: { kind: "note", id: noteId } },
+        key: `meeting:${meetingId}`,
+      });
     }
     if (status === "failed" && error && error !== "cancelled" && isMainWindow()) {
-      pushErrorToast(translate("meetings.failedToast", { error }));
+      notify({
+        source: "notes",
+        workspaceId: activeWorkspaceId(),
+        titleKey: "notifications.gaps.meetingFailed",
+        detail: errorDetail(error),
+        status: "error",
+        target: { view: "notes", select: { kind: "note", id: noteId } },
+        key: `meeting:${meetingId}`,
+      });
     }
   });
   if (isMainWindow()) {
     void onMeetingDetected(({ caller }) => {
       if (store.getState().status?.recording) return;
-      store.setState({ suggestion: { name: caller.name } });
+      const previous = store.getState().suggestion?.noticeKey;
+      if (previous) resolveNotification(previous, "expired");
+      // The card is in the window; with the window hidden nobody sees it, so the system is asked too
+      // — as a question with a deadline, since the call will not wait (MeetingSuggestion's timer).
+      let noticeKey: string | undefined;
+      if (!windowVisible()) {
+        noticeKey = `meetingCall:${caller.id}:${Date.now()}`;
+        notify({
+          source: "notes",
+          workspaceId: activeWorkspaceId(),
+          titleKey: "notifications.gaps.meetingCallDetected",
+          params: { app: caller.name },
+          status: "action",
+          key: noticeKey,
+          deadline: Date.now() + MEETING_SUGGESTION_MS,
+          actions: [
+            { id: MEETING_RECORD_ACTION, labelKey: "notifications.gaps.meetingRecord", primary: true, data: { app: caller.name } },
+            { id: MEETING_DISMISS_ACTION, labelKey: "notifications.gaps.meetingNotNow" },
+          ],
+        });
+      }
+      store.setState({ suggestion: { name: caller.name, noticeKey } });
     });
   }
   void store.getState().refreshStatus();
   void store.getState().loadSettings();
+}
+
+if (isMainWindow()) {
+  registerNotificationAction(MEETING_DISMISS_ACTION, (item) => {
+    const store = useMeetingsStore.getState();
+    if (store.suggestion?.noticeKey === item.key) store.dismissSuggestion();
+    else if (item.key) resolveNotification(item.key);
+  });
 }
 
 watchSettings(Object.values(KEYS), () => void useMeetingsStore.getState().loadSettings());

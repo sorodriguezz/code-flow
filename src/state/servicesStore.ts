@@ -3,7 +3,10 @@ import * as api from "../lib/tauri/services";
 import { getSetting, setSetting } from "../lib/tauri/commands";
 import { isMainWindow } from "../lib/windowIdentity";
 import { pushErrorToast } from "./toastStore";
-import { disownTerminalBacklog } from "./terminalStore";
+import { disownTerminalBacklog, useTerminalStore } from "./terminalStore";
+import { notify, registerNotificationAction } from "./notificationStore";
+import { translate } from "./languageStore";
+import { windowVisible } from "../lib/notifyGaps";
 import { useWorkspaceStore } from "./workspaceStore";
 import { mockStartWithServices } from "../lib/tauri/mockCommands";
 import type { ServiceGroup, ServiceRow, ServiceRuntime, ServiceStatus } from "../types/services";
@@ -90,6 +93,59 @@ interface ServicesState {
   runtimeOf: (id: string) => ServiceRuntime | undefined;
 }
 
+/**
+ * Restarts in a row after which a service is said to be crash-looping. One restart is the supervisor
+ * doing its job; the third is a service that is not going to come up by itself.
+ */
+const CRASH_LOOP_RESTARTS = 3;
+/** The button on a service's crash: the services are a panel of the dock, which no target names. */
+const OPEN_SERVICES_ACTION = "services.open";
+
+/** The services panel is on screen: the dock open on it, the window visible. */
+const servicesOnScreen = () => {
+  const dock = useTerminalStore.getState();
+  return windowVisible() && dock.panelOpen && dock.dockView === "services";
+};
+
+/** Why it failed, in the words the panel's banner uses (`serviceBits.explain`). */
+function failureWords(runtime: ServiceRuntime): string {
+  const code = runtime.exitCode === null ? "?" : String(runtime.exitCode);
+  if (runtime.status === "restarting") return translate("services.why.restarting", { attempt: String(runtime.restarts), code });
+  switch (runtime.error) {
+    case "gateTimedOut":
+      return translate("services.why.gateTimedOut");
+    case "exitedBeforeReady":
+      return translate("services.why.exitedBeforeReady", { code });
+    case "spawn":
+      return runtime.detail ? translate("services.why.spawnDetail", { detail: runtime.detail }) : translate("services.why.spawn");
+    default:
+      return translate("services.why.exited", { code });
+  }
+}
+
+/**
+ * A service that fell over by itself — failed, or restarting again and again — is told once per fall:
+ * on the change into it, never on every repeat of the same state. One that failed because a
+ * dependency did is that dependency's news, filed already.
+ */
+function announceCrash(previous: ServiceRuntime | undefined, runtime: ServiceRuntime): void {
+  const failedNow = runtime.status === "failed" && previous?.status !== "failed";
+  const looping = runtime.status === "restarting" && runtime.restarts >= CRASH_LOOP_RESTARTS && (previous?.restarts ?? 0) < CRASH_LOOP_RESTARTS;
+  if (!failedNow && !looping) return;
+  if (runtime.error === "dependencyFailed" || runtime.error === "dependencyStopped") return;
+  notify({
+    source: "services",
+    workspaceId: runtime.workspaceId,
+    titleKey: looping ? "notifications.gaps.serviceCrashLoop" : "notifications.gaps.serviceFailed",
+    params: { name: runtime.name },
+    detail: `${runtime.name} — ${failureWords(runtime)}`,
+    status: "error",
+    key: `serviceCrash:${runtime.id}`,
+    actions: [{ id: OPEN_SERVICES_ACTION, labelKey: "notifications.gaps.openServices", primary: true }],
+    seenHere: servicesOnScreen(),
+  });
+}
+
 let syncStarted = false;
 /** Services already re-read for, so a definition that is truly gone (deleted while running) costs
  *  one read and not one per event. */
@@ -128,6 +184,7 @@ export function ensureServicesSync(): void {
 function startSync(): void {
   if (syncStarted || !isMainWindow()) return;
   syncStarted = true;
+  registerNotificationAction(OPEN_SERVICES_ACTION, () => useTerminalStore.getState().showDock("services"));
   const fresh = new Set<string>();
   // The debugger lives in the editor's store, which owns the breakpoints; it decides whether the
   // inspector is the program's (and not `pnpm`'s) and attaches.
@@ -139,7 +196,9 @@ function startSync(): void {
   void api.onServiceRuntime((runtime) => {
     fresh.add(runtime.id);
     if (runtime.sessionId) disownTerminalBacklog(runtime.sessionId);
+    const previous = useServicesStore.getState().runtime[runtime.id];
     useServicesStore.setState((s) => ({ runtime: { ...s.runtime, [runtime.id]: runtime } }));
+    announceCrash(previous, runtime);
     rereadIfUnknown(runtime);
   });
   void api
@@ -343,8 +402,22 @@ export const useServicesStore = create<ServicesState>((set, get) => {
       // The collection mocks marked «Arrancar con los servicios» come up with the group (user,
       // 2026-10-23: «para arrancarlo junto con el resto del proyecto»). Best effort: a mock that
       // cannot bind says so, and the services start regardless.
+      // One notification for all of them, not a toast per mock: a collection of ten mocks on a port
+      // that is taken would otherwise be ten toasts at once.
       void mockStartWithServices(workspaceId)
-        .then((errors) => errors.forEach((e) => pushErrorToast(e)))
+        .then((errors) => {
+          if (!errors.length) return;
+          notify({
+            source: "services",
+            workspaceId,
+            titleKey: "notifications.gaps.mocksFailed",
+            params: { count: errors.length },
+            detail: errors.slice(0, 3).join(" · ") + (errors.length > 3 ? " …" : ""),
+            status: "error",
+            target: { view: "api" },
+            key: `mocksStart:${workspaceId}`,
+          });
+        })
         .catch(() => {});
       return attempt(api.startServices(workspaceId, ids));
     },

@@ -37,9 +37,9 @@ import {
 import { codiPrepare } from "../lib/tauri/codiCommands";
 import { useDictationStore } from "./dictationStore";
 import { translate } from "./languageStore";
-import { followTarget, notify } from "./notificationStore";
+import { notify } from "./notificationStore";
 import { askMain } from "./teamChatWindowStore";
-import { pushErrorToast, useToastStore } from "./toastStore";
+import { pushErrorToast } from "./toastStore";
 
 const FRAME_KEY = "cf.crew.teamCallWindow";
 const MAIN = isMainWindow();
@@ -242,15 +242,20 @@ export function callMicLevel(now: number = performance.now()): number {
 }
 
 /** The team started on what the call agreed. Seen happening — the call's window is open — the room
- *  says it; folded away, the bell keeps it and a toast says it where the user is. Said by the main
- *  window alone, which is where the bell and the user's other work are. */
+ *  says it; folded away, the bell keeps it and its card (with the way to the run) says it where the
+ *  user is. Said by the main window alone, which is where the bell and the user's other work are. */
 function announceStart(call: CallState): void {
   if (!MAIN || !call.runId || !useTeamCallStore.getState().minimized) return;
   const target = { view: "agents" as const, select: { kind: "teamRun" as const, id: call.runId } };
-  notify({ source: "agents", titleKey: "notifications.teamCallStarted", params: { team: call.teamName }, workspaceId: call.workspaceId, target, status: "success", detail: call.wrap?.title || undefined });
-  useToastStore.getState().pushToast(translate("notifications.teamCallStarted", { team: call.teamName }), "success", {
-    action: { label: translate("notifications.openTeamRun"), run: () => void followTarget(call.workspaceId, target) },
-    lifetimeMs: 12_000,
+  notify({
+    source: "agents",
+    titleKey: "notifications.teamCallStarted",
+    params: { team: call.teamName },
+    workspaceId: call.workspaceId,
+    target,
+    status: "success",
+    detail: call.wrap?.title || undefined,
+    actions: [{ id: "follow", labelKey: "notifications.openTeamRun", primary: true }],
   });
 }
 

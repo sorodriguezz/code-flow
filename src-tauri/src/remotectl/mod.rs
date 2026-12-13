@@ -436,12 +436,39 @@ pub struct Notice {
     pub title: String,
     #[serde(default)]
     pub detail: Option<String>,
-    /// `success`, `error` or `info`.
+    /// `success`, `info`, `warning`, `error` or `action` (waiting on the user).
     pub status: String,
     /// Milliseconds since the epoch, as the webview stamps it.
     pub finished_at: i64,
     #[serde(default)]
     pub workspace_id: Option<String>,
+    /// How many times it happened, for a row the desktop regroups (×3).
+    #[serde(default = "one")]
+    pub count: u32,
+    /// An `action` row that is no longer waiting.
+    #[serde(default)]
+    pub resolved: bool,
+    /// What a phone may press on a row waiting on the user. Run by `notification_act` only as
+    /// published here: a phone names a notice and a button, never a free-form approval.
+    #[serde(default)]
+    pub actions: Vec<NoticeAction>,
+}
+
+fn one() -> u32 {
+    1
+}
+
+/// A button a phone may press: `kind` is `agentcliAsk`, `chainGate` or `teamGate`, `id` the ask,
+/// chain or run, `gate` the step or gate the desktop showed (the engine refuses a moved one).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoticeAction {
+    pub label: String,
+    pub kind: String,
+    pub id: String,
+    pub approve: bool,
+    #[serde(default)]
+    pub gate: Option<String>,
 }
 
 impl Notice {
@@ -462,6 +489,15 @@ impl Notice {
         cut(&mut self.status, 16);
         if let Some(workspace) = self.workspace_id.as_mut() {
             cut(workspace, 64);
+        }
+        self.actions.truncate(3);
+        for action in &mut self.actions {
+            cut(&mut action.label, 40);
+            cut(&mut action.kind, 16);
+            cut(&mut action.id, 128);
+            if let Some(gate) = action.gate.as_mut() {
+                cut(gate, 128);
+            }
         }
     }
 }
@@ -787,6 +823,9 @@ mod tests {
             status: "success".into(),
             finished_at: id as i64,
             workspace_id: None,
+            count: 1,
+            resolved: false,
+            actions: Vec::new(),
         };
         assert!(state.publish_notices((0..150).map(notice).collect()));
         let kept = state.notices();

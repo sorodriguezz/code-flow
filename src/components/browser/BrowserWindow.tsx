@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Activity, ArrowLeft, ArrowRight, CircleAlert, CircleCheck, Code, ExternalLink, Globe, Info, LoaderCircle, Plus, RotateCw, Smartphone, X } from "lucide-react";
+import { Activity, ArrowLeft, ArrowRight, CircleAlert, CircleCheck, Code, ExternalLink, Globe, Info, LoaderCircle, Plus, RotateCw, Smartphone, TriangleAlert, X } from "lucide-react";
 import { DevPanel, clampHeight } from "./DevPanel";
 import { buildBindingTable, createShortcutDispatcher } from "../../lib/shortcutDispatcher";
 import { useShortcutHandlers } from "../../lib/shortcutHandlers";
@@ -34,7 +34,7 @@ import { pushErrorToast, useToastStore, type Toast } from "../../state/toastStor
 
 /** How long a notice stays in the bar when it does not say otherwise. Errors stay longer: they are
  *  the ones worth reading to the end. */
-const NOTICE_MS = { error: 8000, success: 4000, info: 5000 } as const;
+const NOTICE_MS = { error: 8000, warning: 8000, success: 4000, info: 5000 } as const;
 
 /** The commands this window binds — see the dispatcher in `BrowserWindow`. */
 const BROWSER_COMMANDS: ReadonlySet<string> = new Set(["browser.devtools"]);
@@ -397,27 +397,54 @@ function BarNotices() {
   return (
     <>
       {shown.map((toast) => (
-        <BarNotice key={toast.id} toast={toast} closeLabel={t("common.close")} />
+        <BarNotice
+          key={toast.id}
+          toast={toast}
+          closeLabel={t("common.close")}
+          detailLabels={[t("toast.showDetail"), t("toast.hideDetail")]}
+        />
       ))}
     </>
   );
 }
 
-function BarNotice({ toast, closeLabel }: { toast: Toast; closeLabel: string }) {
+function BarNotice({ toast, closeLabel, detailLabels }: { toast: Toast; closeLabel: string; detailLabels: [string, string] }) {
   const dismissToast = useToastStore((s) => s.dismissToast);
+  const [detailShown, setDetailShown] = useState(false);
   const onDismiss = () => dismissToast(toast.id);
   // Keyed on the notice, not on the render: a second notice arriving must not restart the first's clock.
   useEffect(() => {
     const timer = window.setTimeout(() => dismissToast(toast.id), toast.lifetimeMs ?? NOTICE_MS[toast.type]);
     return () => window.clearTimeout(timer);
   }, [toast.id, toast.lifetimeMs, toast.type, dismissToast]);
-  const Icon = toast.type === "error" ? CircleAlert : toast.type === "success" ? CircleCheck : Info;
+  const Icon = toast.type === "error" ? CircleAlert : toast.type === "warning" ? TriangleAlert : toast.type === "success" ? CircleCheck : Info;
   const tone =
-    toast.type === "error" ? "text-[var(--cf-danger)]" : toast.type === "success" ? "text-[var(--cf-success,var(--cf-accent))]" : "text-[var(--cf-accent)]";
+    toast.type === "error"
+      ? "text-[var(--cf-danger)]"
+      : toast.type === "warning"
+        ? "text-[var(--cf-warning)]"
+        : toast.type === "success"
+          ? "text-[var(--cf-success,var(--cf-accent))]"
+          : "text-[var(--cf-accent)]";
   return (
     <div role={toast.type === "error" ? "alert" : "status"} className="flex min-h-8 items-center gap-2 border-b border-[var(--cf-border)] bg-[var(--cf-bg)] px-3 py-1 text-[12px]">
       <Icon size={13} className={`shrink-0 ${tone}`} />
-      <span className="min-w-0 flex-1 select-text break-words text-[var(--cf-text)]">{toast.message}</span>
+      <span className="min-w-0 flex-1 select-text break-words text-[var(--cf-text)]">
+        {toast.message}
+        {/* The tool's own words, when the message is their plain-language rewrite. */}
+        {toast.detail && detailShown && (
+          <span className="mt-0.5 block whitespace-pre-wrap font-mono text-[11px] text-[var(--cf-text-muted)]">{toast.detail}</span>
+        )}
+      </span>
+      {toast.detail && (
+        <button
+          onClick={() => setDetailShown((v) => !v)}
+          aria-expanded={detailShown}
+          className="shrink-0 rounded px-1.5 py-0.5 text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)]"
+        >
+          {detailShown ? detailLabels[1] : detailLabels[0]}
+        </button>
+      )}
       {toast.action && (
         <button
           onClick={() => {

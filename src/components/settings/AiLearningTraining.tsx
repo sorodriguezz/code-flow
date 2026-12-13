@@ -155,15 +155,12 @@ export function AiLearningTraining() {
       if (event.kind === "train") {
         const progress = event.progress;
         if (progress && "iter" in progress) setLive((current) => ({ ...current, [event.id]: progress }));
-        if (event.state !== "running") {
-          if (event.state === "failed" && event.line) pushErrorToast(event.line);
-          void reload();
-        }
+        // How it ended is filed by `learningNotify`, pane open or not — no toast on top of it.
+        if (event.state !== "running") void reload();
         return;
       }
       if (event.kind === "eval") {
         setEvalLine(event.state === "running" ? event.line : null);
-        if (event.state === "failed" && event.line) pushErrorToast(event.line);
         if (event.state !== "running") void reload();
         return;
       }

@@ -12,6 +12,7 @@ import { isCancellation, newRunId, useAiRunStore } from "../../state/aiRunStore"
 import { withExtraInstructions } from "../../lib/parseAnalysis";
 import { pushErrorToast } from "../../state/toastStore";
 import { notify, type NotificationTarget } from "../../state/notificationStore";
+import { aiTargetOnScreen } from "../../lib/aiPanelOnScreen";
 import { useAiPanelStore } from "../../state/aiPanelStore";
 import { useT } from "../../state/languageStore";
 import { chipClass } from "../common/recipes";
@@ -151,10 +152,15 @@ export function PrCommentCard({
         target: target ?? { openAiPanel: true, projectId },
         status: "success",
         detail: threadLabel,
+        // The draft appeared in the box the user is looking at.
+        seenHere: aiTargetOnScreen(target, workspaceId),
       });
     } catch (e) {
       if (!isCancellation(e)) {
-        pushErrorToast(String(e));
+        // One card: the toast when the thread is on screen (the row then only records it), the
+        // notification's own card when the user has moved on.
+        const seen = aiTargetOnScreen(target, workspaceId);
+        if (seen) pushErrorToast(String(e));
         notify({
           source: "review",
           titleKey: "notifications.draftFailed",
@@ -162,6 +168,7 @@ export function PrCommentCard({
           target: target ?? { openAiPanel: true, projectId },
           status: "error",
           detail: threadLabel,
+          seenHere: seen,
         });
       }
     } finally {

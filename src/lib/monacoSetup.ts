@@ -1,5 +1,6 @@
 import * as monaco from "monaco-editor";
 import { loader } from "@monaco-editor/react";
+import { setMonacoInstance } from "./monacoInstance";
 import { useFontStore } from "../state/fontStore";
 import { ALL_THEMES, monacoThemeName, tokenRulesFor, type CodeTheme } from "./codeThemes";
 import { activeScheme, useThemeStore } from "../state/themeStore";
@@ -92,6 +93,7 @@ window.MonacoEnvironment = {
 };
 
 loader.config({ monaco });
+setMonacoInstance(monaco);
 
 /**
  * Monaco's own keys the app takes back, for every editor in it.

@@ -16,6 +16,7 @@ import { useLanguageStore } from "./languageStore";
 import { useWorkspaceStore } from "./workspaceStore";
 import { isCancellation, useAiRunStore } from "./aiRunStore";
 import { notify } from "./notificationStore";
+import { analysisTabKey, isTabVisible, prLinkTabKey, prTabKey } from "./aiPanelStore";
 import { translations } from "../lib/i18n/translations";
 
 /** `pr-action` is the odd one out: it isn't something that *ran*, it's a decision that was taken
@@ -283,6 +284,23 @@ function jobWorkspaceId(bucket: string): string | null {
  * `workspaceId` is passed in rather than looked up here: this runs after the task has resolved,
  * and the whole point of the stamp is that it was taken before it started. See `run`.
  */
+/**
+ * Whether the run's own tab is open in front of the user — then they watched it land. The keys are
+ * `aiPanelNav.tabKeyForJob`'s, spelled out here because that module imports this one.
+ */
+function jobTabOnScreen(job: Job, workspaceId: string | null): boolean {
+  if (typeof document !== "undefined" && document.visibilityState !== "visible") return false;
+  const url = typeof job.meta.prUrl === "string" ? job.meta.prUrl : null;
+  const key = url
+    ? prLinkTabKey(url)
+    : job.kind === "pr-review" && typeof job.meta.prId === "number"
+      ? prTabKey(job.projectId, job.meta.prId)
+      : job.kind === "analyze-changes"
+        ? analysisTabKey(job.projectId)
+        : null;
+  return key !== null && isTabVisible(key, workspaceId);
+}
+
 function notifyJobSettled(job: Job, ok: boolean, workspaceId: string | null): void {
   if (job.kind === "pr-action") return;
   const analyzing = job.kind === "analyze-changes";
@@ -307,6 +325,8 @@ function notifyJobSettled(job: Job, ok: boolean, workspaceId: string | null): vo
     workspaceId,
     status: ok ? "success" : "error",
     detail: job.label,
+    // The run's tab open in front of the user: they watched it land.
+    seenHere: jobTabOnScreen(job, workspaceId),
   });
 }
 

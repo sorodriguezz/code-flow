@@ -28,7 +28,7 @@ import {
 } from "../lib/tauri/remoteCommands";
 import { closeTerminal, writeTerminal } from "../lib/tauri/commands";
 import { translate } from "./languageStore";
-import { pushErrorToast, useToastStore } from "./toastStore";
+import { pushErrorToast, pushFailureToast, pushWarningToast, useToastStore } from "./toastStore";
 import { useWorkspaceStore } from "./workspaceStore";
 import { useHostKeyStore } from "./hostKeyStore";
 import { confirmAction } from "./confirmStore";
@@ -682,7 +682,7 @@ export const useRemoteStore = create<RemoteState>((set, get) => ({
         });
         await get().pollForwards();
       } catch (error) {
-        if (current()) pushErrorToast(`${translate("remote.loadFailed")}: ${String(error)}`);
+        if (current()) pushFailureToast(translate("remote.loadFailed"), error);
       } finally {
         // Only the latest load owns these: a superseded one clearing them would mark the incoming
         // workspace loaded while its read is still in flight, and drop the latch that dedupes it.
@@ -706,7 +706,7 @@ export const useRemoteStore = create<RemoteState>((set, get) => ({
       if (!current()) return;
       set({ hosts: tree.hosts, groups: tree.groups, snippets: tree.snippets });
     } catch (error) {
-      if (current()) pushErrorToast(`${translate("remote.loadFailed")}: ${String(error)}`);
+      if (current()) pushFailureToast(translate("remote.loadFailed"), error);
     }
   },
 
@@ -758,7 +758,7 @@ export const useRemoteStore = create<RemoteState>((set, get) => ({
       set((s) => ({ hosts: [...s.hosts, row] }));
       return row;
     } catch (error) {
-      pushErrorToast(`${translate("remote.saveFailed")}: ${String(error)}`);
+      pushFailureToast(translate("remote.saveFailed"), error);
       return null;
     }
   },
@@ -778,7 +778,7 @@ export const useRemoteStore = create<RemoteState>((set, get) => ({
       if (reconnect) void get().pollForwards();
       return true;
     } catch (error) {
-      pushErrorToast(`${translate("remote.saveFailed")}: ${String(error)}`);
+      pushFailureToast(translate("remote.saveFailed"), error);
       return false;
     }
   },
@@ -800,7 +800,7 @@ export const useRemoteStore = create<RemoteState>((set, get) => ({
     try {
       await remoteUpdateHost(updated);
     } catch (error) {
-      pushErrorToast(`${translate("remote.saveFailed")}: ${String(error)}`);
+      pushFailureToast(translate("remote.saveFailed"), error);
       void get().refresh();
     }
   },
@@ -821,7 +821,7 @@ export const useRemoteStore = create<RemoteState>((set, get) => ({
       }));
       await get().pollForwards();
     } catch (error) {
-      pushErrorToast(`${translate("remote.deleteFailed")}: ${String(error)}`);
+      pushFailureToast(translate("remote.deleteFailed"), error);
     }
   },
 
@@ -831,7 +831,7 @@ export const useRemoteStore = create<RemoteState>((set, get) => ({
       set((s) => ({ hosts: [...s.hosts, row] }));
       return row;
     } catch (error) {
-      pushErrorToast(`${translate("remote.saveFailed")}: ${String(error)}`);
+      pushFailureToast(translate("remote.saveFailed"), error);
       return null;
     }
   },
@@ -845,7 +845,7 @@ export const useRemoteStore = create<RemoteState>((set, get) => ({
     try {
       await remoteReorderHosts(ids);
     } catch (error) {
-      pushErrorToast(`${translate("remote.saveFailed")}: ${String(error)}`);
+      pushFailureToast(translate("remote.saveFailed"), error);
       void get().refresh();
     }
   },
@@ -864,7 +864,7 @@ export const useRemoteStore = create<RemoteState>((set, get) => ({
         groups: s.groups.some((group) => group.name === row.name) ? s.groups : [...s.groups, row],
       }));
     } catch (error) {
-      pushErrorToast(`${translate("remote.saveFailed")}: ${String(error)}`);
+      pushFailureToast(translate("remote.saveFailed"), error);
       void get().refresh();
     }
   },
@@ -891,7 +891,7 @@ export const useRemoteStore = create<RemoteState>((set, get) => ({
     try {
       await remoteRenameGroup(workspaceId, from, target);
     } catch (error) {
-      pushErrorToast(`${translate("remote.saveFailed")}: ${String(error)}`);
+      pushFailureToast(translate("remote.saveFailed"), error);
       void get().refresh();
     }
   },
@@ -910,7 +910,7 @@ export const useRemoteStore = create<RemoteState>((set, get) => ({
     try {
       await remoteDeleteGroup(workspaceId, name);
     } catch (error) {
-      pushErrorToast(`${translate("remote.saveFailed")}: ${String(error)}`);
+      pushFailureToast(translate("remote.saveFailed"), error);
       void get().refresh();
     }
   },
@@ -923,7 +923,7 @@ export const useRemoteStore = create<RemoteState>((set, get) => ({
     try {
       await remoteUpdateHost(updated);
     } catch (error) {
-      pushErrorToast(`${translate("remote.saveFailed")}: ${String(error)}`);
+      pushFailureToast(translate("remote.saveFailed"), error);
       void get().refresh();
     }
   },
@@ -954,7 +954,7 @@ export const useRemoteStore = create<RemoteState>((set, get) => ({
       if (changedGroup) await remoteUpdateHost(moved);
       await remoteReorderHosts(next.map((host) => host.id));
     } catch (error) {
-      pushErrorToast(`${translate("remote.saveFailed")}: ${String(error)}`);
+      pushFailureToast(translate("remote.saveFailed"), error);
       void get().refresh();
     }
   },
@@ -979,7 +979,7 @@ export const useRemoteStore = create<RemoteState>((set, get) => ({
       // status bar is the sort of thing nobody re-checks.
       void get().pollForwards();
     } catch (error) {
-      pushErrorToast(`${translate("remote.sessionFailed", { name: host.name })}: ${String(error)}`);
+      pushFailureToast(translate("remote.sessionFailed", { name: host.name }), error);
     }
   },
 
@@ -1009,7 +1009,7 @@ export const useRemoteStore = create<RemoteState>((set, get) => ({
       set((s) => ({ hosts: [...s.hosts, row], selectedHostId: row.id }));
       return row;
     } catch (error) {
-      pushErrorToast(`${translate("remote.saveFailed")}: ${String(error)}`);
+      pushFailureToast(translate("remote.saveFailed"), error);
       return null;
     }
   },
@@ -1252,7 +1252,7 @@ export const useRemoteStore = create<RemoteState>((set, get) => ({
       }));
       void get().pollForwards();
     } catch (error) {
-      pushErrorToast(`${translate("remote.sessionFailed", { name: host?.name ?? tab.name })}: ${String(error)}`);
+      pushFailureToast(translate("remote.sessionFailed", { name: host?.name ?? tab.name }), error);
     }
   },
 
@@ -1331,7 +1331,7 @@ export const useRemoteStore = create<RemoteState>((set, get) => ({
       // The first forward through a host `known_hosts` has never seen: ask about its key here, and
       // raise the forward again once it is trusted.
       if (offerHostKeyTrust(error, hostId, () => void get().startForward(hostId, forward))) return;
-      pushErrorToast(`${translate("remote.forwardFailed")}: ${String(error)}`);
+      pushFailureToast(translate("remote.forwardFailed"), error);
     }
   },
 
@@ -1354,7 +1354,7 @@ export const useRemoteStore = create<RemoteState>((set, get) => ({
       const snippet = await remoteCreateSnippet(workspaceId, name, body);
       set((s) => ({ snippets: [...s.snippets, snippet] }));
     } catch (error) {
-      pushErrorToast(`${translate("remote.saveFailed")}: ${String(error)}`);
+      pushFailureToast(translate("remote.saveFailed"), error);
     }
   },
 
@@ -1363,7 +1363,7 @@ export const useRemoteStore = create<RemoteState>((set, get) => ({
     try {
       await remoteUpdateSnippet(snippet);
     } catch (error) {
-      pushErrorToast(`${translate("remote.saveFailed")}: ${String(error)}`);
+      pushFailureToast(translate("remote.saveFailed"), error);
       void get().refresh();
     }
   },
@@ -1373,7 +1373,7 @@ export const useRemoteStore = create<RemoteState>((set, get) => ({
       await remoteDeleteSnippet(id);
       set((s) => ({ snippets: s.snippets.filter((snippet) => snippet.id !== id) }));
     } catch (error) {
-      pushErrorToast(`${translate("remote.deleteFailed")}: ${String(error)}`);
+      pushFailureToast(translate("remote.deleteFailed"), error);
     }
   },
 
@@ -1412,7 +1412,7 @@ export const useRemoteStore = create<RemoteState>((set, get) => ({
     const { tabs, activeTabId } = get();
     const tab = tabs.find((entry) => entry.id === activeTabId);
     if (!tab || tab.kind !== "session" || tab.exited) {
-      pushErrorToast(translate("remote.snippetNeedsSession"));
+      pushWarningToast(translate("remote.snippetNeedsSession"));
       return;
     }
     // `\r`, not `\n`: a pty is a terminal, and what a terminal receives when Enter is pressed is a

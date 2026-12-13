@@ -236,19 +236,26 @@
 }
 
 .cf-tone-badge[data-tone="success"] {
-  --cf-tone-badge: var(--cf-success);
+  --cf-tone-badge: var(--cf-notice-c-success, var(--cf-success));
 }
 
 .cf-tone-badge[data-tone="error"] {
-  --cf-tone-badge: var(--cf-danger);
+  --cf-tone-badge: var(--cf-notice-c-error, var(--cf-danger));
 }
 
 .cf-tone-badge[data-tone="warning"] {
-  --cf-tone-badge: var(--cf-warning);
+  --cf-tone-badge: var(--cf-notice-c-warning, var(--cf-warning));
 }
 
 .cf-tone-badge[data-tone="info"] {
   --cf-tone-badge: var(--cf-text-muted);
+}
+
+/* Waiting on the user: a solid disc, the one row in the list that must not read as already handled. */
+.cf-tone-badge[data-tone="action"] {
+  --cf-tone-badge: var(--cf-accent);
+  color: var(--cf-on-accent);
+  background: var(--cf-accent-fill);
 }
 
 .cf-morph-title {
@@ -378,4 +385,35 @@
     transition-duration: 0s !important;
     transition-delay: 0s !important;
   }
+}
+
+/* Moved by a wrapper instead (Ajustes › Notificaciones › Apariencia, any motion but «Desplegar»):
+   the card keeps its shape and the room it takes, and leaves the rise and the fade to the wrapper. */
+.cf-morph[data-external-motion="true"] {
+  opacity: 1 !important;
+  transform: none !important;
+}
+
+/* The pieces of Ajustes › Apariencia that the goo card takes: the title in the text's colour, and
+   the × out all the time instead of only under the pointer. */
+.cf-morph[data-plain-title="true"] .cf-morph-title {
+  color: var(--cf-text);
+}
+
+.cf-morph[data-close-always="true"] .cf-morph-close {
+  width: 18px;
+  margin-left: 0;
+  opacity: 0.75;
+}
+
+/* The pieces of Ajustes › Apariencia that the goo card takes: the title in the text's colour, and
+   the × out all the time instead of only under the pointer. */
+.cf-morph[data-plain-title="true"] .cf-morph-title {
+  color: var(--cf-text);
+}
+
+.cf-morph[data-close-always="true"] .cf-morph-close {
+  width: 18px;
+  margin-left: 0;
+  opacity: 0.75;
 }

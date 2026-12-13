@@ -75,7 +75,12 @@ vi.mock("@tauri-apps/api/core", () => ({
   },
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {}, emit: async () => {} }));
-vi.mock("./notificationStore", () => ({ notify: () => {} }));
+vi.mock("./notificationStore", () => ({
+  notify: () => {},
+  resolveNotification: () => {},
+  registerNotificationAction: () => () => {},
+  followNotification: async () => {},
+}));
 vi.mock("./confirmStore", () => ({
   confirmAction: async (message: string) => {
     backend.confirmed.push(message);

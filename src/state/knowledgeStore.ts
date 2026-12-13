@@ -19,6 +19,8 @@ import {
 import { onLocalAiDownload, type LocalAiDownloadEvent } from "../lib/tauri/events";
 import { localExecErrorText } from "./localExecStore";
 import { pushErrorToast } from "./toastStore";
+import { notify } from "./notificationStore";
+import { settingsButton, settingsOnScreen } from "../lib/notifyGaps";
 
 /**
  * Settings › Knowledge: one workspace's view of the knowledge index. Re-read after every action and
@@ -129,10 +131,30 @@ export const useKnowledgeStore = create<KnowledgeStore>((set, get) => {
       const ws = get().workspaceId;
       if (!ws) return;
       set({ reindexing: true, lastReindex: null });
-      await guard(async () => {
+      // An update over every repository can run for minutes; its counts used to be dropped when the
+      // pane had moved to another workspace meanwhile. Filed either way — quietly when the pane that
+      // shows them is still on screen for this workspace.
+      const here = () => get().workspaceId === ws && settingsOnScreen();
+      const key = `reindex:${ws}`;
+      try {
         const done = await knowledgeReindex(ws);
-        if (get().workspaceId === ws) set({ lastReindex: { workspaceId: ws, ...sumRefreshed(done.map(([, r]) => r)) } });
-      });
+        const summary = sumRefreshed(done.map(([, r]) => r));
+        if (get().workspaceId === ws) set({ lastReindex: { workspaceId: ws, ...summary } });
+        notify({
+          source: "models",
+          workspaceId: ws,
+          titleKey: "notifications.gaps.reindexDone",
+          params: { added: summary.added, updated: summary.updated, removed: summary.removed },
+          status: "success",
+          key,
+          actions: [settingsButton("claude", "knowledge")],
+          seenHere: here(),
+        });
+      } catch (e) {
+        notify({ source: "models", workspaceId: ws, titleKey: "notifications.gaps.reindexFailed", detail: localExecErrorText(e), status: "error", key, actions: [settingsButton("claude", "knowledge")], seenHere: here() });
+        if (here()) pushErrorToast(localExecErrorText(e));
+      }
+      await again();
       set({ reindexing: false });
     },
 
@@ -174,7 +196,20 @@ export const useKnowledgeStore = create<KnowledgeStore>((set, get) => {
     updateFolder: (id, patch) => guard(() => knowledgeUpdateFolder(id, patch)),
     removeFolder: (id) => guard(() => knowledgeRemoveFolder(id)),
     useModel: (id) => guard(() => knowledgeSetEmbedModel(id, get().workspaceId)),
-    download: (id) => guard(() => knowledgeDownloadModel(id, get().workspaceId)),
+    download: async (id) => {
+      const ws = get().workspaceId;
+      const label = get().overview?.embedModels.find((m) => m.id === id)?.label ?? id;
+      const base = { source: "models" as const, workspaceId: ws, detail: label, key: `modelDownload:${id}`, actions: [settingsButton("claude", "knowledge")] };
+      // Filed rather than toasted: an embedding model is hundreds of megabytes, and the pane it
+      // started in is usually closed by the time it ends.
+      try {
+        await knowledgeDownloadModel(id, ws);
+        notify({ ...base, titleKey: "notifications.gaps.modelDownloaded", status: "success", seenHere: settingsOnScreen() });
+      } catch (e) {
+        if (!String(e).includes("cancelled")) notify({ ...base, titleKey: "notifications.gaps.modelDownloadFailed", detail: `${label} — ${localExecErrorText(e)}`, status: "error", seenHere: settingsOnScreen() });
+      }
+      await again();
+    },
     cancelDownload: (id) => guard(() => knowledgeCancelDownload(id)),
     removeModel: (id) => guard(() => knowledgeDeleteModel(id)),
   };

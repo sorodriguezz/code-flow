@@ -116,7 +116,10 @@ export async function checkAdvisoriesNow(force = false): Promise<void> {
     notify({
       source: "reviewer",
       workspaceId: useWorkspaceStore.getState().workspaceOfProject(projectId),
-      status: "error",
+      // Needs attention, nothing failed: a dependency is known to be vulnerable, and nothing is
+      // blocked until it is updated. One row per repository, regrouped by the next day's check.
+      status: "warning",
+      key: `advisories:${projectId}`,
       titleKey: items.length === 1 ? "deps.notifyNewAdvisory" : "deps.notifyNewAdvisories",
       params: { name: items[0].projectName, count: items.length },
       detail: items

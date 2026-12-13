@@ -69,6 +69,8 @@ import {
   PackagePlus,
   Plug,
   Palette,
+  Timer,
+  MapPin,
   PanelsTopLeft,
   Power,
   QrCode,
@@ -260,6 +262,30 @@ export const SETTINGS_SECTIONS: SettingsSectionDef[] = [
         hintKey: "notifications.soundPaneHint",
         icon: Volume2,
         searchKey: "settings.searchTermsSound",
+      },
+      {
+        // How the floating notices look, move and where they sit (user, 2026-12-12).
+        id: "appearance",
+        labelKey: "notifications.appearanceTitle",
+        hintKey: "notifications.appearancePaneHint",
+        icon: Palette,
+        searchKey: "settings.searchTermsNoticeLook",
+      },
+      {
+        // How long they stay, how many, how they move and what the hand does (2026-12-12).
+        id: "behavior",
+        labelKey: "notifications.behaviorTitle",
+        hintKey: "notifications.behaviorPaneHint",
+        icon: Timer,
+        searchKey: "settings.searchTermsNoticeBehavior",
+      },
+      {
+        // Where they sit, how far from the edge and from each other — its own tab (user, 2026-12-12).
+        id: "position",
+        labelKey: "notifications.positionTitle",
+        hintKey: "notifications.positionPaneHint",
+        icon: MapPin,
+        searchKey: "settings.searchTermsNoticePosition",
       },
       {
         id: "delivery",

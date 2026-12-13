@@ -26,6 +26,10 @@ vi.mock("@tauri-apps/api/core", () => ({
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {}, emit: async () => {} }));
 vi.mock("./notificationStore", () => ({
   notify: (input: { titleKey: string; status: string }) => notified.push(input),
+  reconcileNotifications: () => {},
+  registerNotificationAction: () => () => {},
+  resolveNotification: () => {},
+  useNotificationStore: { getState: () => ({ items: [] }) },
 }));
 
 const { retryDelay, useChainStore } = await import("./chainStore");
@@ -108,6 +112,7 @@ beforeEach(() => {
     },
     complete_chain_step: () => settledAs,
     list_gated_chains: () => [],
+    list_parked_chains: () => [],
     list_scheduled_resumes: () => [],
   };
   useChainStore.setState({ chains: [chainRow()], workspaceId: "w1", background: false, stepsByChain: {} });
@@ -131,18 +136,23 @@ describe("settling a failed step", () => {
   it("parks on a quota error, says so once, and claims nothing more", async () => {
     failWith = "QUOTA_EXCEEDED::You've hit your session limit · resets 12am (America/Santiago)";
     settledAs = chainRow({ status: "paused", last_reason: "chain.pausedQuota" });
+    // What the cross-workspace read answers once the step parked the plan.
+    handlers.list_parked_chains = () =>
+      calls.some((call) => call.name === "complete_chain_step")
+        ? [{ chain_id: current, workspace_id: "w1", project_id: "p1", title: "Plan", goal: "objetivo", reason: "chain.pausedQuota", resume_at: 0 }]
+        : [];
 
     await useChainStore.getState().pump(current);
     await flush();
 
     const completed = calls.find((call) => call.name === "complete_chain_step");
     expect(completed?.args).toMatchObject({ outcome: "error", reason: failWith });
-    // The step's own "agent task failed" goes out as it always has; the plan says it is waiting.
-    expect(notified.filter((n) => n.titleKey.startsWith("notifications.chain")).map((n) => n.titleKey)).toEqual([
-      "notifications.chainPaused",
-    ]);
 
     await vi.advanceTimersByTimeAsync(10 * 60_000);
+    // The step's own "agent task failed" goes out as it always has; the plan says once that it is
+    // waiting on its quota — from the parked list, which every later read repeats without a repeat.
+    const said = notified.filter((n) => n.titleKey.startsWith("notifications.chain") || n.titleKey.startsWith("notifications.needs.chain"));
+    expect(said.map((n) => [n.titleKey, n.status])).toEqual([["notifications.needs.chainQuota", "warning"]]);
     expect(claims()).toBe(1);
   });
 

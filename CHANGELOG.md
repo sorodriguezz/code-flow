@@ -16,9 +16,11 @@ Cómo usarlo:
   y el workflow deja un aviso.
 -->
 
-## 3.0.13
+## 3.0.14
 
 Los atajos de teclado se rehicieron en toda la app. Dejan de pisarse entre sí, funcionan igual en macOS y en Windows, y en teclados en español, latinoamericano e inglés. El editor ahora usa las teclas de VS Code. En esta lista, ⌘ es Ctrl en Windows y ⌥ es Alt.
+
+Las notificaciones también se rehicieron. Avisan cuando algo te necesita, dejan de avisar lo que ya estabas viendo, y llegan cosas que antes terminaban en silencio.
 
 ### ✨ Nuevo
 
@@ -63,9 +65,66 @@ Los atajos de teclado se rehicieron en toda la app. Dejan de pisarse entre sí, 
   - importar tus atajos de VS Code.
 - **La ayuda de atajos (⌥⌘K) muestra primero los de la pantalla donde estás**, tiene búsqueda y un botón para cerrar.
 - **Enviar en el chat con Enter o con ⌘Enter.** Enter envía en todos los chats; en Ajustes › Tareas de IA › Chat puedes elegir que envíe ⌘Enter y que Enter haga un salto de línea.
+- **Panel de notificaciones nuevo.** La campana abre un panel con pestañas Todo, Te necesitan y Errores, y un botón junto al título cambia entre ver solo este workspace o todos. Lo que espera tu respuesta va arriba, con sus botones (Aprobar, Rechazar, Permitir, Revisar, Reintentar…) y el tiempo que le queda. El resto se agrupa por Ahora, Hoy, Ayer y Antes. Un mismo aviso repetido se junta en una fila con ×N. «Marcar todo leído» y «Limpiar» se pueden deshacer, y Limpiar no borra lo que te espera.
+- **«Te necesitan».** Ahora avisan, con botones en la campana, en la tarjeta y en la notificación del sistema:
+  - las preguntas y permisos que piden los agentes;
+  - los planes en cadena que esperan aprobación o que el revisor detuvo;
+  - las compuertas, preguntas y propuestas de los equipos;
+  - las ofertas de ejecuciones compartidas;
+  - las esperas de los flujos;
+  - el Llavero bloqueado y una sesión de IA vencida;
+  - la pausa antes de agotar la sesión;
+  - un pull con conflictos;
+  - una credencial rechazada;
+  - una memoria propuesta;
+  - un notebook esperando un dato.
+  
+  Si la pregunta se responde en otro lado, el aviso se marca como respondido. Si vence, avisa antes y después.
+- **El historial se guarda.** La campana conserva los últimos 7 días (hasta 200 avisos) aunque cierres la app. Lo que espera tu respuesta no se borra hasta que se responde.
+- **Modo concentración.** Durante una llamada con el equipo, la grabación de una reunión o un dictado, la app no muestra tarjetas ni suena ni habla; todo queda en la campana para después. También se activa a mano desde la luna de la campana o con ⌥⌘⇧N (Ctrl+Alt+Shift+N en Windows). Lo que te necesita sigue llegando.
+- **Aprobar desde el teléfono.** En el control remoto, la pantalla de avisos muestra arriba «Te necesitan» con botones para aprobar o rechazar las preguntas de los agentes, las compuertas de los planes y las de los equipos. En modo solo lectura no aparecen botones. Lo que toca secretos o credenciales se aprueba solo en el computador.
+- **Botones en las notificaciones del sistema** (macOS) para responder sin abrir la app, y en el Dock un número con lo que te espera.
+- **Avisos que faltaban.** Ahora avisan al terminar o fallar:
+  - las descargas, construcciones y stacks de contenedores, un contenedor que se cae o se queda sin memoria, y el motor desconectado;
+  - un servicio de desarrollo que falla o se reinicia una y otra vez;
+  - la transcripción de una reunión;
+  - la descarga de modelos de voz, locales y de embeddings, y la reindexación del conocimiento;
+  - el entrenamiento, las evaluaciones y la generación de skills;
+  - «Verificar todo» (con cuántas fallaron);
+  - los casos de prueba de historias;
+  - las propuestas y revisiones de Diseño, y las respuestas de Arquitectura;
+  - los respaldos automáticos que empiezan a fallar y cuando se recuperan;
+  - un clonado, una actualización lista para reiniciar y un punto de quiebre del depurador.
+  
+  Un aviso de llamada detectada con la ventana escondida trae «Grabar».
+- **Ajustes › Notificaciones:** por cada fuente puedes apagar la tarjeta o la notificación del sistema por separado, y también el modo concentración automático. Hay dos fuentes nuevas: «Respaldos», para que silenciar las integraciones nunca oculte que los respaldos fallan, y «App», para las actualizaciones y las skills generadas. «Enviar una de prueba» funciona aunque la fuente esté silenciada.
+- **Los pósits entran en los respaldos.** Viajan con el respaldo, con su color, tamaño y posición, y vuelven al restaurar. Tienen su propio interruptor en Ajustes › Respaldos. La IA sigue sin poder leerlos.
+- **Arma tus avisos como quieras.** En Ajustes › Notificaciones › Apariencia, los mensajes de la app y las tarjetas de la campana se arman pieza por pieza, con una vista previa en vivo:
+  - forma (la gota clásica o tarjeta), superficie (sólida, vidrio, teñida o invertida), acento de color (franja, borde o brillo), ícono, esquinas, tamaño, ancho, sombra y borde;
+  - si el título va en el color del aviso, si se ven el detalle y la hora, y si la × está siempre o solo al pasar el mouse.
+
+  Siete estilos sirven de punto de partida: Clásico (el de siempre, que sigue siendo el predeterminado), Tarjeta, Franja, Vidrio, Tono, Invertido y Compacto. Lo que armes se puede guardar con nombre y borrar cuando quieras. Los mensajes y las tarjetas comparten estilo, o se separan y cada uno lleva el suyo. Si el título del color del aviso se lee mal sobre la superficie elegida, la vista previa lo advierte.
+- **Comportamiento de los avisos.** Una pestaña nueva, Ajustes › Notificaciones › Comportamiento, junta todo lo que no es el aspecto:
+  - siete animaciones (Desplegar, Deslizar, Desde el costado, Aparecer, Saltar, Resorte y Sin animación) y tres velocidades; con «Reducir movimiento» del sistema, toda animación pasa a ser un fundido simple;
+  - duración corta, normal o larga (4, 6 o 10 segundos; un poco más para errores y advertencias), errores que se quedan hasta cerrarlos, y cuántos avisos de cada tipo se ven a la vez (de 1 a 5);
+  - modo «Mazo», donde solo se ve el más nuevo y los demás asoman detrás, y la opción de juntar o no los mensajes repetidos (×2, ×3);
+  - qué hace el clic en una tarjeta (ir, cerrarla o nada), deslizar para cerrar y una barra de tiempo que se detiene con el mouse encima. Lo que espera tu respuesta nunca se cierra solo ni se puede tirar a un lado.
+- **Configurar viendo.** Cada opción de los avisos se elige con una tarjetita que dibuja cómo queda: los estilos, cada pieza, los colores, las animaciones (se mueven dentro de su tarjeta), la duración, cuántos a la vez, la agrupación, el clic y deslizar. Arriba de cada pestaña hay una vista previa grande con dos modos: «En vivo», una ventana de la app a escala donde los avisos llegan solos con tu configuración y empiezan de nuevo apenas cambias algo, y «Todos juntos», con cada tipo y nivel lado a lado. Cada bloque tiene su botón «Restablecer» y «Probar» muestra un aviso real.
+- **Más opciones en Apariencia:**
+  - un estilo propio para errores y advertencias, y otro para lo que te necesita, para distinguirlos de un vistazo;
+  - colores: los del tema, una paleta para daltonismo (azul y naranja en vez de verde y rojo) o un color elegido para cada tipo. Se aplican a los avisos, a la campana y a la barra de tiempo;
+  - el tamaño del texto;
+  - un estilo se puede copiar como código y pegarlo en otro CodeFlow, junto con los estilos guardados.
+- **Posición, en su propia pestaña.** Una ventana por tipo de aviso donde se hace clic en el lugar, más la distancia del borde y la separación entre avisos. Si los dos tipos van al mismo lugar, las tarjetas de la campana quedan junto al borde y los mensajes aparecen y se van por fuera.
+- **Modo presentación y concentración con horario.** En Ajustes › Notificaciones › Entrega, el modo presentación hace que los avisos muestren solo el título, sin detalle ni espacio de trabajo, para compartir pantalla tranquilo; los botones para aprobar siguen ahí. Se activa a mano, con ⌥⌘⇧H, o junto con el modo concentración. La concentración también puede encenderse sola entre dos horas cada día.
+- **Atajos para los avisos.** ⌥⌘⇧X cierra todos los avisos (menos lo que espera tu respuesta) y ⌥⌘⇧G abre el último. «Aprobar lo que espera» y «Rechazar lo que espera» quedan en Ajustes › Atajos sin tecla asignada, para que ninguna tecla apruebe algo por accidente.
 
 ### 🚀 Mejorado
 
+- **Menos avisos de más.** Lo que estabas mirando cuando terminó queda en la campana como leído, sin tarjeta ni sonido: la respuesta del chat que estabas leyendo, el pipeline abierto o el comando de la terminal donde escribías. Traer cambios en segundo plano ya no avisa cada vez, solo cuando llegan commits nuevos, con un botón «Bajar». Un plan en cadena avisa una sola vez y no por cada paso. Los avisos informativos se muestran sin sonido. Cada evento da una sola tarjeta y no tarjeta más mensaje.
+- **Cada aviso lleva a su lugar.** Los avisos de Git, de los planes, del chat y de las acciones hechas desde el teléfono abren el repositorio, el plan o la conversación. Los de la terminal abren esa terminal.
+- **Mensajes de error legibles.** Los errores comunes de Git, red, programas que faltan, disco y archivos se explican en una frase clara. El texto original queda en «Ver detalle», donde se puede copiar. Hay un nuevo tipo de mensaje de advertencia para lo que no es un error.
+- **Los pipelines en curso se siguen revisando con la ventana escondida**, más espaciado, para avisar cuando terminan.
 - **Redimensionar paneles se siente vivo.** Al presionar cualquier división de la app, la línea se enciende desde donde la agarraste y dos pulsos de luz corren por ella. El agarre se estira, y unas flechas muestran hacia dónde la arrastras. Al soltar, todo se apaga suavemente. No afecta la fluidez del arrastre, y con las animaciones apagadas no aparece.
 - **El botón para plegar el panel de proyectos parpadea** cuando pasas sobre el panel, igual que el de Configuración, para que se vea dónde hacer clic.
 - **Teclados en español y latinoamericano.** Los atajos se leen por la posición de la tecla, así que ⌘[, ⌘\ o ⌘= funcionan aunque ese carácter esté en otro lugar o haga falta ⌥ para escribirlo. En Windows, AltGr sigue escribiendo @, # o [ sin disparar atajos. La distribución del teclado se detecta sola y se puede elegir en Ajustes › General.
@@ -75,6 +134,12 @@ Los atajos de teclado se rehicieron en toda la app. Dejan de pisarse entre sí, 
 
 ### 🐛 Corregido
 
+- **Abrir una notificación la marca como leída.**
+- **Borrar una notificación ya no hace reaparecer tarjetas viejas.**
+- **La campana ya no se queda muda** después de acumular muchas notificaciones sin leer.
+- **La ventana rápida muestra sus mensajes de error**, que antes no se veían.
+- **Varios mensajes estaban siempre en español** o con un tipo equivocado (un aviso de «nada que hacer» como éxito o como error). Ahora siguen el idioma de la app.
+- **Pegar varios archivos o adjuntar varios que fallan** da un solo mensaje y no uno por archivo.
 - **⌘S en Notas, Historias, Flujos y Diagramas guarda lo que tienes abierto** y no el archivo del Editor.
 - **⌘B, ⌘I y ⌘K dan formato en Notas** (negrita, cursiva y enlace) en vez de plegar la barra lateral o abrir el chat.
 - **⌘0, ⌘= y ⌘- ya no se quedan atrapados en el visor de imágenes** del chat.

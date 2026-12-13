@@ -276,9 +276,14 @@ async fn ask_user(app: &AppHandle, mut event: AskEvent) -> Option<Answer> {
         Ok(Ok(answer)) => Some(answer),
         // The window went away, or the question timed out: the entry goes either way, which is the
         // only thing here that could have grown without bound.
-        _ => {
+        outcome => {
             if let Ok(mut held) = pending().lock() {
                 held.remove(&id);
+            }
+            // Said before the question is taken down, so the notification centre can tell "nobody
+            // answered in time" (worth a line of its own) from an answer.
+            if outcome.is_err() {
+                let _ = app.emit(EXPIRED_EVENT, &id);
             }
             // Nobody is waiting on it any more: the windows take the question down.
             let _ = app.emit(ANSWERED_EVENT, &id);
@@ -321,6 +326,10 @@ const TOOL_USE_APPROVAL_KIND: &str = "tool";
 
 /// Told to every window when a question stops waiting — answered, or timed out: its id.
 const ANSWERED_EVENT: &str = "agentcli:answered";
+
+/// Told just before [`ANSWERED_EVENT`] when a question stopped waiting because nobody answered it in
+/// [`ASK_TIMEOUT`]: its id.
+const EXPIRED_EVENT: &str = "agentcli:expired";
 
 pub(crate) async fn approve_tool_use(app: &AppHandle, cwd: &str, session: &str, tool_name: &str, detail: &str) -> Result<(), String> {
     let request = Request {

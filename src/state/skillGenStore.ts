@@ -3,6 +3,8 @@ import { cancelAiRun, skillGenerate, type SkillDraft, type SkillSource } from ".
 import { parseClaudeError } from "../lib/claudeError";
 import { isCancellation, newRunId, useAiRunStore } from "./aiRunStore";
 import { useLanguageStore } from "./languageStore";
+import { notify } from "./notificationStore";
+import { settingsButton, settingsOnScreen } from "../lib/notifyGaps";
 
 /**
  * «Generar skill» (Herramientas de IA › Skills), one per workspace: what the skill is written from,
@@ -71,6 +73,19 @@ export const useSkillGenStore = create<SkillGenState>((set, get) => {
       useAiRunStore.getState().start(runId, { kindKey: "skills.gen.runKind", detail, workspaceId });
       // Only this run may settle what it started: a stop followed by a new run must not be overwritten
       // by the first one's late answer.
+      // A skill is written from sources a model reads for a while; the pane is in Settings, which is
+      // usually closed by the end. The draft waits there to be reviewed.
+      const announce = (status: "success" | "error", what: string) =>
+        notify({
+          source: "app",
+          workspaceId,
+          titleKey: status === "success" ? "notifications.gaps.skillDraftReady" : "notifications.gaps.skillDraftFailed",
+          detail: what,
+          status,
+          key: `skillGen:${workspaceId}`,
+          actions: [settingsButton("tools", "skills")],
+          seenHere: settingsOnScreen(),
+        });
       const settle = (patch: Partial<SkillGen>) =>
         update(workspaceId, (c) => (c.runId === runId ? { ...c, ...patch, runId: undefined, startedAt: undefined } : c));
       try {
@@ -82,8 +97,14 @@ export const useSkillGenStore = create<SkillGenState>((set, get) => {
           workspaceId,
         });
         settle({ draft });
+        announce("success", draft.name || detail);
       } catch (e) {
-        settle(isCancellation(e) ? {} : { error: parseClaudeError(String(e)).message });
+        if (isCancellation(e)) settle({});
+        else {
+          const error = parseClaudeError(String(e)).message;
+          settle({ error });
+          announce("error", `${detail} — ${error}`);
+        }
       } finally {
         useAiRunStore.getState().finish(runId);
       }

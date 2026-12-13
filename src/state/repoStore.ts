@@ -2,7 +2,13 @@ import { create } from "zustand";
 import { repoFromArgs, trackUsage } from "../lib/usageTracker";
 import * as api from "../lib/tauri/commands";
 import { pushErrorToast, useToastStore } from "./toastStore";
-import { notify } from "./notificationStore";
+import {
+  followNotification,
+  notify,
+  registerNotificationAction,
+  resolveNotification,
+  type NotificationTarget,
+} from "./notificationStore";
 import { confirmAction, confirmFlow } from "./confirmStore";
 import { promptAction } from "./promptStore";
 import { useGitDialogStore } from "./gitDialogStore";
@@ -474,6 +480,66 @@ function repoWorkspaceId(state: Pick<RepoState, "repoPath">): string | null {
   return null;
 }
 
+/** The project row whose checkout is `path` — what a git notification's target opens. */
+function repoProjectId(path: string): string | undefined {
+  for (const projects of Object.values(useWorkspaceStore.getState().projectsByWorkspace)) {
+    const project = projects.find((p) => p.local_path === path);
+    if (project) return project.id;
+  }
+  return undefined;
+}
+
+function gitTarget(path: string, view: "graph" | "changes" = "graph"): NotificationTarget {
+  return { view, projectId: repoProjectId(path) };
+}
+
+/**
+ * Whether the user is looking at `path` right now: it is the repository shown and the window is
+ * on screen. A remote op they clicked is answered on screen then (toast, counters, graph), so its
+ * notification is a record, not a second card; one that lands after they moved on is news.
+ */
+function repoOnScreen(get: () => RepoState, path: string): boolean {
+  return get().repoPath === path && (typeof document === "undefined" || document.visibilityState === "visible");
+}
+
+/** HEAD's branch and how far behind its upstream it is, from a branch list; `null` when unknown. */
+function headBehind(branches: readonly BranchInfo[]): { name: string; upstream: string; behind: number } | null {
+  const head = branches.find((b) => b.is_head);
+  if (!head?.upstream) return null;
+  return { name: head.name, upstream: head.upstream, behind: head.behind };
+}
+
+/**
+ * After a fetch: when the branch checked out gained commits upstream, one row saying so — the only
+ * thing a fetch has to tell. "Fetch finished" on every tick of the timer was the loudest noise in
+ * the bell; nothing new is no news. Keyed per branch, so the next fetch that brings more replaces
+ * the row with the new total instead of stacking.
+ */
+async function reportUpstream(
+  get: () => RepoState,
+  path: string,
+  before: ReturnType<typeof headBehind>,
+  workspaceId: string | null,
+): Promise<void> {
+  if (!before) return;
+  const branches = get().repoPath === path ? get().branches : await api.listBranches(path).catch(() => null);
+  const after = branches ? headBehind(branches) : null;
+  if (!after || after.name !== before.name || after.behind <= before.behind) return;
+  notify({
+    source: "git",
+    titleKey: "notifications.gitUpstreamCommits",
+    params: { n: after.behind, upstream: after.upstream },
+    detail: repoDisplayName(path),
+    status: "info",
+    key: `upstream:${path}:${after.name}`,
+    target: gitTarget(path),
+    actions: [{ id: GIT_PULL_ACTION, labelKey: "notifications.gitPullAction", primary: true, data: { repoPath: path } }],
+    workspaceId,
+  });
+}
+
+const GIT_PULL_ACTION = "git.pull";
+
 /** Translates outside of React (this store isn't a component) using whatever language is
  * currently selected — same lookup `useT()` does, just without the hook. */
 function translate(key: TranslationKey, params?: Record<string, string>): string {
@@ -836,12 +902,54 @@ async function runPull(
     }
     const message = describeError(e);
     set({ error: message });
-    pushErrorToast(message);
+    // Off screen, the notification the caller files is the whole report — see `repoOnScreen`.
+    if (repoOnScreen(get, repoPath)) pushErrorToast(message);
     return "failed";
   } finally {
     endBusy(repoPath);
   }
 }
+
+/**
+ * What a pull files once it settled. Pulled or failed: a record when the user is looking at the
+ * repository (they clicked it; the toast and the graph answered), news when they moved on. Stopped
+ * on conflicts: a row waiting on them until the conflicts are gone — see `refreshMergeState`. A
+ * cancelled choice is their own answer and files nothing.
+ */
+function reportPull(
+  get: () => RepoState,
+  repoPath: string,
+  outcome: PullOutcome,
+  detail: string,
+  workspaceId: string | null,
+): void {
+  if (outcome === "cancelled") return;
+  if (outcome === "conflicts") {
+    notify({
+      source: "git",
+      titleKey: "notifications.gitPullConflicts",
+      status: "action",
+      detail,
+      key: `${PULL_CONFLICTS_KEY}${repoPath}`,
+      target: gitTarget(repoPath, "changes"),
+      actions: [{ id: "follow", labelKey: "notifications.gitResolveConflicts", primary: true }],
+      workspaceId,
+    });
+    return;
+  }
+  const ok = outcome === "pulled";
+  notify({
+    source: "git",
+    titleKey: ok ? "notifications.gitPulled" : "notifications.gitPullFailed",
+    status: ok ? "success" : "error",
+    detail,
+    target: gitTarget(repoPath),
+    seenHere: repoOnScreen(get, repoPath),
+    workspaceId,
+  });
+}
+
+const PULL_CONFLICTS_KEY = "pullConflicts:";
 
 type PushOutcome = "pushed" | "failed" | "cancelled";
 
@@ -951,7 +1059,7 @@ async function runPush(
     }
     const message = describeError(e);
     set({ error: message });
-    pushErrorToast(message);
+    if (repoOnScreen(get, repoPath)) pushErrorToast(message);
     return "failed";
   }
 }
@@ -1307,6 +1415,9 @@ export const useRepoStore = create<RepoState>((set, get) => ({
       operationMessage: state.message,
       conflicts: state.conflicts.map((path) => ({ path })),
     });
+    // The pull that stopped on conflicts is no longer waiting once none are left (resolved, or the
+    // merge aborted).
+    if (state.conflicts.length === 0) resolveNotification(`${PULL_CONFLICTS_KEY}${repoPath}`);
   },
 
   mergeBranch: async (branchName) => {
@@ -1869,13 +1980,15 @@ export const useRepoStore = create<RepoState>((set, get) => ({
   fetch: async (options) => {
     const { repoPath } = get();
     if (!repoPath || remoteRunning(repoPath)) return;
+    const auto = !!options?.auto;
     // `auto` is the timer's fetch: silent, so no progress UI and nothing for the stop button.
-    beginRemote(set, get, repoPath, "fetch", { silent: !!options?.auto });
+    beginRemote(set, get, repoPath, "fetch", { silent: auto });
     // Captured before the work: a fetch is the one remote op that also runs on a timer, so by the
     // time it lands the user may well be looking at a different repository than the one it was for
     // — and, just as often, at a different workspace.
     const where = notificationDetail(get());
     const workspaceId = repoWorkspaceId(get());
+    const before = headBehind(get().branches);
     try {
       await api.gitFetch(repoPath);
       // Only the fetch somebody asked for: the timed one is `silentFetch` and would drown the rest.
@@ -1883,20 +1996,41 @@ export const useRepoStore = create<RepoState>((set, get) => ({
       autoFetchFailing.delete(repoPath);
       if (get().repoPath === repoPath) await get().refreshBranches();
       else touchedElsewhere(repoPath);
-      notify({ source: "git", titleKey: "notifications.gitFetched", status: "success", detail: where, workspaceId });
+      await reportUpstream(get, repoPath, before, workspaceId);
     } catch (e) {
       if (wasCancelled(e)) {
-        if (!options?.auto) toastCancelled();
+        if (!auto) toastCancelled();
         return;
       }
       // The timer's fetch says it once — see `autoFetchFailing`.
       const alreadyReported = autoFetchFailing.has(repoPath);
       autoFetchFailing.add(repoPath);
-      if (options?.auto && alreadyReported) return;
+      if (auto && alreadyReported) return;
       const message = describeError(e);
       set({ error: message });
+      if (auto) {
+        // Nobody clicked anything: no toast, one row that regroups with the next time it breaks.
+        notify({
+          source: "git",
+          titleKey: "notifications.gitFetchFailing",
+          status: "warning",
+          detail: where,
+          key: `fetchFailing:${repoPath}`,
+          target: gitTarget(repoPath),
+          workspaceId,
+        });
+        return;
+      }
       pushErrorToast(message);
-      notify({ source: "git", titleKey: "notifications.gitFetchFailed", status: "error", detail: where, workspaceId });
+      notify({
+        source: "git",
+        titleKey: "notifications.gitFetchFailed",
+        status: "error",
+        detail: where,
+        target: gitTarget(repoPath),
+        seenHere: repoOnScreen(get, repoPath),
+        workspaceId,
+      });
     } finally {
       endRemote(set, repoPath);
     }
@@ -1911,6 +2045,7 @@ export const useRepoStore = create<RepoState>((set, get) => ({
     const { repoPath } = get();
     if (!repoPath || remoteRunning(repoPath)) return;
     silentFetchStartedAt = Date.now();
+    const before = headBehind(get().branches);
     // Through the same `remoteOp` mutex as the other three rather than around it. Two `git`
     // processes on one working copy contend for the same ref lockfiles, and the one that would
     // lose that race here is a pull the user is watching — so a background fetch waits its turn
@@ -1956,6 +2091,7 @@ export const useRepoStore = create<RepoState>((set, get) => ({
       // repository's branches as this fetch's answer.
       if (get().repoPath !== repoPath) return;
       await get().refreshBranches();
+      await reportUpstream(get, repoPath, before, repoWorkspaceId(get()));
     } catch {
       // Swallowed on purpose, and the whole difference from `fetch` above. Nobody aimed this at
       // the remote — it came from opening a menu — so a laptop on a train would otherwise answer
@@ -1979,18 +2115,7 @@ export const useRepoStore = create<RepoState>((set, get) => ({
         // A pull that lands after a switch re-reads the repository it was for, not the one shown.
         get().repoPath === repoPath ? get().refreshAll() : Promise.resolve(touchedElsewhere(repoPath)),
       );
-      // A cancelled choice and a stop on conflicts are not a finished pull, nor a failed one — the
-      // dialog and the banner already said what happened.
-      if (outcome === "pulled" || outcome === "failed") {
-        const ok = outcome === "pulled";
-        notify({
-          source: "git",
-          titleKey: ok ? "notifications.gitPulled" : "notifications.gitPullFailed",
-          status: ok ? "success" : "error",
-          detail: where,
-          workspaceId,
-        });
-      }
+      reportPull(get, repoPath, outcome, where, workspaceId);
     } finally {
       endRemote(set, repoPath);
     }
@@ -2002,11 +2127,13 @@ export const useRepoStore = create<RepoState>((set, get) => ({
     beginRemote(set, get, repoPath, "fetch", { branch: name });
     const detail = branchNotificationDetail(get(), name);
     const workspaceId = repoWorkspaceId(get());
+    const before = headBehind(get().branches);
     try {
       await api.gitFetchBranch(repoPath, name);
       if (get().repoPath === repoPath) await get().refreshBranches();
       else touchedElsewhere(repoPath);
-      notify({ source: "git", titleKey: "notifications.gitFetched", status: "success", detail, workspaceId });
+      // Like `fetch`: no "fetched" row — the branch list already moved in front of the user.
+      await reportUpstream(get, repoPath, before, workspaceId);
     } catch (e) {
       if (wasCancelled(e)) {
         toastCancelled();
@@ -2014,8 +2141,17 @@ export const useRepoStore = create<RepoState>((set, get) => ({
       }
       const message = describeError(e);
       set({ error: message });
-      pushErrorToast(message);
-      notify({ source: "git", titleKey: "notifications.gitFetchFailed", status: "error", detail, workspaceId });
+      const onScreen = repoOnScreen(get, repoPath);
+      if (onScreen) pushErrorToast(message);
+      notify({
+        source: "git",
+        titleKey: "notifications.gitFetchFailed",
+        status: "error",
+        detail,
+        target: gitTarget(repoPath),
+        seenHere: onScreen,
+        workspaceId,
+      });
     } finally {
       endRemote(set, repoPath);
     }
@@ -2045,16 +2181,7 @@ export const useRepoStore = create<RepoState>((set, get) => ({
               ? get().refreshAll()
               : get().refreshBranches(),
       );
-      if (outcome === "pulled" || outcome === "failed") {
-        const ok = outcome === "pulled";
-        notify({
-          source: "git",
-          titleKey: ok ? "notifications.gitPulled" : "notifications.gitPullFailed",
-          status: ok ? "success" : "error",
-          detail,
-          workspaceId,
-        });
-      }
+      reportPull(get, repoPath, outcome, detail, workspaceId);
     } finally {
       endRemote(set, repoPath);
     }
@@ -2077,6 +2204,7 @@ export const useRepoStore = create<RepoState>((set, get) => ({
       const ok = outcome === "pushed";
       // Publishing a branch and pushing to one it already tracks are different enough events that
       // the notification names them differently — the first created something upstream.
+      // The user clicked it: on screen, the counters and (for a failure) the toast already answered.
       notify({
         source: "git",
         titleKey: setUpstream
@@ -2088,6 +2216,8 @@ export const useRepoStore = create<RepoState>((set, get) => ({
             : "notifications.gitPushFailed",
         status: ok ? "success" : "error",
         detail: where,
+        target: gitTarget(repoPath),
+        seenHere: repoOnScreen(get, repoPath),
         workspaceId,
       });
     } finally {
@@ -2113,3 +2243,13 @@ export const useRepoStore = create<RepoState>((set, get) => ({
     await api.gitCancelRemoteOp(repoPath).catch(() => []);
   },
 }));
+
+// «Pull» on the "new commits upstream" row. The row may be for a repository that is not on screen:
+// it is brought forward first, and pulled only once it is the one shown — the store's pull acts on
+// the shown repository, and pulling another one blind would be a surprise.
+registerNotificationAction(GIT_PULL_ACTION, async (item, action) => {
+  const path = action.data?.repoPath;
+  if (!path) return;
+  if (useRepoStore.getState().repoPath !== path) await followNotification(item);
+  if (useRepoStore.getState().repoPath === path) await useRepoStore.getState().pull();
+});

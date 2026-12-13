@@ -15,6 +15,7 @@ import {
   flowsListWaits,
   flowsTriggerStatus,
   flowsUnpinNode,
+  flowsDecideWait,
   type FlowWait,
   type FlowAgentEvent,
   type FlowAiEvent,
@@ -33,10 +34,17 @@ import {
 } from "../lib/tauri/flowsCommands";
 import { isMainWindow } from "../lib/windowIdentity";
 import { useAiRunStore } from "./aiRunStore";
-import { translate } from "./languageStore";
-import { notify } from "./notificationStore";
+import { translate, useLanguageStore } from "./languageStore";
+import {
+  notify,
+  registerNotificationAction,
+  resolveNotification,
+  useNotificationStore,
+  type NotificationAction,
+} from "./notificationStore";
 import { pushErrorToast } from "./toastStore";
 import { useWorkspaceStore } from "./workspaceStore";
+import { humanizeRaw } from "../lib/rawErrors";
 
 /**
  * Flujos' runs, as the window sees them: the run each flow's canvas paints, the executions list,
@@ -336,6 +344,7 @@ export const useFlowRunsStore = create<FlowRunsState>((set, get) => ({
     }
     try {
       const waits = await flowsListWaits(workspaceId);
+      if (isMainWindow()) syncWaitRows(workspaceId, waits);
       if (useWorkspaceStore.getState().activeWorkspaceId === workspaceId) set({ waits });
     } catch {
       // As above: what is on screen stays until the next change.
@@ -368,8 +377,15 @@ function adoptRun(run: FlowRunRow): void {
   });
 }
 
+/** A run's error in a line, in plain words: the engine's own can be a page of output. */
+function shortError(raw: string): string {
+  const line = (raw ?? "").trim().split("\n").find((part) => part.trim()) ?? "";
+  const said = humanizeRaw(line.trim(), useLanguageStore.getState().language === "es");
+  return said.length > 200 ? `${said.slice(0, 199)}…` : said;
+}
+
 function settled(run: FlowRunRow): void {
-  const mine = startedHere.delete(run.id);
+  startedHere.delete(run.id);
   // A run nobody started by hand speaks when its flow says so.
   if (run.notify) {
     if (!isMainWindow() || run.notify === "never") return;
@@ -380,7 +396,7 @@ function settled(run: FlowRunRow): void {
         workspaceId: run.workspaceId,
         titleKey: failed ? "flows.run.failedTitle" : "flows.run.doneTitle",
         params: { flow: run.flowName },
-        detail: failed ? run.error : undefined,
+        detail: failed ? shortError(run.error) : undefined,
         status: failed ? "error" : "success",
         target: { view: "flows" },
       });
@@ -391,8 +407,10 @@ function settled(run: FlowRunRow): void {
     const node = run.errorNode
       ? useFlowRunsStore.getState().current[run.flowId]?.nodes[run.errorNode]?.nodeName ?? run.errorNode
       : "";
-    const detail = node ? `${node}: ${run.error}` : run.error;
-    if (mine) pushErrorToast(translate("flows.run.failed", { detail }));
+    const error = shortError(run.error);
+    const detail = node ? `${node}: ${error}` : error;
+    // One card, even for a run started here: a run can take long enough to walk away from, and
+    // the canvas already paints the failed node for whoever stayed.
     if (isMainWindow()) {
       notify({
         source: "flows",
@@ -415,6 +433,74 @@ function settled(run: FlowRunRow): void {
       target: { view: "flows" },
     });
   }
+}
+
+// ------------------------------------------------------------------------------- notifications
+//
+// A run waiting on a person — an approval, a form, a team's answer — is an `action` row, resolved
+// when the wait closes (decided here, on another device, expired, the run stopped). A wait for a
+// call or a time waits on nothing the person does, and files nothing.
+
+const WAIT_PREFIX = "flowWait:";
+const waitKey = (wait: Pick<FlowWait, "runId" | "id">) => `${WAIT_PREFIX}${wait.runId}:${wait.id}`;
+const waitsOnPerson = (wait: FlowWait) => wait.kind === "approval" || wait.kind === "form" || wait.kind === "team";
+
+function fileWait(wait: FlowWait): void {
+  registerWaitActions();
+  const approval = wait.kind === "approval";
+  const actions: NotificationAction[] = approval
+    ? [
+        { id: "flowWaitApprove", labelKey: "notifications.needs.approve", primary: true, data: { id: wait.id } },
+        { id: "flowWaitReject", labelKey: "notifications.needs.reject", data: { id: wait.id } },
+        { id: "follow", labelKey: "notifications.needs.review" },
+      ]
+    : [{ id: "follow", labelKey: "notifications.needs.review", primary: true }];
+  notify({
+    source: "flows",
+    workspaceId: wait.workspaceId,
+    titleKey: approval ? "flows.wait.notifyTitle" : "notifications.needs.flowWaiting",
+    params: { flow: wait.flowName },
+    detail: wait.message || wait.nodeName,
+    status: "action",
+    key: waitKey(wait),
+    // There is no way to name one flow's run in a target yet: Flujos is as close as it gets.
+    target: { view: "flows" },
+    actions,
+    deadline: wait.expiresAt ? Date.parse(wait.expiresAt) || undefined : undefined,
+  });
+}
+
+/** After a full read of a workspace's open waits: what is open and was never filed is filed (an
+ *  event this window missed), and what this workspace's rows wait on that is no longer open leaves. */
+function syncWaitRows(workspaceId: string, waits: FlowWait[]): void {
+  const live = new Set(waits.map(waitKey));
+  const items = useNotificationStore.getState().items;
+  for (const wait of waits) {
+    if (waitsOnPerson(wait) && !items.some((item) => item.key === waitKey(wait))) fileWait(wait);
+  }
+  for (const item of items) {
+    const key = item.key;
+    if (!key?.startsWith(WAIT_PREFIX) || item.status !== "action" || item.resolvedAt !== undefined) continue;
+    if (item.workspaceId === workspaceId && !live.has(key)) resolveNotification(key);
+  }
+}
+
+let waitActionsRegistered = false;
+
+function registerWaitActions(): void {
+  if (waitActionsRegistered) return;
+  waitActionsRegistered = true;
+  const decide = (decision: "approved" | "rejected") => async (_item: unknown, action: NotificationAction) => {
+    const id = action.data?.id;
+    if (!id) return;
+    // `already-decided` is another device getting there first: the `flows:wait` it sent settles
+    // the row either way.
+    await flowsDecideWait(id, decision).catch((error: unknown) => {
+      if (!String(error).includes("already-decided")) pushErrorToast(String(error));
+    });
+  };
+  registerNotificationAction("flowWaitApprove", decide("approved"));
+  registerNotificationAction("flowWaitReject", decide("rejected"));
 }
 
 let listening = false;
@@ -480,7 +566,17 @@ export function ensureFlowRunEvents(): void {
   // listening, and nothing else says so.
   void listen<{ flowId: string; name: string; error: string }>("flows:arm-failed", (event) => {
     if (!isMainWindow()) return;
-    pushErrorToast(translate("flows.armFailed", { flow: event.payload.name || event.payload.flowId, error: event.payload.error }));
+    const { flowId, name, error } = event.payload;
+    notify({
+      source: "flows",
+      workspaceId: useWorkspaceStore.getState().activeWorkspaceId,
+      titleKey: "notifications.needs.flowArmFailed",
+      params: { flow: name || flowId },
+      detail: shortError(error),
+      status: "warning",
+      key: `flowArm:${flowId}`,
+      target: { view: "flows" },
+    });
   });
   void listen("flows:triggers", () => {
     if (triggerTimer) clearTimeout(triggerTimer);
@@ -504,17 +600,9 @@ export function ensureFlowRunEvents(): void {
         waits: wait.decidedAt ? state.waits.filter((w) => w.id !== wait.id) : [...state.waits.filter((w) => w.id !== wait.id), wait],
       }));
     }
-    if (!wait.decidedAt && wait.kind === "approval" && isMainWindow()) {
-      notify({
-        source: "flows",
-        workspaceId: wait.workspaceId,
-        titleKey: "flows.wait.notifyTitle",
-        params: { flow: wait.flowName },
-        detail: wait.message || wait.nodeName,
-        status: "info",
-        target: { view: "flows" },
-      });
-    }
+    if (!isMainWindow()) return;
+    if (wait.decidedAt) resolveNotification(waitKey(wait));
+    else if (waitsOnPerson(wait)) fileWait(wait);
   });
   // An AI node's model call is about to start: every window lists it under the flow's name, before
   // the engine's own banner would file it as a run nobody here started.

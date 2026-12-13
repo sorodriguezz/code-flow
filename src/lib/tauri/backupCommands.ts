@@ -94,6 +94,8 @@ export interface BackupInclude {
   /** Memories, knowledge folders, experiences and bench reports — the local AI platform's own
    *  record, which is what makes a second machine (or a reinstall) start already knowing. */
   aiLearning: boolean;
+  /** The sticky notes («Pósits»), one row with the whole board. */
+  postits: boolean;
   /** The repositories' folders — working tree, `.git` and uncommitted changes. Off, a restore
    *  points each project where its folder would go and offers to clone it from its remote. */
   repositories: boolean;
@@ -123,6 +125,7 @@ export const INCLUDE_KEYS: readonly Exclude<IncludeSwitch, "repositories">[] = [
   "aiLearning",
   "agentWork",
   "cookies",
+  "postits",
 ];
 
 export interface BackupSettings {

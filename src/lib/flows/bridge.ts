@@ -187,9 +187,49 @@ export function startFlowsBridge(): void {
 
 /** A run asked for from outside, confirmed here — the trigger's «Preguntar antes» is on. */
 async function confirmLink(ask: { flowId: string; nodeId: string; name: string; item: unknown }): Promise<void> {
-  const { confirmAction } = await import("../../state/confirmStore");
+  const { confirmAction, useConfirmStore } = await import("../../state/confirmStore");
   const { translate } = await import("../../state/languageStore");
+  const { notify, registerNotificationAction, resolveNotification } = await import("../../state/notificationStore");
+  const { useWorkspaceStore } = await import("../../state/workspaceStore");
   const flow = (await import("../../state/flowsStore")).useFlowsStore.getState().flows.find((f) => f.id === ask.flowId);
-  const ok = await confirmAction(translate("flows.link.ask", { flow: flow?.name ?? ask.name, name: ask.name }), false, translate("flows.link.run"));
+  const flowName = flow?.name ?? ask.name;
+  const answer = confirmAction(translate("flows.link.ask", { flow: flowName, name: ask.name }), false, translate("flows.link.run"));
+  // The dialog only reaches someone at this window; the row reaches them anywhere, and its buttons
+  // answer this dialog — and only this one, if another has taken its place since.
+  const dialog = useConfirmStore.getState().request;
+  const key = `flowLink:${ask.flowId}:${ask.nodeId}:${++linkAsks}`;
+  linkDialogs.set(key, dialog);
+  if (!linkActionsRegistered) {
+    linkActionsRegistered = true;
+    const respond = (yes: boolean) => (_item: unknown, action: { data?: Record<string, string> }) => {
+      const asked = action.data?.key ? linkDialogs.get(action.data.key) : undefined;
+      const confirm = useConfirmStore.getState();
+      if (asked && confirm.request === asked) confirm.respond(yes);
+    };
+    registerNotificationAction("flowLinkRun", respond(true));
+    registerNotificationAction("flowLinkCancel", respond(false));
+  }
+  notify({
+    source: "flows",
+    workspaceId: flow?.workspace_id ?? useWorkspaceStore.getState().activeWorkspaceId,
+    titleKey: "notifications.needs.flowLink",
+    params: { flow: flowName },
+    detail: `codeflow --flow ${ask.name}`,
+    status: "action",
+    key,
+    target: { view: "flows" },
+    actions: [
+      { id: "flowLinkRun", labelKey: "flows.link.run", primary: true, data: { key } },
+      { id: "flowLinkCancel", labelKey: "common.cancel", data: { key } },
+    ],
+  });
+  const ok = await answer;
+  linkDialogs.delete(key);
+  resolveNotification(key);
   if (ok) await flowsConfirmLink(ask.flowId, ask.nodeId, ask.item).catch(() => {});
 }
+
+/** Each link question's dialog, by its row's key — see `confirmLink`. */
+const linkDialogs = new Map<string, unknown>();
+let linkAsks = 0;
+let linkActionsRegistered = false;

@@ -6,9 +6,9 @@ import { teamChatIdOf, type TeamChatState } from "../types/team";
 import { useAgentsStore } from "./agentsStore";
 import { useAiRunStore } from "./aiRunStore";
 import { useChatStore } from "./chatStore";
-import { pushErrorToast, useToastStore } from "./toastStore";
+import { pushErrorToast } from "./toastStore";
 import { translate } from "./languageStore";
-import { followTarget, notify } from "./notificationStore";
+import { notify } from "./notificationStore";
 import { askMain, teamChatOnScreen, useTeamChatWindowStore } from "./teamChatWindowStore";
 import { splitAttachmentNote } from "../lib/attachmentNote";
 import { onWindowMessage } from "../lib/windowBus";
@@ -53,7 +53,7 @@ export async function openTeamChatWindow(chatId: string): Promise<void> {
 
 /**
  * A turn ended. Seen happening, that is all there is to say; otherwise its window's chip is
- * marked, the bell keeps a row and a toast says it where the user is now. Both lead to the
+ * marked and the bell keeps a row, whose card says it where the user is now and leads to the
  * conversation's window.
  *
  * The chip, the bell and the user's other work are the main window's: a turn sent from a floating
@@ -67,13 +67,15 @@ function announce(state: TeamChatState): void {
   tell(state, failed);
 }
 
-/** Says a turn nobody saw end has ended: the chip, the bell and a toast. */
+/** Says a turn nobody saw end has ended: the chip and the bell. */
 function tell(state: TeamChatState, failed: boolean): void {
   const { chat } = state;
   useTeamChatWindowStore.getState().markUnread(chat.id, failed ? "error" : "done");
   const titleKey = failed ? "notifications.teamChatFailed" : "notifications.teamChatDone";
   const asked = [...state.messages].reverse().find((message) => message.role === "user");
   const detail = asked ? splitAttachmentNote(asked.content).text.trim().split("\n")[0].slice(0, 120) : undefined;
+  // The notification's card is the toast it used to come with (two cards for one turn), and its
+  // button is the way back the toast offered.
   notify({
     source: "agents",
     titleKey,
@@ -82,15 +84,13 @@ function tell(state: TeamChatState, failed: boolean): void {
     target: { select: { kind: "teamChat", id: chat.id } },
     status: failed ? "error" : "success",
     detail,
-  });
-  useToastStore.getState().pushToast(translate(titleKey, { team: chat.teamName }), failed ? "error" : "success", {
-    action: {
-      label: translate("notifications.openTeamChat"),
-      run: () => void followTarget(chat.workspaceId, { select: { kind: "teamChat", id: chat.id } }),
-    },
-    lifetimeMs: 12_000,
+    key: `teamChatReply:${chat.id}`,
+    actions: [{ id: "follow", labelKey: "notifications.openTeamChat", primary: true }],
   });
 }
+
+/** The last refresh failure said per chat — the pane polls every few seconds while it runs. */
+const refreshFailures = new Map<string, string>();
 
 interface TeamChatStore {
   states: Record<string, TeamChatState>;
@@ -149,8 +149,16 @@ export const useTeamChatStore = create<TeamChatStore>((set, get) => ({
     return state.chat.id;
   },
   refresh: async (chatId) => {
-    try { get().accept(await teamChatState(chatId)); }
-    catch (error) { pushErrorToast(String(error)); }
+    try {
+      get().accept(await teamChatState(chatId));
+      refreshFailures.delete(chatId);
+    } catch (error) {
+      // Said once per distinct reason: the poll would otherwise repeat the same toast every tick.
+      const message = String(error);
+      if (refreshFailures.get(chatId) === message) return;
+      refreshFailures.set(chatId, message);
+      pushErrorToast(message);
+    }
   },
   send: (chatId, text, files) => {
     const state = get().states[chatId];

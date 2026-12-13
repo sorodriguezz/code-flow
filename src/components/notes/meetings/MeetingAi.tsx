@@ -23,6 +23,8 @@ import { notify } from "../../../state/notificationStore";
 import { useNoteRelationsStore } from "../../../state/noteRelationsStore";
 import { pushErrorToast, useToastStore } from "../../../state/toastStore";
 import { useUiStore } from "../../../state/uiStore";
+import { useNotesStore } from "../../../state/notesStore";
+import { viewOnScreen } from "../../../lib/notifyOnScreen";
 
 /** The routing row: `AiTask::Meetings`, which follows the Notes row until set. */
 const TASK = "meetings";
@@ -95,9 +97,11 @@ export function MeetingAi({
         store.setAi(meeting.id, null);
         return;
       }
+      const seen = meetingOnScreen(meeting.noteId);
       if (!request.question && onInsert(`${markdown}\n`)) {
         store.setAi(meeting.id, null);
-        useToastStore.getState().pushToast(t("meetings.ai.inserted", { what: request.label }), "success");
+        // The immediate answer where the note is on screen; elsewhere the row's own card says it.
+        if (seen) useToastStore.getState().pushToast(t("meetings.ai.inserted", { what: request.label }), "success");
         // The minutes are in the note: have the same engine say which earlier notes this meeting
         // continues and what it settled (`note_relations`). After the save, which trails the insert.
         if (useMeetingsStore.getState().settings.relate) {
@@ -114,6 +118,7 @@ export function MeetingAi({
         status: "success",
         detail: `${noteTitle} · ${request.label}`,
         workspaceId,
+        seenHere: seen,
       });
     } catch (error) {
       if (isCancellation(error)) {
@@ -122,11 +127,21 @@ export function MeetingAi({
       }
       const text = String(error);
       store.setAi(meeting.id, { runId, label: request.label, question: request.question, status: "failed", error: text });
-      if (text.includes(LOCAL_UNAVAILABLE)) {
-        pushErrorToast(t("meetings.ai.localUnavailable"));
-      } else {
-        pushErrorToast(text);
-      }
+      const reason = text.includes(LOCAL_UNAVAILABLE) ? t("meetings.ai.localUnavailable") : text;
+      // A run that can take minutes: the toast only where the meeting is on screen, and the row
+      // always — for a run the user walked away from, it is the only way they learn it failed.
+      const seen = meetingOnScreen(meeting.noteId);
+      if (seen) pushErrorToast(reason);
+      notify({
+        source: "notes",
+        titleKey: "meetings.ai.failed",
+        params: { what: request.label },
+        target: { view: "notes", select: { kind: "note", id: meeting.noteId } },
+        status: "error",
+        detail: noteTitle,
+        workspaceId,
+        seenHere: seen,
+      });
     } finally {
       useAiRunStore.getState().finish(runId);
     }
@@ -302,4 +317,9 @@ export function MeetingAi({
       )}
     </div>
   );
+}
+
+/** The meeting's note is the one open in the Notes view on screen. */
+function meetingOnScreen(noteId: string): boolean {
+  return useNotesStore.getState().draft?.id === noteId && viewOnScreen("notes");
 }

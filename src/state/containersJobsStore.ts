@@ -5,7 +5,8 @@ import { containersOpenSession, type SessionRequest } from "../lib/tauri/contain
 import { containersMarketUpJob } from "../lib/tauri/containersMarketCommands";
 import { useContainersStore } from "./containersStore";
 import { disownTerminalBacklog } from "./terminalStore";
-import { pushSuccessToast } from "./toastStore";
+import { notify } from "./notificationStore";
+import { activeWorkspaceId, errorDetail, joinDetail, viewOnScreen } from "../lib/notifyGaps";
 import type { RuntimeId } from "../types/containers";
 
 /**
@@ -88,6 +89,51 @@ export function onJobEnd(kind: SessionRequest["kind"], handler: JobEndHandler) {
  *  stack's `up` is opened by its own command, which reads its passwords from the Llavero itself. */
 const openSession = (request: SessionRequest) => (request.kind === "marketUp" ? containersMarketUpJob(request.target) : containersOpenSession(request));
 
+/**
+ * The kinds that run to an end on their own and are worth hearing about when they do. A log, a shell
+ * or a sign-in is something the user is in front of; the catalogue's `marketUp` says its own piece
+ * (`marketJobs`).
+ */
+const ANNOUNCED: ReadonlySet<SessionRequest["kind"]> = new Set([
+  "pull",
+  "build",
+  "composeUp",
+  "composeDown",
+  "composeRestart",
+  "composePull",
+  "composeBuild",
+  "localCluster",
+  "aksStart",
+]);
+
+/**
+ * Files how a job ended. A pull or a build can take minutes and the user has usually moved on, so
+ * this is a notification rather than a toast — kept quiet when its output is the one open in the
+ * jobs panel of the view on screen, where the user watched it end.
+ */
+function announceEnd(job: ContainerJob, shown: boolean, code: number | null, error: string | null) {
+  if (job.options.follow || !ANNOUNCED.has(job.request.kind)) return;
+  // Closed from this side, or its code was lost: nothing ended that the user did not do.
+  if (code === null && !error) return;
+  const seenHere = shown && viewOnScreen("containers");
+  const base = { source: "containers" as const, workspaceId: activeWorkspaceId(), target: { view: "containers" as const }, key: `containerJob:${job.key}`, seenHere };
+  if (code === 0) {
+    notify(
+      job.options.done
+        ? { ...base, titleKey: "notifications.gaps.containerJobDone", params: { what: job.options.done }, status: "success" }
+        : { ...base, titleKey: "notifications.gaps.containerJobDoneTitle", params: { title: job.title }, status: "success" },
+    );
+    return;
+  }
+  notify({
+    ...base,
+    titleKey: "notifications.gaps.containerJobFailed",
+    params: { title: job.title },
+    detail: joinDetail(error ? errorDetail(error) : null, code !== null ? `exit ${code}` : null),
+    status: "error",
+  });
+}
+
 /** Ended jobs kept in the panel before the oldest go — a running one is never dropped. */
 const KEEP_ENDED = 6;
 const HISTORY = 20;
@@ -138,7 +184,8 @@ export const useContainersJobsStore = create<JobsState>((set, get) => {
     }));
     const containers = useContainersStore.getState();
     for (const what of job.options.refresh ?? []) void containers.refreshList(job.request.runtime as RuntimeId, what);
-    if (code === 0 && job.options.done) pushSuccessToast(job.options.done);
+    const state = get();
+    announceEnd(job, state.shown === key && !state.folded, code, error);
     endHandlers.get(job.request.kind)?.(job, code, error);
   };
 

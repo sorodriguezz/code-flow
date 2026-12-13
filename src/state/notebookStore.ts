@@ -44,7 +44,16 @@ import {
 } from "../lib/tauri/notebookCommands";
 import { getSetting, setSetting } from "../lib/tauri/commands";
 import { isCancellation, newRunId, useAiRunStore } from "./aiRunStore";
-import { notify } from "./notificationStore";
+import {
+  followNotification,
+  notify,
+  registerNotificationAction,
+  resolveNotification,
+  type NotificationAction,
+} from "./notificationStore";
+import { useUiStore } from "./uiStore";
+import { WINDOW } from "../lib/windowIdentity";
+import { viewOnScreen, windowOnScreen } from "../lib/notifyOnScreen";
 import { pushErrorToast } from "./toastStore";
 import { translate, useLanguageStore } from "./languageStore";
 import { useWorkspaceStore } from "./workspaceStore";
@@ -435,8 +444,95 @@ function handleEvents(events: KernelEvent[]): void {
     if (!reduced.kernel) {
       for (const [id, owner] of kernelSessions) if (owner === key) kernelSessions.delete(id);
     }
+    announceKernelChanges(session, reduced);
   }
 }
+
+/**
+ * What a notebook's kernel did that the user may not be looking at: it died, a cell is waiting on
+ * `input()`, a long «Run all» finished. Compared before and after one batch of events.
+ */
+function announceKernelChanges(session: NotebookSession, after: Pick<NotebookSession, "kernel" | "runs" | "input">): void {
+  const name = session.path.split("/").pop() ?? session.path;
+  const base = {
+    source: "editor" as const,
+    workspaceId: session.workspaceId ?? useWorkspaceStore.getState().workspaceOfProject(session.projectId) ?? null,
+    detail: name,
+    target: { view: "editor" as const, projectId: session.projectId },
+    actions: [notebookOpenAction(session)],
+  };
+  const inputKey = notebookInputKey(session.key);
+  if (!session.input && after.input) {
+    // Blocked until the user types into it: the run does not go on by itself. In front of them the
+    // prompt under the cell is the question; a card and a chime for it would only repeat it.
+    if (!notebookOnScreen(session)) notify({ ...base, titleKey: "notifications.notebookInput", status: "action", key: inputKey });
+  } else if (session.input && !after.input) {
+    resolveNotification(inputKey);
+  }
+  if (after.kernel?.status === "dead" && session.kernel?.status !== "dead") {
+    runAllStarted.delete(session.key);
+    notify({ ...base, titleKey: "notifications.notebookKernelDied", status: "error" });
+    return;
+  }
+  const started = runAllStarted.get(session.key);
+  if (started === undefined) return;
+  if (!after.kernel) {
+    runAllStarted.delete(session.key);
+    return;
+  }
+  if (Object.keys(after.runs).length > 0) return;
+  runAllStarted.delete(session.key);
+  const elapsed = Date.now() - started;
+  if (elapsed < LONG_RUN_ALL_MS) return;
+  notify({
+    ...base,
+    titleKey: "notifications.notebookRunAllDone",
+    params: { time: formatElapsed(elapsed) },
+    status: "success",
+    seenHere: notebookOnScreen(session),
+  });
+}
+
+/** A «Run all» shorter than this was watched (or is not worth a row). */
+const LONG_RUN_ALL_MS = 30_000;
+/** When each notebook's «Run all» started, by session key, until its last cell settles. */
+const runAllStarted = new Map<string, number>();
+
+const notebookInputKey = (key: string) => `notebookInput:${key}`;
+
+function formatElapsed(ms: number): string {
+  const seconds = Math.round(ms / 1000);
+  if (seconds < 60) return `${seconds} s`;
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  return rest ? `${minutes} min ${rest} s` : `${minutes} min`;
+}
+
+/**
+ * Whether the notebook's repository is in the editor on screen. The editor's open file is not in a
+ * store, so "this notebook" narrows to "this repository's editor" — enough for the good news of a
+ * run that finished, which is all this is used for.
+ */
+function notebookOnScreen(session: NotebookSession): boolean {
+  if (WINDOW.satellite?.kind === "file") return windowOnScreen();
+  return viewOnScreen("editor") && useWorkspaceStore.getState().activeProjectId === session.projectId;
+}
+
+/**
+ * «Open notebook»: a notification target can bring the editor of a repository forward but cannot
+ * name a file in it, so this button follows the row and then opens the notebook itself.
+ */
+const NOTEBOOK_OPEN_ACTION = "notebook.open";
+
+function notebookOpenAction(session: NotebookSession): NotificationAction {
+  return { id: NOTEBOOK_OPEN_ACTION, labelKey: "notifications.notebookOpen", primary: true, data: { projectId: session.projectId, path: session.path } };
+}
+
+registerNotificationAction(NOTEBOOK_OPEN_ACTION, async (item, action) => {
+  const path = action.data?.path;
+  await followNotification(item);
+  if (path) useUiStore.getState().openInEditor(path);
+});
 
 let listening: Promise<UnlistenFn> | null = null;
 function listenOnce(): void {
@@ -883,7 +979,11 @@ export const notebookActions = {
 
   async runAll(key: string): Promise<void> {
     const doc = current(key);
-    if (doc) await notebookActions.run(key, doc.cells.map((cell) => cell.key));
+    if (!doc) return;
+    // Timed from here to its last cell settling (`announceKernelChanges`): a long one is worth a row.
+    runAllStarted.set(key, Date.now());
+    await notebookActions.run(key, doc.cells.map((cell) => cell.key));
+    if (Object.keys(get().sessions[key]?.runs ?? {}).length === 0) runAllStarted.delete(key);
   },
 
   async runAbove(key: string, cellKey: string): Promise<void> {
@@ -1030,6 +1130,8 @@ export const notebookActions = {
         status: "success",
         detail: name,
         target: { view: "editor", projectId: session.projectId },
+        actions: [notebookOpenAction(session)],
+        seenHere: notebookOnScreen(session),
       });
     } catch (e) {
       if (!stillAsked()) return;
@@ -1045,6 +1147,9 @@ export const notebookActions = {
         status: "error",
         detail: name,
         target: { view: "editor", projectId: session.projectId },
+        actions: [notebookOpenAction(session)],
+        // The failure is drawn on the cell; on screen, the row only records it.
+        seenHere: notebookOnScreen(session),
       });
     } finally {
       useAiRunStore.getState().finish(runId);

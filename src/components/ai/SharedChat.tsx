@@ -21,12 +21,12 @@ import { supabaseHasKey, supabaseSetAnonKey } from "../../lib/tauri/apiCommands"
 import { useApiStore } from "../../state/apiStore";
 import { confirmAction } from "../../state/confirmStore";
 import { promptAction } from "../../state/promptStore";
-import { useLanguageStore } from "../../state/languageStore";
+import { translate, useLanguageStore } from "../../state/languageStore";
 import { busyHolder, isOnline, useSharedChatStore } from "../../state/sharedChatStore";
 import { presentPeers, useLiveStore, type LivePeer, type LiveTurn } from "../../state/liveStore";
 import { projectOf } from "../../lib/collabLive/registry";
 import { useUiStore } from "../../state/uiStore";
-import { pushErrorToast, pushSuccessToast } from "../../state/toastStore";
+import { pushErrorToast, pushInfoToast, pushSuccessToast } from "../../state/toastStore";
 import { useWorkspaceStore } from "../../state/workspaceStore";
 
 /**
@@ -222,7 +222,7 @@ export function ShareChatDialog({
       footer={
         link ? (
           <>
-            <button type="button" className={btn} onClick={() => void copy(link, l("Link copiado", "Link copied"))}>
+            <button type="button" className={btn} onClick={() => void copy(link, translate("toast.collab.linkCopied"))}>
               <Copy size={12} />
               {l("Copiar link", "Copy link")}
             </button>
@@ -288,7 +288,7 @@ export function ShareChatDialog({
           <button
             type="button"
             className="self-start text-[11.5px] text-[var(--cf-accent)] hover:underline"
-            onClick={() => void collabInstallSql().then((sql) => copy(sql, l("SQL copiado: córrelo una vez en el SQL editor del proyecto", "SQL copied: run it once in the project's SQL editor")))}
+            onClick={() => void collabInstallSql().then((sql) => copy(sql, translate("toast.collab.sqlCopiedOnce")))}
           >
             {l("Copiar el SQL de chats compartidos (una vez por proyecto)", "Copy the shared-chats SQL (once per project)")}
           </button>
@@ -385,7 +385,7 @@ export function JoinChatDialog({ workspaceId, initialLink, onClose }: { workspac
       } else {
         openWorkspaceChat(workspaceId, { conversationId: view.session.chatId });
       }
-      pushSuccessToast(l(`Entraste a «${view.session.name}»`, `You joined «${view.session.name}»`));
+      pushSuccessToast(translate("toast.sharedChat.joined", { name: view.session.name }));
       onClose();
     } catch (e) {
       pushErrorToast(String(e));
@@ -587,7 +587,7 @@ export function SharedChatBar({ chatId }: { chatId: string }) {
   const invite = async () => {
     try {
       const link = await useSharedChatStore.getState().invite(view.session.id);
-      await copy(link, l("Link de invitación copiado (un solo uso)", "Invitation link copied (single use)"));
+      await copy(link, translate("toast.collab.inviteCopied"));
     } catch (e) {
       pushErrorToast(String(e));
     }
@@ -602,7 +602,8 @@ export function SharedChatBar({ chatId }: { chatId: string }) {
     try {
       const done = await useSharedChatStore.getState().commit(view.session.id, message);
       const made = done.filter((d) => d.commit);
-      pushSuccessToast(made.length ? l(`Commit en ${made.map((d) => d.repo).join(", ")}: la sesión avanzó de base`, `Committed in ${made.map((d) => d.repo).join(", ")}`) : l("No había cambios para commitear", "Nothing to commit"));
+      if (made.length) pushSuccessToast(translate("toast.sharedChat.committed", { repos: made.map((d) => d.repo).join(", ") }));
+      else pushInfoToast(translate("toast.sharedChat.nothingToCommit"));
     } catch (e) {
       pushErrorToast(String(e));
     } finally {
@@ -621,10 +622,8 @@ export function SharedChatBar({ chatId }: { chatId: string }) {
     try {
       const left = await useSharedChatStore.getState().leave(chatId, true);
       const kept = left.filter((x) => x.kept).map((x) => x.repo);
-      pushSuccessToast(
-        l(`Saliste. Ramas: ${left.map((x) => x.branch).join(", ")}`, `You left. Branches: ${left.map((x) => x.branch).join(", ")}`) +
-          (kept.length ? l(` · ${kept.join(", ")}: la copia quedó en disco porque tenía archivos que no se comparten`, ` · ${kept.join(", ")}: the copy stayed on disk (unshared files)`) : ""),
-      );
+      const leftNote = translate("toast.sharedChat.left", { branches: left.map((x) => x.branch).join(", ") });
+      pushSuccessToast(kept.length ? `${leftNote} · ${translate("toast.sharedChat.leftKept", { repos: kept.join(", ") })}` : leftNote);
     } catch (e) {
       pushErrorToast(String(e));
     } finally {

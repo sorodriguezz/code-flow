@@ -1,6 +1,13 @@
 import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
-import { useToastStore } from "./toastStore";
+import { isMainWindow } from "../lib/windowIdentity";
+import {
+  notify,
+  registerNotificationAction,
+  resolveNotification,
+  useNotificationStore,
+  type NotificationTarget,
+} from "./notificationStore";
 import type { CollabSessionView } from "../lib/tauri/collabCommands";
 import { collabInvite, collabLeave } from "../lib/tauri/collabCommands";
 import {
@@ -38,13 +45,58 @@ interface Loop {
 }
 
 const loops = new Map<string, Loop>();
-/** Offers already announced, so each new one gets one toast. */
+/** Offers already announced, so each new one is filed once. */
 const announced = new Set<string>();
+/** The workspace the rounds were started for — what an offer's row is filed under. */
+let loadedWorkspace: string | null = null;
+
+/** An offer's identity: a retry of the same item is a new offer. */
+const offerKey = (sessionId: string, offer: { itemId: string; attempt: number }) => `${sessionId}:${offer.itemId}:${offer.attempt}`;
 
 /** The offers of a round not announced before. */
 export function freshOffers(tick: CollabRunTick, seen: Set<string>): string[] {
   if (tick.owner) return [];
-  return tick.offers.map((o) => `${tick.sessionId}:${o.itemId}:${o.attempt}`).filter((key) => !seen.has(key));
+  return tick.offers.map((o) => offerKey(tick.sessionId, o)).filter((key) => !seen.has(key));
+}
+
+const ROW_PREFIX = "sharedRun:";
+
+/**
+ * Offers of a session that stopped waiting — accepted, declined, withdrawn by the owner, or the
+ * session gone — leave «Te necesitan». `live` is what the last round still offers.
+ */
+function settleOfferRows(sessionId: string, live: Set<string>): void {
+  for (const item of useNotificationStore.getState().items) {
+    const key = item.key;
+    if (!key?.startsWith(`${ROW_PREFIX}${sessionId}:`) || item.status !== "action" || item.resolvedAt !== undefined) continue;
+    if (!live.has(key.slice(ROW_PREFIX.length))) resolveNotification(key);
+  }
+}
+
+/** The guest run's page in Agentes › En vivo, where the brief can be read in full. */
+async function openGuestPage(workspaceId: string | null, sessionId: string): Promise<void> {
+  const [{ followTarget }, { useCrewStore }] = await Promise.all([import("./notificationStore"), import("../components/crew/crewStore")]);
+  await followTarget(workspaceId, { view: "agents" });
+  useCrewStore.getState().setSpace("en-vivo");
+  useSharedRunStore.getState().openGuestRun(sessionId);
+}
+
+let offerActionsRegistered = false;
+
+function registerOfferActions(): void {
+  if (offerActionsRegistered) return;
+  offerActionsRegistered = true;
+  registerNotificationAction("sharedRunReview", async (item, action) => {
+    if (action.data?.sessionId) await openGuestPage(item.workspaceId, action.data.sessionId);
+  });
+  registerNotificationAction("sharedRunAccept", async (_item, action) => {
+    const { sessionId, itemId } = action.data ?? {};
+    if (sessionId && itemId) await useSharedRunStore.getState().accept(sessionId, itemId);
+  });
+  registerNotificationAction("sharedRunDecline", async (_item, action) => {
+    const { sessionId, itemId } = action.data ?? {};
+    if (sessionId && itemId) await useSharedRunStore.getState().decline(sessionId, itemId);
+  });
 }
 
 interface SharedRunState {
@@ -81,19 +133,35 @@ export const useSharedRunStore = create<SharedRunState>((set, get) => {
       const tick = await collabRunTick(sessionId);
       loop.failures = 0;
       set((s) => ({ ticks: { ...s.ticks, [sessionId]: tick }, errors: { ...s.errors, [sessionId]: tick.errors.join("\n") } }));
-      const fresh = freshOffers(tick, announced);
-      if (fresh.length > 0) {
-        fresh.forEach((key) => announced.add(key));
+      const fresh = new Set(freshOffers(tick, announced));
+      if (fresh.size > 0 && isMainWindow()) {
+        registerOfferActions();
         const name = tick.run?.title || get().views[sessionId]?.session.name || "";
-        useToastStore
-          .getState()
-          .pushToast(
-            fresh.length === 1
-              ? `Una tarea de «${name}» quiere correr en tu máquina: acéptala en Agentes › En vivo.`
-              : `${fresh.length} tareas de «${name}» quieren correr en tu máquina: acéptalas en Agentes › En vivo.`,
-            "info",
-          );
+        const target: NotificationTarget = { view: "agents" };
+        for (const offer of tick.offers) {
+          const id = offerKey(sessionId, offer);
+          if (!fresh.has(id)) continue;
+          announced.add(id);
+          const data = { sessionId, itemId: offer.itemId };
+          // Desk only, never on a phone: accepting runs someone else's task on this machine.
+          notify({
+            source: "agents",
+            workspaceId: loadedWorkspace,
+            titleKey: "notifications.needs.sharedRunOffer",
+            params: { run: name },
+            detail: offer.title,
+            status: "action",
+            key: `${ROW_PREFIX}${id}`,
+            target,
+            actions: [
+              { id: "sharedRunReview", labelKey: "notifications.needs.review", primary: true, data },
+              { id: "sharedRunAccept", labelKey: "notifications.needs.accept", data },
+              { id: "sharedRunDecline", labelKey: "notifications.needs.decline", data },
+            ],
+          });
+        }
       }
+      if (!tick.owner && isMainWindow()) settleOfferRows(sessionId, new Set(tick.offers.map((offer) => offerKey(sessionId, offer))));
       if (tick.ended && !tick.owner) stop(sessionId);
     } catch (error) {
       loop.failures += 1;
@@ -123,6 +191,7 @@ export const useSharedRunStore = create<SharedRunState>((set, get) => {
     const loop = loops.get(sessionId);
     if (loop?.timer) clearTimeout(loop.timer);
     loops.delete(sessionId);
+    if (isMainWindow()) settleOfferRows(sessionId, new Set());
   }
 
   function listenOnce(): void {
@@ -140,6 +209,7 @@ export const useSharedRunStore = create<SharedRunState>((set, get) => {
 
     load: async (workspaceId) => {
       listenOnce();
+      loadedWorkspace = workspaceId;
       const views = await collabRunSessions(workspaceId).catch(() => [] as CollabSessionView[]);
       const keep = new Set(views.map((v) => v.session.id));
       for (const id of [...loops.keys()]) if (!keep.has(id)) stop(id);

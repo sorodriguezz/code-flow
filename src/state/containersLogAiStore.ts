@@ -6,6 +6,8 @@ import { isCancellation, newRunId, useAiRunStore } from "./aiRunStore";
 import { useLanguageStore } from "./languageStore";
 import { useWorkspaceStore } from "./workspaceStore";
 import { pushErrorToast } from "./toastStore";
+import { notify } from "./notificationStore";
+import { viewOnScreen } from "../lib/notifyGaps";
 
 /**
  * «Analizar con IA» on a container's, a Compose project's or a pod's log — the answers, by what they
@@ -70,13 +72,17 @@ export const useContainersLogAiStore = create<LogAiState>((set, get) => {
       try {
         const text = await containersAnalyzeLogs({ log, about, language: useLanguageStore.getState().language, runId, workspaceId });
         settle(key, runId, { text });
+        // Read on the log's page; told when the user has left Contenedores meanwhile.
+        notify({ source: "containers", workspaceId: null, titleKey: "notifications.gaps.logAnalysisReady", detail: subject, status: "success", target: { view: "containers" }, key: `logAi:${key}` });
       } catch (e) {
         if (isCancellation(e)) {
           drop(key, runId);
         } else {
           const message = parseClaudeError(String(e)).message;
           settle(key, runId, { error: message });
-          pushErrorToast(message);
+          const here = viewOnScreen("containers");
+          if (here) pushErrorToast(message);
+          notify({ source: "containers", workspaceId: null, titleKey: "notifications.gaps.logAnalysisFailed", detail: `${subject} — ${message}`, status: "error", target: { view: "containers" }, key: `logAi:${key}`, seenHere: here });
         }
       } finally {
         useAiRunStore.getState().finish(runId);

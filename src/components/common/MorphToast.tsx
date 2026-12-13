@@ -38,7 +38,8 @@ import "./MorphToast.css";
  * one toast at a time and title-cases every title), see the stores that feed this for why.
  */
 
-export type ToastTone = "success" | "error" | "info" | "warning";
+/** `action`: waiting on the user — an approval, a gate (the notification centre's `action` level). */
+export type ToastTone = "success" | "error" | "info" | "warning" | "action";
 
 /** Sileo's measurements, kept so the shape reads the same. */
 export const MORPH_WIDTH = 350;
@@ -86,6 +87,12 @@ const GLYPH: Record<ToastTone, ReactNode> = {
     <>
       <path d="M12 11v6.5" />
       <path d="M12 6.5h.01" />
+    </>
+  ),
+  action: (
+    <>
+      <path d="M12 5.5v8" />
+      <path d="M12 18h.01" />
     </>
   ),
 };
@@ -147,6 +154,12 @@ export interface MorphToastProps {
   /** Makes the whole card one button (pill and open body), labelled by `activateLabel`. */
   onActivate?: () => void;
   activateLabel?: string;
+  /** A wrapper does the rise and the fade (any motion but «Desplegar»); the card keeps its shape. */
+  externalMotion?: boolean;
+  /** The title in the text's colour instead of the tone's (Ajustes › Apariencia › Color del título). */
+  plainTitle?: boolean;
+  /** The × stays out even with the pointer elsewhere (Ajustes › Apariencia › Botón cerrar). */
+  closeAlways?: boolean;
 }
 
 export function MorphToast({
@@ -165,6 +178,9 @@ export function MorphToast({
   onHoverChange,
   onActivate,
   activateLabel,
+  externalMotion = false,
+  plainTitle = false,
+  closeAlways = false,
 }: MorphToastProps) {
   const reduce = useReducedMotionConfig() ?? false;
   // `useId` spells itself with characters a `url(#…)` reference does not survive in every engine.
@@ -268,7 +284,8 @@ export function MorphToast({
     }
     const timers = [window.setTimeout(() => setExpanded(true), OPEN_AFTER_MS)];
     const closeAt = duration - CLOSE_BEFORE_END_MS;
-    if (closeAt > OPEN_AFTER_MS) timers.push(window.setTimeout(() => setExpanded(false), closeAt));
+    // An error kept until closed (`Infinity`) stays open.
+    if (Number.isFinite(closeAt) && closeAt > OPEN_AFTER_MS) timers.push(window.setTimeout(() => setExpanded(false), closeAt));
     return () => timers.forEach((timer) => clearTimeout(timer));
   }, [hasBody, leaving, canExpand, duration, applied]);
 
@@ -401,6 +418,9 @@ export function MorphToast({
       data-leaving={leaving}
       data-tone={tone}
       data-edge={edge}
+      data-external-motion={externalMotion || undefined}
+      data-plain-title={plainTitle || undefined}
+      data-close-always={closeAlways || undefined}
       style={style}
       onPointerEnter={() => {
         setHovered(true);
@@ -519,6 +539,15 @@ export function useMorphStack<T>(
   // A hovered card that has since started leaving no longer holds the stack.
   const hovered = entries.some((entry) => entry.key === hoveredKey && !entry.leaving) ? hoveredKey : null;
 
+  // Counts the times the pointer let go of the stack: each one restarts every clock from the top,
+  // so whatever draws the time left (the timer line) starts over with it.
+  const [cycle, setCycle] = useState(0);
+  const wasHovered = useRef(false);
+  useEffect(() => {
+    if (wasHovered.current && hovered === null) setCycle((c) => c + 1);
+    wasHovered.current = hovered !== null;
+  }, [hovered]);
+
   const clocks = useRef(new Map<string, number>());
   useEffect(() => {
     const running = clocks.current;
@@ -534,12 +563,16 @@ export function useMorphStack<T>(
       wanted.add(clock);
       if (running.has(clock)) continue;
       const { item } = entry;
+      // `Infinity`: kept until closed (an error, by the user's choice). No clock at all — a timer
+      // that long would wrap and fire at once.
+      const lasts = callbacks.current.durationOf(item);
+      if (!Number.isFinite(lasts)) continue;
       running.set(
         clock,
         window.setTimeout(() => {
           running.delete(clock);
           callbacks.current.onExpire(item);
-        }, callbacks.current.durationOf(item)),
+        }, Math.min(lasts, 2_000_000_000)),
       );
     }
     for (const [clock, timer] of running) {
@@ -573,6 +606,10 @@ export function useMorphStack<T>(
     entries,
     /** The one card allowed to hold its body open. */
     openKey: hovered ?? latest,
+    /** The pointer is on a card: every clock in the stack is stopped. */
+    paused: hovered !== null,
+    /** Bumped whenever the clocks restart from the top. */
+    cycle,
     hoverChange: (key: string) => (hovering: boolean) =>
       setHoveredKey((current) => (hovering ? key : current === key ? null : current)),
   };

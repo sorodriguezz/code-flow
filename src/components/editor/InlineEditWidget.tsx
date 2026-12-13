@@ -5,7 +5,9 @@ import { inlineEditWithAi } from "../../lib/tauri/commands";
 import { isCancellation, newRunId, useAiRunStore } from "../../state/aiRunStore";
 import { RunEngineChip } from "../ai/AiRunLog";
 import { ChatModelPicker } from "../ai/ChatModelPicker";
-import { pushErrorToast, pushSuccessToast } from "../../state/toastStore";
+import { pushErrorToast } from "../../state/toastStore";
+import { useWorkspaceStore } from "../../state/workspaceStore";
+import { viewOnScreen } from "../../lib/notifyOnScreen";
 import { notify } from "../../state/notificationStore";
 import { useT } from "../../state/languageStore";
 import type { InlineEditOutcome } from "./EditorPane";
@@ -96,11 +98,13 @@ export function InlineEditWidget({
     const runId = newRunId("inline");
     runIdRef.current = runId;
     setRunId(runId);
-    // No target: the notification centre's `select.kind` has no vocabulary for a file in an editor
-    // group, so there is nothing more specific to navigate to than the workspace itself — which is
-    // stamped here, before the request goes out, and is the same value both notifications below
-    // carry however long the answer takes.
+    // The run's row names no target: the notification centre's `select.kind` has no vocabulary for
+    // a file in an editor group. The workspace is stamped here, before the request goes out, and is
+    // the same value both notifications below carry however long the answer takes.
     useAiRunStore.getState().start(runId, { kindKey: "agents.liveKindInline", detail: filePath, workspaceId });
+    // Where the rows below lead: the repository's editor — a target cannot name the file itself.
+    const projectId = useWorkspaceStore.getState().activeProjectId ?? undefined;
+    const target = { view: "editor" as const, projectId };
     setRunning(true);
     onRunningChange?.(true);
     try {
@@ -115,6 +119,10 @@ export function InlineEditWidget({
       // The shortest-lived run of the lot, and the one most likely to land while the user is still
       // watching — but an edit over a large selection can take a while, and closing the widget on
       // apply means there is nothing left on screen to say it worked.
+      //
+      // Applied in the buffer on screen, the change appearing is the news: a record, no card. Landed
+      // in a buffer nobody is looking at — Ctrl+I, then another view while the model worked — the
+      // row's own card is what makes it arrive (it used to add a toast as well: two cards).
       notify({
         source: "editor",
         workspaceId,
@@ -122,23 +130,23 @@ export function InlineEditWidget({
           outcome === "refused" ? "notifications.inlineEditDiscarded" : "notifications.inlineEditDone",
         status: outcome === "refused" ? "info" : "success",
         detail: filePath,
+        target,
+        seenHere: outcome === "applied" && viewOnScreen("editor"),
       });
-      // Landed in a buffer nobody is looking at — the user pressed Ctrl+I and then went to another
-      // view while the model worked. The notification centre has it either way; a toast is what
-      // makes it *arrive*, and without one the only evidence the rewrite ever happened is a change
-      // the user has to go back and find.
-      if (outcome === "applied-offscreen") {
-        pushSuccessToast(t("notifications.inlineEditDone"));
-      }
     } catch (e) {
       if (!isCancellation(e)) {
-        pushErrorToast(String(e));
+        // One card: the toast while the editor is in front (the row then only records it), the
+        // row's own when the user has gone elsewhere.
+        const seen = viewOnScreen("editor");
+        if (seen) pushErrorToast(String(e));
         notify({
           source: "editor",
           workspaceId,
           titleKey: "notifications.inlineEditFailed",
           status: "error",
           detail: filePath,
+          target,
+          seenHere: seen,
         });
       }
     } finally {

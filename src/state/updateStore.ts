@@ -3,6 +3,9 @@ import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
+import { notify, registerNotificationAction } from "./notificationStore";
+import { isMainWindow } from "../lib/windowIdentity";
+import { activeWorkspaceId, errorDetail, windowVisible } from "../lib/notifyGaps";
 
 /** How often a running app looks for a newer release. Releases are cut by hand, so anything
  * tighter than this is just traffic against GitHub for no gain. */
@@ -164,9 +167,11 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
         }
       });
       set({ status: "ready" });
+      announceInstall(update.version, null);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       set({ status: "error", error: message, installError: message });
+      announceInstall(update.version, message);
     }
   },
 
@@ -182,6 +187,41 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
     if (update) set({ dismissedVersion: update.version });
   },
 }));
+
+const RESTART_ACTION = "update.restart";
+
+/**
+ * Files how a download ended, so «listo para reiniciar» is still there after the corner card is
+ * closed, and a failure is kept. Quiet while the corner card says the same thing in this window.
+ */
+function announceInstall(version: string, error: string | null) {
+  const cardShows = windowVisible() && useUpdateStore.getState().dismissedVersion !== version;
+  notify(
+    error === null
+      ? {
+          source: "app",
+          workspaceId: activeWorkspaceId(),
+          titleKey: "notifications.gaps.updateReady",
+          params: { version },
+          status: "info",
+          key: `update:${version}`,
+          actions: [{ id: RESTART_ACTION, labelKey: "settings.restartNow", primary: true }],
+          seenHere: cardShows,
+        }
+      : {
+          source: "app",
+          workspaceId: activeWorkspaceId(),
+          titleKey: "notifications.gaps.updateFailed",
+          params: { version },
+          detail: errorDetail(error),
+          status: "warning",
+          key: `update:${version}`,
+          seenHere: cardShows,
+        },
+  );
+}
+
+if (isMainWindow()) registerNotificationAction(RESTART_ACTION, () => useUpdateStore.getState().restart());
 
 /**
  * What the backend reports while it installs an update it found on its own — the tray's "Check for

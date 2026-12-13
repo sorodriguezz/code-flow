@@ -448,6 +448,7 @@ pub const ALLOWED: &[&str] = &[
     "get_chain_detail",
     "list_workspace_chain_steps",
     "approve_chain_gate",
+    "notification_act",
     "skip_chain_step",
     "retry_chain_step",
     "resume_chain",
@@ -571,6 +572,7 @@ pub const MUTATING: &[&str] = &[
     "stash_apply",
     "stash_pop",
     "approve_chain_gate",
+    "notification_act",
     "skip_chain_step",
     "retry_chain_step",
     "resume_chain",
@@ -1836,6 +1838,44 @@ pub async fn dispatch(
         // Following an entry, marking it seen and clearing the list stay at the desk: they act on the
         // desk's own panel, which is not the phone's to rearrange.
         "list_notifications" => ok(app.state::<crate::remotectl::RemoteCtl>().notices()),
+        // A button on a row the desktop published as waiting on the user: an approval, a gate. The
+        // phone names the notice and the button's place in it, and only a button the desktop put
+        // there runs — the same list `list_notifications` hands out, so a phone cannot approve
+        // something it was never shown, nor anything the desktop keeps to itself (saved
+        // credentials, multiple-choice questions publish no buttons).
+        "notification_act" => {
+            let notice_id: String = arg(args, "noticeId")?;
+            let index: usize = arg(args, "index")?;
+            let action = app
+                .state::<crate::remotectl::RemoteCtl>()
+                .notices()
+                .into_iter()
+                .find(|notice| notice.id == notice_id && !notice.resolved)
+                .and_then(|notice| notice.actions.get(index).cloned())
+                .ok_or_else(|| DispatchError::BadArgs("that notification is no longer waiting".to_string()))?;
+            match action.kind.as_str() {
+                "agentcliAsk" => {
+                    crate::agentcli::agentcli_answer(app.clone(), action.id, action.approve, String::new(), None);
+                    ok(true)
+                }
+                "chainGate" if action.approve => ok_with(
+                    commands::agents_cmd::approve_chain_gate(app.state::<Db>(), action.id, String::new(), action.gate)?,
+                    Invalidate::Chains,
+                ),
+                "teamGate" => ok(super::teams::view(
+                    &commands::team_cmd::team_decide(
+                        app.clone(),
+                        app.state::<Db>(),
+                        action.id,
+                        action.approve,
+                        None,
+                        action.gate,
+                    )
+                    .await?,
+                )),
+                _ => Err(DispatchError::BadArgs("a phone cannot press that button".to_string())),
+            }
+        }
 
         _ => Err(DispatchError::NotAllowed),
     }

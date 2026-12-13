@@ -22,6 +22,7 @@ const all: BackupInclude = {
   agentWork: true,
   cookies: true,
   aiLearning: true,
+  postits: true,
   repositories: true,
   excludedRepositories: [],
 };

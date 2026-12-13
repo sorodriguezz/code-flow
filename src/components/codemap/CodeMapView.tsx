@@ -31,6 +31,7 @@ import { useUiStore } from "../../state/uiStore";
 import { useWorkspaceStore } from "../../state/workspaceStore";
 import { useAiRunStore, isCancellation, newRunId } from "../../state/aiRunStore";
 import { notify } from "../../state/notificationStore";
+import { viewOnScreen } from "../../lib/notifyOnScreen";
 import { pushErrorToast, pushSuccessToast } from "../../state/toastStore";
 import { layoutMap } from "../../lib/codemap/layout";
 import { parseArchify } from "../../lib/diagrams/archify/ir";
@@ -470,6 +471,10 @@ function CodeMap() {
       // opened now; the notification below opens it by id, but the gallery lists what it has.
       const { useDiagramsStore } = await import("../../state/diagramsStore");
       if (useDiagramsStore.getState().workspaceId === target.workspaceId) await useDiagramsStore.getState().refresh();
+      // Still looking at this repository's map: the answer is what they were waiting for, so it
+      // opens, and the toast says so — the row is then only a record. Anywhere else, the
+      // notification's card is the way to it; this does not pull anyone away.
+      const seen = mapOnScreen(target.workspaceId, target.id);
       notify({
         source: "diagrams",
         titleKey: "notifications.archifyCreated",
@@ -477,21 +482,28 @@ function CodeMap() {
         status: "success",
         detail: title,
         workspaceId: target.workspaceId,
+        seenHere: seen,
       });
-      // Still looking at this repository's map: the answer is what they were waiting for, so it
-      // opens. Anywhere else, the notification is the way to it — this does not pull anyone away.
-      const workspace = useWorkspaceStore.getState();
-      if (
-        workspace.activeWorkspaceId === target.workspaceId &&
-        workspace.activeProjectId === target.id &&
-        useUiStore.getState().activeView === "codemap"
-      ) {
+      if (seen) {
         const { showDiagramAnywhere } = await import("../../lib/dbmlBridge");
         await showDiagramAnywhere(target.workspaceId, row.id);
         pushSuccessToast(t("codemap.archify.created"));
       }
     } catch (error) {
-      if (!isCancellation(error)) pushErrorToast(String(error));
+      if (!isCancellation(error)) {
+        // Minutes of tracing: off the map, the row is the only way the user learns it failed.
+        const seen = mapOnScreen(target.workspaceId, target.id);
+        if (seen) pushErrorToast(String(error));
+        notify({
+          source: "diagrams",
+          titleKey: "notifications.archifyFailed",
+          target: { view: "codemap", projectId: target.id },
+          status: "error",
+          detail: target.name,
+          workspaceId: target.workspaceId,
+          seenHere: seen,
+        });
+      }
     } finally {
       useAiRunStore.getState().finish(runId);
     }
@@ -1167,4 +1179,10 @@ function UsagesPanel({
       </div>
     </>
   );
+}
+
+/** This repository's map is what the window shows, in its workspace. */
+function mapOnScreen(workspaceId: string, projectId: string): boolean {
+  const workspace = useWorkspaceStore.getState();
+  return workspace.activeWorkspaceId === workspaceId && workspace.activeProjectId === projectId && viewOnScreen("codemap");
 }

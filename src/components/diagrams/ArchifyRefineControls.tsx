@@ -19,6 +19,7 @@ import { isCancellation, newRunId, useAiRunStore } from "../../state/aiRunStore"
 import { useDiagramsStore } from "../../state/diagramsStore";
 import { useT } from "../../state/languageStore";
 import { notify } from "../../state/notificationStore";
+import { viewOnScreen } from "../../lib/notifyOnScreen";
 import { pushErrorToast, pushSuccessToast } from "../../state/toastStore";
 import { useWorkspaceStore } from "../../state/workspaceStore";
 
@@ -109,7 +110,22 @@ export function ArchifyRefineControls({ diagramId, title }: { diagramId: string;
         });
       }
     } catch (error) {
-      if (!isCancellation(error)) pushErrorToast(String(error));
+      if (!isCancellation(error)) {
+        // The toast only on the diagram itself; anywhere else (another diagram, another workspace,
+        // another app) the row is the one card, and the way back.
+        const now = useDiagramsStore.getState();
+        const seen = now.workspaceId === workspaceId && now.activeId === diagramId && viewOnScreen("diagrams");
+        if (seen) pushErrorToast(String(error));
+        notify({
+          source: "diagrams",
+          titleKey: "notifications.archifyRefineFailed",
+          target: { view: "diagrams", select: { kind: "diagram", id: diagramId } },
+          status: "error",
+          detail: title,
+          workspaceId,
+          seenHere: seen,
+        });
+      }
     } finally {
       useAiRunStore.getState().finish(runId);
     }

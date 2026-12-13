@@ -7,14 +7,15 @@
 //! nerdctl's) is one process that stays quiet until then, so the panel reads its lists when a line
 //! arrives and otherwise only on a slow safety pulse, in case a line was missed.
 //!
-//! Nothing here reads what an event *says* beyond telling the ones that change no list apart: the
-//! panel's own listing stays the single source of what an engine holds. `ctr` has no usable stream
-//! and Kubernetes is read per kind, on demand — both keep the pulse they had.
+//! Nothing here reads what an event *says* beyond telling the ones that change no list apart — and
+//! the two that are news on their own, a container that died by itself or was killed for memory
+//! (`containers:died`): the panel's own listing stays the single source of what an engine holds.
+//! `ctr` has no usable stream and Kubernetes is read per kind, on demand — both keep the pulse they had.
 
 use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter};
@@ -25,6 +26,14 @@ use super::engine::{EngineKind, Target};
 
 /// What one event line is worth: at most one `containers:changed` per engine in this long.
 const SETTLE: Duration = Duration::from_millis(400);
+
+/// How long after a `kill` or `stop` a container's `die` is the end that was asked for — `docker
+/// stop` waits ten seconds before its SIGKILL, so the die can arrive well after the kill.
+const ASKED_TO_STOP: Duration = Duration::from_secs(30);
+
+/// A stream that ran at least this long and then closed lost its engine; one that closed sooner
+/// never really started (the engine was not answering), and the panel's retry says nothing new.
+const RAN_LONG_ENOUGH: Duration = Duration::from_secs(10);
 
 struct Watch {
     context: Option<String>,
@@ -77,6 +86,75 @@ pub fn changes_a_list(line: &str) -> bool {
     let Ok(event) = serde_json::from_str::<Value>(line) else { return true };
     let action = ["Action", "action", "status", "Status"].iter().find_map(|key| event.get(*key).and_then(Value::as_str)).unwrap_or("");
     !action.starts_with("exec")
+}
+
+/// A container that ended without being asked to: a non-zero exit, or the kernel's OOM killer.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Crash {
+    pub id: String,
+    pub name: String,
+    pub exit_code: Option<i64>,
+    pub oom: bool,
+}
+
+/// The containers a stream has seen asked to stop (`kill`, `stop`) or killed for memory, and when.
+#[derive(Default)]
+pub struct Endings {
+    asked: HashMap<String, Instant>,
+    oom: HashMap<String, Instant>,
+}
+
+fn field<'a>(event: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    keys.iter().find_map(|key| event.get(*key).and_then(Value::as_str))
+}
+
+fn attribute<'a>(event: &'a Value, key: &str) -> Option<&'a Value> {
+    event.get("Actor").and_then(|actor| actor.get("Attributes")).and_then(|attrs| attrs.get(key)).or_else(|| event.get("Attributes").and_then(|attrs| attrs.get(key)))
+}
+
+/// Whether an event line is a container that died on its own — read here because the line says it
+/// and the lists do not: a crashed container is just "exited" in the next listing.
+///
+/// A `die` after a `kill` or `stop` of the same container is the end the user (or Compose) asked
+/// for, and a clean exit is a job that finished; neither is news. An `oom` is, always, and the `die`
+/// that follows it is the same event told twice.
+pub fn crash_of(line: &str, endings: &mut Endings, now: Instant) -> Option<Crash> {
+    let event = serde_json::from_str::<Value>(line.trim()).ok()?;
+    if field(&event, &["Type", "type"]).is_some_and(|kind| kind != "container") {
+        return None;
+    }
+    let action = field(&event, &["Action", "action", "Status", "status"])?;
+    let id = field(&event, &["id", "ID"]).or_else(|| event.get("Actor").and_then(|a| a.get("ID")).and_then(Value::as_str))?.to_string();
+    let name = attribute(&event, "name")
+        .and_then(Value::as_str)
+        .or_else(|| field(&event, &["Name"]))
+        .map(str::to_string)
+        .unwrap_or_else(|| id.chars().take(12).collect());
+    endings.asked.retain(|_, at| now.duration_since(*at) < ASKED_TO_STOP);
+    endings.oom.retain(|_, at| now.duration_since(*at) < ASKED_TO_STOP);
+    match action {
+        "kill" | "stop" => {
+            endings.asked.insert(id, now);
+            None
+        }
+        "oom" => {
+            endings.oom.insert(id.clone(), now);
+            Some(Crash { id, name, exit_code: None, oom: true })
+        }
+        "die" | "died" => {
+            if endings.oom.remove(&id).is_some() || endings.asked.remove(&id).is_some() {
+                return None;
+            }
+            let code = attribute(&event, "exitCode")
+                .and_then(|v| v.as_str().and_then(|s| s.parse().ok()).or_else(|| v.as_i64()))
+                .or_else(|| event.get("ContainerExitCode").and_then(Value::as_i64));
+            match code {
+                Some(0) => None,
+                code => Some(Crash { id, name, exit_code: code, oom: false }),
+            }
+        }
+        _ => None,
+    }
 }
 
 /// Follows `target`'s events, telling the panel (`containers:changed`) when a list may have changed.
@@ -146,7 +224,10 @@ async fn follow(
         .stderr(Stdio::null())
         .kill_on_drop(true);
     let payload = json!({ "runtime": runtime, "context": context });
-    let ended = |app: &AppHandle| {
+    let started = Instant::now();
+    // `lost`: the stream ran and then closed — the engine went away under it, which is worth telling
+    // the user; one that never got going is the panel's to retry quietly.
+    let ended = |app: &AppHandle, lost: bool| {
         // Gone, so there is nothing left for `Watch::end` to signal — and its number may be reused.
         if let Ok(mut pid) = pid.lock() {
             *pid = None;
@@ -161,27 +242,36 @@ async fn follow(
             same
         });
         if mine {
-            let _ = app.emit("containers:watch-ended", payload.clone());
+            let _ = app.emit("containers:watch-ended", json!({ "runtime": runtime, "context": context, "lost": lost }));
         }
     };
     let Ok(mut child) = cmd.spawn() else {
-        ended(&app);
+        ended(&app, false);
         return;
     };
     if let Ok(mut slot) = pid.lock() {
         *slot = child.id();
     }
     let Some(stdout) = child.stdout.take() else {
-        ended(&app);
+        ended(&app, false);
         return;
     };
     let mut lines = BufReader::new(stdout).lines();
     // A burst — `compose up` is dozens of lines — becomes one reading, once it has gone quiet.
     let mut dirty = false;
+    let mut endings = Endings::default();
     loop {
         let next = if dirty { tokio::time::timeout(SETTLE, lines.next_line()).await } else { Ok(lines.next_line().await) };
         match next {
-            Ok(Ok(Some(line))) => dirty |= changes_a_list(&line),
+            Ok(Ok(Some(line))) => {
+                dirty |= changes_a_list(&line);
+                if let Some(crash) = crash_of(&line, &mut endings, Instant::now()) {
+                    let _ = app.emit(
+                        "containers:died",
+                        json!({ "runtime": runtime, "context": context, "id": crash.id, "name": crash.name, "exitCode": crash.exit_code, "oom": crash.oom }),
+                    );
+                }
+            }
             // The stream closed: the engine stopped, or its tool was never able to follow it.
             Ok(Ok(None)) | Ok(Err(_)) => break,
             Err(_) => {
@@ -193,7 +283,7 @@ async fn follow(
     if dirty {
         let _ = app.emit("containers:changed", payload.clone());
     }
-    ended(&app);
+    ended(&app, started.elapsed() >= RAN_LONG_ENOUGH);
 }
 
 #[cfg(test)]
@@ -218,6 +308,40 @@ mod tests {
         assert!(changes_a_list(r#"{"Name":"db","Status":"died","Type":"container"}"#));
         // Not JSON — an older tool, a warning on the stream: read the lists rather than miss it.
         assert!(changes_a_list("2026-01-01T00:00:00 container start abc"));
+    }
+
+    #[test]
+    fn a_container_that_dies_on_its_own_is_a_crash() {
+        let mut endings = Endings::default();
+        let now = Instant::now();
+        let crash = crash_of(r#"{"Type":"container","Action":"die","id":"abc","Actor":{"ID":"abc","Attributes":{"exitCode":"1","name":"api"}}}"#, &mut endings, now);
+        assert_eq!(crash, Some(Crash { id: "abc".into(), name: "api".into(), exit_code: Some(1), oom: false }));
+        // Podman's spelling.
+        let podman = crash_of(r#"{"ID":"def","Name":"db","Status":"died","Type":"container","ContainerExitCode":2}"#, &mut endings, now);
+        assert_eq!(podman.map(|c| (c.name, c.exit_code)), Some(("db".into(), Some(2))));
+        // A clean exit is a job that finished.
+        assert!(crash_of(r#"{"Type":"container","Action":"die","id":"abc","Actor":{"Attributes":{"exitCode":"0"}}}"#, &mut endings, now).is_none());
+    }
+
+    #[test]
+    fn a_stop_that_was_asked_for_is_not_a_crash() {
+        let mut endings = Endings::default();
+        let now = Instant::now();
+        assert!(crash_of(r#"{"Type":"container","Action":"kill","id":"abc","Actor":{"Attributes":{"signal":"15"}}}"#, &mut endings, now).is_none());
+        assert!(crash_of(r#"{"Type":"container","Action":"die","id":"abc","Actor":{"Attributes":{"exitCode":"143"}}}"#, &mut endings, now + Duration::from_secs(10)).is_none());
+        // Long after, the same container dying is news again.
+        assert!(crash_of(r#"{"Type":"container","Action":"die","id":"abc","Actor":{"Attributes":{"exitCode":"1"}}}"#, &mut endings, now + Duration::from_secs(60)).is_some());
+    }
+
+    #[test]
+    fn an_oom_is_told_once() {
+        let mut endings = Endings::default();
+        let now = Instant::now();
+        let oom = crash_of(r#"{"Type":"container","Action":"oom","id":"abc","Actor":{"Attributes":{"name":"worker"}}}"#, &mut endings, now);
+        assert!(oom.is_some_and(|c| c.oom && c.name == "worker"));
+        assert!(crash_of(r#"{"Type":"container","Action":"die","id":"abc","Actor":{"Attributes":{"exitCode":"137"}}}"#, &mut endings, now).is_none());
+        // Not a container: an image's or a network's events are never a crash.
+        assert!(crash_of(r#"{"Type":"image","Action":"die","id":"x"}"#, &mut endings, now).is_none());
     }
 
     #[test]

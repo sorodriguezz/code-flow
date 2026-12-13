@@ -18,6 +18,8 @@ import { AGENT_COLORS, drewLive, finishLive, startLive, zoneOf } from "./liveRun
 import { adaptNote, busyNote, collisions, sectionNote, sectionsOf, structureNote } from "./aiCoordination";
 import { isCancellation, newRunId, useAiRunStore } from "../../state/aiRunStore";
 import { pushErrorToast, pushSuccessToast } from "../../state/toastStore";
+import { notify, type NotificationInput } from "../../state/notificationStore";
+import { errorDetail, joinDetail, viewOnScreen } from "../../lib/notifyGaps";
 import { ChatModelPicker } from "../ai/ChatModelPicker";
 import { useTaskProvider } from "../../state/aiProviderStore";
 import { AI_PROVIDERS, providerDisplayLabel } from "../../lib/aiProviders";
@@ -53,6 +55,29 @@ export function describeOp(op: DesignOp): string {
     default:
       return op.op.replace(/_/g, " ");
   }
+}
+
+/**
+ * How a design's AI run ended. A generation or a visual review takes minutes, and the person often
+ * leaves for another app meanwhile: filed as a notification, quiet when this design is still the one
+ * on screen — where the toast (kept for errors and the late fixes) is the immediate answer.
+ */
+function announceDesign(
+  design: { id: string; name: string; workspaceId: string },
+  input: Pick<NotificationInput, "titleKey" | "params" | "status"> & { detail?: string },
+  toast?: string,
+) {
+  const here = viewOnScreen("design") && useDesignStore.getState().current?.id === design.id;
+  if (here && toast) (input.status === "error" ? pushErrorToast : pushSuccessToast)(toast);
+  notify({
+    ...input,
+    source: "design",
+    workspaceId: design.workspaceId,
+    detail: joinDetail(design.name, input.detail),
+    target: { view: "design" },
+    key: `design:${design.id}`,
+    seenHere: here,
+  });
 }
 
 export function DesignAiPanel() {
@@ -149,7 +174,12 @@ export function DesignAiPanel() {
       });
       if (mode === "critique") setCritique(r.summary);
       if (r.unreadable.length) pushErrorToast(t("design.unreadableOps", { count: r.unreadable.length }));
-      if (!r.proposal && mode !== "critique") pushErrorToast(r.summary || t("design.noChanges"));
+      if (!r.proposal && mode !== "critique") {
+        const why = r.summary || t("design.noChanges");
+        announceDesign(current, { titleKey: "notifications.gaps.designNoChanges", detail: why.split("\n")[0], status: "warning" }, why);
+      } else {
+        announceDesign(current, { titleKey: mode === "edit" ? "notifications.gaps.designProposalReady" : "notifications.gaps.designCritiqueReady", status: "success" });
+      }
       if (r.proposal) {
         proposalId = r.proposal.id;
         useDesignStore.getState().setProposalAuthor(r.proposal.id, { label, color });
@@ -158,7 +188,7 @@ export function DesignAiPanel() {
       }
       await refresh();
     } catch (e) {
-      if (!isCancellation(e)) pushErrorToast(String(e));
+      if (!isCancellation(e)) announceDesign(current, { titleKey: "notifications.gaps.designFailed", detail: errorDetail(e), status: "error" }, String(e));
       if (mode === "edit" && !opts.keepPrompt) {
         setPrompt((now) => now || text);
         setImages((now) => (now.length ? now : sentImages));
@@ -204,11 +234,12 @@ export function DesignAiPanel() {
       });
       await refresh();
       // Accepted while it looked: its fixes came as a proposal of their own.
-      if (outcome.late === "accepted" && outcome.fixed) pushSuccessToast(t("design.reviewLate", { count: outcome.fixed }));
+      if (outcome.late === "accepted" && outcome.fixed) announceDesign(current, { titleKey: "notifications.gaps.designReviewDone", params: { count: outcome.fixed }, status: "success" }, t("design.reviewLate", { count: outcome.fixed }));
+      else if (!outcome.late) announceDesign(current, { titleKey: "notifications.gaps.designReviewDone", params: { count: outcome.fixed }, status: "success" });
       const now = useDesignStore.getState();
       if (!outcome.late && now.preview?.proposalId === proposalId) await now.previewProposal(proposalId);
     } catch (e) {
-      if (!isCancellation(e)) pushErrorToast(t("design.reviewFailed", { error: String(e) }));
+      if (!isCancellation(e)) announceDesign(current, { titleKey: "notifications.gaps.designReviewFailed", detail: errorDetail(e), status: "error" }, t("design.reviewFailed", { error: String(e) }));
     } finally {
       useDesignStore.getState().setAiAgent(runId, null);
       setReviewing((now) => {

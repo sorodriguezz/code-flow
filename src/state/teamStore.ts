@@ -4,10 +4,19 @@ import { isMainWindow } from "../lib/windowIdentity";
 import { useAiRunStore } from "./aiRunStore";
 import { useAgentsStore } from "./agentsStore";
 import { useChainStore } from "./chainStore";
-import { pushErrorToast, useToastStore } from "./toastStore";
+import { pushErrorToast } from "./toastStore";
 import { useLanguageStore } from "./languageStore";
-import { TEAM_DESIGNED_EVENT, TEAM_PROPOSED_EVENT, openDesignedTeam, openTeamProposal, teamDesignedMessage, teamProposedMessage, type TeamDesigned, type TeamProposed } from "../lib/agents/teamDesigned";
-import { notify } from "./notificationStore";
+import { TEAM_DESIGNED_EVENT, TEAM_PROPOSED_EVENT, openDesignedTeam, openTeamProposal, teamShape, type TeamDesigned, type TeamProposed } from "../lib/agents/teamDesigned";
+import {
+  notify,
+  reconcileNotifications,
+  registerNotificationAction,
+  resolveNotification,
+  useNotificationStore,
+  type AppNotification,
+  type NotificationAction,
+} from "./notificationStore";
+import { humanizeRaw } from "../lib/rawErrors";
 import { startAgentCli } from "../lib/agents/startCli";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -98,21 +107,30 @@ export const useTeamStore = create<TeamState>((set, get) => ({
   proposals: [],
 
   loadProposals: async (workspaceId) => {
-    const proposals = await teamProposals(workspaceId).catch(() => [] as TeamProposal[]);
+    const proposals = await teamProposals(workspaceId).catch(() => null);
+    if (!proposals) return;
+    if (isMainWindow()) settleProposalRows(workspaceId, proposals);
     // A store that shows no workspace yet takes this one's: the notice can arrive before the view.
     if (get().workspaceId === workspaceId || get().workspaceId === null) set({ proposals });
   },
 
   load: async (workspaceId) => {
+    sweepStaleProposals();
     if (get().workspaceId !== workspaceId) set({ workspaceId, teams: [], runs: [], states: {}, stale: {}, selectedRunId: null, proposals: [] });
     if (!workspaceId) return;
     set({ loading: true });
     void get().loadProposals(workspaceId);
-    const [teams, runs] = await Promise.all([teamList(workspaceId).catch(() => [] as Team[]), teamRuns(workspaceId).catch(() => [] as TeamRun[])]);
+    const [teams, listed] = await Promise.all([teamList(workspaceId).catch(() => [] as Team[]), teamRuns(workspaceId).catch(() => null)]);
+    const runs = listed ?? [];
     if (get().workspaceId !== workspaceId) return;
     set({ teams, runs, loading: false });
-    // Runs that already waited before this window looked are not news; fetched lazily per run.
-    if (isMainWindow()) for (const run of runs) if (!seen.has(run.id)) void teamRunState(run.id).then((st) => prime([st])).catch(() => undefined);
+    // Runs that already waited before this window looked are not news; fetched lazily per run. What
+    // they wait on is still filed — once, if nothing ever was — and what no longer waits leaves.
+    if (isMainWindow()) {
+      // Only from a list that was actually read: a failed query is not "every run is gone".
+      if (listed) settleGoneRuns(workspaceId, new Set(listed.map((run) => run.id)));
+      for (const run of runs) if (!seen.has(run.id)) void teamRunState(run.id).then((st) => prime([st])).catch(() => undefined);
+    }
     // A run that is moving carries on: whatever it was waiting for when the window closed, the
     // backend will say so on the claim.
     for (const run of runs) if (run.status === "running") void get().pump(run.id);
@@ -315,31 +333,120 @@ void listen<Team>(TEAM_IMPORTED_EVENT, (event) => {
   });
 });
 
-// A chat made (or replaced) a team with `team_create`: said once, in the window the user is in,
-// with the way to it — the team itself already arrived through the event above.
+// A chat made (or replaced) a team with `team_create`: said once, with the way to it — the team
+// itself already arrived through the event above.
 void listen<TeamDesigned>(TEAM_DESIGNED_EVENT, (event) => {
   if (!isMainWindow()) return;
+  registerTeamActions();
+  const { team, updated, newAgents } = event.payload;
   const spanish = useLanguageStore.getState().language === "es";
-  useToastStore.getState().pushToast(teamDesignedMessage(event.payload, spanish), "success", {
-    lifetimeMs: 15_000,
-    action: { label: spanish ? "Abrir equipo" : "Open team", run: () => void openDesignedTeam(event.payload.team) },
+  notify({
+    source: "agents",
+    workspaceId: team.workspace_id,
+    titleKey: updated ? "notifications.needs.teamUpdated" : "notifications.needs.teamCreated",
+    params: { name: team.name },
+    detail: teamShape(team.members.length, newAgents, spanish, true),
+    status: "success",
+    target: { view: "agents" },
+    actions: [{ id: "teamOpenDesigned", labelKey: "notifications.needs.openTeam", primary: true, data: { teamId: team.id, workspaceId: team.workspace_id } }],
   });
 });
 
-// A chat that could not create a team left one to be accepted: the list follows, and the user is
-// told once, with the way to its review.
+// The list of proposals changed (one made, accepted or thrown away). The main window reads it even
+// for a workspace it is not showing: that read is what takes a settled proposal out of the bell.
 void listen<{ workspaceId: string }>("crew:team-proposals", (event) => {
-  if (useTeamStore.getState().workspaceId === event.payload.workspaceId) void useTeamStore.getState().loadProposals(event.payload.workspaceId);
+  const { workspaceId } = event.payload;
+  if (useTeamStore.getState().workspaceId === workspaceId) void useTeamStore.getState().loadProposals(workspaceId);
+  else if (isMainWindow()) void teamProposals(workspaceId).then((list) => settleProposalRows(workspaceId, list)).catch(() => undefined);
 });
 
+// A chat that could not create a team left one to be accepted: it waits on the user's yes.
 void listen<TeamProposed>(TEAM_PROPOSED_EVENT, (event) => {
   if (!isMainWindow()) return;
+  registerTeamActions();
+  const { id, workspaceId, name, seats, newAgents, updating } = event.payload;
   const spanish = useLanguageStore.getState().language === "es";
-  useToastStore.getState().pushToast(teamProposedMessage(event.payload, spanish), "info", {
-    lifetimeMs: 20_000,
-    action: { label: spanish ? "Revisar" : "Review", run: () => void openTeamProposal(event.payload.workspaceId, event.payload.id) },
+  notify({
+    source: "agents",
+    workspaceId,
+    titleKey: updating ? "notifications.needs.teamProposedChange" : "notifications.needs.teamProposed",
+    params: { name },
+    detail: teamShape(seats, newAgents, spanish, false),
+    status: "action",
+    key: `${PROPOSAL_PREFIX}${id}`,
+    target: { view: "agents" },
+    actions: [{ id: "teamReviewProposal", labelKey: "notifications.needs.review", primary: true, data: { id, workspaceId } }],
   });
 });
+
+const PROPOSAL_PREFIX = "teamProposal:";
+const GATE_PREFIX = "teamGate:";
+const QUESTION_PREFIX = "teamQuestion:";
+const PARKED_PREFIX = "teamParked:";
+
+/** Pending rows of this kind, for when the owner knows the full list of one scope (a workspace, a
+ *  run) — `reconcileNotifications` is global by prefix, and these lists are not. */
+function pendingRows(prefix: string, belongs: (item: AppNotification) => boolean): AppNotification[] {
+  return useNotificationStore
+    .getState()
+    .items.filter((item) => item.status === "action" && item.resolvedAt === undefined && !!item.key?.startsWith(prefix) && belongs(item));
+}
+
+function hasRow(key: string): boolean {
+  return useNotificationStore.getState().items.some((item) => item.key === key);
+}
+
+function settleProposalRows(workspaceId: string, proposals: TeamProposal[]): void {
+  const live = new Set(proposals.map((proposal) => `${PROPOSAL_PREFIX}${proposal.id}`));
+  for (const item of pendingRows(PROPOSAL_PREFIX, (row) => row.workspaceId === workspaceId)) {
+    if (!live.has(item.key!)) resolveNotification(item.key!);
+  }
+}
+
+/** The run a row is about (`teamRun` target). */
+const runOf = (item: AppNotification) => (item.target?.select?.kind === "teamRun" ? item.target.select.id : null);
+
+/** Runs of a workspace that are gone (deleted here or elsewhere) stop waiting on anyone. */
+function settleGoneRuns(workspaceId: string, runIds: Set<string>): void {
+  for (const prefix of [GATE_PREFIX, QUESTION_PREFIX, PARKED_PREFIX]) {
+    for (const item of pendingRows(prefix, (row) => row.workspaceId === workspaceId)) {
+      const runId = runOf(item);
+      if (runId && !runIds.has(runId)) resolveNotification(item.key!);
+    }
+  }
+}
+
+let teamActionsRegistered = false;
+
+function registerTeamActions(): void {
+  if (teamActionsRegistered) return;
+  teamActionsRegistered = true;
+  registerNotificationAction("teamGateApprove", async (_item, action) => {
+    const { runId, gate } = action.data ?? {};
+    if (runId) await useTeamStore.getState().decide(runId, true, undefined, gate || undefined);
+  });
+  registerNotificationAction("teamGateReject", async (_item, action) => {
+    const { runId, gate } = action.data ?? {};
+    if (runId) await useTeamStore.getState().decide(runId, false, undefined, gate || undefined);
+  });
+  registerNotificationAction("teamReviewProposal", async (_item, action) => {
+    const { id, workspaceId } = action.data ?? {};
+    if (id && workspaceId) await openTeamProposal(workspaceId, id);
+  });
+  registerNotificationAction("teamOpenDesigned", async (_item, action) => {
+    const { teamId, workspaceId } = action.data ?? {};
+    if (teamId && workspaceId) await openDesignedTeam({ id: teamId, workspace_id: workspaceId });
+  });
+}
+
+/** Proposals live in the backend's memory: one still "waiting" from a previous run of the app waits
+ *  on nothing. Swept once, at the first load — before any chat of this run can have made one. */
+let staleProposalsSwept = false;
+function sweepStaleProposals(): void {
+  if (staleProposalsSwept || !isMainWindow()) return;
+  staleProposalsSwept = true;
+  reconcileNotifications(PROPOSAL_PREFIX, []);
+}
 
 function upsertRun(runs: TeamRun[], run: TeamRun): TeamRun[] {
   const others = runs.filter((r) => r.id !== run.id);
@@ -370,20 +477,141 @@ interface Seen {
   status: string;
   gate: string;
   questions: Set<string>;
+  /** Members parked on their engine, by row key. */
+  parked: Set<string>;
 }
 const seen = new Map<string, Seen>();
+
+/** Engines a member can be parked on that need the person: a spent quota, a sign-in, a missing CLI.
+ *  A busy or overloaded provider is retried by itself within a minute and says nothing. */
+type ParkKind = "quota" | "auth_required" | "cli_missing";
+const PARK_KINDS: readonly string[] = ["quota", "auth_required", "cli_missing"];
+
+interface Parked {
+  key: string;
+  kind: ParkKind;
+  provider: string;
+  members: string[];
+}
+
+/** One row per engine a run is blocked on, however many of its members wait behind it. */
+function parkedOf(state: TeamRunState): Parked[] {
+  const byKey = new Map<string, Parked>();
+  for (const item of state.items) {
+    const recovery = item.intelligence?.recovery;
+    if (item.status !== "waiting" || !recovery || !PARK_KINDS.includes(recovery.kind)) continue;
+    const key = `${PARKED_PREFIX}${state.run.id}:${recovery.provider}:${recovery.kind}`;
+    const entry = byKey.get(key) ?? { key, kind: recovery.kind as ParkKind, provider: recovery.provider, members: [] };
+    const who = item.member_name || item.title;
+    if (who && !entry.members.includes(who)) entry.members.push(who);
+    byKey.set(key, entry);
+  }
+  return [...byKey.values()];
+}
 
 function lookOf(state: TeamRunState): Seen {
   return {
     status: state.run.status,
     gate: state.run.gate,
     questions: new Set(state.messages.filter((m) => m.kind === "question" && m.to_id === "user" && !m.answered_at).map((m) => m.id)),
+    parked: new Set(parkedOf(state).map((entry) => entry.key)),
   };
 }
 
 /** Prime the notifier with the runs a workspace already has, so opening it is not news. */
 function prime(states: TeamRunState[]): void {
-  for (const state of states) if (!seen.has(state.run.id)) seen.set(state.run.id, lookOf(state));
+  for (const state of states) {
+    if (seen.has(state.run.id)) continue;
+    syncRun(state, undefined);
+  }
+}
+
+/** A failure said in a line: the engine's reason can be a page of output. */
+function shortReason(raw: string): string {
+  const line = raw.trim().split("\n").find((part) => part.trim()) ?? "";
+  const said = humanizeRaw(line.trim(), useLanguageStore.getState().language === "es");
+  return said.length > 160 ? `${said.slice(0, 159)}…` : said;
+}
+
+/**
+ * Files what a run waits on and resolves what it no longer does. `before` is how the notifier last
+ * saw it; without one (the window just opened, the run was started elsewhere) a wait is filed only
+ * when nothing was ever filed for it — it may well have been answered, or announced, in a previous
+ * session.
+ */
+function syncRun(state: TeamRunState, before: Seen | undefined): Seen {
+  registerTeamActions();
+  const now = lookOf(state);
+  seen.set(state.run.id, now);
+  const { run } = state;
+  const title = run.title || run.goal.split("\n")[0] || run.team_name;
+  const target = { view: "agents" as const, select: { kind: "teamRun" as const, id: run.id } };
+  const base = { source: "agents" as const, workspaceId: run.workspace_id, target };
+  const fresh = (key: string, wasLive: boolean) => (before ? !wasLive : !hasRow(key));
+  const ofRun = (item: AppNotification) => runOf(item) === run.id;
+
+  const gateKey = now.status === "gated" && now.gate ? `${GATE_PREFIX}${run.id}:${now.gate}` : null;
+  if (gateKey && fresh(gateKey, before?.status === "gated" && before.gate === now.gate)) {
+    const gate = now.gate;
+    const actions: NotificationAction[] = [
+      { id: "teamGateApprove", labelKey: "notifications.needs.approve", primary: true, data: { runId: run.id, gate }, phone: { kind: "teamGate", id: run.id, gate, approve: true } },
+      { id: "teamGateReject", labelKey: "notifications.needs.reject", data: { runId: run.id, gate }, phone: { kind: "teamGate", id: run.id, gate, approve: false } },
+      { id: "follow", labelKey: "notifications.needs.review" },
+    ];
+    notify({
+      ...base,
+      titleKey: "notifications.teamWaiting",
+      params: { team: run.team_name },
+      detail: run.gate_note ? `${title} — ${run.gate_note.split("\n")[0]}` : title,
+      status: "action",
+      key: gateKey,
+      actions,
+    });
+  }
+  for (const item of pendingRows(`${GATE_PREFIX}${run.id}:`, () => true)) if (item.key !== gateKey) resolveNotification(item.key!);
+
+  for (const id of now.questions) {
+    const key = `${QUESTION_PREFIX}${id}`;
+    if (!fresh(key, before?.questions.has(id) ?? false)) continue;
+    const question = state.messages.find((m) => m.id === id);
+    notify({
+      ...base,
+      titleKey: "notifications.teamQuestion",
+      params: { who: question?.from_name || run.team_name },
+      detail: question?.body.split("\n")[0] || title,
+      status: "action",
+      key,
+      // An answer is written: only the run's page can take it.
+      actions: [{ id: "follow", labelKey: "notifications.needs.answer", primary: true }],
+    });
+  }
+  for (const item of pendingRows(QUESTION_PREFIX, ofRun)) if (!now.questions.has(item.key!.slice(QUESTION_PREFIX.length))) resolveNotification(item.key!);
+
+  for (const parked of parkedOf(state)) {
+    if (!fresh(parked.key, before?.parked.has(parked.key) ?? false)) continue;
+    const signIn = parked.kind === "auth_required";
+    notify({
+      ...base,
+      titleKey: signIn ? "notifications.needs.teamParkedSignIn" : parked.kind === "quota" ? "notifications.needs.teamParkedQuota" : "notifications.needs.teamParkedCli",
+      params: { provider: parked.provider, team: run.team_name },
+      detail: `${title} — ${parked.members.join(", ")}`,
+      // A sign-in waits on the person; a quota comes back by itself, and an install is theirs to do
+      // but blocks nothing else of the run.
+      status: signIn ? "action" : "warning",
+      key: parked.key,
+      actions: signIn ? [{ id: "follow", labelKey: "notifications.needs.review", primary: true }] : undefined,
+    });
+  }
+  for (const item of pendingRows(`${PARKED_PREFIX}${run.id}:`, () => true)) if (!now.parked.has(item.key!)) resolveNotification(item.key!);
+
+  if (before && before.status !== now.status) {
+    if (now.status === "done") notify({ ...base, titleKey: "notifications.teamDone", params: { team: run.team_name }, detail: title, status: "success" });
+    else if (now.status === "failed") {
+      const why = run.last_reason ? shortReason(run.last_reason) : "";
+      notify({ ...base, titleKey: "notifications.teamFailed", params: { team: run.team_name }, detail: why ? `${title} — ${why}` : title, status: "error" });
+    }
+  }
+  return now;
 }
 
 /**
@@ -392,30 +620,17 @@ function prime(states: TeamRunState[]): void {
  * main window notifies; every window hears the same event.
  */
 async function watchForNews(runId: string): Promise<void> {
-  const state = await teamRunState(runId).catch(() => null);
-  if (!state) {
+  const state = await teamRunState(runId).catch((e: unknown) => (String(e).includes(RUN_GONE) ? ("gone" as const) : null));
+  if (state === "gone") {
+    // Deleted: nothing of it waits on anyone any more.
     seen.delete(runId);
+    for (const prefix of [GATE_PREFIX, QUESTION_PREFIX, PARKED_PREFIX]) {
+      for (const item of pendingRows(prefix, (row) => runOf(row) === runId)) resolveNotification(item.key!);
+    }
     return;
   }
-  const before = seen.get(runId);
-  const now = lookOf(state);
-  seen.set(runId, now);
-  const { run } = state;
-  const title = run.title || run.goal.split("\n")[0] || run.team_name;
-  const base = { source: "agents" as const, workspaceId: run.workspace_id, target: { view: "agents" as const, select: { kind: "teamRun" as const, id: run.id } } };
-  // A run first seen mid-way (another window started it, the app came back): only a fresh wait is news.
-  const wasWaiting = before ? before.status === "gated" && before.gate === now.gate : false;
-  if (now.status === "gated" && now.gate && !wasWaiting) {
-    notify({ ...base, titleKey: "notifications.teamWaiting", params: { team: run.team_name }, detail: run.gate_note ? `${title} — ${run.gate_note.split("\n")[0]}` : title, status: "info" });
-  }
-  for (const id of now.questions) {
-    if (before?.questions.has(id)) continue;
-    const question = state.messages.find((m) => m.id === id);
-    notify({ ...base, titleKey: "notifications.teamQuestion", params: { who: question?.from_name || run.team_name }, detail: question?.body.split("\n")[0] || title, status: "info" });
-  }
-  if (!before || before.status === now.status) return;
-  if (now.status === "done") notify({ ...base, titleKey: "notifications.teamDone", params: { team: run.team_name }, detail: title, status: "success" });
-  else if (now.status === "failed") notify({ ...base, titleKey: "notifications.teamFailed", params: { team: run.team_name }, detail: run.last_reason ? `${title} — ${run.last_reason}` : title, status: "error" });
+  if (!state) return;
+  syncRun(state, seen.get(runId));
 }
 
 // The runner hands a terminal member to the window that holds the bench.

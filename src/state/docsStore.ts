@@ -21,6 +21,8 @@ import { isCancellation, newRunId, useAiRunStore } from "./aiRunStore";
 import { translate } from "./languageStore";
 import { pushErrorToast, useToastStore } from "./toastStore";
 import { notify } from "./notificationStore";
+import { useUiStore } from "./uiStore";
+import { viewOnScreen } from "../lib/notifyOnScreen";
 import { useWorkspaceStore } from "./workspaceStore";
 import type { DocPage, DocScope } from "../types/domain";
 
@@ -495,9 +497,10 @@ export const useDocsStore = create<DocsState>((set, get) => ({
       // something that happened somewhere they cannot see, over a screen about something else.
       // Reading the active workspace is fine here precisely because this decides nothing about
       // where the write lands; the guard above already did that.
-      if (useWorkspaceStore.getState().activeWorkspaceId === runWorkspaceId) {
-        useToastStore.getState().pushToast(translate("docs.generated"), "success");
-      }
+      //
+      // And one card, not two: the notification's own card says it wherever the user is; on the
+      // document itself the text appearing is the news, and the row is only a record. (It used to
+      // add a toast on top in the same workspace.)
       notify({
         source: "docs",
         titleKey: "notifications.docsGenerated",
@@ -505,6 +508,7 @@ export const useDocsStore = create<DocsState>((set, get) => ({
         status: "success",
         detail: title,
         workspaceId: runWorkspaceId,
+        seenHere: docOnScreen(get, docId, runWorkspaceId),
       });
     } catch (e: unknown) {
       // Another run already holds one of these repositories' working copies — one engine per
@@ -521,8 +525,10 @@ export const useDocsStore = create<DocsState>((set, get) => ({
       if (isRepoBusy(e)) {
         if (watching) pushErrorToast(translate("agents.busyInRepo", { name: busyRepoName(String(e)) }));
       } else if (!isCancellation(e)) {
-        // A stopped run is not news — see the same guard in `storiesStore`.
-        if (watching) pushErrorToast(parseClaudeError(String(e)).message);
+        // A stopped run is not news — see the same guard in `storiesStore`. One card: the toast on
+        // the document itself (the row then only records it), the row's own card anywhere else.
+        const seen = docOnScreen(get, docId, runWorkspaceId);
+        if (seen) pushErrorToast(parseClaudeError(String(e)).message);
         notify({
           source: "docs",
           titleKey: "notifications.docsGenerateFailed",
@@ -530,6 +536,7 @@ export const useDocsStore = create<DocsState>((set, get) => ({
           status: "error",
           detail: title,
           workspaceId: runWorkspaceId,
+          seenHere: seen,
         });
       }
       // The row's own status was already written by the backend; re-reading it is what keeps a
@@ -685,3 +692,10 @@ useWorkspaceStore.subscribe((state, previous) => {
     void useDocsStore.getState().setWorkspace(state.activeWorkspaceId);
   }
 });
+
+/** The document is the one open in the wiki on screen, in the workspace it ran in. */
+function docOnScreen(get: () => DocsState, docId: string, workspaceId: string | null): boolean {
+  const state = get();
+  if (state.selectedId !== docId || state.workspaceId !== workspaceId) return false;
+  return viewOnScreen("stories") && useUiStore.getState().storiesMode === "wiki";
+}

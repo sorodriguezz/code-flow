@@ -262,6 +262,10 @@ const BITBUCKET_LIVE_MS = 15_000;
 /** The interval actually runs at the fast rate and counts; a second timer that has to be rebuilt
  *  on every `visibilitychange` is what `api/sync.ts` explains it avoided doing. */
 const TICK_MS = LIVE_MS;
+/** Hidden or minimised, live runs are polled this many times slower, and never under a minute
+ *  apart: enough to hear about a finished build from the tray without spending the rate limit. */
+const HIDDEN_FACTOR = 4;
+const HIDDEN_MIN_MS = 60_000;
 
 const BACKOFF_BASE_MS = 10_000;
 const BACKOFF_MAX_MS = 5 * 60_000;
@@ -422,8 +426,26 @@ function announceTransitions(projectId: string, runs: PipelineRun[], workspaceId
       params: { name: run.name, branch: run.branch },
       detail: run.commit_title ?? run.commit_sha.slice(0, 7),
       target: { view: "pipelines", projectId, select: { kind: "pipelineRun", id: key } },
+      // One row per pipeline: a flaky one going red, green, red regroups instead of stacking.
+      key: `pipeline:${projectId}:${run.definition_path || run.name}`,
+      actions: failed ? [{ id: "follow", labelKey: "notifications.ciViewRun", primary: true }] : undefined,
+      seenHere: runOnScreen(projectId, run, failed),
     });
   }
+}
+
+/**
+ * Whether the user watched this run finish: the Pipelines tab of its repository on screen — and, for
+ * a failure, that very run open. A red row in a list is not a failure read; the open run's is.
+ */
+function runOnScreen(projectId: string, run: PipelineRun, failed: boolean): boolean {
+  if (typeof document === "undefined" || document.visibilityState !== "visible") return false;
+  const ui = useUiStore.getState();
+  if (ui.settingsOpen || ui.activeView !== "pipelines") return false;
+  if (useWorkspaceStore.getState().activeProjectId !== projectId) return false;
+  if (!failed) return true;
+  const selection = useCiStore.getState().selection;
+  return selection?.projectId === projectId && selection.runId === run.id && selection.provider === run.provider;
 }
 
 /**
@@ -809,13 +831,14 @@ export const useCiStore = create<CiState>((set, get) => ({
   watch: () => {
     watchers += 1;
     const tick = () => {
-      // Not visible: nothing to update, and a laptop with its lid shut should not be spending a
-      // rate limit. The interval is left running rather than torn down and rebuilt — the same
-      // choice `powerStore` and `api/sync.ts` both document.
-      if (document.visibilityState !== "visible") return;
+      // Hidden or minimised, a live run is still followed — slower (see `HIDDEN_FACTOR`): a build
+      // that finishes while the app sits in the tray is what the system notification is for. The
+      // interval is left running rather than torn down and rebuilt — the same choice `powerStore`
+      // and `api/sync.ts` both document.
+      const hidden = document.visibilityState !== "visible";
       // The view is never unmounted, only hidden (`App.tsx` keeps visited views mounted), so
       // "am I on screen" has to be asked rather than assumed from being mounted.
-      const onTab = useUiStore.getState().activeView === "pipelines";
+      const onTab = !hidden && useUiStore.getState().activeView === "pipelines";
 
       const projectId = useWorkspaceStore.getState().activeProjectId;
       if (!projectId) return;
@@ -839,16 +862,17 @@ export const useCiStore = create<CiState>((set, get) => ({
        * seconds a poll is 240 requests against GitHub's 5,000/hour — the cost of the answer to
        * "tell me when it's done".
        *
-       * Still gated on visibility above: the notifications are in-app (`notificationStore`), so
-       * there is nothing for a minimised window to deliver, and `wake` forces a poll the moment it
-       * comes back.
+       * Hidden, the same rule at a quarter of the pace (at least a minute apart): a finished run
+       * reaches the operating system's notifications with the window in the tray, and `wake`
+       * forces a poll the moment it comes back.
        */
       // Battery saving at Máximo: off the tab, not even a live run is followed — back on the tab,
       // the polling picks up again.
       if (!onTab && (!anyLive || saving(3))) return;
       sinceLastPoll += TICK_MS;
       const liveMs = runs.some((r) => r.provider === "bitbucket") ? Math.max(LIVE_MS, BITBUCKET_LIVE_MS) : LIVE_MS;
-      if (sinceLastPoll < (anyLive ? liveMs : IDLE_MS)) return;
+      const interval = anyLive ? liveMs : IDLE_MS;
+      if (sinceLastPoll < (hidden ? Math.max(interval * HIDDEN_FACTOR, HIDDEN_MIN_MS) : interval)) return;
       // A round that hasn't landed yet must not be joined by another. Azure's job logs are fetched
       // one timeline record at a time, so a single tick there can outlast the five seconds until
       // the next — and without this the requests stack against a host that rate-limits. Returning

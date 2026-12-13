@@ -49,11 +49,11 @@ import { Checkbox } from "../common/Checkbox";
 import { ContextMenu, type MenuItem } from "../common/ContextMenu";
 import { Tooltip } from "../common/Tooltip";
 import { chipClass, fieldClass, sectionLabelClass, toolbarClass } from "../common/recipes";
-import { useLanguageStore, useT } from "../../state/languageStore";
+import { translate, useT } from "../../state/languageStore";
 import { useUiStore } from "../../state/uiStore";
 import { useWorkspaceStore } from "../../state/workspaceStore";
 import { useRepoEnvStore } from "../../state/repoEnvStore";
-import { pushErrorToast, pushSuccessToast, useToastStore } from "../../state/toastStore";
+import { pushErrorToast, pushSuccessToast, pushWarningToast, useToastStore } from "../../state/toastStore";
 import { promptAction } from "../../state/promptStore";
 import {
   buildGroups,
@@ -166,8 +166,7 @@ export function EnvView() {
         if (!row || !key || !usage) return false;
         const places = usage.reads.filter((read) => read.key === key).flatMap((read) => read.places);
         if (places.length === 0) {
-          const es = useLanguageStore.getState().language === "es";
-          useToastStore.getState().pushToast(es ? `Ningún código lee ${key}.` : `No code reads ${key}.`, "info");
+          useToastStore.getState().pushToast(translate("toast.env.noReads", { key }), "info");
           return;
         }
         if (places.length === 1) {
@@ -252,7 +251,8 @@ export function EnvView() {
       pushSuccessToast(t("env.example.created", { file: target.path, count: target.keys.length }));
     } catch (error) {
       const message = String(error);
-      pushErrorToast(message.includes("already exists") ? t("env.example.exists", { file: target.path }) : message);
+      if (message.includes("already exists")) pushWarningToast(t("env.example.exists", { file: target.path }));
+      else pushErrorToast(message);
     } finally {
       setCreating(false);
       rescan();

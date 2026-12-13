@@ -20,7 +20,7 @@ import { openExternalUrl } from "../../lib/tauri/commands";
 import { reportSoon } from "../../state/problemsStore";
 import { useEslintStore } from "../../state/eslintStore";
 import { translate } from "../../state/languageStore";
-import { pushErrorToast, pushSuccessToast } from "../../state/toastStore";
+import { pushErrorToast, pushInfoToast, pushSuccessToast, pushWarningToast } from "../../state/toastStore";
 
 /**
  * The repository's own ESLint in the editor: squiggles, the Problems panel, quick fixes and
@@ -293,8 +293,8 @@ export async function eslintFixAllInModel(
 export async function runEslintFixAll(model: editor.ITextModel): Promise<void> {
   const result = await eslintFixAllInModel(model);
   if (result === "fixed") pushSuccessToast(translate("eslint.fixed"));
-  else if (result === "unchanged") pushSuccessToast(translate("eslint.nothingToFix"));
-  else if (result === "unavailable") pushErrorToast(translate("eslint.unavailable"));
+  else if (result === "unchanged") pushInfoToast(translate("eslint.nothingToFix"));
+  else if (result === "unavailable") pushWarningToast(translate("eslint.unavailable"));
   else if (typeof result === "object") pushErrorToast(translate("eslint.failed", { error: result.error }));
 }
 

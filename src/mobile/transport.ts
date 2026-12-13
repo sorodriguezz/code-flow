@@ -327,6 +327,7 @@ export const MUTATING = new Set([
   "stash_apply",
   "stash_pop",
   "approve_chain_gate",
+  "notification_act",
   "skip_chain_step",
   "retry_chain_step",
   "resume_chain",

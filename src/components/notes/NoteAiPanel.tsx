@@ -9,6 +9,7 @@ import { isCancellation, newRunId, useAiRunStore } from "../../state/aiRunStore"
 import { useNotesStore } from "../../state/notesStore";
 import { notify } from "../../state/notificationStore";
 import { pushErrorToast } from "../../state/toastStore";
+import { viewOnScreen } from "../../lib/notifyOnScreen";
 import { useT } from "../../state/languageStore";
 import { isModClick } from "../../lib/keys";
 import { buttonClass } from "../common/Button";
@@ -142,6 +143,8 @@ export function NoteAiPanel({
           status: "success",
           detail: note.title,
           workspaceId,
+          // Written into the note on screen: the text appearing is the news.
+          seenHere: landed && noteOnScreen(note.id, workspaceId),
         });
       }
     } catch (error) {
@@ -157,7 +160,11 @@ export function NoteAiPanel({
         // the user has walked away from, and the failure is waiting on the note itself when they
         // return. Compared against this store's own workspace rather than a live read of the active
         // one, because they are the same value and this one cannot be half-way through a switch.
-        if (useNotesStore.getState().workspaceId === workspaceId) pushErrorToast(String(error));
+        //
+        // And only one card: the toast when the note is on screen (the row then only records it),
+        // the row's own card when the user has moved on.
+        const seen = noteOnScreen(note.id, workspaceId);
+        if (seen) pushErrorToast(String(error));
         notify({
           source: "notes",
           titleKey: "notifications.noteWriteFailed",
@@ -165,6 +172,7 @@ export function NoteAiPanel({
           status: "error",
           detail: note.title,
           workspaceId,
+          seenHere: seen,
         });
       }
     } finally {
@@ -335,4 +343,10 @@ export function NoteAiPanel({
       <ChatModelPicker task={TASK} liveModel={null} chatActive={false} />
     </FloatingAiWindow>
   );
+}
+
+/** The note is the one open in the Notes view on screen, in the workspace the run belonged to. */
+function noteOnScreen(noteId: string, workspaceId: string | null): boolean {
+  const notes = useNotesStore.getState();
+  return notes.workspaceId === workspaceId && notes.draft?.id === noteId && viewOnScreen("notes");
 }

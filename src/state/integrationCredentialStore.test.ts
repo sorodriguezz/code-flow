@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   settings: new Map<string, string>(),
   settingsListener: undefined as ((event: { payload: { key: string } }) => void) | undefined,
   notify: vi.fn(),
+  resolve: vi.fn(),
   check: vi.fn(),
 }));
 const healthKey = "integration_credential_health";
@@ -26,7 +27,7 @@ vi.mock("../lib/tauri/commands", () => ({
   },
 }));
 vi.mock("../lib/windowIdentity", () => ({ isMainWindow: () => true, WINDOW: { label: "main" } }));
-vi.mock("./notificationStore", () => ({ notify: mocks.notify }));
+vi.mock("./notificationStore", () => ({ notify: mocks.notify, resolveNotification: mocks.resolve }));
 vi.mock("./preferencesStore", () => ({
   usePreferencesStore: { getState: () => ({ mutedNotificationSources: [] }) },
 }));
@@ -51,6 +52,7 @@ beforeEach(() => {
   mocks.settings.set("ado_default_org", account.account);
   mocks.settingsListener = undefined;
   mocks.notify.mockClear();
+  mocks.resolve.mockClear();
   mocks.check.mockReset().mockResolvedValue(answer("valid"));
 });
 
@@ -72,6 +74,9 @@ describe("integration credential monitoring", () => {
       titleKey: "integrations.credential.warningDays",
       params: { provider: "Azure DevOps", account: "acme", days: 3 },
       target: { integration: "azure" },
+      // Needs attention, nothing blocked; the three warnings are one row counting down.
+      status: "warning",
+      key: "credentialExpiring:azure:acme",
     }));
     await vi.advanceTimersByTimeAsync(DAY_MS);
     expect(mocks.notify).toHaveBeenLastCalledWith(expect.objectContaining({ params: expect.objectContaining({ days: 2 }) }));
@@ -97,6 +102,9 @@ describe("integration credential monitoring", () => {
     expect(monitor.useIntegrationCredentialStore.getState().entries["azure:acme"].status).toBe("rejected");
     expect(mocks.notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       titleKey: "integrations.credential.warningRejected",
+      // Blocked until a working one is saved.
+      status: "action",
+      key: "credentialRejected:azure:acme",
     }));
     mocks.check.mockResolvedValue(answer("unavailable"));
     await monitor.recheckIntegrationCredential(account);
@@ -110,6 +118,9 @@ describe("integration credential monitoring", () => {
     expect(monitor.useIntegrationCredentialStore.getState().entries["azure:acme"]).toEqual({
       revision: "replacement", status: "valid",
     });
+    // The replacement works: the row that waited on it is settled.
+    await monitor.recheckIntegrationCredential(account);
+    expect(mocks.resolve).toHaveBeenCalledWith("credentialRejected:azure:acme");
   });
 
   it("prefers the provider's expiration and distinguishes partial access and network failure", async () => {

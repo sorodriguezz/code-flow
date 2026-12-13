@@ -2160,6 +2160,8 @@ pub fn run(conn: &Connection) -> rusqlite::Result<()> {
     crate::links::migrate(conn)?;
     crate::messaging::store::migrate(conn)?;
     crate::observe::store::migrate(conn)?;
+    // «Pósits»: the sticky notes' copy, so they travel with the backup (`postits`).
+    crate::postits::migrate(conn)?;
     Ok(())
 }
 

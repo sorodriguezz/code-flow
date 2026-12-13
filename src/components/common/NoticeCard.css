@@ -1,0 +1,479 @@
+/* The floating notices in every look but «Clásico» (see `NoticeCard.tsx`). Everything is drawn from
+   the theme's own tokens, so each look works on the light themes as well as the dark ones. */
+
+.cf-notice {
+  --cf-notice-tone: var(--cf-text-muted);
+  --cf-notice-surface: var(--cf-toast-fill);
+  --cf-notice-edge: var(--cf-toast-edge);
+  --cf-notice-title: var(--cf-text);
+  --cf-notice-muted: var(--cf-text-muted);
+  --cf-notice-faint: var(--cf-text-faint);
+  --cf-notice-link: var(--cf-accent);
+  --cf-notice-radius: 12px;
+  /* The tone as drawn on this surface; «Invertida» pulls it toward the old surface. */
+  --cf-notice-tone-ink: var(--cf-notice-tone);
+  --cf-notice-title-ink: var(--cf-notice-title);
+  /* A solid icon's glyph: the colour of the surface it was cut out of. */
+  --cf-notice-surface-solid: var(--cf-toast-fill);
+  --cf-notice-pad-y: 12px;
+  --cf-notice-pad-x: 12px;
+  --cf-notice-gap: 10px;
+  --cf-notice-icon: 28px;
+  --cf-notice-title-size: 13.5px;
+  --cf-notice-toast-h: 40px;
+  --cf-notice-shadow: 0 12px 32px -12px var(--cf-toast-shadow);
+  --cf-notice-glow: 0 0 0 0 transparent;
+
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  pointer-events: auto;
+  text-align: left;
+  color: var(--cf-notice-title);
+  background: var(--cf-notice-surface);
+  border: 1px solid var(--cf-notice-edge);
+  border-radius: var(--cf-notice-radius);
+  box-shadow: var(--cf-notice-glow), var(--cf-notice-shadow);
+}
+
+/* `--cf-notice-c-*` is the user's palette (Ajustes › Notificaciones › Apariencia › Colores), set on
+   the document only when it is not the theme's. */
+.cf-notice[data-tone="success"] { --cf-notice-tone: var(--cf-notice-c-success, var(--cf-success)); }
+.cf-notice[data-tone="error"] { --cf-notice-tone: var(--cf-notice-c-error, var(--cf-danger)); }
+.cf-notice[data-tone="warning"] { --cf-notice-tone: var(--cf-notice-c-warning, var(--cf-warning)); }
+.cf-notice[data-tone="info"] { --cf-notice-tone: var(--cf-notice-c-info, var(--cf-text-muted)); }
+.cf-notice[data-tone="action"] { --cf-notice-tone: var(--cf-notice-c-action, var(--cf-accent)); }
+
+.cf-notice[data-activatable="true"] {
+  cursor: pointer;
+}
+
+.cf-notice[data-kind="card"] {
+  width: 340px;
+}
+
+.cf-notice[data-kind="toast"] {
+  width: max-content;
+  max-width: min(460px, calc(100vw - 32px));
+}
+
+/* ---------------------------------- Layout ---------------------------------- */
+
+.cf-notice-row {
+  display: flex;
+  gap: var(--cf-notice-gap);
+  padding: var(--cf-notice-pad-y) max(8px, calc(var(--cf-notice-pad-x) - 2px)) var(--cf-notice-pad-y) var(--cf-notice-pad-x);
+}
+
+.cf-notice[data-kind="toast"] .cf-notice-row {
+  align-items: center;
+  min-height: var(--cf-notice-toast-h);
+  box-sizing: border-box;
+  padding: 0 6px 0 var(--cf-notice-pad-x);
+}
+
+.cf-notice-icon {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--cf-notice-icon);
+  height: var(--cf-notice-icon);
+  border-radius: 8px;
+}
+
+.cf-notice[data-kind="toast"] .cf-notice-icon {
+  width: auto;
+  height: auto;
+  background: none;
+}
+
+.cf-notice-main {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.cf-notice-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.cf-notice-title {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: calc((var(--cf-notice-title-size)) * var(--cf-notice-scale, 1));
+  font-weight: 600;
+  line-height: 18px;
+  color: var(--cf-notice-title-ink);
+}
+
+.cf-notice[data-kind="toast"] .cf-notice-title {
+  padding: calc((var(--cf-notice-toast-h) - 18px) / 2) 0;
+  font-size: calc((var(--cf-notice-title-size) - 0.5px) * var(--cf-notice-scale, 1));
+  font-weight: 500;
+}
+
+.cf-notice-title-btn {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cf-notice-title-btn:focus-visible {
+  outline: 2px solid var(--cf-focus);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.cf-notice-when {
+  flex: none;
+  font-size: calc((11.5px) * var(--cf-notice-scale, 1));
+  color: var(--cf-notice-faint);
+}
+
+.cf-notice-detail {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+  font-size: calc((12.5px) * var(--cf-notice-scale, 1));
+  line-height: 18px;
+  color: var(--cf-notice-muted);
+}
+
+.cf-notice-meta {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+  font-size: calc((11.5px) * var(--cf-notice-scale, 1));
+  line-height: 16px;
+  color: var(--cf-notice-faint);
+}
+
+.cf-notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 5px;
+}
+
+/* A toast's long message, or the tool's own words behind «Ver detalle». Selectable. */
+.cf-notice-toast-body {
+  display: block;
+  max-width: 100%;
+  padding: 0 12px 10px calc(var(--cf-notice-pad-x) + 26px);
+  font-size: calc((12.5px) * var(--cf-notice-scale, 1));
+  line-height: 18px;
+  color: var(--cf-notice-muted);
+  user-select: text;
+}
+
+.cf-notice-close {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--cf-notice-faint);
+  cursor: pointer;
+}
+
+.cf-notice[data-kind="toast"] .cf-notice-close {
+  width: 26px;
+  height: 26px;
+}
+
+.cf-notice-close:hover {
+  color: var(--cf-notice-title);
+  background: color-mix(in oklab, var(--cf-notice-title) 10%, transparent);
+}
+
+/* The buttons a notice carries: its primary in the accent, the rest outlined in its own ink. */
+.cf-notice-btn {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid color-mix(in oklab, var(--cf-notice-title) 22%, transparent);
+  border-radius: 7px;
+  background: color-mix(in oklab, var(--cf-notice-title) 4%, transparent);
+  color: var(--cf-notice-title);
+  font-size: calc((12px) * var(--cf-notice-scale, 1));
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.cf-notice-btn:hover {
+  background: color-mix(in oklab, var(--cf-notice-title) 10%, transparent);
+}
+
+.cf-notice-btn[data-primary="true"] {
+  border-color: transparent;
+  background: var(--cf-accent-fill);
+  color: var(--cf-on-accent);
+}
+
+.cf-notice-btn[data-primary="true"]:hover {
+  opacity: 0.9;
+}
+
+/* A toast's inline action («Deshacer», «Ver detalle»): a word, not a box. */
+.cf-notice-link {
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--cf-notice-link);
+  font-size: calc((12.5px) * var(--cf-notice-scale, 1));
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.cf-notice-link:hover {
+  background: color-mix(in oklab, var(--cf-notice-link) 12%, transparent);
+}
+
+.cf-notice-progress {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  width: 100%;
+  background: var(--cf-notice-tone-ink);
+  opacity: 0.85;
+  transform-origin: left center;
+  animation-name: cf-notice-drain;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+
+@keyframes cf-notice-drain {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+
+/* ---------------------------------- Pieces ---------------------------------- */
+
+/* Each piece the user picks is one attribute, read here on its own, so any combination draws. */
+
+/* Superficie */
+.cf-notice[data-surface="glass"] {
+  --cf-notice-surface: color-mix(in oklab, var(--cf-toast-fill) 58%, transparent);
+  --cf-notice-edge: color-mix(in oklab, var(--cf-text) 12%, transparent);
+  backdrop-filter: blur(16px) saturate(150%);
+  -webkit-backdrop-filter: blur(16px) saturate(150%);
+}
+
+.cf-notice[data-surface="tint"] {
+  --cf-notice-surface: color-mix(in oklab, var(--cf-notice-tone) 13%, var(--cf-toast-fill));
+  --cf-notice-edge: color-mix(in oklab, var(--cf-notice-tone) 38%, transparent);
+}
+
+/* Invertida: the theme's text colour as the surface — light on the dark themes, dark on the light
+   ones. Its ink and tones are pulled toward the old surface so they still read on the new one. */
+.cf-notice[data-surface="inverse"] {
+  --cf-notice-surface: var(--cf-text);
+  --cf-notice-edge: var(--cf-text);
+  --cf-notice-title: var(--cf-toast-fill);
+  --cf-notice-muted: color-mix(in oklab, var(--cf-toast-fill) 72%, var(--cf-text));
+  --cf-notice-faint: color-mix(in oklab, var(--cf-toast-fill) 55%, var(--cf-text));
+  --cf-notice-link: color-mix(in oklab, var(--cf-accent) 70%, var(--cf-toast-fill));
+  --cf-notice-tone-ink: color-mix(in oklab, var(--cf-notice-tone) 72%, var(--cf-toast-fill));
+  --cf-notice-surface-solid: var(--cf-text);
+}
+
+/* Waiting on you outlines itself whatever the surface. */
+.cf-notice[data-tone="action"] {
+  --cf-notice-edge: var(--cf-accent);
+}
+
+/* Acento de color */
+.cf-notice[data-accent="stripe"]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: var(--cf-notice-tone-ink);
+}
+
+.cf-notice[data-accent="stripe"] .cf-notice-row {
+  padding-left: calc(var(--cf-notice-pad-x) + 3px);
+}
+
+.cf-notice[data-accent="border"] {
+  --cf-notice-edge: var(--cf-notice-tone-ink);
+}
+
+.cf-notice[data-accent="glow"] {
+  --cf-notice-glow: 0 0 0 1px color-mix(in oklab, var(--cf-notice-tone-ink) 35%, transparent),
+    0 6px 26px -4px color-mix(in oklab, var(--cf-notice-tone-ink) 45%, transparent);
+}
+
+/* Borde fino (an accent border or a wait draws one regardless) */
+.cf-notice[data-border="off"]:not([data-accent="border"]):not([data-tone="action"]) {
+  border-color: transparent;
+}
+
+/* Ícono */
+.cf-notice-icon {
+  color: var(--cf-notice-tone-ink);
+  background: color-mix(in oklab, var(--cf-notice-tone-ink) 15%, transparent);
+}
+
+.cf-notice[data-icon="solid"] .cf-notice-icon {
+  color: var(--cf-notice-surface-solid);
+  background: var(--cf-notice-tone-ink);
+}
+
+.cf-notice[data-icon="glyph"] .cf-notice-icon {
+  width: 18px;
+  background: none;
+}
+
+.cf-notice[data-kind="toast"][data-icon="soft"] .cf-notice-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: color-mix(in oklab, var(--cf-notice-tone-ink) 15%, transparent);
+}
+
+.cf-notice[data-kind="toast"][data-icon="solid"] .cf-notice-icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--cf-notice-tone-ink);
+}
+
+/* Esquinas */
+.cf-notice[data-radius="square"] { --cf-notice-radius: 4px; }
+.cf-notice[data-radius="soft"] { --cf-notice-radius: 8px; }
+.cf-notice[data-radius="round"] { --cf-notice-radius: 12px; }
+.cf-notice[data-radius="xl"] { --cf-notice-radius: 16px; }
+.cf-notice[data-radius="pill"] { --cf-notice-radius: 22px; }
+.cf-notice[data-kind="toast"][data-radius="pill"] { --cf-notice-radius: 9999px; }
+
+/* A long message under a pill toast would sit outside its rounded ends. */
+.cf-notice[data-kind="toast"][data-radius="pill"]:has(.cf-notice-toast-body) {
+  --cf-notice-radius: 16px;
+}
+
+.cf-notice[data-kind="toast"][data-radius="pill"] .cf-notice-row {
+  padding-left: calc(var(--cf-notice-pad-x) + 4px);
+}
+
+.cf-notice:is([data-radius="xl"], [data-radius="pill"]) .cf-notice-icon {
+  border-radius: 9999px;
+}
+
+.cf-notice[data-radius="square"] .cf-notice-icon {
+  border-radius: 4px;
+}
+
+/* Tamaño */
+.cf-notice[data-density="compact"] {
+  --cf-notice-pad-y: 8px;
+  --cf-notice-pad-x: 10px;
+  --cf-notice-gap: 8px;
+  --cf-notice-icon: 22px;
+  --cf-notice-title-size: 13px;
+  --cf-notice-toast-h: 34px;
+}
+
+.cf-notice[data-density="roomy"] {
+  --cf-notice-pad-y: 16px;
+  --cf-notice-pad-x: 16px;
+  --cf-notice-gap: 12px;
+  --cf-notice-icon: 32px;
+  --cf-notice-title-size: 14.5px;
+  --cf-notice-toast-h: 46px;
+}
+
+.cf-notice[data-density="compact"][data-kind="card"] .cf-notice-title {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Ancho (cards; a toast is as wide as its words) */
+.cf-notice[data-kind="card"][data-width="narrow"] { width: 300px; }
+.cf-notice[data-kind="card"][data-width="wide"] { width: 400px; }
+
+/* Sombra */
+.cf-notice[data-shadow="none"] { --cf-notice-shadow: none; }
+.cf-notice[data-shadow="strong"] { --cf-notice-shadow: 0 20px 44px -10px var(--cf-toast-shadow), 0 4px 12px -4px var(--cf-toast-shadow); }
+
+/* Color del título */
+.cf-notice[data-title="tone"] {
+  --cf-notice-title-ink: var(--cf-notice-tone-ink);
+}
+
+/* Botón cerrar: only while the pointer (or focus) is on the notice. */
+.cf-notice[data-close="hover"] .cf-notice-close {
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+
+.cf-notice[data-close="hover"]:is(:hover, :focus-within) .cf-notice-close {
+  opacity: 1;
+}
+
+/* ------------------------------- «Mazo» peeks ------------------------------- */
+
+/* The edge of a notice tucked behind the newest one: a sliver on the side away from the screen edge. */
+.cf-notice-peek {
+  display: block;
+  flex: none;
+  height: 7px;
+  box-sizing: border-box;
+  pointer-events: auto;
+  background: var(--cf-toast-fill);
+  border: 1px solid var(--cf-toast-edge);
+  opacity: 0.85;
+}
+
+.cf-notice-peek[data-depth="2"] {
+  opacity: 0.5;
+}
+
+.cf-notice-peek[data-edge="bottom"] {
+  border-bottom: 0;
+  border-radius: 10px 10px 0 0;
+  margin-bottom: -12px;
+}
+
+.cf-notice-peek[data-edge="top"] {
+  border-top: 0;
+  border-radius: 0 0 10px 10px;
+  margin-top: -12px;
+}
+
+.cf-notice-peek[data-surface="inverse"] {
+  background: color-mix(in oklab, var(--cf-text) 80%, var(--cf-toast-fill));
+  border-color: transparent;
+}
+
+.cf-notice-peek[data-surface="glass"] {
+  background: color-mix(in oklab, var(--cf-toast-fill) 58%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}

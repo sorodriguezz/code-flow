@@ -18,6 +18,8 @@ import type { CaseKind, CoverageSummary, StoryCases } from "../types/storyTests"
 import { isCancellation, newRunId, useAiRunStore } from "./aiRunStore";
 import { useStoriesStore } from "./storiesStore";
 import { pushErrorToast } from "./toastStore";
+import { notify, type NotificationInput } from "./notificationStore";
+import { errorDetail, viewOnScreen } from "../lib/notifyGaps";
 
 /**
  * A story's test cases as its card shows them, and each story's coverage for the collapsed card.
@@ -57,6 +59,28 @@ interface StoryTestsState {
 function without<T>(map: Record<string, T>, key: string): Record<string, T> {
   const { [key]: _gone, ...rest } = map;
   return rest;
+}
+
+/**
+ * How a story's generation or run ended, filed against its batch. Quiet when that batch is the one
+ * open in Historias — its cards already show the result to the person looking.
+ */
+function batchNotice(batchId: string, storyId: string) {
+  return (input: Pick<NotificationInput, "titleKey" | "params" | "status"> & { detail?: string }) => {
+    const stories = useStoriesStore.getState();
+    const batch = stories.batches.find((b) => b.id === batchId);
+    const story = stories.storiesFor(batchId).find((s) => s.id === storyId);
+    const name = story?.title ?? batch?.title;
+    notify({
+      ...input,
+      source: "stories",
+      workspaceId: batch?.workspace_id ?? stories.workspaceId,
+      detail: input.detail ? [name, input.detail].filter(Boolean).join(" — ") : name,
+      target: { view: "stories", storiesMode: "batches", select: { kind: "batch", id: batchId } },
+      key: `storyCases:${storyId}`,
+      seenHere: stories.selectedId === batchId && viewOnScreen("stories"),
+    });
+  };
 }
 
 export const useStoryTestsStore = create<StoryTestsState>((set, get) => {
@@ -107,6 +131,7 @@ export const useStoryTestsStore = create<StoryTestsState>((set, get) => {
     },
 
     generate: async (batchId, storyId) => {
+      const announce = batchNotice(batchId, storyId);
       if (get().generating[storyId]) return;
       const runId = newRunId("story-cases");
       const stories = useStoriesStore.getState();
@@ -120,9 +145,12 @@ export const useStoryTestsStore = create<StoryTestsState>((set, get) => {
       });
       set((s) => ({ generating: { ...s.generating, [storyId]: runId }, generatingSince: { ...s.generatingSince, [storyId]: Date.now() } }));
       try {
-        keep(batchId, await storyCasesGenerate(storyId, runId));
+        const cases = await storyCasesGenerate(storyId, runId);
+        keep(batchId, cases);
+        announce({ titleKey: "notifications.gaps.storyCasesGenerated", params: { count: cases.summary.proposed }, status: "success" });
       } catch (e: unknown) {
-        if (!isCancellation(e)) pushErrorToast(String(e));
+        // A model's run of minutes: filed where it can be followed back to, not an expiring toast.
+        if (!isCancellation(e)) announce({ titleKey: "notifications.gaps.storyCasesGenerateFailed", detail: errorDetail(e), status: "error" });
       } finally {
         useAiRunStore.getState().finish(runId);
         set((s) => ({ generating: without(s.generating, storyId), generatingSince: without(s.generatingSince, storyId) }));
@@ -155,10 +183,14 @@ export const useStoryTestsStore = create<StoryTestsState>((set, get) => {
     run: async (batchId, storyId, caseIds) => {
       if (get().running[storyId]) return;
       set((s) => ({ running: { ...s.running, [storyId]: true } }));
+      const announce = batchNotice(batchId, storyId);
       try {
-        keep(batchId, await storyCasesRun(storyId, caseIds));
+        const cases = await storyCasesRun(storyId, caseIds);
+        keep(batchId, cases);
+        const { passing, failing } = cases.summary;
+        announce({ titleKey: failing > 0 ? "notifications.gaps.storyCasesRunFailing" : "notifications.gaps.storyCasesRunPassed", params: { passing, failing }, status: failing > 0 ? "error" : "success" });
       } catch (e: unknown) {
-        pushErrorToast(String(e));
+        announce({ titleKey: "notifications.gaps.storyCasesRunError", detail: errorDetail(e), status: "error" });
         // What ran before the refusal is kept: the card shows it.
         void get().load(batchId, storyId);
       } finally {

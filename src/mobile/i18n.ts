@@ -422,6 +422,11 @@ const es = {
   "notices.title": "Notificaciones",
   "notices.unseen": "Notificaciones — hay nuevas",
   "notices.none": "Sin notificaciones.",
+  "notices.needsYou": "Te necesitan",
+  "notices.history": "Historial",
+  "notices.done": "Respondido",
+  "notices.readOnlyHint": "Este teléfono solo puede mirar: responde desde el escritorio.",
+  "notices.desktopOnly": "Se responde en el escritorio.",
 
   // ── Equipos, resumen, límites y solo lectura ────────────────────────────────
   "pair.deviceFallback": "Navegador",
@@ -1021,6 +1026,11 @@ const en: Record<MobileKey, string> = {
   "notices.title": "Notifications",
   "notices.unseen": "Notifications — new ones",
   "notices.none": "No notifications.",
+  "notices.needsYou": "Needs you",
+  "notices.history": "History",
+  "notices.done": "Answered",
+  "notices.readOnlyHint": "This phone can only look: answer from the desktop.",
+  "notices.desktopOnly": "Answered on the desktop.",
 
   // ── Teams, summary, limits and read-only ───────────────────────────────────
   "pair.deviceFallback": "Browser",

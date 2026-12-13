@@ -251,7 +251,10 @@ export type WindowMessage =
    * and the system notification are the main window's, so a row filed in a satellite was silent and
    * never reached the bell (`notificationStore.notify`).
    */
-  | { kind: "notification"; input: NotificationInput };
+  | { kind: "notification"; input: NotificationInput }
+  /** A wait a satellite settled (an approval answered in a chat's own window): the main window's
+   *  bell takes it out of «Te necesitan» (`notificationStore.resolveNotification`). */
+  | { kind: "notification-resolve"; key: string; outcome: "done" | "expired" };
 
 /** What a window that is not the main one asks about a floating conversation or the call. */
 export type FloatAction =

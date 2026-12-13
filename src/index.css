@@ -180,6 +180,7 @@
   --cf-toast-danger: var(--cf-danger);
   --cf-toast-warning: var(--cf-warning);
   --cf-toast-info: var(--cf-accent);
+  --cf-toast-action: var(--cf-accent);
   --cf-sheet-radius: 10px;
   /* The twelve colours an agent can wear (`lib/agents/agentColors.ts`). Fixed hues rather than
      accent-derived ones: they sit side by side in the dock and the org chart, so what they must be

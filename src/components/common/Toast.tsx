@@ -1,24 +1,27 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, Copy, X } from "lucide-react";
+import { Check, ChevronRight, Copy, X } from "lucide-react";
 import { copyErrorDetail } from "../../lib/errorDetail";
 import { useToastStore, type Toast } from "../../state/toastStore";
 import { useT } from "../../state/languageStore";
 import type { TranslationKey } from "../../lib/i18n/translations";
-import { MorphToast, useMorphStack } from "./MorphToast";
+import { MorphToast, MORPH_WIDTH, useMorphStack } from "./MorphToast";
+import { NoticeCard, NoticeMotionBox, NoticePeek, noticeWidth, SwipeBox, useDeckOpen, useDeckSelection, type NoticeProgress } from "./NoticeCard";
 import { NoticeStack, useNoticePlacement } from "./NoticeDock";
 import type { NoticeAlign, NoticeEdge } from "../../state/noticePositionStore";
+import { noticeDuration, piecesFor, useNoticeAppearanceStore, type NoticeAppearance, type NoticePieces } from "../../state/noticeAppearanceStore";
+import { usePresentationActive } from "../../lib/noticePresentation";
 
-/**
- * How long a toast stays: Sileo's six seconds, and eight for an error — the one kind you may need to
- * read twice. Either way the body folds back into the pill two seconds before the end.
+/*
+ * How long a toast stays is the user's «Duración» (`noticeDuration`): by default Sileo's six seconds,
+ * and eight for an error — the one kind you may need to read twice — or until closed when errors are
+ * kept. On the goo card the body folds back into the pill two seconds before the end.
  */
-const DURATION_MS = 6000;
-const DURATION_ERROR_MS = 8000;
 
 const LABEL: Record<Toast["type"], TranslationKey> = {
   error: "toast.error",
   success: "toast.success",
   info: "toast.info",
+  warning: "toast.warning",
 };
 
 /**
@@ -69,8 +72,10 @@ interface ToastGroup {
   ids: string[];
   message: string;
   type: Toast["type"];
-  /** The message *is* the pill — nothing opens below it. */
+  /** The message *is* the pill. */
   fits: boolean;
+  /** The raw text the message rewrote, behind «Ver detalle». A card with one always has a body. */
+  detail?: string;
   raise: number;
   /** Where the most recent raise sits in the store: the newest card is the one that opens. */
   order: number;
@@ -78,12 +83,16 @@ interface ToastGroup {
   lifetimeMs?: number;
 }
 
-export function groupToasts(toasts: readonly Pick<Toast, "id" | "message" | "type" | "action" | "lifetimeMs">[]): ToastGroup[] {
+export function groupToasts(
+  toasts: readonly Pick<Toast, "id" | "message" | "type" | "action" | "lifetimeMs" | "detail">[],
+  { repeats = true }: { repeats?: boolean } = {},
+): ToastGroup[] {
   const byText = new Map<string, ToastGroup>();
   toasts.forEach((toast, order) => {
-    // `type` is one of three plain words, so `type|message` can't collide across types. A toast with an
-    // action is its own group: each one undoes a different thing.
-    const text = toast.action ? `action|${toast.id}` : `${toast.type}|${toast.message}`;
+    // `type` is one of four plain words, so `type|message` can't collide across types. A toast with an
+    // action is its own group: each one undoes a different thing. With «Agrupar repetidos» off,
+    // every toast is.
+    const text = toast.action || !repeats ? `own|${toast.id}` : `${toast.type}|${toast.message}`;
     const group = byText.get(text);
     if (group) {
       group.ids.push(toast.id);
@@ -96,6 +105,7 @@ export function groupToasts(toasts: readonly Pick<Toast, "id" | "message" | "typ
         message: toast.message,
         type: toast.type,
         fits: fitsInPill(toast.message),
+        detail: toast.detail,
         raise: 0,
         order,
         action: toast.action,
@@ -106,13 +116,47 @@ export function groupToasts(toasts: readonly Pick<Toast, "id" | "message" | "typ
   return [...byText.values()];
 }
 
-const durationOf = (group: ToastGroup) => group.lifetimeMs ?? (group.type === "error" ? DURATION_ERROR_MS : DURATION_MS);
+const durationFor = (appearance: Pick<NoticeAppearance, "duration" | "errorsSticky">) => (group: ToastGroup) =>
+  group.lifetimeMs ?? noticeDuration(appearance, group.type);
+
+/** Whether the card has anything to open below the pill: a message too long for it, or a detail. */
+const opensOf = (group: ToastGroup) => !group.fits || (group.detail !== undefined && !group.action);
+
+/**
+ * «Ver detalle»: the tool's own words, folded under the plain sentence. Selectable, since it is what
+ * gets pasted into an issue.
+ */
+function DetailDisclosure({ detail }: { detail: string }) {
+  const t = useT();
+  const [shown, setShown] = useState(false);
+  return (
+    <span className="mt-1.5 block">
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          setShown((v) => !v);
+        }}
+        aria-expanded={shown}
+        className="inline-flex items-center gap-1 text-[12px] opacity-70 hover:opacity-100"
+      >
+        <ChevronRight size={12} strokeWidth={2.5} className={shown ? "rotate-90 transition-transform" : "transition-transform"} />
+        {shown ? t("toast.hideDetail") : t("toast.showDetail")}
+      </button>
+      {shown && (
+        <span className="mt-1 block max-h-32 select-text overflow-y-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-4 opacity-80">
+          {detail}
+        </span>
+      )}
+    </span>
+  );
+}
 
 /**
  * «Copiar detalle» on an error card: classifies and copies on click only. A separate button from the
  * card's own action (stopPropagation), so it can never trigger an undo-style `toast.action`.
  */
-function CopyDetailButton({ message }: { message: string }) {
+function CopyDetailButton({ message, className = "cf-morph-close" }: { message: string; className?: string }) {
   const t = useT();
   const [done, setDone] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -133,7 +177,7 @@ function CopyDetailButton({ message }: { message: string }) {
       }}
       aria-label={label}
       title={label}
-      className="cf-morph-close"
+      className={className}
     >
       {done ? <Check size={12} strokeWidth={2.5} /> : <Copy size={12} strokeWidth={2.5} />}
     </button>
@@ -148,17 +192,29 @@ function ToastCard({
   onDismiss,
   align,
   edge,
+  externalMotion,
+  plainTitle,
+  closeAlways,
+  duration,
+  bare,
 }: {
   align: NoticeAlign;
   edge: NoticeEdge;
   group: ToastGroup;
+  duration: number;
+  /** Presentation mode: no raw detail under the message. */
+  bare?: boolean;
   leaving: boolean;
   open: boolean;
   onHoverChange: (hovering: boolean) => void;
   onDismiss: () => void;
+  externalMotion?: boolean;
+  plainTitle?: boolean;
+  closeAlways?: boolean;
 }) {
   const t = useT();
   const { fits } = group;
+  const detail = group.action || bare ? undefined : group.detail;
 
   return (
     <MorphToast
@@ -166,16 +222,21 @@ function ToastCard({
       title={group.action ? `${group.message} · ${group.action.label}` : fits ? group.message : t(LABEL[group.type])}
       titleKey={group.action ? `${group.message}|${group.action.label}` : fits ? group.message : group.type}
       body={
-        fits ? undefined : (
-          // Selectable: an error is often something to paste somewhere.
-          <span className="block max-h-40 select-text overflow-y-auto whitespace-pre-wrap break-words">
-            {group.message}
-          </span>
+        fits && !detail ? undefined : (
+          <>
+            {!fits && (
+              // Selectable: an error is often something to paste somewhere.
+              <span className="block max-h-40 select-text overflow-y-auto whitespace-pre-wrap break-words">
+                {group.message}
+              </span>
+            )}
+            {detail && <DetailDisclosure detail={detail} />}
+          </>
         )
       }
       align={align}
       edge={edge}
-      duration={durationOf(group)}
+      duration={duration}
       raise={group.raise}
       canExpand={open}
       leaving={leaving}
@@ -191,9 +252,12 @@ function ToastCard({
           : undefined
       }
       activateLabel={group.action?.label}
+      externalMotion={externalMotion}
+      plainTitle={plainTitle}
+      closeAlways={closeAlways}
       trailing={
         <>
-          {group.type === "error" && <CopyDetailButton message={group.message} />}
+          {(group.type === "error" || group.type === "warning") && <CopyDetailButton message={group.detail ?? group.message} />}
           <button
             type="button"
             onClick={onDismiss}
@@ -209,38 +273,168 @@ function ToastCard({
   );
 }
 
+/**
+ * A toast drawn from the user's pieces (any shape but the goo card): one row, as wide as its words. A message too long for a row
+ * wraps under the icon instead of hiding behind a label; the raw detail and the undo stay one click
+ * away, and nothing folds while it is up.
+ */
+function PlainToast({
+  group,
+  pieces,
+  progress,
+  onHoverChange,
+  onDismiss,
+  bare,
+}: {
+  group: ToastGroup;
+  pieces: NoticePieces;
+  progress: NoticeProgress | null;
+  onHoverChange: (hovering: boolean) => void;
+  onDismiss: () => void;
+  bare?: boolean;
+}) {
+  const t = useT();
+  const repeats = group.ids.length;
+  const detail = group.action || bare ? undefined : group.detail;
+  return (
+    <NoticeCard
+      kind="toast"
+      pieces={pieces}
+      tone={group.type}
+      title={
+        <span data-notice-select className="select-text whitespace-pre-wrap">
+          {repeats > 1 ? `${group.message} ×${repeats}` : group.message}
+        </span>
+      }
+      body={detail ? <DetailDisclosure detail={detail} /> : undefined}
+      actions={
+        group.action ? (
+          <button
+            type="button"
+            className="cf-notice-link"
+            onClick={() => {
+              group.action?.run();
+              onDismiss();
+            }}
+          >
+            {group.action.label}
+          </button>
+        ) : undefined
+      }
+      extra={
+        group.type === "error" || group.type === "warning" ? (
+          <CopyDetailButton message={group.detail ?? group.message} className="cf-notice-close" />
+        ) : undefined
+      }
+      onDismiss={onDismiss}
+      closeLabel={t("common.close")}
+      urgent={group.type === "error"}
+      progress={progress}
+      onHoverChange={onHoverChange}
+    />
+  );
+}
+
 export function ToastContainer() {
   const toasts = useToastStore((s) => s.toasts);
   const dismiss = useToastStore((s) => s.dismissToast);
-  const groups = useMemo(() => groupToasts(toasts), [toasts]);
+  const appearance = useNoticeAppearanceStore();
+  const { motion, speed, grouping, progress, groupRepeats, maxVisible, swipe } = appearance;
+  const groups = useMemo(() => groupToasts(toasts, { repeats: groupRepeats }), [toasts, groupRepeats]);
   const placement = useNoticePlacement("toasts");
+  const bare = usePresentationActive();
+  const durationOf = durationFor(appearance);
+  const pieces = piecesFor(appearance, "toasts");
+
+  // «Cuántos a la vez»: past it, the oldest leaves early — one that undoes something last, since
+  // its undo goes with it.
+  useEffect(() => {
+    if (groups.length <= maxVisible) return;
+    const overflow = groups.length - maxVisible;
+    const order = [...groups.filter((group) => !group.action), ...groups.filter((group) => group.action)];
+    order.slice(0, overflow).forEach((group) => group.ids.forEach(dismiss));
+  }, [groups, maxVisible, dismiss]);
+
   const stack = useMorphStack(groups, {
     keyOf: (group) => group.key,
     orderOf: (group) => group.order,
-    opensOf: (group) => !group.fits,
+    opensOf,
     durationOf,
     raiseOf: (group) => group.raise,
     onExpire: (group) => group.ids.forEach(dismiss),
   });
+  const [peekHovered, setPeekHovered] = useState(false);
+  const deckOpen = useDeckOpen(stack.paused || peekHovered);
+  const deck = useDeckSelection(stack.entries, grouping === "deck" && !deckOpen, () => false);
 
   if (stack.entries.length === 0) return null;
 
   // Newest nearest the edge (the status bar, by default); the ones before it are pushed away and
-  // fold to pills.
+  // fold to pills. In «Mazo» the older ones only peek out behind the newest.
   return (
     <NoticeStack kind="toasts" placement={placement}>
-      {stack.entries.map(({ key, item, leaving }) => (
-        <ToastCard
-          key={key}
-          align={placement.align}
+      {Array.from({ length: Math.min(2, deck.behind) }, (_, i) => (
+        <NoticePeek
+          key={`peek-${i}`}
+          pieces={pieces}
+          depth={(Math.min(2, deck.behind) - i) as 1 | 2}
           edge={placement.edge}
-          group={item}
-          leaving={leaving}
-          open={stack.openKey === key}
-          onHoverChange={stack.hoverChange(key)}
-          onDismiss={() => item.ids.forEach(dismiss)}
+          width={noticeWidth(pieces, "toast", MORPH_WIDTH)}
+          onHoverChange={setPeekHovered}
         />
       ))}
+      {deck.shown.map(({ key, item, leaving }) => {
+        const onDismiss = () => item.ids.forEach(dismiss);
+        const onSwipe = swipe ? onDismiss : undefined;
+        // By importance, an error or a warning may wear pieces of its own.
+        const own = piecesFor(appearance, "toasts", item.type);
+        const duration = durationOf(item);
+        if (own.shape === "goo") {
+          const card = (
+            <ToastCard
+              key={key}
+              align={placement.align}
+              edge={placement.edge}
+              group={item}
+              leaving={leaving}
+              open={stack.openKey === key}
+              onHoverChange={stack.hoverChange(key)}
+              onDismiss={onDismiss}
+              externalMotion={motion !== "unfold"}
+              plainTitle={!own.titleTone}
+              closeAlways={own.close === "always"}
+              duration={duration}
+              bare={bare}
+            />
+          );
+          if (motion === "unfold") {
+            return onSwipe ? (
+              <SwipeBox key={key} onSwipe={leaving ? undefined : onSwipe}>
+                {card}
+              </SwipeBox>
+            ) : (
+              card
+            );
+          }
+          return (
+            <NoticeMotionBox key={key} motion={motion} speed={speed} edge={placement.edge} align={placement.align} leaving={leaving} collapse={false} onSwipe={onSwipe}>
+              {card}
+            </NoticeMotionBox>
+          );
+        }
+        return (
+          <NoticeMotionBox key={key} motion={motion} speed={speed} edge={placement.edge} align={placement.align} leaving={leaving} collapse onSwipe={onSwipe}>
+            <PlainToast
+              group={item}
+              pieces={own}
+              progress={progress ? { duration, paused: stack.paused, cycle: `${stack.cycle}:${item.raise}` } : null}
+              onHoverChange={stack.hoverChange(key)}
+              onDismiss={onDismiss}
+              bare={bare}
+            />
+          </NoticeMotionBox>
+        );
+      })}
     </NoticeStack>
   );
 }
