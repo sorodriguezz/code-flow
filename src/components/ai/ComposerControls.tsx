@@ -10,7 +10,7 @@ import { SubagentsPicker } from "../chat/SubagentsPicker";
 import type { ChatPermissions } from "../../lib/chatPermissions";
 import type { ChatSubagents } from "../../lib/chatSubagents";
 import { useT } from "../../state/languageStore";
-import { COMPOSER_CHIP_LABEL } from "../chat/composerChip";
+import { COMPOSER_CHIP_LABEL, COMPOSER_ICON, composerTrigger } from "../chat/composerChip";
 
 /**
  * The row under a panel chat's box: how the turn will run — the engine, its reasoning, the answer's
@@ -87,13 +87,9 @@ export function ComposerControls({
           aria-pressed={planMode}
           aria-label={t("assistant.planMode")}
           title={t("assistant.planModeHint")}
-          className={`flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] ${
-            planMode
-              ? "bg-[color-mix(in_oklab,var(--cf-accent)_14%,transparent)] text-[var(--cf-accent)]"
-              : "text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)]"
-          }`}
+          className={composerTrigger(planMode)}
         >
-          <ListChecks size={13} />
+          <ListChecks {...COMPOSER_ICON} />
           <span className={COMPOSER_CHIP_LABEL}>{t("assistant.planMode")}</span>
         </button>
         {/* Restringido (destructive things ask) or Completo (nothing asks) — `lib/chatPermissions`. */}

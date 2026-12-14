@@ -4,7 +4,7 @@ import type { TranslationKey } from "../../lib/i18n/translations";
 import type { ChatPermissions } from "../../lib/chatPermissions";
 import { useT } from "../../state/languageStore";
 import { ComposerMenu } from "./ComposerMenu";
-import { COMPOSER_CHIP_LABEL } from "./composerChip";
+import { COMPOSER_CHIP_LABEL, COMPOSER_ICON, composerTrigger } from "./composerChip";
 
 const OPTIONS: ChatPermissions[] = ["restricted", "full"];
 
@@ -64,13 +64,9 @@ export function PermissionsPicker({
         aria-label={`${t("assistant.permissions.title")}: ${t(LABEL[value])}`}
         aria-haspopup="menu"
         aria-expanded={open}
-        className={`flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
-          full && !planMode
-            ? "bg-[color-mix(in_oklab,var(--cf-warning)_14%,transparent)] text-[var(--cf-warning)]"
-            : "text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)]"
-        }`}
+        className={composerTrigger(open, true, full && !planMode)}
       >
-        <Icon size={13} />
+        <Icon {...COMPOSER_ICON} />
         {/* The label gives way when the panel is narrow, like «Plan»'s: the icon and title stay. */}
         <span className={COMPOSER_CHIP_LABEL}>{t(LABEL[value])}</span>
       </button>

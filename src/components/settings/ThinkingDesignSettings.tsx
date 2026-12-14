@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Check } from "lucide-react";
+import { Checkbox } from "../common/Checkbox";
 import { ThinkingOrb } from "../common/ThinkingOrb";
 import { Segmented } from "../common/Segmented";
 import { THINKING_DESIGNS, type ThinkingDesign } from "../../lib/thinkingDesigns";
@@ -46,6 +47,8 @@ const PREVIEWS: Record<PreviewState, ThinkingActivity> = {
   failed: { failed: true },
 };
 
+const ACCESSORIES_LABEL = "settings.thinkingAccessories";
+
 const PREVIEW_LABELS: Record<PreviewState, TranslationKey> = {
   think: "settings.thinkingState.think",
   read: "settings.thinkingState.read",
@@ -62,6 +65,8 @@ export function ThinkingDesignSettings() {
   const t = useT();
   const design = useThinkingDesignStore((s) => s.design);
   const setDesign = useThinkingDesignStore((s) => s.setDesign);
+  const accessories = useThinkingDesignStore((s) => s.accessories);
+  const setAccessories = useThinkingDesignStore((s) => s.setAccessories);
   const [finishing, setFinishing] = useState<ThinkingDesign | null>(null);
   const [preview, setPreview] = useState<PreviewState>("think");
   /** Per tile, how many times an ending has been replayed: the orb is keyed by it, and a fresh mount
@@ -75,6 +80,10 @@ export function ThinkingDesignSettings() {
 
   return (
     <div className="@container">
+      <label className="mb-3 flex w-fit cursor-pointer items-center gap-2 text-[13px] text-[var(--cf-text)]">
+        <Checkbox checked={accessories} onChange={setAccessories} />
+        {t(ACCESSORIES_LABEL)}
+      </label>
       <div className="mb-2.5 overflow-x-auto p-0.5">
         <Segmented
           size="sm"
@@ -115,7 +124,7 @@ export function ThinkingDesignSettings() {
                   : "shadow-[0_0_0_1px_var(--cf-border-strong)] hover:bg-[var(--cf-hover)]"
               }`}
             >
-              <span aria-hidden className="flex h-[76px] items-center justify-center rounded-md bg-[var(--cf-sunken)]">
+              <span aria-hidden className="cf-thinking-preview flex h-[76px] items-center justify-center rounded-md bg-[var(--cf-sunken)]">
                 <ThinkingOrb
                   key={replays[id] ?? 0}
                   size="lg"

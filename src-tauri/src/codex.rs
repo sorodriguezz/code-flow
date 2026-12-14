@@ -653,19 +653,29 @@ fn model_from_preamble(stderr: &str) -> Option<String> {
 /// reply is just stdout. Mirrors the other engines' error/quota contract.
 fn interpret_output(success: bool, status_label: &str, stdout: &str, stderr: &str) -> Result<AiRun, String> {
     if !success {
+        // With `--json` stdout is the whole run — every command and every file it read — so it is
+        // read for a limit only through its failure event. Matching the raw stream made any run that
+        // had read text about limits (this repository has plenty) a "limit", and its notice printed
+        // the entire event stream as the provider's words.
+        let events = parse_events(stdout);
+        let failure = events.as_ref().and_then(|events| events.error.clone());
         if quota_signal(stderr) {
             return Err(format!("{QUOTA_MARKER}{}", stderr.trim()));
         }
-        if quota_signal(stdout) {
+        if let Some(reason) = failure.as_deref().filter(|reason| quota_signal(reason)) {
+            return Err(format!("{QUOTA_MARKER}{reason}"));
+        }
+        if events.is_none() && quota_signal(stdout) {
             return Err(format!("{QUOTA_MARKER}{}", stdout.trim()));
         }
         // With `--json` the reason a turn failed is an event on stdout, and stderr holds only the
         // banner `codex exec` prints when stdin is piped. Taking stderr first showed that banner —
         // "Reading additional input from stdin..." — as the error, and hid the server's answer (a
         // model this CLI version may not use, say) one stream over.
-        let failure = parse_events(stdout).and_then(|events| events.error);
         let stderr = without_stdin_banner(stderr);
-        let detail = [failure.as_deref().unwrap_or(""), stderr.trim(), stdout.trim()]
+        // An event stream is never the detail: it is the run, not a reason.
+        let raw = if events.is_some() { "" } else { stdout.trim() };
+        let detail = [failure.as_deref().unwrap_or(""), stderr.trim(), raw]
             .into_iter()
             .find(|s| !s.is_empty())
             .unwrap_or("sin salida en stdout ni stderr");
@@ -1037,6 +1047,32 @@ mod tests {
         assert_eq!(error_text("stream disconnected"), "stream disconnected");
         let err = interpret_output(false, "exit status: 1", "", "Reading additional input from stdin...\nauth expired").unwrap_err();
         assert_eq!(err, "codex exited with an error (exit status: 1): auth expired");
+    }
+
+    /// The limit notice carries the failure event's sentence, never the run's event stream.
+    #[test]
+    fn a_limit_in_the_event_stream_reports_only_its_reason() {
+        let stdout = concat!(
+            r#"{"type":"thread.started","thread_id":"t1"}"#, "\n",
+            r#"{"type":"item.completed","item":{"type":"command_execution","aggregated_output":"const x = 1;"}}"#, "\n",
+            r#"{"type":"turn.failed","error":{"message":"You've hit your usage limit. Try again in 3 hours."}}"#, "\n",
+        );
+        let err = interpret_output(false, "exit status: 1", stdout, "").unwrap_err();
+        assert_eq!(err, format!("{QUOTA_MARKER}You've hit your usage limit. Try again in 3 hours."));
+    }
+
+    /// A file the run read that talks about limits is not the provider refusing.
+    #[test]
+    fn limit_words_in_tool_output_are_not_a_limit() {
+        let stdout = concat!(
+            r#"{"type":"item.completed","item":{"type":"command_execution","aggregated_output":"\"You've hit your usage limit\""}}"#, "\n",
+            r#"{"type":"turn.failed","error":{"message":"stream disconnected"}}"#, "\n",
+        );
+        let err = interpret_output(false, "exit status: 1", stdout, "").unwrap_err();
+        assert_eq!(err, "codex exited with an error (exit status: 1): stream disconnected");
+        let silent = r#"{"type":"item.completed","item":{"type":"command_execution","aggregated_output":"usage limit"}}"#;
+        let err = interpret_output(false, "exit status: 1", silent, "").unwrap_err();
+        assert_eq!(err, "codex exited with an error (exit status: 1): sin salida en stdout ni stderr");
     }
 
     #[test]

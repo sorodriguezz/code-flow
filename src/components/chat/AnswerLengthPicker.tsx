@@ -3,7 +3,7 @@ import type { TranslationKey } from "../../lib/i18n/translations";
 import { useT } from "../../state/languageStore";
 import { motionOff } from "../../lib/motion";
 import { ComposerMenu } from "./ComposerMenu";
-import { COMPOSER_CHIP_LABEL } from "./composerChip";
+import { AnswerLengthIcon, COMPOSER_CHIP_LABEL, COMPOSER_ICON, composerTrigger } from "./composerChip";
 import { useAnswerLengthStore, type AnswerLength } from "../../state/answerLengthStore";
 
 const LABEL: Record<AnswerLength, TranslationKey> = {
@@ -68,8 +68,7 @@ const at = (index: number): string => `calc(8px + (100% - 16px) * ${index / (STO
  * The user's pick of three proposals (2026-12-14), a sibling of the reasoning dial: a miniature page
  * takes the shape of the answer, a ruler of three stops carries a thumb that can be dragged, and
  * Automatic is the round button beside it — as the dial's middle is the CLI's own setting. While
- * Automatic is on, the page runs through the shapes it may take. The trigger's three lines take the
- * length too. Motion is CSS (`.cf-length-*` in `index.css`), off under reduced motion.
+ * Automatic is on, the page runs through the shapes it may take.
  */
 export function AnswerLengthPicker({ compact = false, disabled }: { compact?: boolean; disabled?: boolean }) {
   const t = useT();
@@ -118,16 +117,9 @@ export function AnswerLengthPicker({ compact = false, disabled }: { compact?: bo
         title={t("chat.length.title")}
         aria-label={t("chat.length.title")}
         aria-expanded={open}
-        data-set={length !== "normal" ? "true" : undefined}
-        className={`cf-length-trigger flex ${compact ? "h-6 px-1.5 text-[11px]" : "h-[26px] px-2 text-[12px]"} items-center gap-1 rounded-md transition-colors hover:bg-[var(--cf-hover)] disabled:cursor-not-allowed disabled:opacity-40 ${
-          open ? "bg-[var(--cf-accent-soft)]" : ""
-        }`}
+        className={composerTrigger(open, compact)}
       >
-        <span className="cf-length-glyph" data-v={length} aria-hidden>
-          <i />
-          <i />
-          <i />
-        </span>
+        <AnswerLengthIcon {...COMPOSER_ICON} />
         {length !== "normal" && <span className={COMPOSER_CHIP_LABEL}>{t(LABEL[length])}</span>}
       </button>
 

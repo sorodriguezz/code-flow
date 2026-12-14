@@ -16,6 +16,22 @@ Cómo usarlo:
   y el workflow deja un aviso.
 -->
 
+## 3.0.18
+
+### ✨ Nuevo
+
+- **Los Pensamientos usan objetos según lo que hacen.** Tus 21 diseños se mantienen intactos, ahora con un objeto que muestra su actividad: una bombilla al pensar, un libro que pasa páginas al leer, un portátil al trabajar, un cuaderno con lápiz que escribe renglón por renglón, un micrófono al hablar, audífonos al escuchar, una almohada en pausa, un sello al terminar y un documento roto ante un error. El micrófono y los audífonos siguen el volumen de la voz. Vienen desactivados: actívalos en Ajustes › Pensamiento › «Mostrar accesorios». En las marcas pequeñas no aparecen.
+
+### 🚀 Mejorado
+
+- **Los controles bajo el cuadro del chat tienen un estilo uniforme.** Razonamiento, largo de la respuesta, Plan, permisos, subagentes y el medidor de contexto usan iconos del mismo tamaño y se resaltan de la misma forma al abrirlos o activarlos.
+- **El botón «ir a lo último» del chat ya no es transparente.** Tiene un fondo sólido, por lo que no se mezcla con el texto o el código que pasa por detrás.
+- **El dial de razonamiento ya no resalta «CLI».** Cuando no eliges un nivel y decide la configuración del CLI, el centro del dial y la palabra «CLI» se ven en gris. El color queda solo para los niveles que eliges.
+
+### 🐛 Corregido
+
+- **El aviso de límite de Codex muestra solo el motivo.** Al llegar al límite de uso de Codex, el aviso mostraba todo el registro de la ejecución: comandos, archivos leídos y eventos. Ahora muestra solo la frase del proveedor y cuándo puedes volver a usarlo. Además, una ejecución de Codex que falla por otro motivo ya no se toma como límite de uso solo porque leyó un archivo que habla de límites.
+
 ## 3.0.17
 
 ### ✨ Nuevo

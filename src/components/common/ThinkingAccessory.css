@@ -1,0 +1,100 @@
+.cf-orb[data-accessory] > :is(.cf-orb-canvas, .cf-orb-cue) {
+  scale: .75;
+  translate: 0 -7.8125%;
+  transition: scale .18s ease, translate .18s ease;
+}
+.cf-orb:is([data-accessory="bulb"], [data-accessory="headphones"]) > :is(.cf-orb-canvas, .cf-orb-cue) {
+  translate: 0;
+}
+.cf-thinking-preview .cf-orb[data-accessory] {
+  scale: 1.45;
+}
+.cf-accessory {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  filter: drop-shadow(0 calc(var(--cf-orb-size) * .02) calc(var(--cf-orb-size) * .025) #100c284d);
+}
+.cf-orb-md .cf-paper-detail {
+  display: none;
+}
+.cf-orb-md .cf-accessory {
+  filter: none;
+}
+.cf-mic-waves {
+  transform-box: fill-box;
+  transform-origin: center;
+  transform: scaleY(calc(.35 + var(--cf-orb-voice, .5) * .85));
+}
+.cf-ear-waves {
+  transform-origin: 0 0;
+  transform: scaleX(calc(1.1 - var(--cf-orb-listen, .5) * .15));
+  opacity: calc(.4 + var(--cf-orb-listen, .5) * .6);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .cf-idea { animation: cf-idea-bob 4.8s ease-in-out infinite; }
+  .cf-idea-rays { animation: cf-idea-light 4.8s ease-in-out infinite; }
+  .cf-book-page { animation: cf-turn-page 4.8s ease-in-out infinite; transform-origin: 0 0; }
+  .cf-laptop-screen { animation: cf-lid-open .62s ease-out both; transform-origin: 0 7px; }
+  .cf-code-lines { stroke-dasharray: 1; animation: cf-type-code 2.4s linear infinite; }
+  .cf-key-light { animation: cf-key-press .92s steps(1) infinite; }
+  .cf-pillow { transform-origin: 0 12px; animation: cf-rest-pillow 6s ease-in-out infinite; }
+  .cf-sleep-sign { animation: cf-rest-sign 3s ease-out infinite; }
+  .cf-stamp { animation: cf-press-stamp .7s ease-in-out both; }
+  .cf-imprint { animation: cf-stamp-ink .35s steps(1) both; }
+  .cf-paper-tear { stroke-dasharray: 1; animation: cf-tear .38s ease-in both; }
+  .cf-alert { transform-origin: 11px 8px; animation: cf-alert-pop .32s .28s ease-out both; }
+}
+@keyframes cf-idea-bob {
+  50% { transform: translateY(-2px); filter: brightness(1.2); }
+}
+@keyframes cf-idea-light {
+  0%, 100% { opacity: .25; transform: scale(.8); }
+  50%, 70% { opacity: 1; transform: scale(1); }
+}
+@keyframes cf-turn-page {
+  0%, 67% { transform: matrix(1,0,0,1,0,0); }
+  80% { transform: matrix(.07,-.74,0,1,0,0); }
+  81% { transform: matrix(-.07,-.74,0,1,0,0); }
+  96%, 100% { transform: matrix(-1,0,0,1,0,0); }
+}
+@keyframes cf-lid-open {
+  from { transform: scaleY(.08); }
+  to { transform: scaleY(1); }
+}
+@keyframes cf-type-code {
+  0% { stroke-dashoffset: 1; }
+  82%, 100% { stroke-dashoffset: 0; }
+}
+@keyframes cf-key-press {
+  25% { transform: translate(15px, 2px); }
+  50% { transform: translate(6px, 0); }
+  75% { transform: translate(21px, 2px); }
+}
+@keyframes cf-rest-pillow {
+  50% { transform: scale(1.035, .9); }
+}
+@keyframes cf-rest-sign {
+  from { transform: translate(-2px, 4px); opacity: 0; }
+  35% { opacity: 1; }
+  to { transform: translate(5px, -10px); opacity: 0; }
+}
+@keyframes cf-press-stamp {
+  0%, 100% { transform: translate(6px,-2px); }
+  50%, 58% { transform: translate(0,5px); }
+}
+@keyframes cf-stamp-ink {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes cf-tear {
+  from { stroke-dashoffset: 1; }
+  to { stroke-dashoffset: 0; }
+}
+@keyframes cf-alert-pop {
+  from { transform: scale(.01); opacity: 0; }
+  70% { transform: scale(1.12); }
+  to { transform: scale(1); opacity: 1; }
+}

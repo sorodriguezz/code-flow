@@ -4810,6 +4810,7 @@ export const es = {
   "settings.searchTermsSound": "tono, ping, timbre, volumen, audio, campana, pitido, notificación",
   "settings.thinkingTitle": "Pensamiento",
   "settings.thinkingFinishHint": "Pasa el puntero para ver cómo termina",
+  "settings.thinkingAccessories": "Mostrar accesorios",
   "settings.thinkingPreview": "Estado de la vista previa",
   "settings.thinkingState.think": "Pensando",
   "settings.thinkingState.read": "Leyendo",

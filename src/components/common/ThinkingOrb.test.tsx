@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ThinkingActivity } from "../../lib/thinking/activity";
 import { ThinkingOrb } from "./ThinkingOrb";
 import {
   DEFAULT_THINKING_DESIGN,
@@ -18,7 +19,7 @@ const css = readFileSync(new URL("../../index.css", import.meta.url), "utf8");
 
 // The setting, stood in for. A static render reads a zustand store's *initial* state (its server
 // snapshot), so `setState` could never show here whether the orb follows the store.
-const setting = vi.hoisted(() => ({ design: "sphere" }));
+const setting = vi.hoisted(() => ({ design: "sphere", accessories: true }));
 const EXPECTED_DESIGN_COUNT = 21;
 const VOICED_DESIGNS = ["orb", "walle", "axolotl", "wave", "baymax", "r2d2", "calcifer", "cloud", "bulb", "alien", "nutcracker"];
 const CHARACTER_SUCCESSORS = [
@@ -28,7 +29,7 @@ const PROTOTYPE_KEYS = ["__proto__", "constructor", "toString"];
 const SUCCESSOR_TEST = "migrates the saved %s selection to %s";
 const UNKNOWN_KEY_TEST = "rejects the inherited key %s";
 vi.mock("../../state/thinkingDesignStore", () => ({
-  useThinkingDesignStore: (select: (state: { design: string }) => unknown) => select(setting),
+  useThinkingDesignStore: (select: (state: typeof setting) => unknown) => select(setting),
 }));
 
 /**
@@ -47,6 +48,55 @@ function partClasses(markup: string): string[] {
 
 afterEach(() => {
   setting.design = DEFAULT_THINKING_DESIGN;
+  setting.accessories = true;
+});
+
+const PREVIEW_CASES: [ThinkingActivity, string][] = [
+  [{ phase: "think" }, "bulb"],
+  [{ phase: "read" }, "book"],
+  [{ phase: "edit" }, "laptop"],
+  [{ phase: "write" }, "notebook"],
+  [{ phase: "speak" }, "microphone"],
+  [{ phase: "listen" }, "headphones"],
+  [{ quiet: true, phase: "think" }, "pillow"],
+  [{ done: true, quiet: true }, "stamp"],
+  [{ failed: true, done: true }, "document"],
+];
+const ACCESSORY_CLASS = 'class="cf-accessory"';
+const ACCESSORY_TEST = "adds the %s activity layer (%s) without replacing the selected design";
+const HIDDEN_TEST = "omits props for small marks, unknown activity, stops and the stored opt-out";
+const WRITE_ACTIVITY: ThinkingActivity = { phase: "write" };
+const STOP_ACTIVITY: ThinkingActivity = { phase: "read", stopping: true };
+const ACCESSORY_SUITE = "Thinking accessories";
+
+describe(ACCESSORY_SUITE, () => {
+  it.each(PREVIEW_CASES)(ACCESSORY_TEST, (activity, accessory) => {
+    const attribute = `data-accessory="${accessory}"`;
+    for (const { id } of THINKING_DESIGNS) {
+      const element = <ThinkingOrb design={id} activity={activity} size="lg" />;
+      const markup = renderToStaticMarkup(element);
+      const marker = `cf-orb--${id}`;
+      expect(markup).toContain(marker);
+      expect(markup).toContain(attribute);
+      expect(markup).toContain(ACCESSORY_CLASS);
+    }
+  });
+
+  it(HIDDEN_TEST, () => {
+    const marks = [
+      <ThinkingOrb size="sm" activity={WRITE_ACTIVITY} />,
+      <ThinkingOrb />,
+      <ThinkingOrb activity={STOP_ACTIVITY} />,
+    ];
+    for (const mark of marks) {
+      const markup = renderToStaticMarkup(mark);
+      expect(markup).not.toContain(ACCESSORY_CLASS);
+    }
+    setting.accessories = false;
+    const disabled = <ThinkingOrb size="hero" activity={WRITE_ACTIVITY} />;
+    const markup = renderToStaticMarkup(disabled);
+    expect(markup).not.toContain(ACCESSORY_CLASS);
+  });
 });
 
 describe("ThinkingOrb", () => {

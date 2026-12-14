@@ -17,6 +17,8 @@ import { createBulb } from "../../lib/thinking/bulb";
 import { createAlien } from "../../lib/thinking/alien";
 import { createCalcifer, createWalle, createBaymax, createR2d2 } from "../../lib/thinking/cinema";
 import { createNutcracker } from "../../lib/thinking/nutcracker";
+import { accessoryFor } from "../../lib/thinking/accessories";
+import { ThinkingAccessory } from "./ThinkingAccessory";
 import { useThinkingDesignStore } from "../../state/thinkingDesignStore";
 import { voiceLevel } from "../../lib/thinking/voice";
 import { listenLevel } from "../../lib/thinking/listen";
@@ -77,6 +79,8 @@ export function ThinkingOrb({
 }) {
   const chosen = useThinkingDesignStore((s) => s.design);
   const look = design ?? chosen;
+  const accessories = useThinkingDesignStore((s) => s.accessories);
+  const accessory = accessories ? accessoryFor(activity, size) : undefined;
   const state = thinkingState(activity);
   const kind = thinkingDesignKind(look);
   const css = kind === "css";
@@ -90,7 +94,7 @@ export function ThinkingOrb({
   // to a CSS variable on the shared ticker (visible marks only), so nothing re-renders. While a CSS
   // design listens it is handed the microphone's level the same way, which its own listening look
   // reads; the canvas designs read it themselves.
-  const level = speaking ? "voice" : listening && css ? "listen" : null;
+  const level = speaking ? "voice" : listening && (css || accessory) ? "listen" : null;
   useEffect(() => {
     const el = ref.current;
     if (!level || !el) return;
@@ -157,6 +161,7 @@ export function ThinkingOrb({
     <span
       ref={ref}
       className={`cf-orb cf-orb-${size} cf-orb--${look}${speaking ? " cf-orb--speaking" : ""}`}
+      data-accessory={accessory}
       data-state={state === "run" ? undefined : state}
       // Only where it is read, and only while running: the canvas designs take the phase itself.
       data-phase={css && state === "run" && activity?.phase ? phaseGroup(activity.phase) : undefined}
@@ -181,6 +186,7 @@ export function ThinkingOrb({
           {PARTS[look]}
         </span>
       )}
+      {accessory && <ThinkingAccessory key={accessory} design={look} accessory={accessory} />}
     </span>
   );
 }

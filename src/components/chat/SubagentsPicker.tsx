@@ -14,7 +14,7 @@ import { modelOptionsFor } from "../settings/modelPicker";
 import { MODELS_MAX_AGE_MS, useAiModelsStore } from "../../state/aiModelsStore";
 import { useT } from "../../state/languageStore";
 import { ComposerMenu } from "./ComposerMenu";
-import { COMPOSER_CHIP_LABEL } from "./composerChip";
+import { COMPOSER_CHIP_LABEL, COMPOSER_ICON, composerTrigger } from "./composerChip";
 
 const ALIAS_LABEL: Record<(typeof CLAUDE_SUBAGENT_MODELS)[number], string> = {
   haiku: "Haiku",
@@ -82,13 +82,9 @@ export function SubagentsPicker({
         aria-label={`${t("assistant.subagents.title")}: ${summary || unchosen}`}
         aria-haspopup="dialog"
         aria-expanded={open}
-        className={`flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] transition-colors ${
-          chosen
-            ? "bg-[color-mix(in_oklab,var(--cf-accent)_14%,transparent)] text-[var(--cf-accent)]"
-            : "text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)]"
-        }`}
+        className={composerTrigger(open || chosen)}
       >
-        <Network size={13} />
+        <Network {...COMPOSER_ICON} />
         <span className={COMPOSER_CHIP_LABEL}>{summary || t("assistant.subagents.title")}</span>
       </button>
 

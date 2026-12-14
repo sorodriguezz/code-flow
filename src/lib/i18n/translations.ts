@@ -4847,6 +4847,7 @@ const en = {
   "settings.searchTermsSound": "tone, ping, chime, volume, audio, bell, beep, notification",
   "settings.thinkingTitle": "Thinking",
   "settings.thinkingFinishHint": "Point at it to see how it finishes",
+  "settings.thinkingAccessories": "Show accessories",
   "settings.thinkingPreview": "Preview state",
   "settings.thinkingState.think": "Thinking",
   "settings.thinkingState.read": "Reading",

@@ -12,6 +12,7 @@ import { useT } from "../../state/languageStore";
 import { usePreferencesStore } from "../../state/preferencesStore";
 import { useChatPinsStore } from "../../state/chatPinsStore";
 import { SentTurnDialog } from "./SentTurnDialog";
+import { COMPOSER_ICON, composerTrigger } from "./composerChip";
 
 /** What the meter is drawn from. Assembled by `ChatView`, which is the only place that has both
  *  the conversation row and its transcript. */
@@ -62,7 +63,7 @@ function Ring({ fraction, tone }: { fraction: number; tone: string }) {
   const r = 5;
   const circumference = 2 * Math.PI * r;
   return (
-    <svg width="13" height="13" viewBox="0 0 14 14" className="shrink-0">
+    <svg width={COMPOSER_ICON.size} height={COMPOSER_ICON.size} viewBox="0 0 14 14" className="shrink-0">
       <circle cx="7" cy="7" r={r} fill="none" strokeWidth="2" className="stroke-current opacity-20" />
       <circle
         cx="7"
@@ -170,6 +171,7 @@ export function ContextMeter({ reading }: { reading: ContextReading }) {
       : fraction < CONTEXT_FULL_AT
         ? "var(--cf-warning)"
         : "var(--cf-danger)";
+  const ringTone = fraction !== null && fraction >= CONTEXT_WARN_AT ? tone : "currentColor";
   const count = formatTokens(reading.tokens, locale);
   // A measurement from an earlier turn is an approximation of this one, and wears the same `~` an
   // estimate does: whatever has been said since it was taken is not in it.
@@ -200,18 +202,16 @@ export function ContextMeter({ reading }: { reading: ContextReading }) {
         onClick={toggle}
         title={t("chat.contextTitle")}
         aria-expanded={open}
-        className={`flex h-[26px] items-center gap-1 rounded-md px-2 text-[11px] tabular-nums transition-colors hover:bg-[var(--cf-hover)] ${
-          open ? "text-[var(--cf-accent)]" : "text-[var(--cf-text-muted)] hover:text-[var(--cf-text)]"
-        }`}
+        className={`${composerTrigger(open)} tabular-nums`}
       >
         {reading.compacting ? (
-          <Loader2 size={12} className="shrink-0 animate-spin" />
+          <Loader2 {...COMPOSER_ICON} className="shrink-0 animate-spin" />
         ) : fraction === null ? (
           // No window, no ring. The icon still says "this is about size" without drawing a
           // proportion nobody can stand behind.
-          <Gauge size={12} className="shrink-0" />
+          <Gauge {...COMPOSER_ICON} className="shrink-0" />
         ) : (
-          <Ring fraction={fraction} tone={tone} />
+          <Ring fraction={fraction} tone={ringTone} />
         )}
         {shown}
       </button>

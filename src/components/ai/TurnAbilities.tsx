@@ -6,6 +6,7 @@ import { agentTransportKey, getSetting } from "../../lib/tauri/commands";
 import { turnAbilities, type TurnAbilityState } from "../../lib/turnAbilities";
 import type { ChatPermissions } from "../../lib/chatPermissions";
 import { useT } from "../../state/languageStore";
+import { COMPOSER_ICON } from "../chat/composerChip";
 
 const STATE_LABEL = { yes: "turnCan.state.yes", limited: "turnCan.state.limited", no: "turnCan.state.no" } as const;
 
@@ -87,7 +88,7 @@ export function TurnAbilities({
           open ? "text-[var(--cf-accent)]" : "text-[var(--cf-text-muted)] hover:text-[var(--cf-text)]"
         }`}
       >
-        <CircleHelp size={13} />
+        <CircleHelp {...COMPOSER_ICON} />
       </button>
 
       {open && (

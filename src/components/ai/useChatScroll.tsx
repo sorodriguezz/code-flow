@@ -95,7 +95,7 @@ export function JumpToLatest({
       onClick={onJump}
       title={label}
       aria-label={label}
-      className={`absolute bottom-full left-1/2 z-10 mb-2 flex h-8 -translate-x-1/2 items-center justify-center rounded-full border border-[var(--cf-border)] bg-[var(--cf-surface-raised)] text-[var(--cf-text)] shadow-[var(--cf-shadow)] transition-colors hover:bg-[var(--cf-hover)] ${
+      className={`absolute bottom-full left-1/2 z-10 mb-2 flex h-8 -translate-x-1/2 items-center justify-center rounded-full border border-[var(--cf-border)] cf-jump-latest text-[var(--cf-text)] shadow-[var(--cf-shadow)] transition-colors ${
         working ? "px-3" : "w-8"
       }`}
     >

@@ -702,6 +702,15 @@ pre {
   }
 }
 
+.cf-jump-latest {
+  --cf-jump-base: var(--cf-surface-raised-solid, var(--cf-surface-raised));
+  background-color: var(--cf-jump-base);
+}
+.cf-jump-latest:is(:hover, :focus-visible) {
+  background-color: color-mix(in oklab, var(--cf-jump-base) 90%, var(--cf-text));
+  border-color: var(--cf-border-strong);
+}
+
 .cf-bounce-dot {
   animation: cf-bounce 1s ease-in-out infinite;
 }
@@ -6211,10 +6220,6 @@ svg[data-cf-zooming] .cf-dbml-glow-stand-in { visibility: visible; }
    in the accent with a spring, the thumb glows brighter the higher the step and pulses at the top,
    the name rolls in. The ends of the arc settle without the bounce (`data-end`): a spring past an
    end swung the needle off the arc. Only transforms, dash offsets and opacity move. */
-.cf-effort-trigger { color: var(--cf-text-muted); }
-.cf-effort-trigger:hover { color: var(--cf-text); }
-.cf-effort-trigger[data-set] { color: var(--cf-accent); }
-.cf-effort-mini { transition: stroke-dashoffset .5s cubic-bezier(.2, .9, .3, 1); }
 .cf-effort-pop { animation: cf-effort-in .34s cubic-bezier(.2, 1.3, .4, 1) both; box-shadow: var(--cf-shadow), 0 0 0 1px color-mix(in oklab, var(--cf-accent) 20%, transparent); }
 .cf-effort-dial { --cf-effort-ease: cubic-bezier(.3, 1.45, .45, 1); cursor: pointer; border-radius: 12px; }
 .cf-effort-dial[data-end] { --cf-effort-ease: cubic-bezier(.2, .9, .3, 1); }
@@ -6236,17 +6241,19 @@ svg[data-cf-zooming] .cf-dbml-glow-stand-in { visibility: visible; }
 .cf-effort-ping { position: absolute; left: 50%; top: 50%; width: 20px; height: 20px; border-radius: 50%; border: 2px solid var(--cf-accent); translate: -50% -50%; opacity: 0; animation: cf-effort-ping 1.4s ease-out infinite; }
 .cf-effort-dot { position: absolute; width: 5px; height: 5px; border-radius: 50%; translate: -50% -50%; background: var(--cf-border-strong); pointer-events: none; transition: background .3s; }
 .cf-effort-dot[data-lit] { background: color-mix(in oklab, var(--cf-text) 80%, transparent); }
-.cf-effort-dot[data-cli][data-on] { background: var(--cf-accent); }
+/* «CLI» means nothing was chosen: lit in the text color, never the accent the levels use. */
+.cf-effort-dot[data-cli][data-on] { background: var(--cf-text); }
 .cf-effort-label { position: absolute; translate: -50% -50%; padding: 3px 5px; border-radius: 6px; font-size: 11.5px; white-space: nowrap; color: var(--cf-text-muted); transition: color .25s; }
 .cf-effort-label:hover { color: var(--cf-text); background: var(--cf-hover); }
 .cf-effort-label[data-on] { color: var(--cf-accent); font-weight: 600; }
+.cf-effort-label[data-cli][data-on] { color: var(--cf-text); }
 .cf-effort-hub {
   position: absolute; translate: -50% -50%; border-radius: 50%; display: grid; place-items: center;
   background: var(--cf-surface); border: 1.5px solid var(--cf-border-strong); color: var(--cf-text-muted);
   box-shadow: 0 6px 18px -6px rgb(0 0 0 / .6); transition: background .3s, border-color .3s, color .3s;
 }
 .cf-effort-hub:hover { color: var(--cf-text); }
-.cf-effort-hub[data-on] { background: color-mix(in oklab, var(--cf-accent) 20%, var(--cf-surface)); border-color: var(--cf-accent); color: var(--cf-accent); }
+.cf-effort-hub[data-on] { background: var(--cf-surface-raised); border-color: var(--cf-text-faint); color: var(--cf-text); }
 .cf-effort-hub:focus-visible { outline: 2px solid var(--cf-accent); outline-offset: 2px; }
 .cf-effort-name { animation: cf-effort-name .36s cubic-bezier(.2, 1.35, .4, 1) both; }
 @keyframes cf-effort-in { from { opacity: 0; transform: translateY(10px) scale(.92); } to { opacity: 1; transform: none; } }
@@ -6254,30 +6261,9 @@ svg[data-cf-zooming] .cf-dbml-glow-stand-in { visibility: visible; }
 @keyframes cf-effort-name { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) {
   .cf-effort-pop, .cf-effort-name, .cf-effort-ping { animation: none; }
-  .cf-effort-arc, .cf-effort-arm, .cf-effort-thumb, .cf-effort-mini { transition: none; }
+  .cf-effort-arc, .cf-effort-arm, .cf-effort-thumb { transition: none; }
 }
 
-/* The answer length (`AnswerLengthPicker`): the user's pick of three proposals, 2026-12-14, a
-   sibling of the reasoning dial. A miniature page takes the answer's shape, line by line with a
-   stagger; a ruler of three stops carries the thumb with the dial's spring; Automatic is the round
-   button beside it. The trigger's three lines take the length too, and breathe in Automatic. */
-.cf-length-trigger { color: var(--cf-text-muted); }
-.cf-length-trigger:hover { color: var(--cf-text); }
-.cf-length-trigger[data-set] .cf-length-glyph { color: var(--cf-accent); }
-.cf-length-glyph { position: relative; width: 14px; height: 12px; flex: none; }
-.cf-length-glyph > i { position: absolute; left: 0; height: 2px; border-radius: 2px; background: currentColor; transition: width .4s cubic-bezier(.3, 1.5, .4, 1), opacity .3s; }
-.cf-length-glyph > i:nth-child(1) { top: 1px; }
-.cf-length-glyph > i:nth-child(2) { top: 5px; }
-.cf-length-glyph > i:nth-child(3) { top: 9px; }
-.cf-length-glyph[data-v="short"] > i:nth-child(1) { width: 9px; }
-.cf-length-glyph[data-v="short"] > i:nth-child(n+2) { width: 0; opacity: 0; }
-.cf-length-glyph[data-v="normal"] > i:nth-child(1) { width: 14px; }
-.cf-length-glyph[data-v="normal"] > i:nth-child(2) { width: 11px; }
-.cf-length-glyph[data-v="normal"] > i:nth-child(3) { width: 6px; }
-.cf-length-glyph[data-v="detailed"] > i { width: 14px; }
-.cf-length-glyph[data-v="auto"] > i { width: 14px; animation: cf-length-breathe 2.4s ease-in-out infinite; }
-.cf-length-glyph[data-v="auto"] > i:nth-child(2) { animation-delay: .2s; }
-.cf-length-glyph[data-v="auto"] > i:nth-child(3) { animation-delay: .4s; }
 .cf-length-pop { animation: cf-effort-in .34s cubic-bezier(.2, 1.3, .4, 1) both; box-shadow: var(--cf-shadow), 0 0 0 1px color-mix(in oklab, var(--cf-accent) 20%, transparent); overflow: visible; }
 .cf-length-page { position: relative; height: 118px; overflow: hidden; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--cf-border); background: var(--cf-surface); }
 .cf-length-page > span {
@@ -6322,7 +6308,6 @@ svg[data-cf-zooming] .cf-dbml-glow-stand-in { visibility: visible; }
 .cf-length-thumb[data-gone] { scale: .2; opacity: 0; }
 .cf-length-ping { position: absolute; inset: -2px; border-radius: 50%; border: 2px solid var(--cf-accent); opacity: 0; animation: cf-length-ping .6s ease-out; }
 @keyframes cf-length-ping { from { scale: .8; opacity: .7; } to { scale: 2.4; opacity: 0; } }
-@keyframes cf-length-breathe { 0%, 100% { width: 5px; } 50% { width: 14px; } }
 /* The sub-agents panel (`SubagentsPicker`): the user's pick of three proposals, 2026-12-14. The main
    agent in the middle, its sub-agents in orbit — as many as run at once — each moved by a spring
    transition of `translate`, so a new count spreads them and «off» pulls them into the middle. The
@@ -6376,6 +6361,6 @@ svg[data-cf-zooming] .cf-dbml-glow-stand-in { visibility: visible; }
   .cf-sub-sat { animation: none !important; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .cf-length-pop, .cf-length-ping, .cf-length-glyph > i { animation: none; }
-  .cf-length-glyph > i, .cf-length-page > span, .cf-length-fill, .cf-length-thumb { transition: none; }
+  .cf-length-pop, .cf-length-ping { animation: none; }
+  .cf-length-page > span, .cf-length-fill, .cf-length-thumb { transition: none; }
 }

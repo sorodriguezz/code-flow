@@ -1,13 +1,19 @@
 import { create } from "zustand";
-import { getSetting, setSetting } from "../lib/tauri/commands";
+import { getSettings, setSetting } from "../lib/tauri/commands";
 import { watchSettings } from "../lib/settingsSync";
 import { DEFAULT_THINKING_DESIGN, storedThinkingDesign, type ThinkingDesign } from "../lib/thinkingDesigns";
 
 const KEY = "ai_thinking_design";
+const ACCESSORIES_KEY = "ai_thinking_accessories";
+const KEYS = [KEY, ACCESSORIES_KEY];
+const OFF = "off";
+const ON = "on";
 
 interface ThinkingDesignState {
   /** How every `ThinkingOrb` in this window is drawn. */
   design: ThinkingDesign;
+  accessories: boolean;
+  setAccessories: (enabled: boolean) => Promise<void>;
   /** Reads the row — at boot, and again when another window writes it. */
   init: () => Promise<void>;
   setDesign: (design: ThinkingDesign) => Promise<void>;
@@ -20,17 +26,23 @@ interface ThinkingDesignState {
  * `ThinkingOrb` subscribes, and the orb sits in two dozen components that should not pull the
  * preferences store's imports (the repository store among them) in behind a glyph.
  */
-export const useThinkingDesignStore = create<ThinkingDesignState>((set, get) => ({
+export const useThinkingDesignStore = create<ThinkingDesignState>((set) => ({
   design: DEFAULT_THINKING_DESIGN,
+  accessories: false,
 
   init: async () => {
-    const stored = await getSetting(KEY).catch(() => undefined);
-    if (stored === undefined) return;
-    // Unset, or an id this release does not know — written by a newer one, or one of the twelve
-    // retired marks an older one offered (reactor, sparkle…): the default. A replaced design reads
-    // as its successor (Estrella → Gato).
-    const design = storedThinkingDesign(stored);
-    if (design !== get().design) set({ design });
+    const stored = await getSettings(KEYS).catch(() => undefined);
+    if (!stored) return;
+    const design = storedThinkingDesign(stored[KEY]);
+    // Off until the user turns them on in Settings.
+    const accessories = stored[ACCESSORIES_KEY] === ON;
+    set({ design, accessories });
+  },
+
+  setAccessories: async (accessories) => {
+    const value = accessories ? ON : OFF;
+    set({ accessories });
+    await setSetting(ACCESSORIES_KEY, value);
   },
 
   setDesign: async (design) => {
@@ -41,4 +53,4 @@ export const useThinkingDesignStore = create<ThinkingDesignState>((set, get) => 
 
 // Picked in Settings, which only the main window has — and every detached window draws orbs too.
 // See `lib/settingsSync`.
-watchSettings([KEY], () => useThinkingDesignStore.getState().init());
+watchSettings(KEYS, () => useThinkingDesignStore.getState().init());

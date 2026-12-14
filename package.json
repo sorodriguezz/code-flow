@@ -1,7 +1,7 @@
 {
   "name": "codeflow",
   "private": true,
-  "version": "3.0.17",
+  "version": "3.0.18",
   "type": "module",
   "packageManager": "pnpm@11.5.0",
   "scripts": {

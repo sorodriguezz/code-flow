@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useShortcutHandlers } from "../../lib/shortcutHandlers";
+import { COMPOSER_ICON } from "../chat/composerChip";
 import { ownsChatKey } from "../chat/chatKeys";
 import { createPortal } from "react-dom";
 import { ArrowLeftRight, Check, ChevronDown, ChevronLeft, ChevronRight, Forward, Loader2, Lock, Settings2 } from "lucide-react";
@@ -493,7 +494,7 @@ export function ChatModelPicker({
             open ? "bg-[var(--cf-hover)] text-[var(--cf-text)]" : "text-[var(--cf-text-muted)]"
           } ${className}`}
         >
-          <ProviderGlyph providerId={active.id} size={13} />
+          <ProviderGlyph providerId={active.id} size={COMPOSER_ICON.size} />
           {/* One line, always: squeezed, the engine's name broke into two ("Claude / Code") and
               doubled the row's height. The model and account give way instead (`truncate`). */}
           <span className="shrink-0 whitespace-nowrap">{activeLabel}</span>

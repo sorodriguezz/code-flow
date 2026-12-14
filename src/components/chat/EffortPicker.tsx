@@ -4,6 +4,7 @@ import { useT } from "../../state/languageStore";
 import { useConversationStore } from "../../state/conversationStore";
 import { useEffortLevels } from "../../lib/useEffortSupport";
 import { EFFORT_HINT, EFFORT_LABEL, NEUTRAL_EFFORTS, fitEffort } from "../../lib/effortLevels";
+import { ReasoningIcon, COMPOSER_ICON, composerTrigger } from "./composerChip";
 
 /**
  * How hard the model should think, per conversation — a dial of the model's own steps.
@@ -156,28 +157,9 @@ export function EffortPicker({
         title={heading}
         aria-label={heading}
         aria-expanded={open}
-        data-set={value ? "true" : undefined}
-        className={`cf-effort-trigger flex ${compact ? "h-6 px-1.5 text-[11px]" : "h-[26px] px-2 text-[12px]"} items-center gap-1.5 rounded-md transition-colors hover:bg-[var(--cf-hover)] disabled:cursor-not-allowed disabled:opacity-40 ${
-          open ? "bg-[var(--cf-accent-soft)]" : ""
-        }`}
+        className={composerTrigger(open, compact)}
       >
-        {value ? (
-          <svg width="15" height="11" viewBox="0 0 32 20" aria-hidden className="shrink-0">
-            <path d="M4 18 A12 12 0 0 1 28 18" fill="none" stroke="var(--cf-border-strong)" strokeWidth="4" strokeLinecap="round" />
-            <path
-              d="M4 18 A12 12 0 0 1 28 18"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="4"
-              strokeLinecap="round"
-              strokeDasharray="38 100"
-              strokeDashoffset={38 * (1 - settled / count)}
-              className="cf-effort-mini"
-            />
-          </svg>
-        ) : (
-          <AiBrain size={13} />
-        )}
+        <ReasoningIcon {...COMPOSER_ICON} />
         {/* The word only when a level was actually chosen. An unchosen control that announces
             "Default" next to the model name is noise in the row that matters most. */}
         {triggerLabel && <span>{triggerLabel}</span>}
@@ -272,6 +254,7 @@ export function EffortPicker({
                 onPointerDown={(e) => e.stopPropagation()}
                 onClick={() => pick(s.at)}
                 data-on={s.at === index ? "true" : undefined}
+                data-cli={s.at === 0 ? "true" : undefined}
                 className="cf-effort-label"
                 style={{ left: s.lx, top: s.ly }}
               >
