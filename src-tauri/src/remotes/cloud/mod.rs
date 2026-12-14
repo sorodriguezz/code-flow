@@ -76,6 +76,29 @@ pub fn http() -> &'static reqwest::Client {
     })
 }
 
+/// What one Azure service answered when the account was checked.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceCheck {
+    /// `blob` | `files` | `queues` | `tables` — the panel's own ids.
+    pub service: String,
+    pub ok: bool,
+    /// How many containers, shares, queues or tables it listed. Meaningful only when `ok`.
+    pub count: usize,
+    /// What the service said when it refused. Empty when it answered.
+    pub error: String,
+}
+
+/// What checking an account found.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudCheck {
+    /// How many things are at the root of every service that answered.
+    pub count: usize,
+    /// Azure: one entry per service, answered or not. Empty for S3, which has one service.
+    pub services: Vec<ServiceCheck>,
+}
+
 /// Does this account answer, with this credential?
 ///
 /// **Why a cloud row needs this at all.** Every other kind proves itself by connecting: a shell
@@ -84,19 +107,49 @@ pub fn http() -> &'static reqwest::Client {
 /// key looked exactly like an empty account, and pressing Connect looked like nothing happening.
 ///
 /// The cheapest request that proves all three things at once (the account exists, the credential
-/// signs, the network reaches it) is the account root: containers on Azure, buckets on S3. It is one
-/// signed GET and it is the same call the panel is about to make anyway.
+/// signs, the network reaches it) is the account root: buckets on S3.
 ///
-/// Returns how many things are at that root, which is what tells an empty account from a working
-/// one — the count is the only part of the answer worth showing when nothing appears in the panel.
-pub async fn check(host_id: &str, spec: &super::RemoteHostSpec) -> Result<usize, String> {
-    // `/blob` rather than `/` for Azure: the account root is a synthesised listing of the two file
-    // services (see [`account`]), which would answer "2" without a single request leaving here.
-    let root = if spec.kind.is_azure() { "/blob" } else { "/" };
-    Ok(super::files::list(host_id, spec, root, &super::files::ListPage::default())
-        .await?
-        .entries
-        .len())
+/// **On Azure, every service is asked, and one answering is enough.** It used to be blob alone, and
+/// a blob 403 failed the whole account — but an account reached over private endpoints often has
+/// them for some services only (Tables and Queues, say, and no blob endpoint at all), and an Entra
+/// role can be scoped to one service. Storage Explorer opens such an account and lets the blob node
+/// fail; so does this. The four listings go out together, so it costs one round trip, and what each
+/// said is returned for the panel to mark the services that refused.
+pub async fn check(host_id: &str, spec: &super::RemoteHostSpec) -> Result<CloudCheck, String> {
+    let page = super::files::ListPage::default();
+    if !spec.kind.is_azure() {
+        let count = super::files::list(host_id, spec, "/", &page).await?.entries.len();
+        return Ok(CloudCheck { count, services: Vec::new() });
+    }
+    let (blob, files, queues, tables) = tokio::join!(
+        async { super::files::list(host_id, spec, "/blob", &page).await.map(|l| l.entries.len()) },
+        async { super::files::list(host_id, spec, "/files", &page).await.map(|l| l.entries.len()) },
+        async { queue::queues(host_id, spec).await.map(|q| q.len()) },
+        async { table::tables(host_id, spec).await.map(|t| t.len()) },
+    );
+    let services: Vec<ServiceCheck> = [("blob", blob), ("files", files), ("queues", queues), ("tables", tables)]
+        .into_iter()
+        .map(|(service, answer)| match answer {
+            Ok(count) => ServiceCheck { service: service.into(), ok: true, count, error: String::new() },
+            Err(error) => ServiceCheck { service: service.into(), ok: false, count: 0, error },
+        })
+        .collect();
+    verdict(services)
+}
+
+/// The account's verdict from its services': working when any answered, and when none did, the
+/// reason — once when they all said the same (a wrong key fails all four alike), per service when
+/// they did not.
+fn verdict(services: Vec<ServiceCheck>) -> Result<CloudCheck, String> {
+    if services.iter().any(|s| s.ok) {
+        let count = services.iter().filter(|s| s.ok).map(|s| s.count).sum();
+        return Ok(CloudCheck { count, services });
+    }
+    let first = services.first().map(|s| s.error.clone()).unwrap_or_default();
+    if services.iter().all(|s| s.error == first) {
+        return Err(first);
+    }
+    Err(services.iter().map(|s| format!("{}: {}", s.service, s.error)).collect::<Vec<_>>().join(" · "))
 }
 
 /// Where a browser path points inside an account.
@@ -345,6 +398,36 @@ pub fn unescape(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn service(name: &str, result: Result<usize, &str>) -> ServiceCheck {
+        match result {
+            Ok(count) => ServiceCheck { service: name.into(), ok: true, count, error: String::new() },
+            Err(error) => ServiceCheck { service: name.into(), ok: false, count: 0, error: error.into() },
+        }
+    }
+
+    /// An account with private endpoints for Tables and Queues only: blob and files refuse, and the
+    /// account still opens — with the refusals kept for the panel.
+    #[test]
+    fn one_service_answering_opens_the_account() {
+        let checked = verdict(vec![
+            service("blob", Err("403 AuthorizationFailure")),
+            service("files", Err("403 AuthorizationFailure")),
+            service("queues", Ok(2)),
+            service("tables", Ok(5)),
+        ])
+        .unwrap();
+        assert_eq!(checked.count, 7);
+        assert!(!checked.services[0].ok && checked.services[0].error.contains("403"));
+    }
+
+    #[test]
+    fn none_answering_says_why_once_when_they_agree() {
+        let same = verdict(["blob", "files", "queues", "tables"].iter().map(|s| service(s, Err("bad key"))).collect());
+        assert_eq!(same.unwrap_err(), "bad key");
+        let mixed = verdict(vec![service("blob", Err("403")), service("files", Err("dns")), service("queues", Err("403")), service("tables", Err("403"))]);
+        assert!(mixed.unwrap_err().starts_with("blob: 403 · files: dns"));
+    }
 
     #[test]
     fn a_forbidden_answer_says_whether_it_was_the_network_or_the_role() {

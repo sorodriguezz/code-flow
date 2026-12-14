@@ -1,92 +1,35 @@
 import { useEffect, useState } from "react";
-import { Download, Pencil, Plus, ShieldAlert, Trash2 } from "lucide-react";
+import { Check, Download, Pencil, Play, Plus, ShieldAlert, Trash2, X } from "lucide-react";
 import {
   mcpApprove,
   mcpDelete,
   mcpImport,
   mcpImportCandidates,
   mcpList,
+  mcpProbe,
   mcpSave,
   type McpImportCandidate,
+  type McpProbe,
   type McpServer,
   type McpServerInput,
 } from "../../lib/tauri/mcpCommands";
+import { REDACTED, joinCommandLine } from "../../lib/mcpConfig";
+import { ago } from "../../lib/relativeAgo";
+import { MCP_PROVIDERS, McpServerForm, ProbeResult, probeFailureTitle } from "./McpServerForm";
 import { pushErrorToast } from "../../state/toastStore";
 import { useWorkspaceStore } from "../../state/workspaceStore";
 import { confirmAction } from "../../state/confirmStore";
-import { useT } from "../../state/languageStore";
+import { useLanguageStore, useT } from "../../state/languageStore";
 import type { TranslationKey } from "../../lib/i18n/translations";
 import { Checkbox } from "../common/Checkbox";
-import { Select } from "../common/Select";
 import { SettingsHeader } from "../api/settingsChrome";
 import { buttonClass } from "../common/Button";
 import { getSetting, setSetting } from "../../lib/tauri/commands";
-import { fieldClass } from "../common/recipes";
 
-/** What a stored secret reads as, and what sending it back means: keep it. */
-const REDACTED = "•••";
-
-/** The engines a declared server can be handed to — the rest take none (see `mcp_registry::supports`). */
-const PROVIDERS: Array<{ id: string; label: string }> = [
-  { id: "claude", label: "Claude" },
-  { id: "codex", label: "Codex" },
-  { id: "grok", label: "Grok" },
-];
-
-interface Draft {
-  id: string | null;
-  scope: "global" | "workspace";
-  name: string;
-  transport: "stdio" | "http" | "sse";
-  command: string;
-  /** One argument per line — an argument with a space in it stays one argument. */
-  args: string;
-  /** `KEY=value` per line; a stored value shows as `KEY=•••`. */
-  env: string;
-  url: string;
-  /** `Name: value` per line. */
-  headers: string;
-  defaultOn: boolean;
-}
-
-const EMPTY: Draft = {
-  id: null,
-  scope: "global",
-  name: "",
-  transport: "stdio",
-  command: "",
-  args: "",
-  env: "",
-  url: "",
-  headers: "",
-  defaultOn: false,
-};
-
-function draftOf(server: McpServer): Draft {
-  return {
-    id: server.id,
-    scope: server.scope,
-    name: server.name,
-    transport: server.transport,
-    command: server.command,
-    args: server.args.join("\n"),
-    env: Object.keys(server.env).map((key) => `${key}=${REDACTED}`).join("\n"),
-    url: server.url,
-    headers: Object.keys(server.headers).map((key) => `${key}: ${REDACTED}`).join("\n"),
-    defaultOn: server.defaultOn,
-  };
-}
-
-function pairs(text: string, separator: "=" | ":"): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const line of text.split("\n")) {
-    const at = line.indexOf(separator);
-    if (at <= 0) continue;
-    const key = line.slice(0, at).trim();
-    const value = line.slice(at + 1).trim();
-    if (key) out[key] = value;
-  }
-  return out;
+/** A probe's result and when it ran, kept for the list while this screen is open. */
+interface ProbeMark {
+  probe: McpProbe;
+  at: number;
 }
 
 /**
@@ -158,8 +101,12 @@ export function McpSettings({ bare = false }: { bare?: boolean } = {}) {
   const t = useT();
   const workspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
   const [servers, setServers] = useState<McpServer[]>([]);
-  const [draft, setDraft] = useState<Draft | null>(null);
-  const [saving, setSaving] = useState(false);
+  /** The server in the form: one of the list, `"new"`, or none. */
+  const [editing, setEditing] = useState<McpServer | "new" | null>(null);
+  const [marks, setMarks] = useState<Record<string, ProbeMark>>({});
+  const [probing, setProbing] = useState<Set<string>>(new Set());
+  const [opened, setOpened] = useState<string | null>(null);
+  const language = useLanguageStore((s) => s.language);
   const [candidates, setCandidates] = useState<McpImportCandidate[] | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
 
@@ -171,7 +118,7 @@ export function McpSettings({ bare = false }: { bare?: boolean } = {}) {
   };
 
   useEffect(() => {
-    setDraft(null);
+    setEditing(null);
     setCandidates(null);
     if (workspaceId) void reload(workspaceId).catch((e: unknown) => pushErrorToast(String(e)));
     else setServers([]);
@@ -205,6 +152,9 @@ export function McpSettings({ bare = false }: { bare?: boolean } = {}) {
         enabled: server.enabled,
         defaultOn: server.defaultOn,
         excluded: server.excluded,
+        // A value that came back readable was marked visible: it stays so.
+        plainEnv: Object.entries(server.env).filter(([, value]) => value !== REDACTED).map(([key]) => key),
+        plainHeaders: Object.entries(server.headers).filter(([, value]) => value !== REDACTED).map(([key]) => key),
         ...patch,
       };
       await mcpSave(input);
@@ -214,32 +164,35 @@ export function McpSettings({ bare = false }: { bare?: boolean } = {}) {
     }
   };
 
-  const save = async () => {
-    if (!draft) return;
-    setSaving(true);
+  /** «Probar» on a saved server: its stored secrets are read on the backend, never sent here. */
+  const probeRow = async (server: McpServer) => {
+    setProbing((prev) => new Set(prev).add(server.id));
     try {
-      const existing = servers.find((s) => s.id === draft.id);
-      await mcpSave({
-        id: draft.id,
-        workspaceId,
-        scope: draft.scope,
-        name: draft.name.trim(),
-        transport: draft.transport,
-        command: draft.command.trim(),
-        args: draft.args.split("\n").map((a) => a.trim()).filter(Boolean),
-        env: pairs(draft.env, "="),
-        url: draft.url.trim(),
-        headers: pairs(draft.headers, ":"),
-        enabled: existing?.enabled ?? true,
-        defaultOn: draft.defaultOn,
-        excluded: existing?.excluded ?? [],
+      const probe = await mcpProbe({
+        id: server.id,
+        workspaceId: server.workspaceId,
+        scope: server.scope,
+        name: server.name,
+        transport: server.transport,
+        command: server.command,
+        args: server.args,
+        env: server.env,
+        url: server.url,
+        headers: server.headers,
+        enabled: server.enabled,
+        defaultOn: server.defaultOn,
+        excluded: server.excluded,
       });
-      setDraft(null);
-      await reload(workspaceId);
+      setMarks((prev) => ({ ...prev, [server.id]: { probe, at: Date.now() } }));
+      if (!probe.ok) setOpened(server.id);
     } catch (e) {
       pushErrorToast(String(e));
     } finally {
-      setSaving(false);
+      setProbing((prev) => {
+        const next = new Set(prev);
+        next.delete(server.id);
+        return next;
+      });
     }
   };
 
@@ -298,7 +251,7 @@ export function McpSettings({ bare = false }: { bare?: boolean } = {}) {
       <BrowserServerToggle />
 
       <div className="mb-3 flex flex-wrap gap-1.5">
-        <button type="button" onClick={() => setDraft({ ...EMPTY })} className={buttonClass({ variant: "primary", size: "sm" })}>
+        <button type="button" onClick={() => setEditing("new")} className={buttonClass({ variant: "primary", size: "sm" })}>
           <Plus size={13} />
           {t("settings.mcpAdd")}
         </button>
@@ -355,174 +308,149 @@ export function McpSettings({ bare = false }: { bare?: boolean } = {}) {
         </div>
       )}
 
-      {draft && (
-        <div className="mb-3 space-y-2 rounded-lg border border-[var(--cf-accent)]/40 p-3">
-          <div className="flex gap-1.5">
-            <input
-              value={draft.name}
-              onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-              placeholder={t("settings.mcpName")}
-              className={fieldClass({ className: "flex-1 font-mono" })}
-            />
-            <div className="w-32">
-              <Select
-                value={draft.transport}
-                onChange={(value) => setDraft({ ...draft, transport: value as Draft["transport"] })}
-                options={[
-                  { value: "stdio", label: "stdio" },
-                  { value: "http", label: "HTTP" },
-                  { value: "sse", label: "SSE" },
-                ]}
-              />
-            </div>
-            <div className="w-40">
-              <Select
-                value={draft.scope}
-                onChange={(value) => setDraft({ ...draft, scope: value as Draft["scope"] })}
-                options={[
-                  { value: "global", label: t("settings.mcpScopeGlobal") },
-                  { value: "workspace", label: t("settings.mcpScopeWorkspace") },
-                ]}
-              />
-            </div>
-          </div>
-          {draft.transport === "stdio" ? (
-            <>
-              <input
-                value={draft.command}
-                onChange={(e) => setDraft({ ...draft, command: e.target.value })}
-                placeholder={t("settings.mcpCommand")}
-                className={fieldClass({ className: "w-full font-mono" })}
-              />
-              <textarea
-                value={draft.args}
-                onChange={(e) => setDraft({ ...draft, args: e.target.value })}
-                placeholder={t("settings.mcpArgs")}
-                rows={3}
-                className={`${fieldClass({ className: "w-full font-mono" })} h-auto py-1.5`}
-              />
-              <textarea
-                value={draft.env}
-                onChange={(e) => setDraft({ ...draft, env: e.target.value })}
-                placeholder={t("settings.mcpEnv")}
-                title={t("settings.mcpSecretsHint")}
-                rows={2}
-                className={`${fieldClass({ className: "w-full font-mono" })} h-auto py-1.5`}
-              />
-            </>
-          ) : (
-            <>
-              <input
-                value={draft.url}
-                onChange={(e) => setDraft({ ...draft, url: e.target.value })}
-                placeholder="https://…"
-                className={fieldClass({ className: "w-full font-mono" })}
-              />
-              <textarea
-                value={draft.headers}
-                onChange={(e) => setDraft({ ...draft, headers: e.target.value })}
-                placeholder={t("settings.mcpHeaders")}
-                title={t("settings.mcpSecretsHint")}
-                rows={2}
-                className={`${fieldClass({ className: "w-full font-mono" })} h-auto py-1.5`}
-              />
-            </>
-          )}
-          <label className="flex w-fit cursor-pointer items-center gap-2 text-[12px] text-[var(--cf-text)]" title={t("settings.mcpDefaultOnHint")}>
-            <Checkbox checked={draft.defaultOn} onChange={(checked) => setDraft({ ...draft, defaultOn: checked })} />
-            {t("settings.mcpDefaultOn")}
-          </label>
-          <div className="flex gap-1.5">
-            <button
-              type="button"
-              disabled={saving || !draft.name.trim()}
-              onClick={() => void save()}
-              className={buttonClass({ variant: "primary", size: "sm" })}
-            >
-              {t("common.save")}
-            </button>
-            <button type="button" onClick={() => setDraft(null)} className={buttonClass({ variant: "ghost", size: "sm" })}>
-              {t("common.cancel")}
-            </button>
-          </div>
-        </div>
+      {editing === "new" && (
+        <McpServerForm
+          key="new"
+          server={null}
+          workspaceId={workspaceId}
+          onCancel={() => setEditing(null)}
+          onSaved={(saved, probe) => {
+            setEditing(null);
+            if (probe && saved[0]) setMarks((prev) => ({ ...prev, [saved[0].id]: { probe, at: Date.now() } }));
+            void reload(workspaceId).catch((e: unknown) => pushErrorToast(String(e)));
+          }}
+        />
       )}
 
       <div className="space-y-2">
-        {servers.map((server) => (
-          <div
-            key={server.id}
-            className={`rounded-lg border p-3 ${server.trusted ? "border-[var(--cf-border)]" : "border-[var(--cf-warning)]/50"}`}
-          >
-            <div className="flex items-center gap-2">
-              <Checkbox checked={server.enabled} onChange={(enabled) => void update(server, { enabled })} />
-              <span className="font-mono text-[13px] font-medium text-[var(--cf-text)]">{server.name}</span>
-              <span className="rounded-full border border-[var(--cf-border)] px-1.5 text-[10.5px] text-[var(--cf-text-muted)]">
-                {server.transport}
-              </span>
-              <span className="rounded-full border border-[var(--cf-border)] px-1.5 text-[10.5px] text-[var(--cf-text-muted)]">
-                {server.scope === "global" ? t("settings.mcpScopeGlobal") : t("settings.mcpScopeWorkspace")}
-              </span>
-              <span className="flex-1" />
-              {!server.trusted && (
+        {servers.map((server) => {
+          if (editing !== null && editing !== "new" && editing.id === server.id) {
+            return (
+              <McpServerForm
+                key={server.id}
+                server={server}
+                workspaceId={workspaceId}
+                onCancel={() => setEditing(null)}
+                onSaved={(saved, probe) => {
+                  setEditing(null);
+                  if (probe && saved[0]) setMarks((prev) => ({ ...prev, [saved[0].id]: { probe, at: Date.now() } }));
+                  void reload(workspaceId).catch((e: unknown) => pushErrorToast(String(e)));
+                }}
+              />
+            );
+          }
+          const mark = marks[server.id];
+          const running = probing.has(server.id);
+          const remote = server.transport !== "stdio";
+          return (
+            <div
+              key={server.id}
+              className={`rounded-lg border p-3 ${server.trusted ? "border-[var(--cf-border)]" : "border-[var(--cf-warning)]/50"}`}
+            >
+              <div className="flex items-center gap-2">
+                <Checkbox checked={server.enabled} onChange={(enabled) => void update(server, { enabled })} />
+                <span className="font-mono text-[13px] font-medium text-[var(--cf-text)]">{server.name}</span>
+                <span className="rounded-full border border-[var(--cf-border)] px-1.5 text-[10.5px] text-[var(--cf-text-muted)]">
+                  {server.transport}
+                </span>
+                <span className="rounded-full border border-[var(--cf-border)] px-1.5 text-[10.5px] text-[var(--cf-text-muted)]">
+                  {server.scope === "global" ? t("settings.mcpScopeGlobal") : t("settings.mcpScopeWorkspace")}
+                </span>
+                <span className="flex-1" />
+                {!server.trusted && (
+                  <button
+                    type="button"
+                    onClick={() => void approve(server)}
+                    title={t("settings.mcpUntrustedHint")}
+                    className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[var(--cf-warning)] hover:bg-[var(--cf-hover)]"
+                  >
+                    <ShieldAlert size={12} />
+                    {t("settings.mcpApprove")}
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => void approve(server)}
-                  title={t("settings.mcpUntrustedHint")}
-                  className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[var(--cf-warning)] hover:bg-[var(--cf-hover)]"
+                  disabled={running}
+                  onClick={() => void probeRow(server)}
+                  title={t("settings.mcpProbeHint")}
+                  className="flex h-6 items-center gap-1 rounded-md px-1.5 text-[11.5px] font-medium text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)] disabled:opacity-60"
                 >
-                  <ShieldAlert size={12} />
-                  {t("settings.mcpApprove")}
+                  {running ? (
+                    <span className="h-3 w-3 animate-spin rounded-full border-2 border-[var(--cf-border-strong)] border-t-[var(--cf-accent)]" />
+                  ) : (
+                    <Play size={11} />
+                  )}
+                  {t("settings.mcpRowProbe")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditing(server)}
+                  aria-label={t("common.edit")}
+                  title={t("common.edit")}
+                  className="flex h-6 w-6 items-center justify-center rounded-md text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)]"
+                >
+                  <Pencil size={12} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void remove(server)}
+                  aria-label={t("common.delete")}
+                  title={t("common.delete")}
+                  className="flex h-6 w-6 items-center justify-center rounded-md text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)] hover:text-[var(--cf-danger)]"
+                >
+                  <Trash2 size={12} />
+                </button>
+              </div>
+              <p className="mt-1 truncate font-mono text-[11.5px] text-[var(--cf-text-muted)]">
+                {server.transport === "stdio" ? joinCommandLine(server.command, server.args) : server.url}
+              </p>
+              {mark && !running && (
+                <button
+                  type="button"
+                  onClick={() => setOpened(opened === server.id ? null : server.id)}
+                  aria-expanded={opened === server.id}
+                  className={`mt-1.5 flex items-center gap-1.5 text-[11.5px] hover:underline ${
+                    mark.probe.ok ? "text-[var(--cf-success)]" : "text-[var(--cf-danger)]"
+                  }`}
+                >
+                  {mark.probe.ok ? <Check size={12} /> : <X size={12} />}
+                  {mark.probe.ok
+                    ? t("settings.mcpRowOk", { count: mark.probe.tools.length, when: ago(mark.at / 1000, language) })
+                    : t("settings.mcpRowFail", { stage: probeFailureTitle(mark.probe, remote, t), when: ago(mark.at / 1000, language) })}
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => setDraft(draftOf(server))}
-                aria-label={t("common.edit")}
-                title={t("common.edit")}
-                className="flex h-6 w-6 items-center justify-center rounded-md text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)]"
-              >
-                <Pencil size={12} />
-              </button>
-              <button
-                type="button"
-                onClick={() => void remove(server)}
-                aria-label={t("common.delete")}
-                title={t("common.delete")}
-                className="flex h-6 w-6 items-center justify-center rounded-md text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)] hover:text-[var(--cf-danger)]"
-              >
-                <Trash2 size={12} />
-              </button>
+              {mark && !running && opened === server.id && (
+                <div className="mt-2 max-w-[560px]">
+                  <ProbeResult probe={mark.probe} remote={remote} allTools onAllTools={() => {}} />
+                </div>
+              )}
+              <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-[var(--cf-text-muted)]">
+                <label className="flex cursor-pointer items-center gap-1.5" title={t("settings.mcpDefaultOnHint")}>
+                  <Checkbox checked={server.defaultOn} onChange={(defaultOn) => void update(server, { defaultOn })} />
+                  {t("settings.mcpDefaultOn")}
+                </label>
+                {MCP_PROVIDERS.map((provider) => {
+                  const handed = !server.excluded.includes(provider.id);
+                  return (
+                    <label key={provider.id} className="flex cursor-pointer items-center gap-1.5">
+                      <Checkbox
+                        checked={handed}
+                        onChange={(checked) =>
+                          void update(server, {
+                            excluded: checked
+                              ? server.excluded.filter((p) => p !== provider.id)
+                              : [...server.excluded, provider.id],
+                          })
+                        }
+                      />
+                      {provider.label}
+                    </label>
+                  );
+                })}
+              </div>
             </div>
-            <p className="mt-1 truncate font-mono text-[11.5px] text-[var(--cf-text-muted)]">
-              {server.transport === "stdio" ? [server.command, ...server.args].join(" ") : server.url}
-            </p>
-            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-[var(--cf-text-muted)]">
-              <label className="flex cursor-pointer items-center gap-1.5" title={t("settings.mcpDefaultOnHint")}>
-                <Checkbox checked={server.defaultOn} onChange={(defaultOn) => void update(server, { defaultOn })} />
-                {t("settings.mcpDefaultOn")}
-              </label>
-              {PROVIDERS.map((provider) => {
-                const handed = !server.excluded.includes(provider.id);
-                return (
-                  <label key={provider.id} className="flex cursor-pointer items-center gap-1.5">
-                    <Checkbox
-                      checked={handed}
-                      onChange={(checked) =>
-                        void update(server, {
-                          excluded: checked
-                            ? server.excluded.filter((p) => p !== provider.id)
-                            : [...server.excluded, provider.id],
-                        })
-                      }
-                    />
-                    {provider.label}
-                  </label>
-                );
-              })}
-            </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
     </section>
   );

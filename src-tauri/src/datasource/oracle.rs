@@ -83,7 +83,9 @@ impl OracleSession {
         let driver = drivers::resolve(config.driver_id())?;
         let bridge = jvm::bridge_for(&driver.jvm).await?;
         let service = database.filter(|d| !d.is_empty()).map(str::to_string).unwrap_or_else(|| config.database.clone());
-        let session_id = format!("{}#oracle#{service}{tag}", config.id);
+        // Unique per open, so a close can never reach a later session of the same name: see
+        // `jvm::unique_session_id`.
+        let session_id = jvm::unique_session_id(&format!("{}#oracle#{service}{tag}", config.id));
 
         let mut request = Map::new();
         request.insert("url".into(), Value::from(jdbc_url(&config)?));
@@ -162,7 +164,7 @@ impl OracleSession {
     }
 
     pub fn is_alive(&self) -> bool {
-        self.bridge.is_alive()
+        self.bridge.holds(&self.session_id)
     }
 
     /// Turns the JDBC connection's autocommit off or back on — how a transaction spanning several

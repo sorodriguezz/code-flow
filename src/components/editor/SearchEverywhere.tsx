@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { loader } from "@monaco-editor/react";
 import type { editor as MonacoEditor } from "monaco-editor";
@@ -61,6 +61,13 @@ const dependencyCache = new Map<string, string[]>();
 /** Recently previewed files' text, so arrowing back and forth reads each file once. */
 const textCache = new Map<string, string>();
 const TEXT_CACHE_MAX = 24;
+/** Their coloured lines too, by file and window: colouring a whole file is the slow part. */
+const htmlCache = new Map<string, string[] | null>();
+/**
+ * How many lines the preview holds around the row's line: the whole file for any ordinary one, so
+ * it can be scrolled for more context, and a window of this many in a huge one.
+ */
+const PREVIEW_LINES = 3000;
 
 /** Session-wide, like the other palettes' toggles: whether the preview pane is up. */
 let previewShown = true;
@@ -904,11 +911,14 @@ const ResultRow = memo(function ResultRow({
 
 /**
  * The file around the row's line, coloured by Monaco's own tokenizer (`colorize`, no editor
- * instance), the line marked. Read once per file (`textCache`), and only after the arrows settle for
- * a moment, so holding ↓ through a list does not read every file on the way.
+ * instance), the line marked and scrolled into view. The pane scrolls, both ways, through the whole
+ * file (up to `PREVIEW_LINES` around the line), for more context than the first screen. Read and
+ * coloured once per file (`textCache`, `htmlCache`), and only after the arrows settle for a moment,
+ * so holding ↓ through a list does not read every file on the way.
  */
 function Preview({ repoPath, path, line, mark, empty }: { repoPath: string; path: string; line: number; mark: boolean; empty: string }) {
-  const [shown, setShown] = useState<{ path: string; start: number; html: string[] | null; plain: string[] } | null>(null);
+  const [shown, setShown] = useState<{ path: string; line: number; start: number; html: string[] | null; plain: string[] } | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     let live = true;
     const timer = setTimeout(async () => {
@@ -924,24 +934,39 @@ function Preview({ repoPath, path, line, mark, empty }: { repoPath: string; path
         if (textCache.size > TEXT_CACHE_MAX) textCache.delete(textCache.keys().next().value as string);
       }
       if (!live) return;
-      const { start, lines } = previewWindow(text, line, 16);
-      let html: string[] | null = null;
-      const monaco = loader.__getMonacoInstance();
-      if (monaco && text) {
-        try {
-          const out: string = await monaco.editor.colorize(lines.join("\n"), languageForPath(path), { tabSize: 2 });
-          html = out.split(/<br\s*\/?>/);
-        } catch {
-          html = null;
+      const { start, lines } = previewWindow(text, line, PREVIEW_LINES / 2);
+      const htmlKey = `${cacheKey}\u0000${start}\u0000${lines.length}`;
+      let html = htmlCache.get(htmlKey);
+      if (html === undefined) {
+        html = null;
+        const monaco = loader.__getMonacoInstance();
+        if (monaco && text) {
+          try {
+            const out: string = await monaco.editor.colorize(lines.join("\n"), languageForPath(path), { tabSize: 2 });
+            html = out.split(/<br\s*\/?>/);
+          } catch {
+            html = null;
+          }
+          htmlCache.set(htmlKey, html);
+          if (htmlCache.size > TEXT_CACHE_MAX) htmlCache.delete(htmlCache.keys().next().value as string);
         }
       }
-      if (live) setShown({ path, start, html, plain: lines });
+      if (live) setShown({ path, line, start, html, plain: lines });
     }, 60);
     return () => {
       live = false;
       clearTimeout(timer);
     };
   }, [repoPath, path, line]);
+
+  // Each new file or line opens with its line a third of the way down, as the first screen did.
+  useLayoutEffect(() => {
+    const box = scrollRef.current;
+    if (!box || !shown) return;
+    const row = box.querySelector<HTMLElement>(`[data-line="${shown.line}"]`);
+    box.scrollLeft = 0;
+    box.scrollTop = row ? Math.max(0, row.offsetTop - box.clientHeight / 3) : 0;
+  }, [shown]);
 
   const name = path.slice(path.lastIndexOf("/") + 1);
   return (
@@ -954,13 +979,15 @@ function Preview({ repoPath, path, line, mark, empty }: { repoPath: string; path
       {!shown || shown.path !== path ? null : shown.plain.length === 0 || (shown.plain.length === 1 && !shown.plain[0]) ? (
         <p className="p-4 text-[12px] text-[var(--cf-text-faint)]">{empty}</p>
       ) : (
-        <div className="cf-se-code min-h-0 flex-1 overflow-hidden py-2 font-mono text-[12px] leading-5">
+        <div ref={scrollRef} className="cf-se-code relative min-h-0 flex-1 overflow-auto py-2 font-mono text-[12px] leading-5">
+          <div className="min-w-full w-max">
           {shown.plain.map((plain, i) => {
             const n = shown.start + i;
             const on = mark && n === line;
             return (
               <div
                 key={n}
+                data-line={n}
                 className={`flex ${on ? "bg-[var(--cf-accent-soft)] shadow-[inset_2px_0_0_var(--cf-accent)]" : ""}`}
               >
                 <span className={`w-11 shrink-0 select-none pr-3 text-right ${on ? "text-[var(--cf-text)]" : "text-[var(--cf-text-faint)]"}`}>{n}</span>
@@ -973,6 +1000,7 @@ function Preview({ repoPath, path, line, mark, empty }: { repoPath: string; path
               </div>
             );
           })}
+          </div>
         </div>
       )}
     </>

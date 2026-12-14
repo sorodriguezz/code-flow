@@ -76,6 +76,11 @@ const CONSUMES = /^(?:remote_queue_receive)$/;
 
 /** Commands that start another model turn or agent run. Each is a bill and an actor of its own, so
  *  a turn does not set them off unasked (2026-11-18). */
+/** «Probar» on an MCP server: it starts the command it is given, and reads a saved server's secrets
+ *  out of the keychain to send to the URL it is given — a model calling it could run anything, or
+ *  post a stored token wherever it liked. The user's button only. */
+const PROBES_WITH_SECRETS = /^mcp_probe$/;
+
 const SPAWNS = /^(?:chat_send|send_chat_message|create_agent_task|codi_order|codi_tell|codi_run_routine|story_cases_generate)$/;
 
 /** What hands a model a credential in all but name — an invitation token, a pairing code, a key's
@@ -273,7 +278,7 @@ const NOUNS = [
 export function riskOf(name) {
   if (WITH_A_YES.test(name)) return "destructive";
   if (OPENED.has(name)) return OPENED.get(name);
-  if (SECRET.test(name) || SELF.test(name) || BROWSER_PLUMBING.test(name) || INVITATION.test(name) || MEMORY_PANE.test(name) || REPOINTS.test(name) || HANDS_OVER.test(name) || PERSONS_VIEW.test(name) || PRIVATE_NOTES.test(name) || EVIDENCE.test(name) || STORY_REVIEW.test(name) || SENT_TURN.test(name) || DOCS_CLICK.test(name) || DATA_FILES_USER.test(name) || HDP_DOORS.test(name)) return "blocked";
+  if (SECRET.test(name) || SELF.test(name) || BROWSER_PLUMBING.test(name) || INVITATION.test(name) || MEMORY_PANE.test(name) || REPOINTS.test(name) || HANDS_OVER.test(name) || PERSONS_VIEW.test(name) || PRIVATE_NOTES.test(name) || EVIDENCE.test(name) || STORY_REVIEW.test(name) || SENT_TURN.test(name) || DOCS_CLICK.test(name) || DATA_FILES_USER.test(name) || HDP_DOORS.test(name) || PROBES_WITH_SECRETS.test(name)) return "blocked";
   if (EXECUTES.test(name) || OUTWARD.test(name) || SPAWNS.test(name) || CONSUMES.test(name) || LISTENS.test(name)) return "destructive";
   if (LOOKS.has(name)) return "read";
   let plain = name;

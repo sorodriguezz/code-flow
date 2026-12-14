@@ -118,6 +118,7 @@ mod harness;
 mod standards;
 // «Diseño»: UI/UX design driven by AI, exported to code and attachable to a repository (`design`).
 mod design;
+mod mcp_probe;
 mod mcp_registry;
 mod model_registry;
 mod lsp;
@@ -1419,6 +1420,7 @@ sharded_invoke_handler! {
         commands::mcp_cmd::mcp_approve,
         commands::mcp_cmd::mcp_import_candidates,
         commands::mcp_cmd::mcp_import,
+        commands::mcp_cmd::mcp_probe,
         commands::chat_cmd::chat_branch_conversation,
         commands::chat_cmd::chat_compact,
         commands::chat_cmd::chat_continue_in_new_thread,

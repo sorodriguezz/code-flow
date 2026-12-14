@@ -2514,8 +2514,9 @@ pub(crate) fn apply_command_path(cmd: &mut Command) {
 }
 
 /// The program [`spawn_once`] starts for `binary` — for the live tests, which build an engine's
-/// command themselves and must find `opencode.cmd` the way a run does.
-#[cfg(test)]
+/// command themselves and must find `opencode.cmd` the way a run does, and for
+/// [`crate::mcp_registry::native_command`], which must know whether an MCP server's `npx` is a
+/// `.cmd` shim on Windows.
 pub(crate) fn resolved_program(binary: &str) -> String {
     resolve_binary(binary, &search_dirs())
 }

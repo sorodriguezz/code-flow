@@ -25,7 +25,7 @@
 //! ([`super::drivers`]). What ships is the bridge itself, a few kilobytes built from
 //! `src-tauri/java/` by `scripts/build-jdbc-bridge.mjs`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -43,6 +43,24 @@ use super::drivers::JvmOptions;
 /// A `tokio` mutex rather than a `std` one because obtaining it spans the spawn, and holding a
 /// blocking lock across `await` would stall the runtime's worker thread.
 static BRIDGES: OnceLock<AsyncMutex<HashMap<JvmOptions, Arc<Bridge>>>> = OnceLock::new();
+
+/// Makes every session's id in the bridge its own, from the name it would otherwise go by.
+///
+/// The bridge files sessions by id, and closing one closes whatever is filed under that id *when
+/// the close arrives*. Ids made only from the connection, database and lane were therefore shared
+/// by successive sessions of the same lane — and by `cf db` and `cf dbschema --database X` on the
+/// same namespace, which are two registry entries but were one bridge id. A model's read that ran
+/// past its limit was dropped and reopened under the same id, and the old session's close, queued
+/// behind the statement it was still finishing, landed on the new one: from then on every question
+/// got "There is no open session" while the explorer, on its own id, stayed connected. A serial
+/// suffix means a close can only ever reach the session that sent it.
+pub fn unique_session_id(name: &str) -> String {
+    static SERIAL: AtomicU64 = AtomicU64::new(1);
+    format!("{name}~{}", SERIAL.fetch_add(1, Ordering::SeqCst))
+}
+
+/// What the bridge answers a request for a session it does not hold. See `JdbcBridge.dispatch`.
+const NO_SESSION: &str = "There is no open session called";
 
 /// Hands back the running bridge for a JVM configuration, starting one if there isn't a usable one.
 pub async fn bridge_for(jvm: &JvmOptions) -> Result<Arc<Bridge>, String> {
@@ -73,6 +91,10 @@ pub struct Bridge {
     alive: Arc<AtomicBool>,
     /// Open sessions. The JVM is asked to exit when this reaches zero.
     sessions: AtomicUsize,
+    /// Sessions the bridge said it does not hold, though this side still has them open. Read by each
+    /// session's `is_alive`, so the registry reconnects instead of handing out a session that can
+    /// only ever answer [`NO_SESSION`].
+    lost: Mutex<HashSet<String>>,
     /// Held so that replacing a dead bridge reaps its process rather than leaving a zombie.
     child: Mutex<tokio::process::Child>,
     /// Which `java` this was started with, so a failure can say *whose* runtime failed — the
@@ -237,6 +259,7 @@ impl Bridge {
             next_id: AtomicU64::new(1),
             alive,
             sessions: AtomicUsize::new(0),
+            lost: Mutex::new(HashSet::new()),
             child: Mutex::new(child),
             java: runtime.java.display().to_string(),
             diagnostics,
@@ -293,9 +316,20 @@ impl Bridge {
         }
 
         match rx.await {
+            Ok(Err(error)) if error.starts_with(NO_SESSION) && !session.is_empty() => {
+                if let Ok(mut lost) = self.lost.lock() {
+                    lost.insert(session.to_string());
+                }
+                Err(error)
+            }
             Ok(answer) => answer,
             Err(_) => Err(self.died()),
         }
+    }
+
+    /// Whether a session is still usable here: the process is running and holds it.
+    pub fn holds(&self, session: &str) -> bool {
+        self.is_alive() && !self.lost.lock().map(|lost| lost.contains(session)).unwrap_or(false)
     }
 
     /// [`BRIDGE_DIED`], with whatever the JVM said on its way out.
@@ -322,6 +356,9 @@ impl Bridge {
     /// Closes one session, and the whole JVM with it when it was the last one.
     pub async fn close_session(&self, session: &str) {
         let _ = self.call("close", session, Map::new()).await;
+        if let Ok(mut lost) = self.lost.lock() {
+            lost.remove(session);
+        }
         // A checked decrement rather than `fetch_sub`: a double close must not wrap the counter
         // around and leave the process running forever. Spelled as a compare-exchange loop because
         // `fetch_update` is deprecated on newer compilers and its replacement, `try_update`, is not
@@ -488,6 +525,17 @@ fn parse_java_release(text: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two sessions opened under the same name — a model's read reopened after its timeout, or
+    /// `cf db` and `cf dbschema --database` on one namespace — must not share a bridge id, or the
+    /// first one's close takes the second one with it.
+    #[test]
+    fn sessions_of_the_same_name_get_ids_of_their_own() {
+        let first = unique_session_id("c1#UAT@ai");
+        let second = unique_session_id("c1#UAT@ai");
+        assert_ne!(first, second);
+        assert!(first.starts_with("c1#UAT@ai~") && second.starts_with("c1#UAT@ai~"));
+    }
 
     /// The version guard is only worth having if it reads the real thing, and every vendor prints
     /// its own wording around the one quoted number.

@@ -26,6 +26,7 @@ import {
   remoteUpdateHost,
   remoteUpdateSnippet,
 } from "../lib/tauri/remoteCommands";
+import type { CloudServiceCheck } from "../lib/tauri/remoteCommands";
 import { closeTerminal, writeTerminal } from "../lib/tauri/commands";
 import { translate } from "./languageStore";
 import { pushErrorToast, pushFailureToast, pushWarningToast, useToastStore } from "./toastStore";
@@ -36,6 +37,7 @@ import { looksSecret } from "../lib/remote/typedLines";
 import { hostKeyTarget } from "../lib/remote/hostKeyTarget";
 import { isNotAsking } from "../lib/remote/transfers";
 import {
+  AZURE_SERVICES,
   defaultHostSpec,
   parseHostSpec,
   serviceOfKind,
@@ -203,6 +205,8 @@ export interface CloudStatus {
   ok: boolean;
   /** How many containers or buckets were at the root. Meaningful only when `ok`. */
   count: number;
+  /** Azure: what each service answered — an account can answer on Tables and refuse Blob. */
+  services: CloudServiceCheck[];
   /** The service's own sentence when it failed. Empty when it worked. */
   error: string;
   /** Epoch milliseconds of the answer — "worked at 14:02", not "works". */
@@ -1085,15 +1089,15 @@ export const useRemoteStore = create<RemoteState>((set, get) => ({
     set((s) => ({
       cloudStatus: {
         ...s.cloudStatus,
-        [hostId]: { checking: true, ok: false, count: 0, error: "", at: Date.now() },
+        [hostId]: { checking: true, ok: false, count: 0, services: s.cloudStatus[hostId]?.services ?? [], error: "", at: Date.now() },
       },
     }));
     try {
-      const count = await remoteCheckCloud(hostId);
+      const { count, services } = await remoteCheckCloud(hostId);
       set((s) => ({
         cloudStatus: {
           ...s.cloudStatus,
-          [hostId]: { checking: false, ok: true, count, error: "", at: Date.now() },
+          [hostId]: { checking: false, ok: true, count, services, error: "", at: Date.now() },
         },
       }));
       return true;
@@ -1104,7 +1108,7 @@ export const useRemoteStore = create<RemoteState>((set, get) => ({
       set((s) => ({
         cloudStatus: {
           ...s.cloudStatus,
-          [hostId]: { checking: false, ok: false, count: 0, error: String(error), at: Date.now() },
+          [hostId]: { checking: false, ok: false, count: 0, services: [], error: String(error), at: Date.now() },
         },
       }));
       return false;
@@ -1116,7 +1120,12 @@ export const useRemoteStore = create<RemoteState>((set, get) => ({
     if (!host) return;
     // A legacy single-service row opens where it used to — an `azure_queue` host lands on Queues —
     // and an account row with nothing asked for opens on Blob, which is what an account usually is.
-    const wanted = service ?? serviceOfKind(parseHostSpec(host).kind);
+    // …unless the check found that service closed on this account (no private endpoint for it, a
+    // role scoped to another): then the first one that answered.
+    const usual = serviceOfKind(parseHostSpec(host).kind);
+    const answered = get().cloudStatus[hostId]?.services ?? [];
+    const closed = answered.some((check) => check.service === usual && !check.ok);
+    const wanted = service ?? (closed ? (AZURE_SERVICES.find((s) => answered.some((c) => c.service === s && c.ok)) ?? usual) : usual);
     const existing = get().tabs.find((tab) => tab.kind === "azure" && tab.hostId === hostId);
     if (existing) {
       set((s) => ({

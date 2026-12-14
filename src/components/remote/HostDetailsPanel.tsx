@@ -29,6 +29,7 @@ import {
   underlineTabClass,
 } from "../common/recipes";
 import {
+  AZURE_SERVICE_LABEL,
   DANGER_ICON_BUTTON,
   HOST_COLORS,
   KindGlyph,
@@ -38,6 +39,7 @@ import {
   kindIcon,
 } from "./remoteChrome";
 import { useOpenPrimary } from "./hostMenu";
+import type { CloudServiceCheck } from "../../lib/tauri/remoteCommands";
 import { useRemoteStore, type RemoteDetailsTab } from "../../state/remoteStore";
 import { useLayoutStore } from "../../state/layoutStore";
 import {
@@ -682,9 +684,9 @@ export function HostDetailsPanel() {
               )}
               <span className="min-w-0 break-words">
                 {cloudStatus.ok
-                  ? t(spec.kind === "s3" ? "remote.cloudOkS3" : "remote.cloudOk", {
-                      n: String(cloudStatus.count),
-                    })
+                  ? spec.kind === "s3"
+                    ? t("remote.cloudOkS3", { n: String(cloudStatus.count) })
+                    : azureVerdict(cloudStatus.services, t)
                   : cloudStatus.error}
               </span>
             </p>
@@ -2173,4 +2175,17 @@ function AdvancedTab({
       </FormRow>
     </div>
   );
+}
+
+/**
+ * What an Azure account's check found, in one line: the services that answered, and — when some did
+ * not — which, and the two usual reasons. An account opened over private endpoints often has them
+ * for some services only, and that is a working account, not a failed one.
+ */
+function azureVerdict(services: CloudServiceCheck[], t: ReturnType<typeof useT>): string {
+  const names = (list: CloudServiceCheck[]) => list.map((check) => t(AZURE_SERVICE_LABEL[check.service])).join(", ");
+  const open = services.filter((check) => check.ok);
+  const closed = services.filter((check) => !check.ok);
+  const answered = t("remote.cloudOkAzure", { services: names(open) });
+  return closed.length === 0 ? answered : `${answered}. ${t("remote.cloudClosedAzure", { services: names(closed) })}`;
 }

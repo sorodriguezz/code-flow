@@ -130,7 +130,9 @@ impl JdbcSession {
         let driver = drivers::resolve(&config.driver_id)?;
         let bridge = jvm::bridge_for(&driver.jvm).await?;
         let url = connection_url(&config, &driver, database)?;
-        let session_id = format!("{}#jdbc#{}{tag}", config.id, database.unwrap_or_default());
+        // Unique per open, so a close can never reach a later session of the same name: see
+        // `jvm::unique_session_id`.
+        let session_id = jvm::unique_session_id(&format!("{}#jdbc#{}{tag}", config.id, database.unwrap_or_default()));
 
         let mut request = Map::new();
         request.insert("url".into(), Value::from(url.clone()));
@@ -201,7 +203,7 @@ impl JdbcSession {
     }
 
     pub fn is_alive(&self) -> bool {
-        self.bridge.is_alive()
+        self.bridge.holds(&self.session_id)
     }
 
     pub fn dialect(&self) -> SqlDialect {

@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
+import { Ban, RotateCw } from "lucide-react";
 import { ObjectBrowser } from "./ObjectBrowser";
 import { QueuePanel } from "./QueuePanel";
 import { TablePanel } from "./TablePanel";
 import { AZURE_SERVICE_ICON, AZURE_SERVICE_LABEL } from "./remoteChrome";
 import { useRemoteStore, type RemoteAzureTab } from "../../state/remoteStore";
 import { useT } from "../../state/languageStore";
+import { buttonClass } from "../common/Button";
 import {
   AZURE_SERVICES,
   azureEndpoint,
@@ -39,7 +41,16 @@ import {
 export function AzureAccountPanel({ tab }: { tab: RemoteAzureTab }) {
   const host = useRemoteStore((s) => s.hosts.find((entry) => entry.id === tab.hostId) ?? null);
   const openAzure = useRemoteStore((s) => s.openAzure);
+  const checkCloud = useRemoteStore((s) => s.checkCloud);
+  const status = useRemoteStore((s) => s.cloudStatus[tab.hostId]);
   const t = useT();
+  // Services the account's check found closed — no private endpoint for them, or a role scoped to
+  // another. Marked on the rail and explained in place of the page, instead of the page's own 403.
+  // «Abrir igual» lifts it for this panel: the check is a snapshot, and a network that changed
+  // since (the VPN came up) deserves a real attempt.
+  const [forced, setForced] = useState<AzureService[]>([]);
+  const closedOf = (service: AzureService) =>
+    forced.includes(service) ? undefined : status?.services.find((check) => check.service === service && !check.ok);
 
   // Which pages have been opened. `service` is on the tab, so a menu entry that opens the account
   // on Queues mounts Queues and nothing else.
@@ -63,6 +74,7 @@ export function AzureAccountPanel({ tab }: { tab: RemoteAzureTab }) {
         {AZURE_SERVICES.map((service) => {
           const Icon = AZURE_SERVICE_ICON[service];
           const active = service === tab.service;
+          const closed = closedOf(service);
           return (
             <button
               key={service}
@@ -72,15 +84,16 @@ export function AzureAccountPanel({ tab }: { tab: RemoteAzureTab }) {
               // The endpoint each page will actually talk to. Cheap to show and the fastest way to
               // catch a suffix typed for the wrong cloud — the request would otherwise fail with a
               // DNS error that names nothing the user typed.
-              title={azureEndpoint(spec, ENDPOINT_OF[service])}
+              title={closed ? `${t("remote.azServiceClosed")} — ${closed.error}` : azureEndpoint(spec, ENDPOINT_OF[service])}
               className={`flex shrink-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-[12px] transition-colors ${
                 active
                   ? "bg-[var(--cf-accent-soft)] text-[var(--cf-accent)]"
                   : "text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)]"
               }`}
             >
-              <Icon size={13} className="shrink-0" />
-              <span className="min-w-0 truncate">{t(AZURE_SERVICE_LABEL[service])}</span>
+              <Icon size={13} className={`shrink-0 ${closed ? "opacity-50" : ""}`} />
+              <span className={`min-w-0 flex-1 truncate ${closed ? "opacity-60" : ""}`}>{t(AZURE_SERVICE_LABEL[service])}</span>
+              {closed && <Ban size={11} className="shrink-0 text-[var(--cf-warning)]" aria-label={t("remote.azServiceClosed")} />}
             </button>
           );
         })}
@@ -92,7 +105,38 @@ export function AzureAccountPanel({ tab }: { tab: RemoteAzureTab }) {
             key={service}
             className={`absolute inset-0 ${service === tab.service ? "" : "hidden"}`}
           >
-            {service === "blob" || service === "files" ? (
+            {closedOf(service) ? (
+              <div className="flex h-full items-center justify-center p-6">
+                <div className="flex max-w-[460px] flex-col gap-2.5 rounded-xl border border-[var(--cf-border)] bg-[var(--cf-surface)] p-5">
+                  <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--cf-text)]">
+                    <Ban size={15} className="shrink-0 text-[var(--cf-warning)]" />
+                    {t("remote.azServiceClosedTitle", { service: t(AZURE_SERVICE_LABEL[service]) })}
+                  </div>
+                  <p className="m-0 text-[12px] leading-relaxed text-[var(--cf-text-muted)]">{t("remote.azServiceClosedHint")}</p>
+                  <p className="m-0 break-words rounded-md border border-[var(--cf-border)] bg-[var(--cf-sunken)] px-2.5 py-2 font-mono text-[11px] leading-relaxed text-[var(--cf-text)]">
+                    {closedOf(service)!.error}
+                  </p>
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      disabled={status?.checking}
+                      onClick={() => void checkCloud(tab.hostId)}
+                      className={buttonClass({ size: "sm" })}
+                    >
+                      <RotateCw size={12} className={status?.checking ? "animate-spin" : ""} />
+                      {t("remote.azServiceRetry")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setForced((current) => [...current, service])}
+                      className={buttonClass({ variant: "ghost", size: "sm" })}
+                    >
+                      {t("remote.azServiceOpenAnyway")}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : service === "blob" || service === "files" ? (
               <ObjectBrowser
                 hostId={tab.hostId}
                 root={azureServiceRoot(service)}

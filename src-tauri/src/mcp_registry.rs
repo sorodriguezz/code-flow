@@ -89,6 +89,14 @@ pub struct McpServerInput {
     pub default_on: bool,
     #[serde(default)]
     pub excluded: Vec<String>,
+    /// Names of `env` entries kept in the row as written instead of in the keychain: configuration
+    /// the user marked as not secret (`IRIS_ENABLED=false`, a host). Shown back as they are, so an
+    /// edit starts from the value instead of `•••`. Empty means every value is a secret, as before.
+    #[serde(default)]
+    pub plain_env: Vec<String>,
+    /// The same for `headers`.
+    #[serde(default)]
+    pub plain_headers: Vec<String>,
 }
 
 fn global() -> String {
@@ -233,7 +241,12 @@ fn trust_hash(conn: &Connection, hash: &str) -> rusqlite::Result<()> {
 
 fn view(conn: &Connection, row: Row) -> McpServer {
     let is_trusted = row.transport != "stdio" || trusted(conn, &row.hash());
-    let redact = |map: BTreeMap<String, String>| map.into_keys().map(|name| (name, REDACTED.to_string())).collect();
+    // A sealed value shows as `•••`; one stored plainly (marked not secret) shows as it is.
+    let redact = |map: BTreeMap<String, String>| {
+        map.into_iter()
+            .map(|(name, value)| if is_marker(&value) { (name, REDACTED.to_string()) } else { (name, value) })
+            .collect()
+    };
     McpServer {
         trusted: is_trusted,
         id: row.id,
@@ -274,12 +287,16 @@ pub fn list(conn: &Connection, workspace_id: &str) -> rusqlite::Result<Vec<McpSe
 
 /// Seals one map of values: literals into the keychain behind a marker, [`REDACTED`] kept as it was
 /// stored, empty dropped.
+/// The values of one map as the row keeps them: a secret in the keychain behind a marker, a name in
+/// `plain` as written. `•••` keeps what is stored — and moves it across when the user flipped the
+/// entry between secret and visible without retyping it.
 fn seal(
     store: &dyn SecretStore,
     server_id: &str,
     slot: &str,
     incoming: &BTreeMap<String, String>,
     stored: &BTreeMap<String, String>,
+    plain: &[String],
 ) -> Result<BTreeMap<String, String>, String> {
     let mut out = BTreeMap::new();
     for (name, value) in incoming {
@@ -287,17 +304,38 @@ fn seal(
         if name.is_empty() {
             continue;
         }
-        if value == REDACTED {
-            if let Some(marker) = stored.get(name) {
-                out.insert(name.to_string(), marker.clone());
+        let visible = plain.iter().any(|p| p.trim() == name);
+        let value = if value == REDACTED {
+            let Some(kept) = stored.get(name) else { continue };
+            match (is_marker(kept), visible) {
+                // Unchanged: secret stays sealed, plain stays plain.
+                (true, false) | (false, true) => {
+                    out.insert(name.to_string(), kept.clone());
+                    continue;
+                }
+                // Secret → visible: read it out of the keychain. Unreadable, it stays sealed.
+                (true, true) => match store.get(&kept[MARKER.len()..]) {
+                    Ok(Some(secret)) => secret,
+                    _ => {
+                        out.insert(name.to_string(), kept.clone());
+                        continue;
+                    }
+                },
+                // Visible → secret: seal the stored value.
+                (false, false) => kept.clone(),
             }
-            continue;
-        }
+        } else {
+            value.clone()
+        };
         if value.is_empty() {
             continue;
         }
+        if visible {
+            out.insert(name.to_string(), value);
+            continue;
+        }
         let key = secret_key(server_id, slot, name);
-        store.set(&key, value)?;
+        store.set(&key, &value)?;
         out.insert(name.to_string(), format!("{MARKER}{key}"));
     }
     Ok(out)
@@ -341,8 +379,8 @@ pub fn save(conn: &Connection, store: &dyn SecretStore, input: McpServerInput) -
         .as_ref()
         .map(|row| (row.env.clone(), row.headers.clone()))
         .unwrap_or_default();
-    let env = seal(store, &id, "env", &input.env, &stored_env)?;
-    let headers = seal(store, &id, "header", &input.headers, &stored_headers)?;
+    let env = seal(store, &id, "env", &input.env, &stored_env, &input.plain_env)?;
+    let headers = seal(store, &id, "header", &input.headers, &stored_headers, &input.plain_headers)?;
     let args: Vec<String> = input.args.iter().map(|a| a.to_string()).filter(|a| !a.is_empty()).collect();
     let now = crate::db::queries::now();
     let excluded: Vec<String> = input.excluded.iter().filter(|p| !p.trim().is_empty()).cloned().collect();
@@ -462,17 +500,124 @@ pub fn unseal_live(candidates: LiveCandidates, store: &dyn SecretStore) -> Vec<L
                     })
                     .collect()
             };
+            let (command, args) = native_command(&row.command, &row.args);
             LiveServer {
                 name: row.name.clone(),
                 transport: row.transport.clone(),
-                command: row.command.clone(),
-                args: row.args.clone(),
+                command,
+                args,
                 env: unseal(&row.env),
                 url: row.url.clone(),
                 headers: unseal(&row.headers),
             }
         })
         .collect()
+}
+
+/// A server's launcher as this system runs it, so a server written on one system starts on the
+/// other — in a probe and in every chat's CLI alike. On macOS and Linux a Windows name is dropped:
+/// `npx.cmd` → `npx`, `cmd /c npx …` → `npx …` (READMEs and teammates on Windows hand those out, and
+/// here they fail with «No such file or directory»). On Windows a batch shim is wrapped:
+/// `npx …` → `cmd /c npx …`, because a Node CLI such as Claude Code cannot start a `.cmd` itself.
+/// What is stored never changes, so the same server works on both.
+pub fn native_command(command: &str, args: &[String]) -> (String, Vec<String>) {
+    if cfg!(windows) {
+        windows_command(command, args, crate::ai::resolved_program)
+    } else {
+        unix_command(command, args)
+    }
+}
+
+fn is_batch(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".cmd") || lower.ends_with(".bat")
+}
+
+/// Windows: a batch file — named so, or a bare name like `npx` that `resolve` finds as `npx.cmd` —
+/// goes through `cmd /c`. Kept by its bare name: `cmd` finds it on the `PATH` the CLI is given,
+/// and a full path with spaces would need quoting `cmd` reads its own way.
+fn windows_command(command: &str, args: &[String], resolve: impl Fn(&str) -> String) -> (String, Vec<String>) {
+    let lower = command.to_ascii_lowercase();
+    let wrap = || {
+        let mut wrapped = vec!["/c".to_string(), command.to_string()];
+        wrapped.extend(args.iter().cloned());
+        ("cmd".to_string(), wrapped)
+    };
+    if lower == "cmd" || lower == "cmd.exe" || command.is_empty() {
+        return (command.to_string(), args.to_vec());
+    }
+    if is_batch(command) {
+        return wrap();
+    }
+    let path_like = command.contains('/') || command.contains('\\');
+    if !path_like && std::path::Path::new(command).extension().is_none() && is_batch(&resolve(command)) {
+        return wrap();
+    }
+    (command.to_string(), args.to_vec())
+}
+
+fn unix_command(command: &str, args: &[String]) -> (String, Vec<String>) {
+    let bare = |name: &str| -> String {
+        if name.contains('/') || name.contains('\\') {
+            return name.to_string();
+        }
+        let lower = name.to_ascii_lowercase();
+        for ext in [".cmd", ".bat", ".exe"] {
+            if lower.ends_with(ext) && name.len() > ext.len() {
+                return name[..name.len() - ext.len()].to_string();
+            }
+        }
+        name.to_string()
+    };
+    let shell = command.to_ascii_lowercase();
+    if (shell == "cmd" || shell == "cmd.exe")
+        && args.len() >= 2
+        && args[0].eq_ignore_ascii_case("/c")
+    {
+        return (bare(&args[1]), args[2..].to_vec());
+    }
+    (bare(command), args.to_vec())
+}
+
+/// The sealed values of server `id` — what a form's `•••` stands for. Empty for a new server.
+pub fn sealed_values(conn: &Connection, id: Option<&str>) -> Result<(BTreeMap<String, String>, BTreeMap<String, String>), String> {
+    let Some(id) = id else { return Ok(Default::default()) };
+    Ok(row_by_id(conn, id).map_err(|e| e.to_string())?.map(|row| (row.env, row.headers)).unwrap_or_default())
+}
+
+/// A form's server as a probe runs it: `•••` read from the keychain through `sealed`, an empty value
+/// left out, as a save would. Takes no database lock — see [`LiveCandidates`].
+pub fn probe_target(
+    input: &McpServerInput,
+    sealed: &(BTreeMap<String, String>, BTreeMap<String, String>),
+    store: &dyn SecretStore,
+) -> LiveServer {
+    let resolve = |incoming: &BTreeMap<String, String>, stored: &BTreeMap<String, String>| -> Vec<(String, String)> {
+        incoming
+            .iter()
+            .filter_map(|(name, value)| {
+                let name = name.trim();
+                let value = if value == REDACTED {
+                    let kept = stored.get(name)?;
+                    if is_marker(kept) { store.get(&kept[MARKER.len()..]).ok().flatten()? } else { kept.clone() }
+                } else {
+                    value.clone()
+                };
+                (!name.is_empty() && !value.is_empty()).then(|| (name.to_string(), value))
+            })
+            .collect()
+    };
+    let args: Vec<String> = input.args.iter().filter(|a| !a.is_empty()).cloned().collect();
+    let (command, args) = native_command(input.command.trim(), &args);
+    LiveServer {
+        name: input.name.trim().to_string(),
+        transport: input.transport.clone(),
+        command,
+        args,
+        env: resolve(&input.env, &sealed.0),
+        url: input.url.trim().to_string(),
+        headers: resolve(&input.headers, &sealed.1),
+    }
 }
 
 /// The switch key of an app server in a conversation's `mcp_overrides` — prefixed, so it can never
@@ -774,6 +919,70 @@ mod tests {
             enabled: true,
             ..Default::default()
         }
+    }
+
+    /// A server written on Windows starts on macOS and Linux: the `.cmd` launcher and `cmd /c`
+    /// wrapper are dropped, a path is not touched.
+    #[test]
+    fn windows_launchers_run_under_their_unix_names() {
+        let args = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        assert_eq!(unix_command("npx.cmd", &args(&["-y", "pkg"])), ("npx".into(), args(&["-y", "pkg"])));
+        assert_eq!(unix_command("NPX.CMD", &[]).0, "NPX");
+        assert_eq!(unix_command("uvx.exe", &[]).0, "uvx");
+        assert_eq!(
+            unix_command("cmd", &args(&["/c", "npx.cmd", "-y", "pkg"])),
+            ("npx".into(), args(&["-y", "pkg"]))
+        );
+        assert_eq!(unix_command("cmd.exe", &args(&["/C", "node", "srv.js"])), ("node".into(), args(&["srv.js"])));
+        assert_eq!(unix_command("npx", &args(&["-y"])), ("npx".into(), args(&["-y"])));
+        assert_eq!(unix_command("./bin/run.cmd", &[]).0, "./bin/run.cmd");
+        assert_eq!(unix_command(".cmd", &[]).0, ".cmd");
+    }
+
+    /// A server written on macOS starts on Windows: a name that is a batch shim there goes through
+    /// `cmd /c`; a real `.exe`, a server already wrapped, or an unknown name is left as is.
+    #[test]
+    fn batch_shims_run_through_cmd_on_windows() {
+        let args = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        let resolve = |name: &str| match name {
+            "npx" => r"C:\Program Files\nodejs\npx.cmd".to_string(),
+            "uvx" => r"C:\Users\me\.local\bin\uvx.exe".to_string(),
+            other => other.to_string(),
+        };
+        assert_eq!(
+            windows_command("npx", &args(&["-y", "pkg"]), resolve),
+            ("cmd".into(), args(&["/c", "npx", "-y", "pkg"]))
+        );
+        assert_eq!(windows_command("npx.cmd", &args(&["-y"]), resolve), ("cmd".into(), args(&["/c", "npx.cmd", "-y"])));
+        assert_eq!(windows_command("uvx", &args(&["srv"]), resolve), ("uvx".into(), args(&["srv"])));
+        assert_eq!(windows_command("cmd", &args(&["/c", "npx"]), resolve), ("cmd".into(), args(&["/c", "npx"])));
+        assert_eq!(windows_command("missing", &[], resolve), ("missing".into(), vec![]));
+        assert_eq!(windows_command(r"C:\tools\srv.exe", &[], resolve).0, r"C:\tools\srv.exe");
+    }
+
+    /// A value marked visible is kept as written and shown back, so an edit starts from it; flipping
+    /// an entry between secret and visible without retyping it moves the stored value across.
+    #[test]
+    fn visible_values_stay_readable_and_flip_without_being_retyped() {
+        let conn = db();
+        let store = MemoryStore::default();
+        let mut input = github("w1");
+        input.env.insert("LOG_LEVEL".into(), "info".into());
+        input.plain_env = vec!["LOG_LEVEL".into()];
+        let saved = save(&conn, &store, input.clone()).unwrap();
+        assert_eq!(saved.env.get("LOG_LEVEL").map(String::as_str), Some("info"));
+        assert_eq!(saved.env.get("GITHUB_TOKEN").map(String::as_str), Some(REDACTED));
+
+        // The token turns visible and the level secret, both sent back as the form shows them.
+        let mut edit = input.clone();
+        edit.id = Some(saved.id.clone());
+        edit.env = saved.env.clone();
+        edit.plain_env = vec!["GITHUB_TOKEN".into()];
+        let flipped = save(&conn, &store, edit).unwrap();
+        assert_eq!(flipped.env.get("GITHUB_TOKEN").map(String::as_str), Some("ghp_secret"));
+        assert_eq!(flipped.env.get("LOG_LEVEL").map(String::as_str), Some(REDACTED));
+        assert_eq!(store.get(&secret_key(&saved.id, "env", "LOG_LEVEL")).unwrap().as_deref(), Some("info"));
+        assert_eq!(store.get(&secret_key(&saved.id, "env", "GITHUB_TOKEN")).unwrap(), None, "the keychain entry goes with it");
     }
 
     /// The secret goes to the keychain, the row keeps a marker, and the list never shows the value.

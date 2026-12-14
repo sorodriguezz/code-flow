@@ -38,6 +38,20 @@ pub fn mcp_approve(db: State<'_, Db>, id: String) -> Result<McpServer, String> {
     mcp_registry::approve(&conn, &id)
 }
 
+/// «Probar»: starts or reaches the server as the form describes it — unsaved edits included, `•••`
+/// read from the keychain — and reports the handshake and its tools. See `crate::mcp_probe`.
+#[tauri::command]
+pub async fn mcp_probe(db: State<'_, Db>, server: McpServerInput) -> Result<crate::mcp_probe::McpProbe, String> {
+    let sealed = {
+        let conn = db.0.lock().map_err(|e| e.to_string())?;
+        mcp_registry::sealed_values(&conn, server.id.as_deref())?
+    };
+    // The keychain is read with the database lock released: a macOS access prompt would otherwise
+    // hold every database command behind it.
+    let target = mcp_registry::probe_target(&server, &sealed, &os_store());
+    Ok(crate::mcp_probe::probe(&target).await)
+}
+
 /// One server a CLI already has, offered for import. Secrets are named, never sent: an import
 /// re-reads the CLI's config on the backend and seals the values straight into the keychain.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -193,6 +207,8 @@ pub fn parse_claude_servers(config: &serde_json::Value) -> Vec<(String, McpServe
                 enabled: true,
                 default_on: false,
                 excluded: Vec::new(),
+                plain_env: Vec::new(),
+                plain_headers: Vec::new(),
             };
             (name.clone(), input)
         })

@@ -241,10 +241,21 @@ export function AnswerLengthPicker({ compact = false, disabled }: { compact?: bo
           </div>
         </div>
 
-        <p key={shown} className="cf-effort-name mt-2.5 min-h-[34px] text-[11.5px] leading-snug text-[var(--cf-text-muted)]">
-          <span className="block text-[12.5px] font-semibold text-[var(--cf-text)]">{t(LABEL[shown])}</span>
-          {t(HINT[shown])}
-        </p>
+        {/* Every length's name and hint in one cell, only the chosen one visible: the panel is as
+            tall as the longest of them whatever is picked, so it does not grow and shrink (and,
+            sitting above its chip, jump up and down) as the pick changes. */}
+        <div className="mt-2.5 grid text-[11.5px] leading-snug text-[var(--cf-text-muted)]">
+          {ORDER.map((option) => (
+            <p
+              key={option === shown ? `on-${option}` : option}
+              aria-hidden={option !== shown}
+              className={`[grid-area:1/1] ${option === shown ? "cf-effort-name" : "invisible"}`}
+            >
+              <span className="block text-[12.5px] font-semibold text-[var(--cf-text)]">{t(LABEL[option])}</span>
+              {t(HINT[option])}
+            </p>
+          ))}
+        </div>
       </ComposerMenu>
     </div>
   );

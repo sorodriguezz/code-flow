@@ -95,7 +95,9 @@ impl IrisSession {
         // The driver jar is downloaded on first use, like every JDBC driver's — see `drivers`.
         let driver = drivers::resolve(config.driver_id())?;
         let bridge = jvm::bridge_for(&driver.jvm).await?;
-        let session_id = format!("{}#{namespace}{tag}", config.id);
+        // Unique per open, so a close can never reach a later session of the same name: see
+        // `jvm::unique_session_id`.
+        let session_id = jvm::unique_session_id(&format!("{}#{namespace}{tag}", config.id));
         // The driver's defaults from the Drivers list, then the connection's own over them.
         let (own, ignored_options) = driver_properties(&config);
         let mut properties = drivers::default_properties(&driver, &config);
@@ -165,7 +167,7 @@ impl IrisSession {
     /// False once the JVM is gone, so the registry opens a fresh session instead of handing back
     /// one whose every statement would fail.
     pub fn is_alive(&self) -> bool {
-        self.bridge.is_alive()
+        self.bridge.holds(&self.session_id)
     }
 
     // ------------------------------------------------------------------ wire

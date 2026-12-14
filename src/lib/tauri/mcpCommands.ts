@@ -1,8 +1,9 @@
 import { invoke } from "./invoke";
 
 /**
- * Mirrors `mcp_registry::McpServer` — one MCP server declared in CodeFlow, for every model. Env and
- * header values arrive as `"•••"`: they live in the OS keychain and never come back to the frontend.
+ * Mirrors `mcp_registry::McpServer` — one MCP server declared in CodeFlow, for every model. A secret
+ * env or header value arrives as `"•••"`: it lives in the OS keychain and never comes back to the
+ * frontend. A value the user marked visible arrives as it is.
  */
 export interface McpServer {
   id: string;
@@ -41,6 +42,34 @@ export interface McpServerInput {
   enabled: boolean;
   defaultOn: boolean;
   excluded: string[];
+  /** Names of `env` entries kept as written instead of in the keychain. */
+  plainEnv?: string[];
+  /** The same for `headers`. */
+  plainHeaders?: string[];
+}
+
+/** One tool a probed server listed. */
+export interface McpProbeTool {
+  name: string;
+  description: string;
+}
+
+/** Mirrors `mcp_probe::McpProbe` — what «Probar» found. */
+export interface McpProbe {
+  ok: boolean;
+  /** `start` | `auth` | `initialize` | `tools` | `timeout`, or empty when it worked. */
+  stage: string;
+  error: string;
+  serverName: string;
+  serverVersion: string;
+  protocol: string;
+  /** The transport that answered — `sse` when a server declared HTTP turned out to be SSE. */
+  transport: string;
+  tools: McpProbeTool[];
+  elapsedMs: number;
+  /** The last lines a stdio server wrote to stderr, secrets masked. */
+  log: string[];
+  stdoutNoise: number;
 }
 
 /** A server a CLI already has, offered for import — secrets named, never sent. */
@@ -59,3 +88,5 @@ export const mcpApprove = (id: string) => invoke<McpServer>("mcp_approve", { id 
 export const mcpImportCandidates = () => invoke<McpImportCandidate[]>("mcp_import_candidates");
 export const mcpImport = (workspaceId: string, source: "claude" | "codex", names: string[]) =>
   invoke<McpServer[]>("mcp_import", { workspaceId, source, names });
+/** Starts or reaches the server as `server` describes it — unsaved edits included — and lists its tools. */
+export const mcpProbe = (server: McpServerInput) => invoke<McpProbe>("mcp_probe", { server });

@@ -16,6 +16,29 @@ Cómo usarlo:
   y el workflow deja un aviso.
 -->
 
+## 3.0.16
+
+### ✨ Nuevo
+
+- **Probar un servidor MCP antes de guardarlo.** El formulario tiene el botón «Probar conexión». Inicia el servidor como lo haría un chat, hace la conexión inicial y muestra sus herramientas. Si falla, dice en qué paso falló (no arrancó, pide autenticación, no respondió a tiempo) y muestra lo último que escribió el servidor, con los secretos ocultos. Cada servidor guardado tiene también su botón «Probar» y muestra su último resultado. Funciona con servidores locales, HTTP y SSE, y un servidor HTTP que en realidad es SSE se detecta solo.
+- **Configurar un servidor MCP con JSON.** El formulario tiene dos vistas, Formulario y JSON, que editan el mismo servidor. El JSON usa el formato de `.mcp.json` de Claude, Cursor y VS Code, acepta comentarios y comas sobrantes, y si tiene un error dice en qué línea sin borrar lo escrito. Varios servidores en un mismo JSON se agregan juntos.
+
+### 🚀 Mejorado
+
+- **Agregar un servidor MCP es mucho más simple.** Puedes pegar la configuración del README (el JSON, un comando `claude mcp add …`, un `.env`, un comando o la URL) y el formulario se llena solo. El comando se escribe en una sola línea y muestra cómo quedan separados los argumentos. Las variables van en filas, aceptan `CLAVE=valor` o `CLAVE: "valor"`, y si pegas varias líneas en una fila se separan solas. Los servidores remotos eligen la autenticación entre ninguna, token, cabeceras u OAuth, y los modelos que reciben el servidor se eligen en el mismo formulario.
+- **Variables visibles o secretas.** Cada variable o cabecera puede ser secreta (va al llavero y se muestra como •••) o visible (se guarda tal cual y se puede leer y editar). Las que se llaman TOKEN, KEY, SECRET o PASSWORD se marcan como secretas solas.
+
+- **La vista previa de «Buscar en todo» se puede desplazar.** Antes mostraba solo unas treinta líneas alrededor del resultado. Ahora trae el archivo entero (en uno muy grande, varios miles de líneas alrededor) y se desplaza hacia arriba, hacia abajo y hacia los lados para ver las líneas largas. Al moverte entre resultados, la línea encontrada aparece siempre a la vista.
+
+### 🐛 Corregido
+
+- **El panel de subagentes ya no tapa la barra de abajo.** En una ventana baja, el panel se salía por debajo y quedaba encima de su propio botón y de la barra de estado. Ahora se abre siempre por encima o por debajo del botón, sin taparlo, y si no cabe entero se desplaza por dentro. Vale para todos los menús del cuadro de mensaje (permisos, subagentes y largo de la respuesta).
+- **El selector del largo de la respuesta ya no salta al cambiar de opción.** El panel cambiaba de alto según el largo de la descripción y se corría hacia los lados cuando el botón cambiaba de nombre. Ahora tiene un alto fijo y se queda donde se abrió mientras eliges.
+- **El chat ya no pierde la conexión a IRIS, Oracle o JDBC después de una consulta lenta.** Si una lectura del chat pasaba de 30 s, la sesión que se abría para reemplazarla se cerraba enseguida. Desde ahí, todas las preguntas respondían «no hay sesión abierta» aunque el explorador siguiera conectado. Lo mismo pasaba al pedir el esquema de una base que el chat ya estaba consultando. Ahora cada sesión tiene un nombre propio, así que cerrar una ya no cierra otra. Si de todas formas se pierde una sesión, la siguiente pregunta vuelve a conectar sola.
+- **Las variables y argumentos de un servidor MCP ya no se pierden.** Si las variables se escribían como `CLAVE: "valor",` (el formato de un JSON), se descartaban sin aviso al guardar, y al editar el servidor aparecían vacías. Los argumentos pegados desde un JSON guardaban sus comillas y comas, y el servidor no arrancaba. Ahora los dos formatos se leen bien.
+- **Un servidor MCP escrito para Windows arranca en macOS, y al revés.** Una configuración copiada de un README o de alguien con Windows traía `npx.cmd` o `cmd /c npx …`. En macOS y Linux fallaba con «No such file or directory». Ahora se ejecuta como `npx …`, y el formulario lo avisa debajo del comando. En Windows, un `npx` escrito en macOS pasa por `cmd /c`, que es lo que necesitan Claude Code y los demás CLIs para ejecutarlo. Lo guardado no cambia, así que el mismo servidor sirve en los dos sistemas. Vale para «Probar» y para los chats.
+- **Una cuenta de Azure Storage se conecta aunque solo responda uno de sus servicios.** Antes, Conectar probaba solo los contenedores de blob. Una cuenta que solo expone Tablas o Colas (por ejemplo, con private endpoints solo para esos servicios) fallaba con un 403 y no se podía abrir. Ahora Conectar prueba los cuatro servicios (blob, recursos compartidos, colas y tablas) y conecta si responde cualquiera. La cuenta se abre en un servicio que respondió. Los que no responden quedan marcados en la barra lateral con el motivo. Al abrir uno de ellos, se muestra el error con «Reintentar» y «Abrir igual».
+
 ## 3.0.15
 
 ### ✨ Nuevo
