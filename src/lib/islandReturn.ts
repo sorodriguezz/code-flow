@@ -1,5 +1,5 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { broadcast } from "./windowBus";
+import { broadcast, onWindowMessage, sendTo } from "./windowBus";
 import { useFileIslandStore } from "./editorIslands";
 import { WINDOW } from "./windowIdentity";
 
@@ -29,4 +29,17 @@ export function returnThisIsland(): void {
   }
   broadcast({ kind: "focus-main" });
   void getCurrentWindow().close();
+}
+
+/** In an island: goes back when the main window asks (`requestIslandReturn`). Returns the unsubscribe. */
+export function listenForReturnRequests(): () => void {
+  if (WINDOW.main) return () => {};
+  return onWindowMessage((message) => {
+    if (message.kind === "return-island" && message.to === WINDOW.label) returnThisIsland();
+  });
+}
+
+/** From the main window: asks the island `label` to come back, as its own return button would. */
+export function requestIslandReturn(label: string): Promise<void> {
+  return sendTo(label, { kind: "return-island", to: label });
 }

@@ -44,7 +44,7 @@ import {
   chatInflightTurns,
   chatSetEffort,
   chatEffortSupport,
-  chatModelEffortSupport,
+  chatEffortLevels,
   chatSearchConversations,
   chatSend,
   chatSetArchived,
@@ -833,9 +833,12 @@ interface ConversationState {
    * where the model does reason.
    */
   effortByModel: Record<string, boolean>;
-  /** Asks the backend about one pair, once. Fire-and-forget: the answer lands in
-   *  {@link ChatState.effortByModel} and re-renders whoever is reading it. */
-  ensureEffortSupport: (provider: string, model: string) => void;
+  /** The steps of the dial for a pair, by {@link effortKey}, weakest first. Missing: not asked yet. */
+  effortLevels: Record<string, string[]>;
+  /** Asks the backend about one pair, once — `refresh` asks again even when it is known (opencode
+   *  learns a model's levels from its first session). Fire-and-forget: the answer lands in
+   *  {@link ChatState.effortByModel} and {@link ChatState.effortLevels}. */
+  ensureEffortSupport: (provider: string, model: string, refresh?: boolean) => void;
   /**
    * This model's context window in tokens, or `null` where the app will not name one. Missing means
    * "not asked yet", which every reader draws as no bar at all rather than as a guess.
@@ -1045,6 +1048,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
   listing: false,
   effortProviders: [],
   effortByModel: {},
+  effortLevels: {},
   pendingEffort: "",
   cavemanLevels: [],
   pendingCaveman: "",
@@ -2178,15 +2182,20 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
       });
   },
 
-  ensureEffortSupport: (provider, model) => {
+  ensureEffortSupport: (provider, model, refresh = false) => {
     const key = effortKey(provider, model);
     // Two guards, and they are not the same: the map answers "already known", `asking` answers
     // "already in flight". Without the second, two composers mounted in one window ask for the
     // same pair on the same frame and both pay for it.
-    if (key in get().effortByModel || asking.has(key)) return;
+    if ((!refresh && key in get().effortByModel) || asking.has(key)) return;
     asking.add(key);
-    void chatModelEffortSupport(provider, model)
-      .then((supported) => set((s) => ({ effortByModel: { ...s.effortByModel, [key]: supported } })))
+    void chatEffortLevels(provider, model)
+      .then((levels) =>
+        set((s) => ({
+          effortByModel: { ...s.effortByModel, [key]: levels.length > 0 },
+          effortLevels: { ...s.effortLevels, [key]: levels },
+        })),
+      )
       // A failed probe is left unrecorded rather than stored as `false`: unknown already reads as
       // yes, and writing the failure down would hide the control for good over one bad call.
       .catch(() => {})

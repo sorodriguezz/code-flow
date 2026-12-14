@@ -16,6 +16,34 @@ Cómo usarlo:
   y el workflow deja un aviso.
 -->
 
+## 3.0.15
+
+### ✨ Nuevo
+
+- **Un dial nuevo para el esfuerzo de razonamiento, con los niveles de cada modelo.** El selector del chat ahora es un dial que muestra los niveles que tiene el modelo, con sus nombres: Claude tiene cinco (Bajo, Medio, Alto, Muy alto y Máximo), cada modelo de Codex los suyos, Gemini los que su CLI ofrece para ese modelo (a veces solo Bajo y Alto) y OpenCode los que lista el modelo desde su primera conversación. Se elige con un clic sobre el arco o arrastrando la aguja, y con las flechas del teclado. «CLI» es el primer tope y también el botón del centro, que siempre vuelve a la configuración del propio CLI. El arco se llena con tu color de acento, el pulgar brilla más a cada nivel y late en el más alto. Si cambias a un modelo que no tiene el nivel elegido, la conversación sigue en el más cercano por debajo y el dial lo avisa. Los mismos niveles aparecen al crear agentes y espacios de trabajo.
+- **El largo de la respuesta se elige viendo su forma.** El selector muestra una página en miniatura que toma la forma de la respuesta: dos líneas en Corto, un párrafo en Normal, y títulos, un bloque de código y más texto en Detallado. Debajo, una regla de tres topes con un pulgar que se arrastra o se mueve con las flechas, y un botón redondo para Automático; mientras está elegido, la miniatura va pasando por las formas que puede tomar. El ícono del botón también muestra el largo elegido.
+- **Los subagentes se ven como una constelación.** El selector de subagentes muestra al agente principal al centro y a sus subagentes en órbita: tantos como corren a la vez, con la inicial del modelo que usan; en «Sin límite» la órbita se llena, y al apagarlos vuelven al centro. Se encienden y apagan con un interruptor, el modelo se elige con pastillas y la cantidad en paralelo con una regla que se arrastra, con un botón redondo que la deja como en Ajustes (o como diga el CLI, fuera de Claude). Elegir no cierra el panel: se cierra con el mismo botón, haciendo clic afuera o con Esc.
+
+### 🚀 Mejorado
+
+- **Las aprobaciones de los agentes se responden desde el aviso.** Cuando un agente pide algo (un comando destructivo, usar una credencial guardada, una consulta o una pregunta), ya no se abre una ventana encima de lo que estás haciendo. Aparece solo el aviso, con «Permitir» y «Denegar», y queda fijo hasta que respondas. «Ver» abre la pregunta completa: el comando entero, una nota para el agente, «permitir en esta terminal» o las opciones a elegir. Ahí, Esc la cierra sin decidir y el aviso sigue esperando. «Ir» lleva al chat que preguntó. Un chat abierto en su propia ventana sigue mostrando la pregunta en esa ventana.
+- **El anidado de archivos del editor agrupa más archivos JSON de configuración.** `appsettings.json` agrupa sus variantes y esquemas (`appsettings.Development.json`, `appsettings.schema.json`), cada `.json` agrupa su `.schema.json`, y un archivo de entorno agrupa sus variantes locales (`dev.local.env.json` bajo `dev.env.json`). Las instalaciones que ya tenían el anidado activado reciben estas reglas solas.
+- **Traer de vuelta una app desde el riel.** Cuando una app está en su propia ventana, el botón pequeño de su esquina cambia: la flecha apunta hacia el ícono y lo trae de vuelta a la ventana principal, igual que «Devolverlo aquí». Un clic en el ícono sigue llevándote a la ventana donde está, y el menú del clic derecho también ofrece «Devolverlo aquí».
+- **El panel de notificaciones ya no se deforma al llenarse.** La lista no muestra barra de desplazamiento: un degradado y una flecha abajo indican que hay más, y la flecha baja la lista. Se sigue desplazando con la rueda, el trackpad y el teclado.
+- **Al cambiar el tamaño de un panel, una punta te muestra hacia dónde va.** La cápsula con dos flechas ya no aparece: al presionar el borde salen dos puntas tenues junto al puntero, y en cuanto mueves queda una sola, encendida, del lado hacia donde arrastras. Si cambias de dirección, salta al otro lado del borde con un giro. Acompaña al puntero a lo largo del borde, así que no tapa lo que hay en el centro del panel. Además, la luz del borde se enciende más despacio: se ve cómo se extiende desde donde lo tomaste hacia ambos extremos.
+- **«Buscar en todo» tiene un botón menos.** Se quitó «Llevar al panel Buscar» de la barra de arriba: la búsqueda se hace en el mismo panel o con el panel Buscar del editor.
+
+### 🐛 Corregido
+
+- En Ajustes › Atajos de teclado, la opción «Teclado» ocupaba toda la fila con su selector y su descripción quedaba como una columna de letras sueltas. Ahora el selector tiene su ancho y la descripción se lee normal.
+- Al arrastrar un borde pegado al límite de un panel (el del asistente, el de la terminal), parte de las flechas de dirección quedaba cortada. Ahora se ven completas en todos los bordes.
+- Los íconos de los proveedores en los anillos de límites de la barra lateral se veían borrosos un instante la primera vez que pasabas el mouse (más tiempo en Windows). El anillo ya no se agranda al pasar el mouse ni al hacer clic: lo que se ilumina es el arco que apuntas, y el ícono se mantiene nítido.
+- En el panel Cambios del Editor, el archivo que abrías quedaba marcado aunque cerraras su pestaña. Ahora la fila marcada es la del archivo que tienes al frente en el editor: se suelta al cerrarlo y se mueve sola cuando cambias de pestaña a otro archivo con cambios.
+
+### ⚠️ Importante
+
+- Grok y Cline ya no muestran el selector de razonamiento: sus CLI no permiten saber qué niveles tiene cada modelo, y un selector que no se puede cumplir confunde. Esas conversaciones usan lo que tengas configurado en el propio CLI.
+
 ## 3.0.14
 
 Los atajos de teclado se rehicieron en toda la app. Dejan de pisarse entre sí, funcionan igual en macOS y en Windows, y en teclados en español, latinoamericano e inglés. El editor ahora usa las teclas de VS Code. En esta lista, ⌘ es Ctrl en Windows y ⌥ es Alt.

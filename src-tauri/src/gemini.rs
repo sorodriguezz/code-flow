@@ -298,6 +298,14 @@ impl AiEngine for GeminiEngine {
 
     /// The level among the variants agy lists for this family — `gemini-3.1-pro` has `-high` and
     /// `-low` only, so `medium` runs as `low`.
+    /// The variants agy lists for the family, which is the whole of what it accepts.
+    fn effort_levels(&self, model: &str) -> Vec<String> {
+        let mut levels = variant_levels(model_id(model));
+        levels.sort_by_key(|level| crate::ai::EFFORT_SCALE.iter().position(|known| known == level));
+        levels.dedup();
+        levels
+    }
+
     fn effort_args_for(&self, effort: &str, model: &str) -> Vec<String> {
         match crate::ai::fit_effort(effort, &variant_levels(model_id(model))) {
             Some(level) => vec!["--effort".into(), level],

@@ -339,6 +339,18 @@ impl AiEngine for CodexEngine {
         codex_home().and_then(|home| cached_model_sees_images(&home, model)).unwrap_or(true)
     }
 
+    /// The catalog's levels for the model, in its order (weakest first); the neutral four for a
+    /// slug it does not know — the same benefit of the doubt `model_supports_effort` gives.
+    fn effort_levels(&self, model: &str) -> Vec<String> {
+        if !self.model_supports_effort(model) {
+            return Vec::new();
+        }
+        codex_home()
+            .and_then(|home| cached_model_levels(&home, model))
+            .filter(|levels| !levels.is_empty())
+            .unwrap_or_else(crate::ai::effort::neutral)
+    }
+
     /// The catalog's levels differ by model: `gpt-5.5` lists `low`…`xhigh`, the `gpt-6` family adds
     /// `max`. Our top step is `max`, which `gpt-5.5` would refuse — so it is sent as `xhigh`, that
     /// model's own top. A slug the catalog does not know gets the level as asked.

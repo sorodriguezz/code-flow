@@ -9,12 +9,12 @@ import { AI_PROVIDERS } from "../../../lib/aiProviders";
 import { AGENT_ICONS, searchIcons } from "../../../lib/agents/agentIcons";
 import { AGENT_COLORS, COLOR_NAMES } from "../../../lib/agents/agentColors";
 import { draftFromTemplate, templateSyncPlan, type AgentTemplateBody } from "../../../lib/agents/builtinTemplates";
-import { useEffortSupported } from "../../../lib/useEffortSupport";
-import { CHAT_EFFORTS } from "../../../lib/tauri/chatCommands";
+import { useEffortLevels, useEffortSupported } from "../../../lib/useEffortSupport";
+import { EFFORT_LABEL, fitEffort } from "../../../lib/effortLevels";
 import { SYSTEM_ACCOUNT } from "../../../lib/aiAccounts";
 import { draftOf, useAgentsStore } from "../../../state/agentsStore";
 import { useLibraryStore } from "../../../state/libraryStore";
-import { useLanguageStore } from "../../../state/languageStore";
+import { useLanguageStore, useT } from "../../../state/languageStore";
 import { useWorkspaceStore } from "../../../state/workspaceStore";
 import { isProviderReady, useProviderStatusStore } from "../../../state/providerStatusStore";
 import { useAiAccountsStore, useProviderAccounts } from "../../../state/aiAccountsStore";
@@ -230,12 +230,14 @@ function IdentityStep({ draft, patch }: { draft: AgentDraft; patch: (p: Partial<
 
 function BrainStep({ draft, patch }: { draft: AgentDraft; patch: (p: Partial<AgentDraft>) => void }) {
   const l = useL();
+  const t = useT();
   const statuses = useProviderStatusStore((s) => s.byProvider);
   const checkAll = useProviderStatusStore((s) => s.checkAll);
   const ensureAccounts = useAiAccountsStore((s) => s.ensure);
   const accounts = useProviderAccounts(draft.provider);
   const models = useModelOptions(draft.provider);
   const effortOk = useEffortSupported(draft.provider, draft.model);
+  const effortLevels = useEffortLevels(draft.provider, draft.model);
   const known = models.some((m) => m.id === draft.model);
   const [custom, setCustom] = useState(false);
 
@@ -306,11 +308,11 @@ function BrainStep({ draft, patch }: { draft: AgentDraft; patch: (p: Partial<Age
           <Label>{l("Razonamiento", "Reasoning")}</Label>
           <Seg
             size="sm"
-            value={draft.effort || "default"}
+            value={fitEffort(draft.effort, effortLevels) || "default"}
             onChange={(v) => patch({ effort: v === "default" ? "" : v })}
             options={[
               { value: "default", label: l("Por defecto", "Default"), title: l("El nivel que el modelo usa si no se le pide otro", "The level the model uses when not asked for another") },
-              ...CHAT_EFFORTS.map((e) => ({ value: e, label: e, title: l(`Piensa con esfuerzo «${e}» en cada turno: más esfuerzo, mejores respuestas difíciles, pero más lento y más gasto`, `Thinks at «${e}» effort each turn: more effort answers hard problems better, but slower and costlier`) })),
+              ...effortLevels.map((e) => ({ value: e, label: t(EFFORT_LABEL[e] ?? "chat.effortDefault"), title: l(`Piensa con esfuerzo «${e}» en cada turno: más esfuerzo, mejores respuestas difíciles, pero más lento y más gasto`, `Thinks at «${e}» effort each turn: more effort answers hard problems better, but slower and costlier`) })),
             ]}
           />
         </div>

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { ArrowUpRight, Ellipsis, Eye, EyeOff, Layers, SlidersHorizontal } from "lucide-react";
+import { ArrowDownLeft, ArrowUpRight, Ellipsis, Eye, EyeOff, Layers, SlidersHorizontal } from "lucide-react";
+import { requestIslandReturn } from "../../lib/islandReturn";
+import { pushErrorToast } from "../../state/toastStore";
 import { showBrowser } from "../../lib/webPreview";
 import { HOLD_REVEAL_MS, HOLD_SLOP, HoldProgress, HoldScrim, slotShift, useHoldReorder } from "../../lib/holdReorder";
 import { openCodi } from "../codi/openCodi";
@@ -226,8 +228,11 @@ export function AppRail() {
   const appMenu = (app: WorkspaceApp): MenuItem[] => {
     const key = appKey(app);
     const items: MenuItem[] = [];
-    if (!windowFor(app)) {
+    const out = windowFor(app);
+    if (!out) {
       items.push({ label: t("windows.openInWindow"), icon: ArrowUpRight, onClick: () => void sendOut(app) });
+    } else {
+      items.push({ label: t("windows.reattach"), icon: ArrowDownLeft, onClick: () => void requestIslandReturn(out).catch((e: unknown) => pushErrorToast(String(e))) });
     }
     items.push(
       away.has(key)
@@ -499,23 +504,6 @@ export function AppRail() {
                   {heldBadge(binding, "rail")}
                 </span>
               )}
-              {/* The corner mark, and the one control on this rail that is not the app itself.
-                  Always drawn rather than revealed on hover: this rail is reachable by touch and by
-                  keyboard, and a gesture that only exists under a pointer is a gesture half the
-                  ways into the app cannot perform. Dimmed until wanted, so six of them do not read
-                  as six badges.
-
-                  Once the app is out, the same corner becomes a *statement* — a plain arrow, not a
-                  button — because there is nothing left to ask for: the button underneath it is
-                  already the way to that window. */}
-              {detachedTo && (
-                <span
-                  aria-hidden
-                  className="pointer-events-none absolute -right-0.5 -top-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-[3px] border border-[var(--cf-accent)]/55 bg-[var(--cf-surface)] text-[var(--cf-accent)]"
-                >
-                  <ArrowUpRight size={9} />
-                </span>
-              )}
               {/* The word, not a dot. A coloured dot in the corner of a control already means
                   "something new is waiting for you" everywhere else in this app — the tour's
                   launcher, the notification bell — and it read as an alert here rather than as a
@@ -537,7 +525,23 @@ export function AppRail() {
             <span id={`rail-desc-${descId(key)}`} className="sr-only">
               {detachedTo ? t("windows.focusWindow") : t(app.descriptionKey)}
             </span>
-            {!detachedTo && (
+            {/* The corner: sends the app out to a window of its own — and, once it is out, brings it
+                back, with the arrow turned to point at the icon (user's idea, 2026-12-14). The icon
+                itself goes *to* that window; the corner is the way home. Out, it stays drawn in the
+                accent rather than revealed on hover: it says where the app is as well. */}
+            {detachedTo ? (
+              <button
+                type="button"
+                aria-label={`${name} — ${t("windows.reattach")}`}
+                title={t("windows.reattach")}
+                tabIndex={-1}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={() => void requestIslandReturn(detachedTo).catch((e: unknown) => pushErrorToast(String(e)))}
+                className="absolute -right-0.5 -top-0.5 flex h-3.5 w-3.5 cursor-pointer items-center justify-center rounded-[3px] border border-[var(--cf-accent)]/55 bg-[var(--cf-surface)] text-[var(--cf-accent)] transition-colors hover:border-[var(--cf-accent)] hover:bg-[var(--cf-accent-soft)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--cf-accent)]"
+              >
+                <ArrowDownLeft size={9} />
+              </button>
+            ) : (
               <button
                 type="button"
                 aria-label={`${name} — ${t("windows.openInWindow")}`}

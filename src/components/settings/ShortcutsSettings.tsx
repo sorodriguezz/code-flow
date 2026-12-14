@@ -429,19 +429,22 @@ function KeyboardLayoutRow() {
           )}
         </p>
       </div>
-      <Select
-        size="compact"
-        className="w-[230px]"
-        ariaLabel={w("Teclado", "Keyboard")}
-        value={preference}
-        onChange={(value) => void setPreference(value as KeyboardLayoutPreference)}
-        options={[
-          { value: "auto", label: automatic },
-          { value: "us", label: names.us },
-          { value: "es", label: names.es },
-          { value: "latam", label: names.latam },
-        ]}
-      />
+      {/* The width on a wrapper: the select's own button is `w-full`, which beat a width passed to
+          it and took the row, squeezing the label beside it to a letter a line. */}
+      <div className="w-[230px] shrink-0">
+        <Select
+          size="compact"
+          ariaLabel={w("Teclado", "Keyboard")}
+          value={preference}
+          onChange={(value) => void setPreference(value as KeyboardLayoutPreference)}
+          options={[
+            { value: "auto", label: automatic },
+            { value: "us", label: names.us },
+            { value: "es", label: names.es },
+            { value: "latam", label: names.latam },
+          ]}
+        />
+      </div>
     </div>
   );
 }

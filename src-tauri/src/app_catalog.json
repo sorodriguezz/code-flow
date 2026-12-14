@@ -610,6 +610,8 @@
 {"name":"effort","type":"Option<String>","optional":true}],"returns":"Result<ChatConversation, String>","doc":"Opens a **workspace chat** — see `crate::workspace_chat` — under the id the panel minted for its tab."},
 {"name":"chat_delete_conversation","area":"chat","risk":"destructive","args":[{"name":"conversationId","type":"String","optional":false}],"returns":"Result<(), String>","doc":"Deletes the conversation and, by `ON DELETE CASCADE`, every message under it."},
 {"name":"chat_delete_group","area":"chat","risk":"destructive","args":[{"name":"groupId","type":"String","optional":false}],"returns":"Result<(), String>","doc":""},
+{"name":"chat_effort_levels","area":"chat","risk":"write","args":[{"name":"provider","type":"String","optional":false},
+{"name":"model","type":"String","optional":false}],"returns":"Vec<String>","doc":"The steps the dial draws for `(provider, model)`, weakest first, by the CLI's own names — empty when the model takes no level."},
 {"name":"chat_effort_support","area":"chat","risk":"read","args":[],"returns":"Vec<String>","doc":"Which providers accept a reasoning level, and therefore whether the composer draws the control."},
 {"name":"chat_failed_turn_changes","area":"chat","risk":"write","args":[{"name":"conversationId","type":"String","optional":false},
 {"name":"sinceMs","type":"Option<i64>","optional":true}],"returns":"Result<Option<FailedTurnChanges>, String>","doc":"The changes of the conversation's latest turn **when it ended cancelled or failed**, or `None` — the turn changed nothing, it finished normally, or there is nothing yet."},

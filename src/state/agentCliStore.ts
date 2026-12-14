@@ -49,7 +49,8 @@ import type { TranslationKey } from "../lib/i18n/translations";
  *
  * - `notify` becomes a line in the app, wherever the user is; `done` the same, said as an agent
  *   finishing (its card on the rail turns Done on the backend's side).
- * - `ask` becomes a question in front of them: Yes or No is the exit code, what they typed is what
+ * - `ask` becomes a question in front of them, as a notice that waits (its card, its row in «Te
+ *   necesitan»); the dialog opens only when the user asks to see it whole («Ver»): Yes or No is the exit code, what they typed is what
  *   `cf ask` prints. The same queue carries `choose` (one of several answers), the guard's
  *   destructive commands, and every use of a saved credential (`secret`, `db`, `http`) — see
  *   `AgentAskModal`. Questions queue — several agents can ask at once (a race is several of them)
@@ -69,12 +70,23 @@ import type { TranslationKey } from "../lib/i18n/translations";
  */
 
 interface AgentCliState {
-  /** The questions `cf ask` is waiting on, oldest first. The first is the one on screen. */
+  /** The questions `cf ask` is waiting on that this window shows, oldest first. */
   asks: AgentCliAsk[];
+  /**
+   * The question the dialog has open in the main window, by id — only the one the user opened from
+   * its notice («Ver»). The notice is where a question is answered there: a dialog that took the
+   * window by itself put a second copy of the same question over whatever the user was doing. A
+   * chat's own window has no notices, so there the dialog still opens by itself (see `onScreen`).
+   */
+  viewing: string | null;
   init: () => void;
-  /** Answers the question on screen and shows the next. `yes` is what `cf` exits 0 on; `always` is
-   *  "allow in this terminal" where the question offered it. */
+  /** Answers the question on screen. `yes` is what `cf` exits 0 on; `always` is "allow in this
+   *  terminal" where the question offered it. */
   answer: (yes: boolean, text: string, always?: boolean) => void;
+  /** Opens the dialog on one question: its whole command, a note, its options. */
+  view: (id: string) => void;
+  /** Closes the dialog without deciding: the notice keeps waiting. */
+  closeView: () => void;
   /** Answers one question by id, wherever it is in the queue — a notification's button, which may
    *  be pressed for a question that is not the one on screen. Never "always": that choice is the
    *  dialog's checkbox, read with the command in front of the user. */
@@ -119,7 +131,15 @@ function settle(id: string): void {
   pending = pending.filter((ask) => ask.id !== id);
   claimed.delete(id);
   waited.delete(id);
+  if (useAgentCliStore.getState().viewing === id) useAgentCliStore.setState({ viewing: null });
   refresh();
+}
+
+/** The question the dialog shows in this window, if any: in the main window the one opened from
+ *  its notice, in a chat's own window the oldest of its own. */
+export function onScreen(state: Pick<AgentCliState, "asks" | "viewing">): AgentCliAsk | null {
+  if (!isMainWindow()) return state.asks[0] ?? null;
+  return state.viewing ? (state.asks.find((ask) => ask.id === state.viewing) ?? null) : null;
 }
 
 // ------------------------------------------------------------------------------- notifications
@@ -266,8 +286,8 @@ function registerAskActions(): void {
   registerNotificationAction("agentcliDeny", (_item, action) => {
     if (action.data?.id) useAgentCliStore.getState().answerById(action.data.id, false);
   });
-  // A chat in a window of its own shows its question there: that window is the one to bring up.
-  // Anywhere else, the conversation or the task is opened behind the dialog.
+  // «Ver»: the whole question. A chat in a window of its own shows it there, so that window is the
+  // one to bring up; anywhere else the dialog opens on it. Going to the chat is «Ir».
   registerNotificationAction("agentcliShow", async (item, action) => {
     const ask = pending.find((candidate) => candidate.id === action.data?.id);
     const conversation = ask?.chat?.conversationId;
@@ -278,7 +298,8 @@ function registerAskActions(): void {
       await useWindowStore.getState().focus(island.label);
       return;
     }
-    if (item.target) await followNotification(item);
+    if (ask) useAgentCliStore.getState().view(ask.id);
+    else if (item.target) await followNotification(item);
   });
 }
 
@@ -305,8 +326,9 @@ async function watchVault(): Promise<void> {
   });
 }
 
-export const useAgentCliStore = create<AgentCliState>((_set, get) => ({
+export const useAgentCliStore = create<AgentCliState>((set, get) => ({
   asks: [],
+  viewing: null,
 
   init: () => {
     if (started) return;
@@ -444,11 +466,17 @@ export const useAgentCliStore = create<AgentCliState>((_set, get) => ({
   },
 
   answer: (yes, text, always = false) => {
-    const [open] = get().asks;
+    const open = onScreen(get());
     if (!open) return;
     settle(open.id);
     void agentCliAnswer(open.id, yes, text, always && open.always).catch(() => undefined);
   },
+
+  view: (id) => {
+    if (pending.some((ask) => ask.id === id)) set({ viewing: id });
+  },
+
+  closeView: () => set({ viewing: null }),
 
   answerById: (id, yes) => {
     if (!pending.some((ask) => ask.id === id)) return;

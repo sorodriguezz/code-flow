@@ -19,6 +19,7 @@ import { agentCliEffortSupport } from "../../../lib/tauri/commands";
 import { useAiModelsStore } from "../../../state/aiModelsStore";
 import { CUSTOM_MODEL, ModelField, customModelPlaceholder, modelOptionsFor } from "../../settings/modelPicker";
 import { EffortSelect, useEffortSupport } from "../EffortField";
+import { useEffortLevels } from "../../../lib/useEffortSupport";
 import { isSendKey } from "../../chat/chatKeys";
 
 /** The agent the dialog starts with: the one the user picked last time, kept for the session — and,
@@ -68,6 +69,7 @@ export function NewWorkspaceDialog({
   const options = useMemo(() => modelOptionsFor(provider, modelsByProvider[provider]), [provider, modelsByProvider]);
   const resolvedModel = model.choice === CUSTOM_MODEL ? model.custom.trim() : model.choice;
   const effortSupported = useEffortSupport(provider, resolvedModel, agentCliEffortSupport);
+  const effortLevels = useEffortLevels(provider, resolvedModel);
   const pickProvider = (id: string) => {
     setProvider(id);
     // A model id means nothing to another CLI: each agent comes back to what it last ran on.
@@ -193,7 +195,7 @@ export function NewWorkspaceDialog({
           {effortSupported && (
             <div className="space-y-1">
               <span className="text-[12px] font-medium text-[var(--cf-text-muted)]">{t("chat.effortTitle")}</span>
-              <EffortSelect value={effort} onChange={setEffort} />
+              <EffortSelect value={effort} onChange={setEffort} levels={effortLevels} />
             </div>
           )}
         </div>

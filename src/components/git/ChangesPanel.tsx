@@ -625,6 +625,7 @@ function FileTreeSection({
 export function ChangesPanel({
   onOpenFile,
   onOpenDiff,
+  activePath,
   headerAction,
 }: {
   /** Open this file in the editor, at its first changed line. Its presence is what puts the panel
@@ -632,6 +633,9 @@ export function ChangesPanel({
   onOpenFile?: (path: string, line?: number) => void;
   /** Open this file's before/after side-by-side view. Only offered alongside `onOpenFile`. */
   onOpenDiff?: (path: string) => void;
+  /** Docked only: the editor's active file, in the same repo-relative form `onOpenFile` takes. The
+   *  highlighted row follows it — and lets go when that file is closed or another tab is in front. */
+  activePath?: string | null;
   /**
    * A control for the container, rendered at the end of the header row.
    *
@@ -956,6 +960,22 @@ export function ChangesPanel({
    * selecting it, so the row is remembered here instead.
    */
   const [cursor, setCursor] = useState<{ path: string; staged: boolean } | null>(null);
+  /* Docked, the highlight is the file in front in the editor. A clicked row used to stay lit after
+     its tab was closed, with nothing of it open (user report, 2026-12-14). Only a change of the
+     active file moves it, so ↑/↓ still walk the list without opening anything. */
+  useEffect(() => {
+    if (!docked) return;
+    setCursor((prev) => {
+      if (!activePath) return null;
+      if (prev?.path === activePath) return prev;
+      const listed = (pool: FileStatusEntry[] | undefined) => pool?.some((entry) => entry.path === activePath) ?? false;
+      if (listed(unstagedAndUntracked)) return { path: activePath, staged: false };
+      if (listed(status?.staged)) return { path: activePath, staged: true };
+      return null;
+    });
+    // Not on every status tick: a row walked to with the keys would be pulled back to the tab.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [docked, activePath]);
   const current = docked ? cursor : selected;
   const isCurrent = (path: string, staged: boolean) => current?.path === path && current.staged === staged;
   const panelRoot = useRef<HTMLDivElement>(null);

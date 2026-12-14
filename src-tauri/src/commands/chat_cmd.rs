@@ -919,6 +919,15 @@ pub fn chat_model_effort_support(provider: String, model: String) -> bool {
     ai::engine_for(&provider).model_supports_effort(&model)
 }
 
+/// The steps the dial draws for `(provider, model)`, weakest first, by the CLI's own names — empty
+/// when the model takes no level. What [`chat_model_effort_support`] answers yes or no to, with the
+/// steps themselves: Claude's five, the catalog's for a Codex model, agy's variants, the levels an
+/// opencode session listed.
+#[tauri::command]
+pub fn chat_effort_levels(provider: String, model: String) -> Vec<String> {
+    ai::engine_for(&provider).effort_levels(&model)
+}
+
 /// Whether `(provider, model)` looks at an attached image — what the repository chat asks before it
 /// offers to attach one. Per model, for the same reason as the dial above: Codex's catalog answers
 /// for each of its models.

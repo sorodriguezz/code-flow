@@ -24,6 +24,8 @@ export function ComposerMenu({
   onClose,
   width,
   label,
+  role = "menu",
+  className,
   children,
 }: {
   anchor: RefObject<HTMLElement | null>;
@@ -31,6 +33,10 @@ export function ComposerMenu({
   onClose: () => void;
   width: number;
   label?: string;
+  /** `dialog` for a panel that holds a control of its own rather than a list of items. */
+  role?: "menu" | "dialog";
+  /** The panel's own look, in place of the plain menu's (padding, corners, entrance). */
+  className?: string;
   children: ReactNode;
 }) {
   const menuRef = useRef<HTMLDivElement>(null);
@@ -89,10 +95,10 @@ export function ComposerMenu({
   return createPortal(
     <div
       ref={menuRef}
-      role="menu"
+      role={role}
       aria-label={label}
       style={{ top: pos?.top ?? 0, left: pos?.left ?? 0, width, visibility: pos ? "visible" : "hidden" }}
-      className="fixed z-[9999] max-h-[70vh] overflow-y-auto rounded-lg border border-[var(--cf-border)] bg-[var(--cf-surface-raised)] py-1 shadow-[var(--cf-shadow)]"
+      className={`fixed z-[9999] max-h-[70vh] overflow-y-auto border border-[var(--cf-border)] bg-[var(--cf-surface-raised)] shadow-[var(--cf-shadow)] ${className ?? "rounded-lg py-1"}`}
     >
       {children}
     </div>,

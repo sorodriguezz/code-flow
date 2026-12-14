@@ -187,6 +187,23 @@ impl AiEngine for OpenCodeEngine {
         true
     }
 
+    /// The levels an ACP session of this model listed (`thought_level`, recorded by
+    /// [`record_levels`]), which is the only place opencode says them. Before the model's first
+    /// session: 1.x's three variants, or on 2.x the neutral four, which the session fits on arrival.
+    fn effort_levels(&self, model: &str) -> Vec<String> {
+        if !self.model_supports_effort(model) {
+            return Vec::new();
+        }
+        if let Some(levels) = learned_levels(model) {
+            return levels;
+        }
+        if LAST_MAJOR.load(std::sync::atomic::Ordering::Relaxed) >= 2 {
+            crate::ai::effort::neutral()
+        } else {
+            ["minimal", "high", "max"].iter().map(|level| level.to_string()).collect()
+        }
+    }
+
     /// `opencode run -f <path>` is this CLI's documented way to attach a file to a message, and it
     /// takes an array — so every attachment goes through it, images included. Whether the model
     /// then *sees* an image or reads its bytes depends on which model the user has opencode
@@ -558,7 +575,7 @@ fn acp_read_only_config(inv: &AiInvocation) -> Option<String> {
 /// The reasoning level as opencode's variant; `medium` is the absence of one.
 fn variant_of(effort: &str) -> Option<&'static str> {
     match effort {
-        crate::ai::effort::LOW => Some("minimal"),
+        "minimal" | crate::ai::effort::LOW => Some("minimal"),
         crate::ai::effort::HIGH => Some("high"),
         crate::ai::effort::MAX => Some("max"),
         _ => None,
@@ -604,6 +621,34 @@ fn cli_major(binary: &str) -> u32 {
 /// The major version the last command was built for — what [`AiEngine::effort_args`], which is
 /// told no binary, goes by.
 static LAST_MAJOR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+
+/// The reasoning levels each model's ACP session listed, by model id. For this run of the app: the
+/// first turn of a model after a launch teaches it again.
+fn learned() -> &'static std::sync::Mutex<std::collections::HashMap<String, Vec<String>>> {
+    static LEARNED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Vec<String>>>> = std::sync::OnceLock::new();
+    LEARNED.get_or_init(Default::default)
+}
+
+fn learned_levels(model: &str) -> Option<Vec<String>> {
+    let id = model.split_whitespace().next().unwrap_or("").to_string();
+    learned().lock().ok()?.get(&id).cloned()
+}
+
+/// What a session of `model` offered as its `thought_level`, kept for the dial. Only levels some
+/// CLI names, weakest first — an option the app cannot place on the scale cannot be a stop on it.
+pub(crate) fn record_levels(model: &str, offered: &[String]) {
+    let id = model.split_whitespace().next().unwrap_or("");
+    let mut levels: Vec<String> = offered.iter().filter(|level| crate::ai::effort::valid(level)).cloned().collect();
+    levels.sort_by_key(|level| crate::ai::EFFORT_SCALE.iter().position(|known| known == level));
+    levels.dedup();
+    // A list with nothing the app can place says nothing: the fallback stays.
+    if levels.is_empty() {
+        return;
+    }
+    if let Ok(mut map) = learned().lock() {
+        map.insert(id.to_string(), levels);
+    }
+}
 
 /// `2` out of `opencode v2.4.3`, `1` out of `1.18.35`, and `1` out of anything else.
 fn major_of(version: &str) -> u32 {

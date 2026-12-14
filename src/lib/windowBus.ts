@@ -79,6 +79,9 @@ export type WindowMessage =
   /** A satellite asking the main window to bring itself forward — what "re-attach" does before the
    *  satellite closes, so the thing that was in it is on screen rather than merely somewhere. */
   | { kind: "focus-main" }
+  /** The main window asking one island to come back — the rail's corner button on an app that is
+   *  out. The island goes back the way its own «Devolverlo aquí» does (`returnThisIsland`). */
+  | { kind: "return-island"; to: string }
   /**
    * Put this diagram on screen, please.
    *

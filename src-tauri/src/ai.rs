@@ -1393,11 +1393,15 @@ pub struct AiAttachment {
     pub is_image: bool,
 }
 
-/// How hard the model is asked to think, in this app's vocabulary rather than any one CLI's.
+/// How hard the model is asked to think, by the names the CLIs themselves use.
 ///
-/// Four steps, because four is the most the *shortest* provider scale can be mapped onto without
-/// two of them becoming the same flag. Absent — no value at all — is a fifth state and the default
-/// everywhere: it means "do not pass a flag", which leaves whatever the user configured in the
+/// Each model has its own steps — Claude's five, a Codex model's four, a Gemini family's two — and
+/// the dial shows exactly those ([`AiEngine::effort_levels`]). So a level is stored by its CLI name
+/// (`xhigh`, `minimal`), and every engine fits whatever it is handed to the steps the model has
+/// ([`fit_effort`]), downwards: a conversation that moves from Claude at `max` to a model that stops
+/// at `high` runs at `high`. The four of [`effort::NEUTRAL`] are what an engine offers when it
+/// cannot tell a model's own. Absent — no value at all — is the state before all of these and the
+/// default everywhere: it means "do not pass a flag", which leaves whatever the user configured in the
 /// CLI's own settings in charge. That distinction matters. A user who set
 /// `model_reasoning_effort = "max"` in `~/.codex/config.toml` has said what they want, and an app
 /// that helpfully sent `medium` on every turn would silently overrule them.
@@ -1405,15 +1409,22 @@ pub mod effort {
     pub const LOW: &str = "low";
     pub const MEDIUM: &str = "medium";
     pub const HIGH: &str = "high";
-    /// The top of each CLI's own scale, whatever it happens to call it — `max` on Claude, `xhigh`
-    /// on Codex and Cline, and plain `high` on agy, which has nothing above it.
     pub const MAX: &str = "max";
 
-    /// Whether `value` is one of the four. Anything else is dropped at the boundary rather than
-    /// forwarded, so a stale setting cannot become an argument a CLI refuses the whole run over —
-    /// which is exactly how a malformed model id used to take a conversation down.
+    /// The steps offered where a model's own are not known: the four every scale in circulation can
+    /// be fitted onto without two of them becoming the same flag.
+    pub const NEUTRAL: [&str; 4] = [LOW, MEDIUM, HIGH, MAX];
+
+    /// Whether `value` is a level any CLI names (`super::EFFORT_SCALE`). Anything else is dropped at
+    /// the boundary rather than forwarded, so a stale setting cannot become an argument a CLI
+    /// refuses the whole run over — which is exactly how a malformed model id used to take a
+    /// conversation down. A known level the model lacks is not dropped: it is fitted.
     pub fn valid(value: &str) -> bool {
-        matches!(value, LOW | MEDIUM | HIGH | MAX)
+        super::EFFORT_SCALE.contains(&value)
+    }
+
+    pub(crate) fn neutral() -> Vec<String> {
+        NEUTRAL.iter().map(|level| level.to_string()).collect()
     }
 }
 
@@ -1905,8 +1916,24 @@ pub trait AiEngine: Send + Sync {
     /// model's levels (`gpt-5.5` stops at `xhigh`), agy offers only the variants it lists. Such an
     /// engine saturates at what the model has ([`fit_effort`]) rather than sending a level the CLI
     /// refuses the whole run over.
-    fn effort_args_for(&self, effort: &str, _model: &str) -> Vec<String> {
-        self.effort_args(effort)
+    fn effort_args_for(&self, effort: &str, model: &str) -> Vec<String> {
+        match fit_effort(effort, &self.effort_levels(model)) {
+            Some(level) => self.effort_args(&level),
+            None => Vec::new(),
+        }
+    }
+
+    /// The steps the dial shows for `model`, weakest first, in the CLI's own names. Empty: no dial.
+    ///
+    /// The neutral four by default — an engine that cannot read a model's own scale fits them onto
+    /// its flag. Overridden where the CLI can say: Claude's five, Codex's catalog, agy's variants,
+    /// the levels an opencode session listed.
+    fn effort_levels(&self, model: &str) -> Vec<String> {
+        if self.model_supports_effort(model) {
+            effort::neutral()
+        } else {
+            Vec::new()
+        }
     }
 
     /// The account this engine runs as, when it is not the CLI's system account — only
@@ -2016,7 +2043,7 @@ pub fn model_takes_effort(model: &str) -> bool {
 }
 
 /// Every reasoning level any of the CLIs names, weakest first — the order [`fit_effort`] steps down.
-const EFFORT_SCALE: [&str; 7] = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+pub(crate) const EFFORT_SCALE: [&str; 7] = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
 
 /// The level to send when a model only has `supported`: `wanted` itself if it is there, else the
 /// strongest supported level below it, else the weakest one it has. `None` when it has none.
@@ -2365,6 +2392,9 @@ impl AiEngine for AccountEngine {
     }
     fn effort_args_for(&self, effort: &str, model: &str) -> Vec<String> {
         self.with(|e| e.effort_args_for(effort, model))
+    }
+    fn effort_levels(&self, model: &str) -> Vec<String> {
+        self.with(|e| e.effort_levels(model))
     }
     fn model_reads_images(&self, model: &str) -> bool {
         self.with(|e| e.model_reads_images(model))
@@ -9579,8 +9609,9 @@ mod tests {
         // CLI would reject.
         assert_eq!(crate::gemini::GeminiEngine.effort_args(effort::MAX), ["--effort", "high"]);
 
-        assert_eq!(crate::grok::GrokEngine.effort_args(effort::LOW), ["--reasoning-effort", "low"]);
-        assert_eq!(crate::cline::ClineEngine.effort_args(effort::MAX), ["--thinking", "xhigh"]);
+        // Grok and Cline take no level from this app: no flag, so no dial.
+        assert!(!crate::grok::GrokEngine.supports_effort());
+        assert!(!crate::cline::ClineEngine.supports_effort());
 
         // opencode calls it a model variant and has no middle step: `medium` maps to no argument,
         // which leaves the model on its own default instead of guessing at one.
@@ -9807,11 +9838,12 @@ mod tests {
         assert_eq!(context_window_for(model), Some(200_000));
     }
 
-    /// Anything outside the four levels is dropped rather than forwarded.
+    /// Anything no CLI names is dropped rather than forwarded.
     #[test]
     fn an_unknown_level_is_not_a_level() {
         assert!(effort::valid("max"));
-        assert!(!effort::valid("xhigh"), "that is Codex's word, not this app's");
+        assert!(effort::valid("xhigh"), "a level is stored by the CLI's own name");
+        assert!(!effort::valid("extreme"));
         assert!(!effort::valid(""), "empty means 'send no flag', and never reaches an engine");
     }
 

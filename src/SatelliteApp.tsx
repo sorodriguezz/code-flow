@@ -45,6 +45,7 @@ import { startWindowBoundsTracking } from "./lib/windowControls";
 import { useFloatingEditorShortcuts, useRemoteActionShortcuts } from "./lib/useGlobalShortcuts";
 import { parseFileIslandRef } from "./lib/editorIslands";
 import { onWindowMessage, sendTo } from "./lib/windowBus";
+import { listenForReturnRequests } from "./lib/islandReturn";
 import { showMainWindow } from "./lib/tauri/windows";
 import { showDiagramHere } from "./lib/dbmlBridge";
 import { showNoteHere } from "./lib/notesBridge";
@@ -298,6 +299,9 @@ function AppWindow({ refId }: { refId: string }) {
    * what the `refId` guard says. See `lib/dbmlBridge.ts` for who sends it and why the workspace
    * travels with the id.
    */
+  /** The main window's rail asked this island to come back (its corner button on the app). */
+  useEffect(() => listenForReturnRequests(), []);
+
   useEffect(() => {
     if (refId !== "diagrams") return;
     return onWindowMessage((message) => {

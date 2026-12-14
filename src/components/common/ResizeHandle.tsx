@@ -1,10 +1,14 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { createPortal } from "react-dom";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { beginEdgeResize } from "../../lib/useEdgeSlide";
 import { motionOff } from "../../lib/motion";
 
-/** How long the release fades the lit seam out for, in ms — `cf-seam-out` in `index.css`. */
-const RELEASE_MS = 360;
+/** How long the release takes, in ms: the longer of the light fading out (`cf-seam-out`, 470ms)
+ *  and the grip settling back (`cf-seam-grip-settle`, 540ms) in `index.css`. */
+const RELEASE_MS = 540;
+/** How far inside the seam's ends its tips stay, in px — half a tip and its glow. */
+const TIP_INSET = 14;
 
 /** How far the glow reaches along the seam before it has faded to nothing, in pixels. */
 const GLOW_REACH = 60;
@@ -165,11 +169,45 @@ export function ResizeHandle({
     releaseTimer.current = window.setTimeout(() => setReleased(null), RELEASE_MS);
   };
 
+  /**
+   * The tips ride the seam from `document.body`, at the pointer, placed each frame of the press.
+   *
+   * Drawn inside the seam, a tip on the far side of one that is the first thing in a clipping box
+   * (the assistant's panel, whose wrapper is `overflow-hidden`) was cut off (user report,
+   * 2026-12-14). Placed by frame rather than by render because the seam moves with the drag, and a
+   * `live` drag moves it without rendering this. Along the seam they follow the pointer, kept a
+   * little inside its ends so a tip never hangs past them.
+   */
+  const rootRef = useRef<HTMLDivElement>(null);
+  const tipsRef = useRef<HTMLSpanElement>(null);
+  /** Where the pointer is along the seam, from its start — read by the frame loop, never rendered. */
+  const alongRef = useRef(0);
+  useLayoutEffect(() => {
+    if (!press) return;
+    let raf = 0;
+    const place = () => {
+      const root = rootRef.current;
+      const tips = tipsRef.current;
+      if (root && tips) {
+        const r = root.getBoundingClientRect();
+        const length = axis === "x" ? r.height : r.width;
+        const along = Math.max(TIP_INSET, Math.min(length - TIP_INSET, alongRef.current));
+        tips.style.left = `${axis === "x" ? r.left + r.width / 2 : r.left + along}px`;
+        tips.style.top = `${axis === "x" ? r.top + along : r.top + r.height / 2}px`;
+      }
+      raf = requestAnimationFrame(place);
+    };
+    place();
+    return () => cancelAnimationFrame(raf);
+  }, [press, axis]);
+
   const posOf = (e: React.PointerEvent) => (axis === "x" ? e.clientX : e.clientY);
 
   const glowOf = (e: React.PointerEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
-    return axis === "x" ? e.clientY - rect.top : e.clientX - rect.left;
+    const along = axis === "x" ? e.clientY - rect.top : e.clientX - rect.left;
+    alongRef.current = along;
+    return along;
   };
   const trackGlow = (e: React.PointerEvent<HTMLDivElement>) => setGlow(glowOf(e));
 
@@ -259,7 +297,6 @@ export function ResizeHandle({
     extinguish();
   };
 
-  const gripAt = gripOffset ? `calc(50% - ${gripOffset}px)` : "50%";
   const lit = press ?? released;
 
   return (
@@ -276,6 +313,7 @@ export function ResizeHandle({
     // and the divider comes out half-drawn wherever a panel happens to be scrolled. The tiers this
     // sits between: panel content (up to `z-10`) < this < menus (`z-20`) < dialogs (`z-40`+).
     <div
+      ref={rootRef}
       role="separator"
       aria-orientation={axis === "x" ? "vertical" : "horizontal"}
       className={`group relative z-[15] shrink-0 select-none ${
@@ -361,22 +399,19 @@ export function ResizeHandle({
         </span>
       )}
 
-      {/* Two arrows beside the grip while it is held, in a small capsule of their own so they read
-          over whatever the panels either side are showing; the one pointing the way the drag is
-          going lights up. Before the grip in the markup, so the grip paints over the capsule's
-          middle. Rotated a quarter turn on a horizontal seam, so they point up and down. */}
-      {press && (
-        <span
-          aria-hidden
-          data-axis={axis}
-          data-dir={dir}
-          className="cf-seam-chevs"
-          style={axis === "x" ? { top: gripAt } : { left: gripAt }}
-        >
-          <ChevronLeft size={11} strokeWidth={3} className="cf-seam-chev cf-seam-chev-a" />
-          <ChevronRight size={11} strokeWidth={3} className="cf-seam-chev cf-seam-chev-b" />
-        </span>
-      )}
+      {/* The way the drag goes: two faint tips at the pointer when it is pressed, then one, lit, on
+          the side it is heading for, crossing over when it turns back. Turned a quarter on a
+          horizontal seam, so they point up and down. In `document.body`, placed by `rootRef` each
+          frame — see `tipsRef`. */}
+      {press &&
+        createPortal(
+          <span ref={tipsRef} aria-hidden data-axis={axis} data-dir={dir} className="cf-seam-tips">
+            <ChevronLeft size={14} strokeWidth={2.6} className="cf-seam-tip-pre cf-seam-tip-pre-a" />
+            <ChevronRight size={14} strokeWidth={2.6} className="cf-seam-tip-pre cf-seam-tip-pre-b" />
+            <ChevronRight size={14} strokeWidth={2.6} className="cf-seam-tip" />
+          </span>,
+          document.body,
+        )}
 
       {/* The grip. A line alone says "two panes meet here", not "and you can drag it" — this is
           the part that says the seam is a control.

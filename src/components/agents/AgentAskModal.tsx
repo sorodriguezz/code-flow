@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { Database, Globe, KeyRound, ListChecks, MessageCircleQuestion, MessagesSquare, ShieldAlert, SquareTerminal, type LucideIcon } from "lucide-react";
+import { Database, Globe, KeyRound, ListChecks, MessageCircleQuestion, MessagesSquare, ShieldAlert, SquareTerminal, X, type LucideIcon } from "lucide-react";
 import { buttonClass } from "../common/Button";
 import { Checkbox } from "../common/Checkbox";
 import { fieldClass } from "../common/recipes";
-import { useAgentCliStore } from "../../state/agentCliStore";
+import { onScreen, useAgentCliStore } from "../../state/agentCliStore";
 import { useT } from "../../state/languageStore";
 import type { TranslationKey } from "../../lib/i18n/translations";
 import type { AgentCliAsk } from "../../lib/tauri/events";
@@ -20,12 +20,18 @@ import { isImeKey, isSendKey } from "../chat/chatKeys";
  * (`cf choose`), a destructive command the guard held (`cf guard`), or a saved credential about to
  * be used on its behalf (`cf secret`, `cf db`, `cf http`).
  *
- * # Why this is a dialog and not a line in a transcript
+ * # Where it opens by itself, and where it waits to be opened
  *
- * A shell is blocked on the answer. The agent ran `cf ask "drop the column?"` and is sitting there
- * — so this is not a notification to be read later, it is the only thing standing between a process
- * and what it does next. It takes the window the way a confirmation does, and it says which folder
- * the question came from, because an answer given to the wrong worktree is the failure that matters.
+ * A shell is blocked on the answer, so the question is a notice that waits (`status: "action"`):
+ * its card stays until it is answered, with Allow and Deny on it, and its row in «Te necesitan».
+ * In the main window that notice is where the question is answered: the dialog opens only on
+ * «Ver», for the whole command, a note to the agent or the options of a choice. It used to open by
+ * itself as well, and the same question then sat twice on screen — once over what the user was
+ * doing. Escape there closes it without deciding: the notice is still waiting.
+ *
+ * A chat in a window of its own has no notices, so there the dialog still takes the window the way a
+ * confirmation does. Either way it says which folder the question came from, because an answer
+ * given to the wrong worktree is the failure that matters.
  *
  * # Why Yes and No are buttons and not something typed
  *
@@ -44,9 +50,13 @@ import { isImeKey, isSendKey } from "../chat/chatKeys";
 export function AgentAskModal() {
   const t = useT();
   const asks = useAgentCliStore((s) => s.asks);
+  const viewing = useAgentCliStore((s) => s.viewing);
   const answer = useAgentCliStore((s) => s.answer);
-  const ask = asks[0] ?? null;
-  const waiting = asks.length - 1;
+  const closeView = useAgentCliStore((s) => s.closeView);
+  const ask = onScreen({ asks, viewing });
+  // Opened from its notice (main window): the others wait on their own notices, not behind this one.
+  const fromNotice = viewing !== null;
+  const waiting = fromNotice ? 0 : asks.length - 1;
   const [text, setText] = useState("");
   const [always, setAlways] = useState(false);
   const field = useRef<HTMLInputElement>(null);
@@ -63,11 +73,13 @@ export function AgentAskModal() {
   useEffect(() => {
     if (!ask) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") answer(false, "");
+      if (event.key !== "Escape") return;
+      if (fromNotice) closeView();
+      else answer(false, "");
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [ask, answer]);
+  }, [ask, answer, closeView, fromNotice]);
 
   if (!ask) return null;
   const look = LOOKS[ask.kind] ?? LOOKS.ask;
@@ -85,6 +97,17 @@ export function AgentAskModal() {
               <span className="min-w-0 flex-1 truncate">{t(look.title)}</span>
               {waiting > 0 && (
                 <span className="shrink-0 normal-case tracking-normal">{t("agentcli.askMore", { count: waiting })}</span>
+              )}
+              {fromNotice && (
+                <button
+                  type="button"
+                  onClick={closeView}
+                  aria-label={t("common.close")}
+                  title={t("agentcli.closeView")}
+                  className="-my-1 shrink-0 rounded p-1 normal-case tracking-normal text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)]"
+                >
+                  <X size={13} />
+                </button>
               )}
             </p>
             {/* Which chat asked, before where: three chats of one workspace share a folder, and the
@@ -173,7 +196,7 @@ export function AgentAskModal() {
         </div>
         <p className="mt-2 text-[10.5px] leading-relaxed text-[var(--cf-text-muted)]">
           {t(look.hint)}
-          {approval && ` ${t("agentcli.approvalHintKeys")}`}
+          {approval && ` ${t(fromNotice ? "agentcli.approvalHintKeysView" : "agentcli.approvalHintKeys")}`}
         </p>
       </div>
     </div>

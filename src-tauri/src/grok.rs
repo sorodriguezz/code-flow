@@ -273,14 +273,8 @@ impl AiEngine for GrokEngine {
         reply.usage.as_ref().map(|u| usage_of(u, reply.total_cost_usd))
     }
 
-    /// `grok --reasoning-effort <EFFORT>` (aliased `--effort`). The CLI's help does not enumerate
-    /// the accepted values, so the neutral level is passed through unchanged and `max` is sent as
-    /// `high` — the highest level every reasoning vocabulary in circulation agrees on. If a future
-    /// build documents its own top step, this is the one line that changes.
-    fn effort_args(&self, effort: &str) -> Vec<String> {
-        let level = if effort == crate::ai::effort::MAX { "high" } else { effort };
-        vec!["--reasoning-effort".into(), level.into()]
-    }
+    // No `effort_args`: the help names a `--reasoning-effort` but not its values, so the app does
+    // not offer a dial it cannot fit to the model (2026-12-14). No flag, no control.
 
     fn interpret(&self, success: bool, status_label: &str, stdout: &str, stderr: &str) -> Result<AiRun, String> {
         interpret_output(success, status_label, stdout, stderr)

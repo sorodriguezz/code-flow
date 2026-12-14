@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode
 import { createPortal } from "react-dom";
 import { loader } from "@monaco-editor/react";
 import type { editor as MonacoEditor } from "monaco-editor";
-import { Clock, CornerDownLeft, Filter, Hash, History, Loader2, PanelLeft, PanelRight, Search, Zap } from "lucide-react";
+import { Clock, CornerDownLeft, Filter, Hash, History, Loader2, PanelRight, Search, Zap } from "lucide-react";
 import {
   listDependencyFiles,
   listRepoFiles,
@@ -137,7 +137,6 @@ export function SearchEverywhere({
   onOpenFile,
   onOpenAt,
   onOpenSide,
-  onToPanel,
   onClose,
 }: {
   repoPath: string;
@@ -148,8 +147,6 @@ export function SearchEverywhere({
   onOpenFile: (path: string) => void;
   onOpenAt: (path: string, line: number, column?: number) => void;
   onOpenSide: (path: string, line?: number) => void;
-  /** «Llevar al panel Buscar»: the query moves to the Search panel, for replacing and filters. */
-  onToPanel: (query: string) => void;
   onClose: () => void;
 }) {
   const t = useT();
@@ -569,17 +566,6 @@ export function SearchEverywhere({
             className={iconButtonClass({ size: "md", active: preview, className: "self-center" })}
           >
             <PanelRight size={15} />
-          </button>
-          <button
-            onClick={() => {
-              onClose();
-              onToPanel(text);
-            }}
-            aria-label={t("searchEverywhere.toPanel")}
-            title={t("searchEverywhere.toPanel")}
-            className={iconButtonClass({ size: "md", className: "self-center" })}
-          >
-            <PanelLeft size={15} />
           </button>
         </div>
 

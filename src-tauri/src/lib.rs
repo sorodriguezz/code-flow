@@ -1368,6 +1368,7 @@ sharded_invoke_handler! {
         commands::chat_cmd::workspace_chat_snapshot,
         commands::chat_cmd::chat_effort_support,
         commands::chat_cmd::chat_model_effort_support,
+        commands::chat_cmd::chat_effort_levels,
         commands::chat_cmd::chat_model_reads_images,
         commands::chat_cmd::chat_list_groups,
         commands::chat_cmd::chat_create_group,

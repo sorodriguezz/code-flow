@@ -830,11 +830,24 @@ async fn configure(engine: &dyn AiEngine, connection: &Connection, session: &str
             .map_err(|error| format!("{} no acepta el modelo «{target}»: {error}", engine.label()))?;
         model = Some(target.clone());
     }
-    // Grok's and opencode's reasoning dial, by whatever the session calls it.
+    // opencode's reasoning dial, by whatever the session calls it. Its levels are kept for the
+    // composer's dial whether or not this turn asked for one: the session is the only place they
+    // are said. Grok's is left alone — the app offers it no level (`grok.rs`).
     if engine.id() != "gemini" {
-        if let Some(level) = level {
-            if let Some(option) = options.iter().find(|option| option["category"] == "thought_level") {
-                let offered: Vec<String> = option["options"].as_array().into_iter().flatten().filter_map(|o| o["value"].as_str().map(str::to_string)).collect();
+        let thought = options.iter().find(|option| option["category"] == "thought_level");
+        let offered: Vec<String> = thought
+            .map(|option| option["options"].as_array().into_iter().flatten().filter_map(|o| o["value"].as_str().map(str::to_string)).collect())
+            .unwrap_or_default();
+        if engine.id() == "opencode" && thought.is_some() {
+            // Under the name the composer asks with — the conversation's model, or none at all when
+            // it runs on opencode's default — and under the model the session is actually on.
+            crate::opencode::record_levels(requested, &offered);
+            if let Some(on) = model.as_deref().filter(|on| *on != requested) {
+                crate::opencode::record_levels(on, &offered);
+            }
+        }
+        if let Some(level) = level.filter(|_| engine.supports_effort()) {
+            if let Some(option) = thought {
                 if let Some(value) = crate::ai::fit_effort(level, &offered) {
                     if option["currentValue"].as_str() != Some(value.as_str()) {
                         let id = option["id"].as_str().unwrap_or("reasoning_effort");

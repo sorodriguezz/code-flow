@@ -597,9 +597,6 @@ impl AiEngine for ClaudeEngine {
         true
     }
 
-    /// Claude's scale is this app's scale — `--effort low|medium|high|xhigh|max`. The two extra
-    /// steps it offers above `high` are why the neutral scale tops out at `max` rather than at
-    /// `high`: this is the one CLI that would have lost a level to a three-step vocabulary.
     /// Every Claude model takes images, and Claude Code's `Read` returns a PNG or a JPEG to the model
     /// as an image — so a screenshot named in the message is one it looks at.
     fn model_reads_images(&self, _model: &str) -> bool {
@@ -608,6 +605,16 @@ impl AiEngine for ClaudeEngine {
 
     fn effort_args(&self, effort: &str) -> Vec<String> {
         vec!["--effort".into(), effort.into()]
+    }
+
+    /// `--effort low|medium|high|xhigh|max` (Claude Code 2.1.346's help), and every model takes
+    /// all five: Haiku and Sonnet at `xhigh` and at `max` were each run on that build (2026-12-14),
+    /// none refused.
+    fn effort_levels(&self, model: &str) -> Vec<String> {
+        if !self.model_supports_effort(model) {
+            return Vec::new();
+        }
+        ["low", "medium", "high", "xhigh", "max"].iter().map(|level| level.to_string()).collect()
     }
 
     /// A failed run still ends in a `result` event, and that event carries the turn's usage and

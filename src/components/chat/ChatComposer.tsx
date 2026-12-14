@@ -564,6 +564,8 @@ export function ChatComposer({
                 supported={effortSupported}
                 disabled={disabled}
                 onPick={onPickEffort}
+                provider={provider}
+                model={model}
               />
             )}
 

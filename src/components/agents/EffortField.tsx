@@ -1,16 +1,7 @@
 import { useEffect, useState } from "react";
 import { Select } from "../common/Select";
-import { CHAT_EFFORTS } from "../../lib/tauri/chatCommands";
-import type { TranslationKey } from "../../lib/i18n/translations";
+import { EFFORT_LABEL, NEUTRAL_EFFORTS, fitEffort } from "../../lib/effortLevels";
 import { useT } from "../../state/languageStore";
-
-const LABEL: Record<string, TranslationKey> = {
-  "": "chat.effortDefault",
-  low: "chat.effortLow",
-  medium: "chat.effortMedium",
-  high: "chat.effortHigh",
-  max: "chat.effortMax",
-};
 
 /**
  * Whether `(provider, model)` takes a reasoning level, asked of the backend each time the pair
@@ -36,16 +27,17 @@ export function useEffortSupport(provider: string, model: string, ask: (provider
   return supported;
 }
 
-/** The reasoning level as a field: the chat's four steps plus «the CLI's own default». */
-export function EffortSelect({ value, onChange }: { value: string; onChange: (effort: string) => void }) {
+/** The reasoning level as a field: the model's own steps (`useEffortLevels`) plus «the CLI's own
+ *  default». A level the model lacks is shown as the step it will run at. */
+export function EffortSelect({ value, onChange, levels = NEUTRAL_EFFORTS }: { value: string; onChange: (effort: string) => void; levels?: string[] }) {
   const t = useT();
   return (
     <Select
       size="field"
-      value={value}
+      value={fitEffort(value, levels) ?? ""}
       onChange={onChange}
       ariaLabel={t("chat.effortTitle")}
-      options={["", ...CHAT_EFFORTS].map((level) => ({ value: level, label: t(LABEL[level]) }))}
+      options={["", ...levels].map((level) => ({ value: level, label: t(EFFORT_LABEL[level] ?? "chat.effortDefault") }))}
     />
   );
 }

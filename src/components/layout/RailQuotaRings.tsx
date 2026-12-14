@@ -338,9 +338,8 @@ function ArcBubble({ anchor, y, color, text }: { anchor: React.RefObject<HTMLBut
   );
 }
 
-/** Where a ring sits at rest. The hover and the open card scale it up (`.cf-quota-orbit`), and a
- *  box measured mid-scale would put whatever is anchored to it a little off each time: taken from
- *  its centre and its unscaled size instead. */
+/** Where a ring sits at rest: taken from its centre and its unscaled size, so whatever is anchored
+ *  to it stays put even while the arrival animation still moves it. */
 function restingRect(ring: HTMLElement): DOMRect {
   const box = ring.getBoundingClientRect();
   const x = box.left + box.width / 2 - SIZE / 2;

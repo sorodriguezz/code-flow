@@ -97,6 +97,8 @@ export function ReviewEffortTag({ disabled = false }: { disabled?: boolean }) {
       title={t("pr.reviewEffortHint")}
       defaultLabel={t("pr.reviewEffortDefault")}
       onPick={setEffort}
+      provider={provider}
+      model={model}
     />
   );
 }

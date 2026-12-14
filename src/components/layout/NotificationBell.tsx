@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { motion, useReducedMotionConfig } from "framer-motion";
 import { ArrowRight, Bell, BellRing, Check, FolderDot, Globe, Moon, SlidersHorizontal, Trash2, Volume2, VolumeX, X } from "lucide-react";
 import { iconButtonClass } from "../common/Button";
+import { ScrollMore } from "../common/ScrollMore";
 import { ToneBadge } from "../common/MorphToast";
 import { chipClass } from "../common/recipes";
 import {
@@ -430,7 +431,9 @@ export function NotificationBell() {
                 {tab === "all" && <span className="mt-1 block">{t("notifications.emptyHint")}</span>}
               </p>
             ) : (
-              <div className="min-h-0 flex-1 overflow-y-auto pb-1">
+              // No scrollbar: one appearing took its width from the rows and bent the panel. A fade and
+              // a button at the bottom say there is more instead (`ScrollMore`).
+              <ScrollMore className="pb-1">
                 {showNeeds && (
                   <section aria-label={t("notifications.tabNeeds")}>
                     <h3 className="px-3 pb-1 pt-2.5 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--cf-accent)]">
@@ -451,7 +454,7 @@ export function NotificationBell() {
                     ))}
                   </section>
                 ))}
-              </div>
+              </ScrollMore>
             )}
 
             {items.length > 0 && (

@@ -73,7 +73,7 @@ export function ComposerControls({
           <ChatModelPicker keyboardOpen liveModel={liveModel} chatActive={chatActive} allowSwitch bound={{ provider, model, account }} onPick={onPickEngine} />
         </div>
         <TurnAbilities chat={chat} provider={provider} planMode={planMode} permissions={permissions} />
-        <EffortPicker compact value={effort} supported={effortSupported} onPick={onEffort} />
+        <EffortPicker compact value={effort} supported={effortSupported} onPick={onEffort} provider={provider} model={model} />
       </div>
       {/* How the turn goes: the answer's length, plan mode, permissions, sub-agents. One group, one
           rule for their words (`COMPOSER_CHIP_LABEL`), so the row stays one line. */}

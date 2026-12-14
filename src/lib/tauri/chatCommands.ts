@@ -406,6 +406,11 @@ export const chatEffortSupport = () => invoke<string[]>("chat_effort_support");
 export const chatModelEffortSupport = (provider: string, model: string) =>
   invoke<boolean>("chat_model_effort_support", { provider, model });
 
+/** The steps the dial draws for this model, weakest first, by the CLI's own names (`xhigh`,
+ *  `minimal`…) — empty when the model takes no level. */
+export const chatEffortLevels = (provider: string, model: string) =>
+  invoke<string[]>("chat_effort_levels", { provider, model });
+
 /** Whether this model looks at an attached image rather than reading it as bytes — what the
  *  repository chat asks before it offers to attach one. Per model: Codex's catalog answers for each. */
 export const chatModelReadsImages = (provider: string, model: string) =>

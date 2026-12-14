@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { chatEffortSupport } from "./tauri/chatCommands";
 import { effortKey, useConversationStore } from "../state/conversationStore";
+import { NEUTRAL_EFFORTS } from "./effortLevels";
 
 let providersAsked = false;
 
@@ -28,4 +29,17 @@ export function useEffortSupported(provider: string, model: string): boolean {
     if (providers.includes(provider)) ensure(provider, model);
   }, [providers, provider, model, ensure]);
   return providers.includes(provider) && (byModel[effortKey(provider, model)] ?? true);
+}
+
+/**
+ * The steps the dial draws for `provider` + `model`, weakest first, by the CLI's own names. The
+ * neutral four until the backend has answered — the dial does not wait on a probe to open.
+ */
+export function useEffortLevels(provider: string, model: string): string[] {
+  const levels = useConversationStore((s) => (provider ? s.effortLevels[effortKey(provider, model)] : undefined));
+  const ensure = useConversationStore((s) => s.ensureEffortSupport);
+  useEffect(() => {
+    if (provider) ensure(provider, model);
+  }, [provider, model, ensure]);
+  return levels ?? NEUTRAL_EFFORTS;
 }

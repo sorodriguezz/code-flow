@@ -26,7 +26,6 @@ import { FileTree, parentDir, type ExplorerCommand } from "./FileTree";
 import { IconProfilePanel } from "./IconProfilePanel";
 import { FilePalette } from "./FilePalette";
 import { SearchEverywhere, type SearchEverywhereRequest } from "./SearchEverywhere";
-import { useSearchSeedStore } from "../../state/searchSeedStore";
 import { CompareFilesModal } from "./CompareFilesModal";
 import { useCompareStore } from "../../state/compareStore";
 import { useEditorStatusStore } from "../../state/editorStatusStore";
@@ -3478,7 +3477,7 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
             />
             <div ref={changesColRef} style={{ width: changesWidth }} className={`${inspectorClass} overflow-hidden`}>
               {rightPanel === "changes" ? (
-                <ChangesPanel onOpenFile={openChangedFile} onOpenDiff={(path) => void openDiffTab(path)} />
+                <ChangesPanel onOpenFile={openChangedFile} onOpenDiff={(path) => void openDiffTab(path)} activePath={activePath} />
               ) : rightPanel === "outline" ? (
                 <OutlinePanel />
               ) : (
@@ -3585,10 +3584,6 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
               if (line) requestAnimationFrame(() => openHit(path, line));
             })
           }
-          onToPanel={(query) => {
-            useSearchSeedStore.getState().send(query);
-            showSidePanel("search");
-          }}
           onClose={() => setEverywhere(null)}
         />
       )}

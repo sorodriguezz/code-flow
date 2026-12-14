@@ -66,10 +66,15 @@ interface StoredNesting {
  * back at the new generation. Only rules *added* — an existing id is never touched, so an edited
  * pattern stays edited and a disabled one stays disabled.
  */
-const PATTERN_GENERATION = 1;
+const PATTERN_GENERATION = 2;
 
 /** Which generation first shipped each rule. Anything unlisted is generation 0 — original. */
-const PATTERN_ADDED_IN: Record<string, number> = { "n-suffix-ts": 1 };
+const PATTERN_ADDED_IN: Record<string, number> = {
+  "n-suffix-ts": 1,
+  "n-appsettings": 2,
+  "n-json-schema": 2,
+  "n-env-json": 2,
+};
 
 /**
  * The stored list plus whatever defaults it has never been offered.

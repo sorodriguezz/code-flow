@@ -451,6 +451,16 @@ export const DEFAULT_NESTING_PATTERNS: NestingPattern[] = [
   { id: "n-cargo", parent: "Cargo.toml", children: ["Cargo.lock"], enabled: true },
   { id: "n-tsconfig", parent: "tsconfig.json", children: ["tsconfig.*.json"], enabled: true },
   { id: "n-env", parent: ".env", children: [".env.*"], enabled: true },
+  // .NET's convention, and the configuration packages that copy it: the environment variants and
+  // the schemas of `appsettings.json` (`appsettings.Development.json`, `appsettings.schema.json`).
+  { id: "n-appsettings", parent: "appsettings.json", children: ["appsettings.*.json"], enabled: true },
+  // A JSON file's own schema: `foo.schema.json` is the shape of `foo.json`, a by-product by the
+  // test above. Not `${capture}.*.json`, which would have `user.json` take in `user.admin.json`.
+  { id: "n-json-schema", parent: "*.json", children: ["${capture}.schema.json"], enabled: true },
+  // Environment files kept as JSON: `dev.local.env.json` overrides `dev.env.json` the way
+  // `.env.local` overrides `.env`. Only the variants of the same environment — `qa.env.json`
+  // stays beside `dev.env.json`.
+  { id: "n-env-json", parent: "*.env.json", children: ["${capture}.*.env.json"], enabled: true },
   {
     id: "n-docker",
     parent: "Dockerfile",

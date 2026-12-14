@@ -234,10 +234,10 @@ showing you their secrets.";
 
 /// The CLIs whose *interactive* session takes the same reasoning flag as their headless run, read
 /// off each one's `--help` (2026-11-03): `claude --effort`, `codex -c model_reasoning_effort=…`,
-/// `agy --effort`, `grok --reasoning-effort`. opencode's `--variant` and cline's `--thinking` are
+/// `agy --effort`. Grok takes no level from this app at all (`grok.rs`). opencode's `--variant` and cline's `--thinking` are
 /// flags of their one-shot commands and were not confirmed on their TUIs, so the launcher offers
 /// them a model but no level rather than a flag that could refuse the session.
-const INTERACTIVE_EFFORT: [&str; 4] = ["claude", "codex", "gemini", "grok"];
+const INTERACTIVE_EFFORT: [&str; 3] = ["claude", "codex", "gemini"];
 
 /// The arguments that point an agent CLI started in a terminal at `model` and `effort` — the
 /// «Worktrees» rail's «Nuevo agente». Empty pieces add nothing, leaving the CLI on its own default.
