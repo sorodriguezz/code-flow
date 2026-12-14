@@ -918,7 +918,7 @@ fn finish(engine: &dyn AiEngine, result: &Value, translator: Translator, session
         if !translator.refused.is_empty() {
             let what = translator.refused.iter().map(|r| format!("«{}»", short(r, 80))).collect::<Vec<_>>().join(", ");
             return Err(format!(
-                "{} cortó su turno: CodeFlow no permitió {what}. En un turno de solo lectura no se escriben archivos ni se ejecutan comandos fuera del sandbox; en uno que actúa, lo que no apruebes.",
+                "{} cortó su turno: CodeFlow no permitió {what}. En un turno de solo lectura no se escriben archivos ni se ejecutan comandos fuera del sandbox; en uno que actúa, lo que no apruebes ni lo que quede fuera de los repositorios elegidos.",
                 engine.label()
             ));
         }
@@ -934,7 +934,7 @@ fn finish(engine: &dyn AiEngine, result: &Value, translator: Translator, session
         if !translator.refused.is_empty() {
             let what = translator.refused.iter().map(|r| format!("«{}»", short(r, 80))).collect::<Vec<_>>().join(", ");
             return Err(format!(
-                "{} se detuvo: CodeFlow no permitió {what}. En un turno de solo lectura no se escriben archivos ni se ejecutan comandos fuera del sandbox; en uno que actúa, lo que no apruebes.",
+                "{} se detuvo: CodeFlow no permitió {what}. En un turno de solo lectura no se escriben archivos ni se ejecutan comandos fuera del sandbox; en uno que actúa, lo que no apruebes ni lo que quede fuera de los repositorios elegidos.",
                 engine.label()
             ));
         }
@@ -994,6 +994,10 @@ struct Policy {
     /// A text-only turn: it answers from its brief, so every tool it asks for is refused — a read
     /// too, since an empty folder does not keep a path out of reach.
     text_only: bool,
+    /// Where a turn that acts may change files: its folder and the other repositories it was given
+    /// (`AiInvocation::extra_dirs`), canonical — the same limit Claude's file tools have
+    /// (`codemap::mcp::Access::confined_to`). Empty: no limit (a turn that does not act).
+    confined_to: Vec<std::path::PathBuf>,
 }
 
 impl Policy {
@@ -1007,8 +1011,32 @@ impl Policy {
             root: inv.cwd.unwrap_or_default().to_string(),
             servers,
             text_only: inv.text_only,
+            confined_to: if acts {
+                crate::codemap::mcp::canonical_roots(inv.cwd.unwrap_or_default(), inv.extra_dirs)
+            } else {
+                Vec::new()
+            },
         }
     }
+}
+
+/// The file an edit, a delete or a move would change outside the turn's repositories
+/// ([`Policy::confined_to`]), if it would — refused even in «Completo», as Claude's are. Read off
+/// `locations` and the input's usual keys; a call that does not say its file yet is let through,
+/// since there is nothing to judge (opencode announces a call before its arguments).
+fn edit_outside(policy: &Policy, kind: &str, tool: &Value) -> Option<String> {
+    if policy.confined_to.is_empty() || !matches!(kind, "edit" | "delete" | "move") {
+        return None;
+    }
+    let located = tool["locations"].as_array().into_iter().flatten().filter_map(|l| l["path"].as_str());
+    let input = ["file_path", "path", "filePath", "absolute_path", "destination", "new_path", "newPath", "target"]
+        .iter()
+        .filter_map(|key| tool["rawInput"][*key].as_str());
+    located.chain(input).filter(|raw| !raw.trim().is_empty()).find_map(|raw| {
+        let resolved = crate::codemap::mcp::resolve_for_write(&std::path::Path::new(&policy.root).join(raw));
+        let inside = policy.confined_to.iter().any(|root| resolved.starts_with(root));
+        (!inside && !crate::codemap::mcp::always_writable(&resolved)).then(|| resolved.display().to_string())
+    })
 }
 
 /// What the app answers one permission prompt with.
@@ -1108,6 +1136,17 @@ async fn answer_request(connection: &Connection, id: Value, method: &str, params
         .flatten()
         .map(|name| mcp_name(&policy.servers, name))
         .find(|name| name.starts_with("mcp__"));
+    // A file outside the repositories this turn was given: not changed, «Completo» or not — the
+    // repositories left out of the chat's selector are read, never written.
+    if let Some(path) = edit_outside(policy, kind, tool) {
+        let pick = options.iter().find(|o| o["kind"].as_str().is_some_and(|k| k == "reject_once" || k == "reject_always")).and_then(|o| o["optionId"].as_str());
+        let outcome = match pick {
+            Some(option) => json!({"outcome": {"outcome": "selected", "optionId": option}}),
+            None => json!({"outcome": {"outcome": "cancelled"}}),
+        };
+        connection.respond(id, Ok(outcome)).await;
+        return Some(format!("cambiar {path}, fuera de los repositorios elegidos para este chat"));
+    }
     // HDP, where it is on: the open task's protected and allowed paths, and the packages an install
     // would add. Before the turn's own policy — «Completo» does not lift the task's contract.
     // The turn's own policy first: an edit it refuses anyway must not use up HDP's «once».
@@ -1596,7 +1635,35 @@ mod tests {
     }
 
     fn policy(acts: bool, full: bool, grounding: bool, sandboxed: bool) -> Policy {
-        Policy { acts, full, grounding, sandboxed, root: "/r".into(), servers: vec![], text_only: false }
+        Policy { acts, full, grounding, sandboxed, root: "/r".into(), servers: vec![], text_only: false, confined_to: vec![] }
+    }
+
+    /// A turn that acts changes files in its folder and the repositories it was given, never in one
+    /// the chat's selector left out — «Completo» included; a call that does not name its file yet is
+    /// let through.
+    #[test]
+    fn an_edit_outside_the_repositories_in_scope_is_refused() {
+        // Not under the temporary folder, which a turn may always write.
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join(format!("cf-acp-scope-{}", uuid::Uuid::new_v4().simple()));
+        let (own, extra, left) = (base.join("web"), base.join("api"), base.join("ops"));
+        for dir in [&own, &extra, &left] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let own_str = own.to_string_lossy().to_string();
+        let mut confined = policy(true, true, false, false);
+        confined.root = own_str.clone();
+        confined.confined_to = crate::codemap::mcp::canonical_roots(&own_str, &[extra.to_string_lossy().to_string()]);
+        let edit = |path: &std::path::Path| json!({"kind": "edit", "locations": [{"path": path.to_string_lossy()}], "rawInput": {}});
+        assert_eq!(edit_outside(&confined, "edit", &edit(&own.join("src/a.ts"))), None, "a new file in a new folder");
+        assert_eq!(edit_outside(&confined, "edit", &json!({"rawInput": {"filePath": "src/new.ts"}})), None, "relative: the run's folder");
+        assert_eq!(edit_outside(&confined, "edit", &edit(&extra.join("b.rs"))), None);
+        let refused = edit_outside(&confined, "delete", &edit(&left.join("c.yml"))).expect("a repository left out");
+        assert!(refused.ends_with("c.yml"));
+        assert!(edit_outside(&confined, "edit", &json!({"rawInput": {"filePath": "../ops/c.yml"}})).is_some(), "out by a relative path");
+        assert_eq!(edit_outside(&confined, "read", &edit(&left.join("c.yml"))), None, "reading anywhere is fine");
+        assert_eq!(edit_outside(&confined, "edit", &json!({"rawInput": {}, "locations": []})), None, "nothing named yet");
+        assert_eq!(edit_outside(&policy(false, false, false, false), "edit", &edit(&left.join("c.yml"))), None);
+        std::fs::remove_dir_all(&base).ok();
     }
 
     /// HDP's held turn on an engine that only asks to stay read-only: nothing it asks for runs, a read

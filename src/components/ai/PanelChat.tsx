@@ -4,7 +4,9 @@ import { answerableIndex, replyAfter } from "../../lib/chatQuestions";
 import { Clock, Download, Eraser, FilePen, FolderX, ListChecks, Play, Search, Users, UsersRound } from "lucide-react";
 import type { TurnChangePart } from "./TurnReview";
 import { useTextMenu } from "../common/TextMenu";
-import type { ChatAttachment } from "../../lib/tauri/chatCommands";
+import { workspaceChatSnapshot, type ChatAttachment, type WorkspaceChatSnapshot } from "../../lib/tauri/chatCommands";
+import { repoRows } from "../../lib/wsChatRepos";
+import { ReposChip } from "./ReposChip";
 import { SelectionActions } from "../chat/SelectionActions";
 import { appendQuote, passageForNewChat } from "../../lib/quoteSelection";
 import { chatQueueKey, useChatQueue } from "../../state/chatQueueStore";
@@ -51,6 +53,8 @@ import { useRemovedProjectsStore } from "../../state/removedProjectsStore";
 import { useLanguageStore, useT } from "../../state/languageStore";
 import { ChatPauseBanner, SessionGuardSwitchNote } from "../chat/ChatPauseBanner";
 import { useSessionGuardStore } from "../../state/sessionGuardStore";
+
+const NO_PROJECTS: readonly { id: string; name: string; local_path: string }[] = [];
 
 // Lazy, as the editor it diffs in is: a static import put all of Monaco on the boot path, since
 // the panel is part of the shell.
@@ -225,6 +229,35 @@ export function PanelChat({
   const boxRef = useRef<HTMLTextAreaElement>(null);
   /** Plan mode: each turn runs read-only and answers with a plan (see `ai::PLAN_MODE_NOTE`). */
   const planMode = useChatStore((s) => s.planByConversation[conversationId] ?? false);
+
+  // ── The other repositories of the workspace this chat was given («repos» chip) ─────────────
+  const siblings = useWorkspaceStore((s) => (workspaceId ? s.projectsByWorkspace[workspaceId] : undefined)) ?? NO_PROJECTS;
+  const extraPicked = useChatStore((s) => s.reposByConversation[conversationId]);
+  // Only the ones still in the workspace: a repository removed since is neither shown nor sent.
+  const extraRepos = useMemo(
+    () => (extraPicked ?? []).filter((id) => id !== projectId && siblings.some((p) => p.id === id)),
+    [extraPicked, siblings, projectId],
+  );
+  const [snapshot, setSnapshot] = useState<WorkspaceChatSnapshot | null>(null);
+  const siblingsKey = siblings.map((p) => `${p.id}:${p.local_path}`).join("|");
+  // Branches and missing folders, read when the chat is on screen and between turns — as the
+  // workspace chat's chip does. Only worth it when there is something to pick.
+  useEffect(() => {
+    if (!active || session.sending || !workspaceId || siblings.length < 2) return;
+    let live = true;
+    void workspaceChatSnapshot(workspaceId).then(
+      (next) => live && setSnapshot(next),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [active, session.sending, workspaceId, siblingsKey]);
+  const repoChipRows = useMemo(() => repoRows(siblings, snapshot?.repos), [siblings, snapshot?.repos]);
+  const extraNames = useMemo(
+    () => extraRepos.map((id) => siblings.find((p) => p.id === id)?.name ?? "").filter(Boolean),
+    [extraRepos, siblings],
+  );
   const permissions = useChatStore((s) => s.permissionsByConversation[conversationId] ?? DEFAULT_CHAT_PERMISSIONS);
   const subagents = useChatStore((s) => s.subagentsByConversation[conversationId]);
   /**
@@ -410,7 +443,13 @@ export function PanelChat({
     () =>
       session.messages.map((message): TurnChangePart[] | undefined =>
         message.role === "assistant" && message.changes && project
-          ? [{ repoPath: project.local_path, checkpointId: message.changes.checkpointId, paths: message.changes.paths }]
+          ? [
+              ...(message.changes.paths.length > 0
+                ? [{ repoPath: project.local_path, checkpointId: message.changes.checkpointId, paths: message.changes.paths, ...(message.changes.also?.length ? { repo: project.name } : {}) }]
+                : []),
+              // The other repositories the chat was given, each with its own restore point.
+              ...(message.changes.also ?? []).map((part) => ({ repoPath: part.path, repo: part.repo, checkpointId: part.checkpointId, paths: part.paths })),
+            ]
           : undefined,
       ),
     [session.messages, project],
@@ -538,7 +577,17 @@ export function PanelChat({
       {/* A size container, like the workspace chat's: on a narrow panel the badge and the artifacts
           chip keep their icon and drop their words instead of crowding the repository's name. */}
       <div className="@container flex shrink-0 items-center gap-1.5 border-b border-[var(--cf-border)] px-3 py-1.5 text-[11px] text-[var(--cf-text-muted)]">
-        <span className="min-w-0 truncate">{repoName}</span>
+        {project && workspaceId && siblings.length > 1 ? (
+          <ReposChip
+            rows={repoChipRows}
+            total={siblings.length}
+            scope={extraRepos.length > 0 ? extraRepos : null}
+            onScope={(ids) => useChatStore.getState().setRepos(conversationId, ids)}
+            locked={projectId}
+          />
+        ) : (
+          <span className="min-w-0 truncate">{repoName}</span>
+        )}
         {planMode ? (
           <span
             className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[color-mix(in_oklab,var(--cf-accent)_13%,transparent)] px-1.5 py-[3px] text-[10.5px] font-semibold text-[var(--cf-accent)] @[36rem]:py-px"
@@ -550,7 +599,11 @@ export function PanelChat({
         ) : (
           <span
             className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[color-mix(in_oklab,var(--cf-warning)_13%,transparent)] px-1.5 py-[3px] text-[10.5px] font-semibold text-[var(--cf-warning)] @[36rem]:py-px"
-            title={t("assistant.canEditHint", { repo: repoName })}
+            title={
+              extraNames.length > 0
+                ? t("assistant.canEditHintMore", { repo: repoName, others: extraNames.join(", ") })
+                : t("assistant.canEditHint", { repo: repoName })
+            }
           >
             <FilePen size={9} className="shrink-0" />
             <span className="sr-only @[36rem]:not-sr-only">{t("assistant.canEdit")}</span>

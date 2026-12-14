@@ -582,6 +582,11 @@ pub struct RemoteHostSpec {
     pub azure: AzureSpec,
     #[serde(default)]
     pub notes: String,
+    /// What chats and agents may do on this host — «Acceso de IA», the database connections' switch:
+    /// `""` none, `"read"`, `"write"`. Absent on a host saved before the switch existed, which stays
+    /// as open as it was (`app_gateway::remote_access`). Never read by this module.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_access: Option<String>,
 }
 
 impl RemoteHostSpec {

@@ -2514,10 +2514,13 @@ export function suggestNoteLinks(notes: Note[], query: string, limit = 12): Note
   return scored.slice(0, limit).map((entry) => entry.note);
 }
 
-/** A flow wrote a note of this workspace — see `noteChangedElsewhere`. */
-void listen<{ workspaceId: string; noteId?: string }>("notes:changed", ({ payload }) => {
+/** A flow, an agent or a chat's model wrote a note of this workspace — see `noteChangedElsewhere`.
+ *  Without a workspace (a model's call made outside one) it is taken as this one's: re-reading the
+ *  shelf costs one query, and missing it leaves the note out of sight until a workspace switch. */
+void listen<{ workspaceId?: string | null; noteId?: string | null }>("notes:changed", ({ payload }) => {
   const state = useNotesStore.getState();
-  if (payload.workspaceId === state.workspaceId) void state.noteChangedElsewhere(payload.noteId ?? null);
+  if (!state.workspaceId) return;
+  if (!payload.workspaceId || payload.workspaceId === state.workspaceId) void state.noteChangedElsewhere(payload.noteId ?? null);
 });
 
 // The working tree changed: an open note that mirrors a file there re-reads it, when it is clean.

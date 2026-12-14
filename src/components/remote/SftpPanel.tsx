@@ -21,7 +21,7 @@ import { ResizeHandle } from "../common/ResizeHandle";
 import { TransferBar, formatSize, joinRemote, parentRemote } from "./remoteChrome";
 import { conflictQuestions } from "./transferQuestions";
 import { RemoteFileEditor } from "./RemoteFileEditor";
-import { offerHostKeyTrust, useRemoteStore } from "../../state/remoteStore";
+import { offerHostKeyTrust, useRemoteStore, useHostContentChanged } from "../../state/remoteStore";
 import { useLayoutStore } from "../../state/layoutStore";
 import { confirmAction } from "../../state/confirmStore";
 import { promptAction } from "../../state/promptStore";
@@ -184,6 +184,9 @@ export function SftpPanel({ hostId, root = "", title }: SftpPanelProps) {
     void loadLocal("");
     void loadRemote(root);
   }, [loadLocal, loadRemote, root]);
+
+  // A chat's model changed something on this host: the remote pane lists again where it is.
+  useHostContentChanged(hostId, () => void loadRemote(remotePath));
 
   // A save that changed how this host is reached closed the session the listing came from, so the
   // pane lists again — from the top, since the directory it was in belongs to the old address.

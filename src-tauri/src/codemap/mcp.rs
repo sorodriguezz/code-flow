@@ -301,7 +301,7 @@ pub fn for_workspace_chat_without(
 }
 
 /// `root` and `others`, canonical — the ones that do not exist yet left out.
-fn canonical_roots(root: &str, others: &[String]) -> Vec<std::path::PathBuf> {
+pub(crate) fn canonical_roots(root: &str, others: &[String]) -> Vec<std::path::PathBuf> {
     std::iter::once(root)
         .chain(others.iter().map(String::as_str))
         .filter_map(|path| std::path::Path::new(path).canonicalize().ok())
@@ -320,12 +320,7 @@ fn writes_outside_scope(access: &Access, tool_name: &str, input: &Value) -> Opti
     }
     let key = WRITE_TOOLS.iter().find(|(name, _)| *name == tool_name).map(|(_, key)| *key)?;
     let raw = input.get(key).and_then(Value::as_str)?;
-    let path = std::path::Path::new(&access.root).join(raw);
-    let resolved = path
-        .canonicalize()
-        .ok()
-        .or_else(|| path.parent().and_then(|dir| dir.canonicalize().ok()).map(|dir| dir.join(path.file_name().unwrap_or_default())))
-        .unwrap_or(path);
+    let resolved = resolve_for_write(&std::path::Path::new(&access.root).join(raw));
     if let Some(root) = access.excluded_roots.iter().find(|root| resolved.starts_with(root)) {
         return Some(format!(
             "Not written: {} is outside the repositories this turn was limited to. Work only in the ones in scope, or ask the user to widen it.",
@@ -372,7 +367,27 @@ async fn hdp_refusal(access: &Access, tool_name: &str, input: &Value) -> Option<
 
 /// Places any run may write outside its repository: the temporary folders, and Claude Code's own
 /// folder (its plans and memories live there).
-fn always_writable(path: &std::path::Path) -> bool {
+/// Where a write to `path` would land, canonical: the deepest folder of it that exists, resolved
+/// (links, `..`, macOS's `/var` → `/private/var`), with the rest that does not exist yet after it —
+/// a new file in a new folder of a repository is still in that repository.
+pub(crate) fn resolve_for_write(path: &std::path::Path) -> std::path::PathBuf {
+    let mut missing = Vec::new();
+    let mut probe = path.to_path_buf();
+    loop {
+        if let Ok(real) = probe.canonicalize() {
+            return missing.iter().rev().fold(real, |acc: std::path::PathBuf, part: &std::ffi::OsString| acc.join(part));
+        }
+        match (probe.file_name().map(|n| n.to_os_string()), probe.parent()) {
+            (Some(name), Some(parent)) => {
+                missing.push(name);
+                probe = parent.to_path_buf();
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
+}
+
+pub(crate) fn always_writable(path: &std::path::Path) -> bool {
     let temp = std::env::temp_dir();
     let mut places = vec![std::path::PathBuf::from("/private/tmp"), std::path::PathBuf::from("/private/var/folders"), std::path::PathBuf::from("/tmp")];
     places.push(temp.canonicalize().unwrap_or(temp));
@@ -1902,6 +1917,7 @@ async fn app_tool(access: &Access, name: &str, args: &Value) -> Option<Result<St
             with_call: true,
             // Asked only when listing: the one call whose answer the view changes.
             on_screen: if name == crate::app_gateway::LIST_TOOL { crate::codi::ui::main_view(app).await } else { None },
+            limits: crate::app_gateway::WriteLimits { writable: access.confined_to.clone(), excluded: access.excluded_roots.clone() },
         };
         return Some(if name == crate::app_gateway::LIST_TOOL {
             Ok(crate::app_gateway::list(&scope, args))

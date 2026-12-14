@@ -78,7 +78,8 @@ vi.mock("./confirmStore", () => ({
   },
 }));
 
-const { editPlan, turnsToMessages, useChatStore } = await import("./chatStore");
+const { editPlan, parseTurnChanges, reposArg, turnsToMessages, useChatStore } = await import("./chatStore");
+const { useWorkspaceStore } = await import("./workspaceStore");
 const { chatQueueKey, queueHold, queuedMessages, useChatQueueStore } = await import("./chatQueueStore");
 
 function turn(n: number, partial: Partial<ActivityLogEntry> = {}): ActivityLogEntry {
@@ -633,5 +634,39 @@ describe("editing a question replaces the thread from it", () => {
       "answer 1",
       "edited",
     ]);
+  });
+});
+
+/**
+ * A repository's chat widened to other repositories of its workspace («repos» chip): each turn
+ * carries the ones still there, never its own, and what it changed in them comes back per
+ * repository with its own restore point.
+ */
+describe("a repository chat given other repositories", () => {
+  it("sends only the picked repositories still in its workspace, never its own", () => {
+    const project = (id: string) => ({ id, name: id, local_path: `/w/${id}` }) as never;
+    useWorkspaceStore.setState({ projectsByWorkspace: { w1: [project("p-1"), project("p-2"), project("p-3")] } });
+    expect(reposArg("p-1", undefined)).toBeNull();
+    expect(reposArg("p-1", ["p-2", "p-1", "gone"])).toEqual(["p-2"]);
+    expect(reposArg("p-1", ["gone"])).toBeNull();
+  });
+
+  it("reads the other repositories' changes off the turn's record", () => {
+    const own = JSON.stringify({ id: "c1", paths: ["a.ts"] });
+    expect(parseTurnChanges(own)).toEqual({ checkpointId: "c1", paths: ["a.ts"] });
+    const both = JSON.stringify({ id: "c1", paths: ["a.ts"], also: [{ repo: "api", path: "/w/api", id: "c2", paths: ["b.rs"] }, { repo: "x", path: "/w/x", id: "c3", paths: [] }] });
+    expect(parseTurnChanges(both)?.also).toEqual([{ repo: "api", path: "/w/api", checkpointId: "c2", paths: ["b.rs"] }]);
+    // Only another repository changed: the turn still has something to review.
+    const others = JSON.stringify({ id: "", paths: [], also: [{ repo: "api", path: "/w/api", id: "c2", paths: ["b.rs"] }] });
+    expect(parseTurnChanges(others)).toEqual({ checkpointId: "", paths: [], also: [{ repo: "api", path: "/w/api", checkpointId: "c2", paths: ["b.rs"] }] });
+    expect(parseTurnChanges(JSON.stringify({ id: "", paths: [] }))).toBeUndefined();
+  });
+
+  it("keeps the pick with the conversation and forgets it when cleared", () => {
+    const store = useChatStore.getState();
+    store.setRepos("conv-r", ["p-2"]);
+    expect(useChatStore.getState().reposByConversation["conv-r"]).toEqual(["p-2"]);
+    store.setRepos("conv-r", null);
+    expect(useChatStore.getState().reposByConversation["conv-r"]).toBeUndefined();
   });
 });

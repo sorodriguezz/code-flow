@@ -16,6 +16,7 @@ import { Field } from "../api/ApiModal";
 import { ResizeHandle } from "../common/ResizeHandle";
 import { ForwardDiagram } from "./ForwardDiagram";
 import { Select } from "../common/Select";
+import { Segmented } from "../common/Segmented";
 import { Checkbox } from "../common/Checkbox";
 import { Tooltip } from "../common/Tooltip";
 import { ActiveUnderline } from "../common/ActivePill";
@@ -70,6 +71,8 @@ import {
   hasAddress,
   kindOptions,
   parseHostSpec,
+  hostAiAccess,
+  type RemoteAiAccess,
   type ForwardKind,
   type ForwardSpec,
   type RemoteAuth,
@@ -748,6 +751,36 @@ function FormRow({
   );
 }
 
+/**
+ * «Acceso de IA»: what chats and agents may do on this host — the database connections' switch,
+ * with the same three steps. A `div`, not a `FormRow`'s `label`: a label would hand a click anywhere
+ * in the row to the first button.
+ */
+function AiAccessRow({ spec, onPatch }: { spec: RemoteHostSpec; onPatch: (patch: Partial<RemoteHostSpec>) => void }) {
+  const t = useT();
+  const access = hostAiAccess(spec);
+  return (
+    <div className="flex flex-col gap-[5px] py-1.5">
+      <span className="text-[12px] font-medium text-[var(--cf-text-muted)]">{t("remote.aiAccess")}</span>
+      <Segmented
+        size="sm"
+        layoutId="cf-remote-ai-access"
+        ariaLabel={t("remote.aiAccess")}
+        value={access || "none"}
+        onChange={(value) => onPatch({ ai_access: value === "none" ? "" : (value as RemoteAiAccess) })}
+        options={[
+          { value: "none", label: t("remote.aiAccess.none") },
+          { value: "read", label: t("remote.aiAccess.read") },
+          { value: "write", label: t("remote.aiAccess.write") },
+        ]}
+      />
+      <span className="text-[11px] leading-relaxed text-[var(--cf-text-faint)]">
+        {t(access === "write" ? "remote.aiAccess.writeHint" : access === "read" ? "remote.aiAccess.readHint" : "remote.aiAccess.noneHint")}
+      </span>
+    </div>
+  );
+}
+
 /** A checkbox with its label and the sentence that says what ticking it does. */
 function FlagRow({
   checked,
@@ -1056,6 +1089,8 @@ function ConnectionTab({
       {isFtp && <FtpSettings spec={spec} onPatch={onPatch} />}
         </>
       )}
+
+      <AiAccessRow spec={spec} onPatch={onPatch} />
 
       <FormRow label={t("remote.fieldTags")} hint={t("remote.fieldTagsHint")}>
         {/* Edited as text rather than as chips: a comma-separated line is faster to retype than a

@@ -2046,6 +2046,9 @@ export const sendChatMessage = (
   permissions?: "full" | null,
   /** The composer's «Subagentes» — see `lib/chatSubagents`. */
   subagents?: ChatSubagents | null,
+  /** Other repositories of the workspace this turn may read and change too (project ids), picked
+   *  in the chat's «repos» chip. Absent or empty: only the chat's own. */
+  repos?: string[] | null,
 ) =>
   invoke<ChatReply>("send_chat_message", {
     projectId,
@@ -2065,6 +2068,7 @@ export const sendChatMessage = (
     editor: editor ?? null,
     permissions: permissions ?? null,
     subagents: subagents ?? null,
+    repos: repos && repos.length > 0 ? repos : null,
   });
 
 // ---------- pull requests (Azure DevOps / GitHub / GitLab) ----------

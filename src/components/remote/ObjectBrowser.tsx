@@ -43,7 +43,7 @@ import { DataGrid, autoFitWidth, autoFitWidths, type GridColumn } from "../commo
 import { range } from "../common/gridBits";
 import { useColumnPrefs } from "../common/useColumnPrefs";
 import { ContextMenu, type MenuItem } from "../common/ContextMenu";
-import { useRemoteStore } from "../../state/remoteStore";
+import { useRemoteStore, useHostContentChanged } from "../../state/remoteStore";
 import { useLanguageStore, useT } from "../../state/languageStore";
 import { confirmAction } from "../../state/confirmStore";
 import { promptAction } from "../../state/promptStore";
@@ -462,6 +462,10 @@ export function ObjectBrowser({
     setHistory([root]);
     setHistoryAt(0);
   }, [load, root]);
+
+  // A chat's model changed something on this account: the folder on screen lists again, where it
+  // is and with its search, so what it made shows without leaving and coming back.
+  useHostContentChanged(hostId, () => void load(path, search));
 
   // A save that changed which account this is — its name, its endpoint, its credential — lists it
   // again from the top: the folder on screen belongs to what the row used to point at.

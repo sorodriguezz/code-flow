@@ -58,10 +58,17 @@ describe("the app's command catalogue", () => {
     for (const name of ["notes_backlinks", "notes_graph", "tickets_links", "containers_sandbox_for_story", "pr_merge_options", "pipeline_run_detail"]) {
       expect(riskOf(name), name).toBe("read");
     }
-    // What reads rows, a remote host, a recording or a paused program keeps its own door.
-    for (const name of ["db_table_data", "remote_paths_exist", "meetings_audio", "debug_scopes", "resolve_pr_link", "mcp_import_candidates"]) {
+    // What reads rows, a recording or a paused program keeps its own door.
+    for (const name of ["db_table_data", "meetings_audio", "debug_scopes", "resolve_pr_link", "mcp_import_candidates"]) {
       expect(riskOf(name), name).not.toBe("read");
     }
+    // A remote host's reads are reads: the host's own «Acceso de IA» is their door
+    // (`app_gateway::remote_gate`), and a plan turn may look at an Azure account.
+    for (const name of ["remote_paths_exist", "remote_queues", "remote_blob_properties", "remote_blob_snapshots", "azure_subscriptions"]) {
+      expect(riskOf(name), name).toBe("read");
+    }
+    // Restoring a snapshot writes it over the blob as it is now: asked first.
+    expect(riskOf("remote_blob_restore_snapshot")).toBe("destructive");
   });
 
   it("asks before what destroys or widens what a model may do", () => {

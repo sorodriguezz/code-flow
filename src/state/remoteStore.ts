@@ -1,4 +1,6 @@
+import { useEffect, useRef } from "react";
 import { create } from "zustand";
+import { isForWorkspace, onAppChanged } from "../lib/appChanges";
 import {
   remoteCheckCloud,
   remoteCloseForward,
@@ -316,6 +318,12 @@ interface RemoteState {
    */
   connectionEpoch: Record<string, number>;
   /**
+   * Bumped for a host each time a chat's model changed what is on it — a file, a folder, a queue,
+   * a table (`lib/appChanges`). An open browser or panel of that host reads again where it is, so
+   * the change shows without leaving and coming back. See `useHostContentChanged`.
+   */
+  contentEpoch: Record<string, number>;
+  /**
    * Commands typed in this workspace's sessions, newest first.
    *
    * Reconstructed from keystrokes (see `typedLines`), so it is "what you typed" and not "what the
@@ -610,6 +618,7 @@ export const useRemoteStore = create<RemoteState>((set, get) => ({
   activeTabId: null,
   background: [],
   connectionEpoch: {},
+  contentEpoch: {},
   cloudStatus: {},
   renamingHostId: null,
   selectedHostId: null,
@@ -1676,3 +1685,38 @@ registerIslandApp(["remote"], {
   isLoaded: () => useRemoteStore.getState().workspaceId !== null,
   reload: () => useRemoteStore.getState().refresh(),
 });
+
+/** A chat's model added or changed a host, a group or a snippet (`lib/appChanges`): the list shows it
+ *  now. Sessions, transfers and queues are not the list's, so they read nothing. */
+onAppChanged("remote", (change) => {
+  if (REMOTE_TREE_WRITE.test(change.command)) {
+    if (isForWorkspace(change, useRemoteStore.getState().workspaceId)) void useRemoteStore.getState().refresh();
+    return;
+  }
+  // What is on a host: its open browser or panel lists again where it is (`useHostContentChanged`).
+  const hostId = change.id;
+  if (hostId && REMOTE_CONTENT_WRITE.test(change.command)) {
+    useRemoteStore.setState((s) => ({ contentEpoch: { ...s.contentEpoch, [hostId]: (s.contentEpoch[hostId] ?? 0) + 1 } }));
+  }
+});
+const REMOTE_TREE_WRITE = /^remote_(create|update|delete|duplicate|rename|reorder)_(host|hosts|group|snippet)$|^remote_(import_ssh_config|import_ppk|discover_azure)$/;
+/** The commands that change what is on a host: files, folders, containers, blobs and their
+ *  snapshots, queues and their messages, tables and their entities. */
+const REMOTE_CONTENT_WRITE = /^remote_(make_dir|rename_file|remove_file|upload_file|write_text|delete_container|blob_(copy|snapshot|restore_snapshot|delete_snapshot)|queue_(create|put|receive|clear|remove|delete_message)|table_(create|upsert|delete_entity|remove))$/;
+
+/**
+ * Calls `onChange` each time a chat's model changes what is on `hostId` (`contentEpoch`) — never on
+ * mount, and always the latest `onChange`, so a panel re-reads with the folder, queue or filter it
+ * is showing now.
+ */
+export function useHostContentChanged(hostId: string, onChange: () => void): void {
+  const epoch = useRemoteStore((s) => s.contentEpoch[hostId] ?? 0);
+  const latest = useRef(onChange);
+  latest.current = onChange;
+  const seen = useRef(epoch);
+  useEffect(() => {
+    if (epoch === seen.current) return;
+    seen.current = epoch;
+    latest.current();
+  }, [epoch]);
+}

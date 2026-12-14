@@ -116,8 +116,23 @@ pub fn remote_create_host(
     color: String,
 ) -> Result<RemoteHostRow, String> {
     let conn = db.0.lock().map_err(|e| e.to_string())?;
-    remote_queries::create_host(&conn, &workspace_id, &name, &group_name, &spec, &color)
+    remote_queries::create_host(&conn, &workspace_id, &name, &group_name, &born_closed(&spec), &color)
         .map_err(|e| e.to_string())
+}
+
+/// A new host's spec, closed to models unless it says otherwise — «Acceso de IA» starts at «Sin
+/// acceso», as a database connection's does, and the person opens it. Only a host saved before the
+/// switch existed has none written, and stays as open as it was (`app_gateway::remote_access`).
+fn born_closed(spec: &str) -> String {
+    match serde_json::from_str::<serde_json::Value>(spec) {
+        Ok(serde_json::Value::Object(mut object)) => {
+            if !object.get("ai_access").is_some_and(serde_json::Value::is_string) {
+                object.insert("ai_access".into(), serde_json::Value::String(String::new()));
+            }
+            serde_json::Value::Object(object).to_string()
+        }
+        _ => spec.to_string(),
+    }
 }
 
 /// Saves a host. Returns whether the edit changed how it is reached — in which case its held file
@@ -918,7 +933,7 @@ pub fn remote_import_ssh_config(
         }
         let spec = serde_json::to_string(&host.spec).map_err(|e| e.to_string())?;
         created.push(
-            remote_queries::create_host(&conn, &workspace_id, name, &group_name, &spec, "")
+            remote_queries::create_host(&conn, &workspace_id, name, &group_name, &born_closed(&spec), "")
                 .map_err(|e| e.to_string())?,
         );
     }
@@ -1110,6 +1125,14 @@ pub async fn remote_discover_azure(tenant: String) -> Result<Vec<DiscoveredHost>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_host_is_born_closed_to_models_unless_it_says_otherwise() {
+        let parsed = |spec: String| serde_json::from_str::<serde_json::Value>(&spec).unwrap();
+        assert_eq!(parsed(born_closed(r#"{"kind":"azure"}"#))["ai_access"], "");
+        assert_eq!(parsed(born_closed(r#"{"kind":"azure","ai_access":"read"}"#))["ai_access"], "read");
+        assert_eq!(born_closed("not json"), "not json");
+    }
     use crate::remotes::{RemoteKind, RemoteOs};
 
     fn db() -> rusqlite::Connection {

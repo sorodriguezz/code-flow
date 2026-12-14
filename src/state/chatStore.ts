@@ -208,19 +208,52 @@ export interface ChatMessage {
 /** What a chat turn changed on disk: the checkpoint from before it, and the files that differed
  *  from it when it ended. */
 export interface TurnChanges {
+  /** Empty, with no `paths`, when the turn changed only other repositories (`also`). */
+  checkpointId: string;
+  paths: string[];
+  /** The other repositories the chat was given that the turn changed, each with its own
+   *  restore point — see the «repos» chip. */
+  also?: OtherRepoChanges[];
+}
+
+export interface OtherRepoChanges {
+  repo: string;
+  path: string;
   checkpointId: string;
   paths: string[];
 }
 
-/** `ChatReply.checkpoint` / `ActivityLogEntry.checkpoint` — `{"id", "paths"}` as the backend stores
- *  it — or `undefined` for a turn that changed nothing or is too old to say. */
+const stringsOf = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+
+/** The other repositories a turn of `projectId`'s chat is given: the ones picked that are still in
+ *  its workspace — a repository removed or moved since is dropped, never sent — and never its own. */
+export function reposArg(projectId: string, picked: readonly string[] | undefined): string[] | null {
+  if (!picked || picked.length === 0) return null;
+  const ws = useWorkspaceStore.getState();
+  const workspaceId = ws.workspaceOfProject(projectId);
+  const siblings = new Set((workspaceId ? ws.projectsByWorkspace[workspaceId] ?? [] : []).map((p) => p.id));
+  const kept = picked.filter((id) => id !== projectId && siblings.has(id));
+  return kept.length > 0 ? kept : null;
+}
+
+/** `ChatReply.checkpoint` / `ActivityLogEntry.checkpoint` — `{"id", "paths", "also"?}` as the
+ *  backend stores it — or `undefined` for a turn that changed nothing or is too old to say. */
 export function parseTurnChanges(json: string | null | undefined): TurnChanges | undefined {
   if (!json) return undefined;
   try {
-    const value = JSON.parse(json) as { id?: unknown; paths?: unknown };
+    const value = JSON.parse(json) as { id?: unknown; paths?: unknown; also?: unknown };
     if (typeof value.id !== "string" || !Array.isArray(value.paths)) return undefined;
-    const paths = value.paths.filter((path): path is string => typeof path === "string");
-    return paths.length > 0 ? { checkpointId: value.id, paths } : undefined;
+    const paths = stringsOf(value.paths);
+    const also: OtherRepoChanges[] = (Array.isArray(value.also) ? value.also : []).flatMap((part: unknown) => {
+      if (!part || typeof part !== "object") return [];
+      const p = part as Record<string, unknown>;
+      const changed = stringsOf(p.paths);
+      if (typeof p.path !== "string" || typeof p.id !== "string" || !p.id || changed.length === 0) return [];
+      return [{ repo: typeof p.repo === "string" ? p.repo : "", path: p.path, checkpointId: p.id, paths: changed }];
+    });
+    if (paths.length === 0 && also.length === 0) return undefined;
+    return also.length > 0 ? { checkpointId: value.id, paths, also } : { checkpointId: value.id, paths };
   } catch {
     return undefined;
   }
@@ -658,6 +691,8 @@ interface ConversationPrefs {
   permissions?: ChatPermissions;
   /** «Subagentes», when the conversation chose anything — see `lib/chatSubagents`. */
   subagents?: ChatSubagents;
+  /** Other repositories added in the «repos» chip (project ids). */
+  repos?: string[];
 }
 let prefsLoad: Promise<void> | null = null;
 let prefsTimer: ReturnType<typeof setTimeout> | null = null;
@@ -690,6 +725,8 @@ function parsePrefs(raw: string | null): Record<string, ConversationPrefs> {
       if (v.permissions === "full") prefs.permissions = "full";
       const subagents = parseChatSubagents(v.subagents);
       if (subagents) prefs.subagents = subagents;
+      const repos = stringsOf(v.repos);
+      if (repos.length > 0) prefs.repos = repos;
       out[id] = prefs;
     }
   } catch {
@@ -709,7 +746,10 @@ export function loadConversationPrefs(): Promise<void> {
         const planByConversation = { ...s.planByConversation };
         const permissionsByConversation = { ...s.permissionsByConversation };
         const subagentsByConversation = { ...s.subagentsByConversation };
+        const reposByConversation = { ...s.reposByConversation };
         for (const [id, prefs] of Object.entries(stored)) {
+          if (prefs.repos && !(id in reposByConversation))
+            reposByConversation[id] = prefs.repos;
           if (prefs.engine && !(id in engineByConversation))
             engineByConversation[id] = prefs.engine;
           if (prefs.effort && !(id in effortByConversation))
@@ -727,6 +767,7 @@ export function loadConversationPrefs(): Promise<void> {
           planByConversation,
           permissionsByConversation,
           subagentsByConversation,
+          reposByConversation,
         };
       });
     })();
@@ -760,6 +801,7 @@ async function writePrefs(): Promise<void> {
     ...Object.keys(s.planByConversation),
     ...Object.keys(s.permissionsByConversation),
     ...Object.keys(s.subagentsByConversation),
+    ...Object.keys(s.reposByConversation),
   ]);
   const entries: [string, ConversationPrefs][] = [];
   for (const id of ids) {
@@ -772,6 +814,7 @@ async function writePrefs(): Promise<void> {
     if (s.permissionsByConversation[id] === "full") prefs.permissions = "full";
     const subagents = subagentsArg(s.subagentsByConversation[id]);
     if (subagents) prefs.subagents = subagents;
+    if (s.reposByConversation[id]?.length) prefs.repos = s.reposByConversation[id];
     if (Object.keys(prefs).length > 0) entries.push([id, prefs]);
   }
   await setSetting(
@@ -826,6 +869,11 @@ interface ChatState {
    *  every turn of that conversation. */
   subagentsByConversation: Record<string, ChatSubagents>;
   setSubagents: (conversationId: string, subagents: ChatSubagents) => void;
+  /** The other repositories of the workspace each conversation was given in its «repos» chip
+   *  (project ids) — absent is only its own. Rides every turn; a repository removed since is
+   *  dropped when sending (`reposArg`). */
+  reposByConversation: Record<string, string[]>;
+  setRepos: (conversationId: string, repos: string[] | null) => void;
   /**
    * Asks `message` in `conversationId` — the conversation the assistant tab names, created on its
    * first question.
@@ -1035,6 +1083,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   planByConversation: {},
   permissionsByConversation: {},
   subagentsByConversation: {},
+  reposByConversation: {},
   attachments: {},
   editing: {},
 
@@ -1220,6 +1269,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         collectEditorContext(projectId, trimmed),
         permissionsArg(get().permissionsByConversation[conversationId], plan),
         subagentsArg(get().subagentsByConversation[conversationId]),
+        reposArg(projectId, get().reposByConversation[conversationId]),
       ),
     )
       .then((reply) => {
@@ -1900,6 +1950,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         s.permissionsByConversation;
       const { [conversationId]: _subagents, ...subagentsByConversation } =
         s.subagentsByConversation;
+      const { [conversationId]: _repos, ...reposByConversation } = s.reposByConversation;
       const { [conversationId]: _editing, ...editing } = s.editing;
       return {
         byConversation,
@@ -1909,6 +1960,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         planByConversation,
         permissionsByConversation,
         subagentsByConversation,
+        reposByConversation,
         editing,
       };
     });
@@ -1950,6 +2002,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
     set((s) => ({
       permissionsByConversation: { ...s.permissionsByConversation, [conversationId]: permissions },
     }));
+    persistPrefs();
+  },
+
+  setRepos: (conversationId, repos) => {
+    set((s) => {
+      const { [conversationId]: _old, ...rest } = s.reposByConversation;
+      return { reposByConversation: repos && repos.length > 0 ? { ...rest, [conversationId]: repos } : rest };
+    });
     persistPrefs();
   },
 

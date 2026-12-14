@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useHostContentChanged } from "../../state/remoteStore";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import {
   Columns3,
@@ -262,6 +263,13 @@ export function TablePanel({ hostId }: { hostId: string }) {
   useEffect(() => {
     void loadTables();
   }, [loadTables]);
+
+  // A chat's model created a table or wrote an entity on this account: the list and the open table
+  // are read again, with the filter on screen.
+  useHostContentChanged(hostId, () => {
+    void loadTables();
+    if (selected) void run(selected, filter);
+  });
 
   // Selecting a table starts it over: a filter written for one table is meaningless against
   // another, and so is a sort key that table hasn't got.

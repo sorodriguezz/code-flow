@@ -3600,9 +3600,10 @@ void listen("app:foreground", () => {
 
 /** A chat or an agent saved a new connection (`db_connection_create`): it joins the list without a
  *  reload. Only the list and its folders are re-read — tabs, sessions and the expanded tree stay. */
-void listen<string>("db:connections-changed", (event) => {
+void listen<string | null>("db:connections-changed", (event) => {
   const workspaceId = useDbStore.getState().workspaceId;
-  if (!workspaceId || event.payload !== workspaceId) return;
+  // Without a workspace (a model's call made outside one) it is taken as this one's.
+  if (!workspaceId || (event.payload && event.payload !== workspaceId)) return;
   void dbLoadTree(workspaceId)
     .then((tree) => {
       if (useDbStore.getState().workspaceId !== workspaceId) return;

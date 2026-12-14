@@ -175,7 +175,7 @@ const DATA_FILES_USER = /^datafiles_(?:install|install_cancel|uninstall|execute|
  *  changed past its proposal, a run of a check written where nothing ran (`quality_record_*`), and
  *  what has a model's own door (`links_*` → `related`, the memory pane → `manage_memory`, the
  *  browser's plumbing → `browser_*`). */
-const WITH_A_YES = /^(?:datafiles_(?:install|uninstall|execute|export)|story_cases_(?:decide|save|delete|request_write|set_file|mark)|messaging_save_connection|observe_save_source|harness_(?:set_enabled|write_profile|approve_profile|revoke_profile|save_standard|reset_standard|set_repo_standard|dismiss_turn_check|save_architecture|approve_architecture)|docs_check_external|api_contract_check_collection|design_(?:compare_built|capture|export_write|link_to_repo|figma_import|import_tokens|generate_image)|repo_env_move_to_vault|remote_(?:create_host|update_host|open_draft_session)|team_call_(?:start|hang_up)|collab_(?:share|invite|run_share|join)|ssh_(?:scan|trust)_host_key)$/;
+const WITH_A_YES = /^(?:datafiles_(?:install|uninstall|execute|export)|story_cases_(?:decide|save|delete|request_write|set_file|mark)|messaging_save_connection|observe_save_source|harness_(?:set_enabled|write_profile|approve_profile|revoke_profile|save_standard|reset_standard|set_repo_standard|dismiss_turn_check|save_architecture|approve_architecture)|docs_check_external|api_contract_check_collection|design_(?:compare_built|capture|export_write|link_to_repo|figma_import|import_tokens|generate_image)|repo_env_move_to_vault|remote_(?:create_host|update_host|open_draft_session|blob_restore_snapshot)|team_call_(?:start|hang_up)|collab_(?:share|invite|run_share|join)|ssh_(?:scan|trust)_host_key)$/;
 
 /** Opened the same day, with no question: what the words of a name took for a secret and is not
  *  one — whether a password is saved (never the password), the masked hits of the secret scan, the
@@ -201,8 +201,9 @@ const LISTENS = /^meetings_(?:start|monitor|reprocess|switch_mic)$/;
  *  `notes_graph` name a thing, not a verb, and the fallback takes that for a change — so a turn that
  *  may not act (plan mode, a read-only chat) could not ask them. Each was read before it was listed:
  *  it returns what it finds and writes nothing. Left out on purpose: what reads a database's rows, a
- *  remote host, a meeting's audio or a debugger's variables (their own doors decide), and
- *  `resolve_pr_link`, which files the link it resolves (2026-12-05). */
+ *  meeting's audio or a debugger's variables (their own doors decide), and `resolve_pr_link`, which
+ *  files the link it resolves (2026-12-05). A remote host's reads are in: each host has its own
+ *  door now — its «Acceso de IA», read by `app_gateway::remote_gate` (2026-12-14). */
 export const LOOKS = new Set(`
   api_contract_compare_text chat_context_resets pr_approval_account pr_link_comment_threads pr_link_decision pr_link_pull_request
   pr_merge_options chain_review_info tool_setup_status third_party_notices architecture_cloud_contexts backup_list_at_destination
@@ -220,6 +221,9 @@ export const LOOKS = new Set(`
   preview_story_board_update publish_targets meetings_for_note meetings_notes_with meetings_recipes
   harness_propose_architecture datafiles_profile
   collab_sessions design_flow_edges hybrid_triage tickets_states tickets_branch_name learning_serving
+  remote_queues remote_queue_depths remote_blob_properties remote_blob_snapshots remote_host_holds remote_paths_exist
+  remote_askpass_supported remote_pageant_pipe remote_discover_azure
+  azure_found azure_subscriptions azure_groups azure_workspaces azure_activity
 `.split(/\s+/).filter(Boolean));
 
 /** Changes to what a model is allowed to do, or to the app itself: run only after the user's yes. */

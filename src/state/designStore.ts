@@ -335,10 +335,11 @@ let listening = false;
 export function listenForDesignChanges(): void {
   if (listening) return;
   listening = true;
-  void listen<{ workspaceId: string; designId: string }>("design:changed", (e) => {
+  void listen<{ workspaceId?: string | null; designId?: string | null }>("design:changed", (e) => {
     const s = useDesignStore.getState();
-    if (e.payload.workspaceId === s.workspaceId) void s.load(s.workspaceId);
-    if (e.payload.designId === s.current?.id) void s.refreshProposals();
+    // Without a workspace (a model's call made outside one) it is taken as this one's.
+    if (s.workspaceId && (!e.payload.workspaceId || e.payload.workspaceId === s.workspaceId)) void s.load(s.workspaceId);
+    if (e.payload.designId && e.payload.designId === s.current?.id) void s.refreshProposals();
   }).catch(() => {
     listening = false;
   });

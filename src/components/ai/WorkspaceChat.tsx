@@ -1,7 +1,7 @@
 import { Fragment, Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { flattenSteers } from "../../lib/chatSteer";
 import { answerableIndex, replyAfter } from "../../lib/chatQuestions";
-import { AlertCircle, Download, Eraser, FolderGit2, History, Link2, ListChecks, Loader2, Play, RotateCcw, Search, Trash2, UsersRound } from "lucide-react";
+import { AlertCircle, Download, Eraser, History, Link2, ListChecks, Loader2, Play, RotateCcw, Search, Trash2, UsersRound } from "lucide-react";
 import { AiRunLog } from "./AiRunLog";
 import { ComposerControls } from "./ComposerControls";
 import { PanelComposer, type ComposerOps } from "./PanelComposer";
@@ -32,7 +32,8 @@ import { estimateTokens } from "../../lib/contextWindow";
 import { useEffortSupported } from "../../lib/useEffortSupport";
 import { workspaceChatSnapshot, type ChatAttachment, type ContextReset, type WorkspaceChatSnapshot } from "../../lib/tauri/chatCommands";
 import { resendableFiles } from "../../lib/resendableFiles";
-import { repoRows, reposReady, type RepoRow } from "../../lib/wsChatRepos";
+import { repoRows } from "../../lib/wsChatRepos";
+import { ReposChip } from "./ReposChip";
 import { turnNotes } from "../../lib/wsChatTurnNotes";
 import { useAiPanelStore } from "../../state/aiPanelStore";
 import { useAiProviderStore, useTaskProvider } from "../../state/aiProviderStore";
@@ -898,108 +899,6 @@ function ResetLine({ reset }: { reset: ContextReset }) {
         <span className="truncate">{label}</span>
       </span>
       <div className={`h-px flex-1 ${rule}`} />
-    </div>
-  );
-}
-
-/**
- * «n repos» — which repositories the chat can see, and which of them this conversation is about.
- *
- * Shows `ready/total` in the warning colour when a folder is gone or is no repository; the popover
- * lists every repository with its branch and state, and a checkbox each to limit the conversation
- * to some of them (`scope`: project ids, `null` for all). Opens on click or Enter/Space, closes on
- * Escape or a click outside.
- */
-function ReposChip({
-  rows,
-  total,
-  scope,
-  onScope,
-}: {
-  rows: RepoRow[];
-  total: number;
-  scope: string[] | null;
-  onScope: (ids: string[] | null) => void;
-}) {
-  const t = useT();
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-  useDismiss(ref, open, () => setOpen(false));
-  const ready = reposReady(rows);
-  const problems = rows.length - ready;
-  const picked = scope ? rows.filter((row) => scope.includes(row.id)) : rows;
-  const label =
-    problems > 0
-      ? t("assistant.wsChatReposPartial", { on: ready, n: rows.length })
-      : scope && picked.length < rows.length
-        ? t("assistant.wsChatReposScoped", { on: picked.length, n: rows.length })
-        : t("assistant.wsChatRepos", { n: rows.length > 0 ? rows.length : total });
-  const toggle = (id: string) => {
-    const current = scope ?? rows.map((row) => row.id);
-    const next = current.includes(id) ? current.filter((x) => x !== id) : [...current, id];
-    // Everything ticked is «all»; nothing ticked would answer about nothing, so it is refused.
-    if (next.length === 0) return;
-    onScope(next.length === rows.length ? null : next);
-  };
-  return (
-    // A flex box, so the button inside shrinks with it and its label truncates. As a plain block the
-    // box shrank and the button kept its width, painting «10 repos» under the plan badge beside it
-    // (user report, 2026-11-23).
-    <div ref={ref} className="relative flex min-w-0">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        aria-label={`${label}. ${t("assistant.wsChatReposOpen")}`}
-        title={problems > 0 ? t("assistant.wsChatReposProblem") : t("assistant.wsChatHint")}
-        className={`inline-flex min-w-0 max-w-full items-center gap-1 rounded-md px-1 py-0.5 hover:bg-[var(--cf-hover)] ${
-          problems > 0 ? "text-[var(--cf-warning)]" : "text-[var(--cf-text-muted)] hover:text-[var(--cf-text)]"
-        }`}
-      >
-        <FolderGit2 size={11} className="shrink-0" />
-        <span className="truncate">{label}</span>
-      </button>
-      {open && (
-        <div role="dialog" aria-label={t("assistant.wsChatReposTitle")} className={`absolute left-0 top-full z-40 mt-1 max-h-72 w-72 max-w-[85vw] overflow-y-auto ${popoverClass}`}>
-          {rows.length === 0 && <p className="px-2.5 py-2 text-[12px] text-[var(--cf-text-faint)]">{t("assistant.wsChatReposNone")}</p>}
-          {rows.map((row) => {
-            const checked = !scope || scope.includes(row.id);
-            return (
-              <label key={row.id} className="flex cursor-pointer items-start gap-2 px-2.5 py-1.5 text-[12px] hover:bg-[var(--cf-hover)]">
-                <input
-                  type="checkbox"
-                  checked={checked}
-                  disabled={row.state === "missing"}
-                  onChange={() => toggle(row.id)}
-                  className="mt-0.5 shrink-0"
-                />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[var(--cf-text)]" title={row.path}>{row.name}</span>
-                  <span
-                    className={`block truncate text-[11px] ${row.state === "ok" ? "text-[var(--cf-text-muted)]" : "text-[var(--cf-warning)]"}`}
-                  >
-                    {row.state === "missing"
-                      ? t("assistant.wsChatRepoMissing")
-                      : row.state === "notRepo"
-                        ? t("assistant.wsChatRepoNotGit")
-                        : row.branch || row.path}
-                  </span>
-                </span>
-              </label>
-            );
-          })}
-          {scope && (
-            <button
-              type="button"
-              onClick={() => onScope(null)}
-              className="w-full border-t border-[var(--cf-border)] px-2.5 py-1.5 text-left text-[11.5px] text-[var(--cf-accent)] hover:underline"
-            >
-              {t("assistant.wsChatReposAll")}
-            </button>
-          )}
-        </div>
-      )}
     </div>
   );
 }

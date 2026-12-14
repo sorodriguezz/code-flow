@@ -1306,6 +1306,7 @@ pub async fn dispatch(
                     None,
                     // Nor the sub-agents selector: Settings' apply.
                     None,
+                    None,
                 )
                 .await?,
                 Invalidate::Chat,

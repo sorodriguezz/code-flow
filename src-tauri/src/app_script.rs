@@ -589,6 +589,7 @@ pub async fn run(app: &tauri::AppHandle, scope: &crate::app_gateway::Scope<'_>, 
 
     let (root, session, acts, with_call) = (scope.root.to_string(), scope.session.to_string(), scope.acts, scope.with_call);
     let (workspace_id, project) = (scope.workspace_id.clone(), scope.project.clone());
+    let write_limits = scope.limits.clone();
     let context = json!({ "workspaceId": workspace_id, "projectId": project.as_ref().map(|p| p.id.clone()), "root": root });
     let limits = Limits { calls: Limits::default().calls.min(left), ..Limits::default() };
     // The script's clock, as its calls see it: a call is given what is left of it, never the
@@ -602,7 +603,7 @@ pub async fn run(app: &tauri::AppHandle, scope: &crate::app_gateway::Scope<'_>, 
     let host_app = app.clone();
     let host_cancel = cancel.clone();
     let host: Host = Arc::new(move |command: &str, args: Value| {
-        let scope = crate::app_gateway::Scope { root: &root, session: &session, acts, workspace_id: workspace_id.clone(), project: project.clone(), scripts: true, with_call, on_screen: None };
+        let scope = crate::app_gateway::Scope { root: &root, session: &session, acts, workspace_id: workspace_id.clone(), project: project.clone(), scripts: true, with_call, on_screen: None, limits: write_limits.clone() };
         let admitted = crate::app_gateway::admit(&scope, command, Some(&args))?;
         // A turn with «Completo» was told to be asked nothing, and `app_call` would run this unasked
         // (`agentcli::has_full_access`): refusing it here would only cost the round trips a script

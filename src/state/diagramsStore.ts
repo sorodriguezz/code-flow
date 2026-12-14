@@ -2203,17 +2203,19 @@ export function filterDiagrams(
 }
 
 /**
- * A flow wrote a diagram of this workspace (`data.dbml`): the list is read again, and the open one,
+ * A flow (`data.dbml`) or a chat's model (`app_call`) wrote a diagram of this workspace: the list is read again, and the open one,
  * when it is that one and holds no edit of its own, is read again too — so what is on screen is what
  * the flow wrote, and no later autosave puts the old text back over it.
  */
-void listen<{ workspaceId: string; diagramId?: string }>("diagrams:changed", ({ payload }) => {
+void listen<{ workspaceId?: string | null; diagramId?: string | null }>("diagrams:changed", ({ payload }) => {
   const state = useDiagramsStore.getState();
-  if (payload.workspaceId !== state.workspaceId || state.loading) return;
-  void diagramsLoadTree(payload.workspaceId)
+  const workspaceId = state.workspaceId;
+  // Without a workspace (a model's call made outside one) it is taken as this one's — see Notes'.
+  if (!workspaceId || (payload.workspaceId && payload.workspaceId !== workspaceId) || state.loading) return;
+  void diagramsLoadTree(workspaceId)
     .then((tree) => {
-      if (useDiagramsStore.getState().workspaceId !== payload.workspaceId) return;
-      useDiagramsStore.setState({ diagrams: tree.diagrams.filter(ownFormat).map(toDiagram), folders: tree.folders });
+      if (useDiagramsStore.getState().workspaceId !== workspaceId) return;
+      useDiagramsStore.setState({ diagrams: tree.diagrams.filter(ownFormat).map(toDiagram), folders: tree.folders.filter(ownFolder) });
     })
     .catch(() => {});
   const draft = state.draft;

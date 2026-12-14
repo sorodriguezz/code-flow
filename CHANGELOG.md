@@ -16,6 +16,28 @@ Cómo usarlo:
   y el workflow deja un aviso.
 -->
 
+## 3.0.17
+
+### ✨ Nuevo
+
+- **Acceso de IA en cada host de Remoto.** Como en las conexiones de bases de datos, cada host (SSH, SFTP, FTP, S3, Azure Storage…) tiene tres niveles: Sin acceso, Solo lectura y Lectura y escritura. Con Sin acceso, los chats y agentes no lo ven ni lo usan. Con Solo lectura, listan, leen y descargan, pero no cambian nada. Con Lectura y escritura, también crean carpetas, colas o snapshots, y cada subida, edición de archivo, restauración o borrado lo sigues aprobando tú. Los hosts nuevos empiezan en Sin acceso. Los que ya tenías quedan en Lectura y escritura, que es como funcionaban hasta ahora. Un host que crea o edita el chat no puede cambiar este ajuste: solo tú.
+- **Selector de repositorios en el chat de un repositorio.** El chat de un repositorio ahora tiene el mismo selector «repos» que el del workspace. Su propio repositorio siempre está marcado y no se puede desmarcar. Los demás del workspace empiezan desmarcados: si marcas otro, el chat también lo lee y lo modifica, con su propio punto de restauración en cada turno, y la revisión de cambios de la respuesta muestra los archivos de cada repositorio por separado. Los que no marques no se tocan. Lo que marcas se guarda con la conversación.
+
+### 🚀 Mejorado
+
+- **El clic derecho en un campo de texto abre el menú de la app.** En los pósits y en cualquier otro campo, el clic derecho mostraba el menú de macOS (Herramientas de escritura, Ortografía, Tipo de letra, Voz, Autorrelleno…). Ahora muestra solo Cortar, Copiar y Pegar, con el estilo de la app. Pegar no muestra el aviso de permiso de macOS, y lo que cortas o pegas se puede deshacer con ⌘Z.
+- **El chat puede revisar Azure Storage en modo plan.** Listar colas, ver cuántos mensajes tienen, ver las propiedades y snapshots de un blob, y listar suscripciones, grupos y cuentas de almacenamiento de Azure se trataban como cambios por cómo se llaman, y el modo plan no los permitía. Ahora cuentan como lecturas.
+- **Lo que el chat cambia en Remoto aparece en el explorador abierto.** Si el chat crea un contenedor o una carpeta, sube un archivo, publica un mensaje en una cola o escribe en una tabla mientras tienes abierta esa cuenta, el explorador, la cola o la tabla se vuelve a leer en la carpeta y con el filtro que tenías. Antes había que salir y volver a entrar.
+
+### 🐛 Corregido
+
+- **Una descarga del chat ya no escribe fuera del proyecto sin preguntar.** Al descargar un archivo de un host remoto, el chat podía guardarlo en cualquier carpeta del equipo sin pedir aprobación. Ahora lo guarda solo dentro de los repositorios del workspace o en la carpeta temporal. Para guardarlo en otro lugar, pide tu aprobación.
+- **Desmarcar un repositorio en el selector ahora también bloquea la escritura en él.** Hasta ahora, con OpenCode, Antigravity o Grok, el chat podía editar archivos de un repositorio que habías desmarcado, y las acciones de otras apps (por ejemplo, guardar un archivo desde el cliente de API o desde Bases de datos) podían escribir en cualquier repositorio del workspace. Ahora esas ediciones se rechazan también en «Completo». Leer sigue permitido en todos. OpenCode ahora consulta a CodeFlow antes de editar, salvo que tu configuración ya lo deniegue o lo pregunte. Las ediciones dentro de los repositorios elegidos se aprueban sin preguntarte.
+- **Un archivo nuevo en una carpeta nueva ya no se toma como fuera del repositorio.** Si la ruta del repositorio pasaba por un enlace simbólico, el chat podía rechazar un archivo nuevo dentro de una carpeta que todavía no existía, por estar «fuera de los repositorios elegidos».
+- **Restaurar un snapshot pide aprobación.** Restaurar un snapshot reemplaza el blob tal como está, y el chat lo hacía sin preguntar.
+- **El chat ya no se topa con errores al usar transferencias, túneles o snippets de Remoto.** El chat rechazaba esas acciones con «no es un host de este workspace», porque confundía su identificador con el de un host. Ahora solo revisa el workspace cuando el identificador es de un host, y también revisa el host al editarlo.
+- **Lo que el chat crea en otra app aparece al instante.** Cuando un modelo creaba o cambiaba una nota, un diagrama, un diseño, una conexión de base de datos, una petición del cliente de API o un host de Remoto, la app no lo mostraba hasta cambiar de workspace y volver. Ahora, al terminar cada cambio, la app afectada vuelve a leer su lista y aparece enseguida, también si está abierta en otra ventana. No consulta cada cierto tiempo: solo se actualiza cuando hay un cambio, y si el modelo hace muchos seguidos, la app se actualiza una sola vez. Si tenías abierta la misma nota o el mismo diagrama sin cambios por guardar, se muestra la versión nueva. Si tenías cambios sin guardar, no se pierden.
+
 ## 3.0.16
 
 ### ✨ Nuevo

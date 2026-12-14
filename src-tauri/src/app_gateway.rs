@@ -164,6 +164,18 @@ pub struct Scope<'a> {
     /// the window said: `app_commands` lists that app's commands first ([`focus`]). Only an order —
     /// what a run may call is the same wherever the person is looking.
     pub on_screen: Option<String>,
+    /// Where the run's own file tools may write (`codemap::mcp::Access`) — the same promise for the
+    /// app's commands ([`write_refusal`]).
+    pub limits: WriteLimits,
+}
+
+/// Where a run that acts may change files, as its file tools are held to it (`codemap::mcp`):
+/// `writable`, the repositories it works in and its own folder (empty: not confined); `excluded`, the
+/// repositories its chat left out. Both canonical.
+#[derive(Clone, Debug, Default)]
+pub struct WriteLimits {
+    pub writable: Vec<std::path::PathBuf>,
+    pub excluded: Vec<std::path::PathBuf>,
 }
 
 impl Scope<'_> {
@@ -367,11 +379,6 @@ fn outside(scope: &Scope, area: &str, args: &serde_json::Map<String, Value>, roo
                     return Some(why);
                 }
             }
-            "id" if area == "remote" && !args.contains_key("hostId") => {
-                if let Some(why) = foreign_host(scope, text) {
-                    return Some(why);
-                }
-            }
             "connectionId" | "connection_id" => {
                 if let Some(ws) = &scope.workspace_id {
                     let row = crate::ai_usage::with_conn(|conn| crate::db::datasource_queries::get_connection(conn, text).ok().flatten()).flatten();
@@ -458,6 +465,140 @@ fn foreign_host(scope: &Scope, id: &str) -> Option<String> {
     (!belongs(&known, id)).then(|| format!("remote host {id} is not one of this workspace's"))
 }
 
+/// Why a command that changes something would do it in a repository this run may not write in, or
+/// `None`. `repos`: the workspace's repositories, `(id, path)`. Every path the arguments name (at any
+/// depth, by the keys [`is_path_key`] knows) and every `projectId` is judged: inside one the chat left
+/// out, refused; inside a repository of the workspace that is not one the run works in, refused.
+/// Anything else — the temporary folder, a file outside every repository — is [`outside`]'s to judge.
+fn write_refusal(limits: &WriteLimits, args: &serde_json::Map<String, Value>, repos: &[(String, String)]) -> Option<String> {
+    if limits.writable.is_empty() && limits.excluded.is_empty() {
+        return None;
+    }
+    let mut targets: Vec<std::path::PathBuf> = Vec::new();
+    fn walk(key: &str, value: &Value, repos: &[(String, String)], out: &mut Vec<std::path::PathBuf>) {
+        match value {
+            Value::String(text) => {
+                if matches!(key, "projectId" | "project_id") {
+                    if let Some((_, path)) = repos.iter().find(|(id, _)| id == text) {
+                        out.push(resolved(std::path::Path::new(path)));
+                    }
+                } else if is_path_key(key) && std::path::Path::new(text).is_absolute() {
+                    out.push(resolved(std::path::Path::new(text)));
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|item| walk(key, item, repos, out)),
+            Value::Object(map) => map.iter().for_each(|(k, v)| walk(k, v, repos, out)),
+            _ => {}
+        }
+    }
+    for (key, value) in args {
+        walk(key, value, repos, &mut targets);
+    }
+    let repo_roots: Vec<std::path::PathBuf> = repos.iter().filter(|(_, path)| !path.is_empty()).map(|(_, path)| resolved(std::path::Path::new(path))).collect();
+    for target in targets {
+        if let Some(root) = limits.excluded.iter().find(|root| target.starts_with(root)) {
+            return Some(format!("{} is a repository this chat left out — the user can add it in the chat's «repos»", root.display()));
+        }
+        if limits.writable.is_empty() || limits.writable.iter().any(|root| target.starts_with(root)) {
+            continue;
+        }
+        if let Some(root) = repo_roots.iter().find(|root| target.starts_with(root)) {
+            return Some(format!("{} is not one of the repositories this chat works in — the user can add it in the chat's «repos»", root.display()));
+        }
+    }
+    None
+}
+
+/// The saved host a Remoto command acts on: its `hostId`, the `id` of `row` (`remote_update_host`),
+/// or a bare `id` that is a host's. A bare `id` can be a transfer's, a forward's or a snippet's: it
+/// names no host then, and there is no host's switch to answer to.
+fn remote_host_of(args: &serde_json::Map<String, Value>) -> Option<crate::db::models::RemoteHostRow> {
+    let id = args
+        .get("hostId")
+        .or_else(|| args.get("row").and_then(|row| row.get("id")))
+        .or_else(|| args.get("id"))
+        .and_then(Value::as_str)?
+        .trim()
+        .to_string();
+    crate::ai_usage::with_conn(|conn| crate::db::remote_queries::get_host(conn, &id).ok().flatten()).flatten()
+}
+
+/// What a host lets models do, from its spec (`ai_access`). A host saved before the switch existed
+/// has none written and keeps what it had: open, every change still asked where the catalogue asks.
+/// Closing it is the person's call, not an upgrade's (2026-12-14).
+pub(crate) fn remote_access(spec: &str) -> crate::agentcli::AiAccess {
+    use crate::agentcli::AiAccess;
+    let parsed: Value = serde_json::from_str(spec).unwrap_or(Value::Null);
+    match parsed.get("ai_access") {
+        None | Some(Value::Null) => AiAccess::Write,
+        Some(value) => match value.as_str() {
+            Some("read") => AiAccess::Read,
+            Some("write") => AiAccess::Write,
+            _ => AiAccess::None,
+        },
+    }
+}
+
+/// Whether a Remoto command may run on a host opened to models at `access` — the database
+/// connections' rule (`db_gate`), with one difference: on a database only a statement that changes
+/// data is a change, and on a host every command that is not a read is (a folder, a queue, a
+/// snapshot). Downloading is reading the host, and letting go of its sessions touches nothing on it.
+fn remote_gate(access: crate::agentcli::AiAccess, name: &str, risk: &str) -> Result<(), String> {
+    use crate::agentcli::AiAccess;
+    let changes = risk != "read" && !matches!(name, "remote_download_file" | "remote_close_files" | "remote_disconnect_host");
+    match (access, changes) {
+        (AiAccess::None, _) => Err("this remote host is not open to models («Sin acceso»): the user can open it in the host's «Acceso de IA»".into()),
+        (AiAccess::Read, true) => Err("this remote host is open to models for reading only («Solo lectura»)".into()),
+        _ => Ok(()),
+    }
+}
+
+/// A host's spec with the switch for models set to `was` — a string (as the command takes it) or an
+/// object. `None` leaves a host saved before the switch as it was.
+fn set_host_switch(spec: &mut Value, was: Option<&str>) {
+    let write = |object: &mut serde_json::Map<String, Value>| match was {
+        Some(was) => {
+            object.insert("ai_access".into(), Value::String(was.to_string()));
+        }
+        None => {
+            object.remove("ai_access");
+        }
+    };
+    match spec {
+        Value::Object(object) => write(object),
+        Value::String(text) => {
+            if let Ok(Value::Object(mut object)) = serde_json::from_str::<Value>(text) {
+                write(&mut object);
+                *text = Value::Object(object).to_string();
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The hosts a model may not see, taken out of `remote_load_tree`'s answer — «Sin acceso» says the
+/// chats and agents neither see nor use them.
+fn strip_closed_hosts(answer: &mut Value) {
+    if let Some(Value::Array(hosts)) = answer.get_mut("hosts") {
+        hosts.retain(|host| {
+            let spec = host.get("spec").and_then(Value::as_str).unwrap_or_default();
+            !matches!(remote_access(spec), crate::agentcli::AiAccess::None)
+        });
+    }
+}
+
+/// Whether `path` is inside one of `roots` or the temporary folder, once `.`, `..` and links are
+/// resolved. A relative path is not: where it lands is the process's working folder.
+fn inside_roots(path: &str, roots: &[String]) -> bool {
+    let path = std::path::Path::new(path);
+    if !path.is_absolute() {
+        return false;
+    }
+    let path = resolved(path);
+    let temp = resolved(&std::env::temp_dir());
+    roots.iter().any(|root| path.starts_with(resolved(std::path::Path::new(root)))) || path.starts_with(&temp)
+}
+
 fn belongs(ids: &[String], id: &str) -> bool {
     ids.iter().any(|known| known == id)
 }
@@ -524,6 +665,10 @@ pub(crate) struct Admitted {
     /// For `quality_list_findings`: the run's workspace and whether its answer leaves for a cloud
     /// engine. Findings about a note follow the note (`note_reach::strip_findings`).
     findings_for: Option<(Option<String>, bool)>,
+    /// The run's workspace — what the change a write makes is announced under ([`announce_change`]).
+    workspace: Option<String>,
+    /// The catalogue's area (`notes`, `diagrams`…): which app's view the change is for.
+    area: String,
 }
 
 impl Admitted {
@@ -570,7 +715,7 @@ pub(crate) fn admit(scope: &Scope, name: &str, raw_args: Option<&Value>) -> Resu
             return Err(format!("Not called: {why}."));
         }
     }
-    let risk = risk_of_call(command, &call_args);
+    let mut risk = risk_of_call(command, &call_args);
     let missing: Vec<&str> = command.args.iter().filter(|a| !a.optional && !call_args.contains_key(&a.name)).map(|a| a.name.as_str()).collect();
     if !missing.is_empty() {
         return Err(format!("missing arguments: {} — {}", missing.join(", "), signature(command)));
@@ -586,6 +731,56 @@ pub(crate) fn admit(scope: &Scope, name: &str, raw_args: Option<&Value>) -> Resu
     };
     if let Some(why) = outside(scope, &command.area, &call_args, &roots) {
         return Err(format!("Not called: {why}."));
+    }
+    // The repositories the chat left out stay untouched through the app's commands too, as through
+    // its own file tools — the «repos» chip's promise (2026-12-14). Reads go anywhere.
+    if risk != "read" && command.area != "remote" {
+        let repos: Vec<(String, String)> = scope
+            .workspace_id
+            .as_deref()
+            .and_then(|ws| crate::ai_usage::with_conn(|conn| crate::db::queries::list_projects(conn, ws).ok()).flatten())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| (p.id, p.local_path))
+            .collect();
+        if let Some(why) = write_refusal(&scope.limits, &call_args, &repos) {
+            return Err(format!("Not called: {why}."));
+        }
+    }
+    if command.area == "remote" {
+        if let Some(host) = remote_host_of(&call_args) {
+            if scope.workspace_id.as_deref().is_some_and(|ws| ws != host.workspace_id) {
+                return Err(format!("Not called: remote host {} is not one of this workspace's.", host.id));
+            }
+            remote_gate(remote_access(&host.spec), name, &risk).map_err(|why| format!("Not called: {why}."))?;
+        }
+        // The switch is the person's: a host a model saves keeps the one it had, and one it creates
+        // is born closed, as a database connection is — the person opens it.
+        match name {
+            "remote_create_host" => {
+                if let Some(spec) = call_args.get_mut("spec") {
+                    set_host_switch(spec, Some(""));
+                }
+            }
+            "remote_update_host" => {
+                let was = remote_host_of(&call_args).and_then(|host| {
+                    let parsed: Value = serde_json::from_str(&host.spec).ok()?;
+                    parsed.get("ai_access").and_then(Value::as_str).map(str::to_string)
+                });
+                if let Some(spec) = call_args.get_mut("row").and_then(|row| row.get_mut("spec")) {
+                    set_host_switch(spec, was.as_deref());
+                }
+            }
+            _ => {}
+        }
+        // A download writes on this machine: inside the run's repositories or the temporary folder
+        // it runs as a write; anywhere else the person says yes first (2026-12-14).
+        if name == "remote_download_file" && risk != "destructive" {
+            let local = call_args.get("localPath").and_then(Value::as_str).unwrap_or_default();
+            if !inside_roots(local, &roots) {
+                risk = "destructive".into();
+            }
+        }
     }
     // The notes and meetings a model may touch through the window's commands (`note_reach`): its
     // workspace's, and for a cloud engine never what sits in a local-only book.
@@ -618,7 +813,8 @@ pub(crate) fn admit(scope: &Scope, name: &str, raw_args: Option<&Value>) -> Resu
         }
     }
     let findings_for = (name == "quality_list_findings").then(|| (scope.workspace_id.clone(), scope.cloud()));
-    Ok(Admitted { name: name.to_string(), risk, args: call_args, signature: signature(command), api: command.area == "api" || name.starts_with("api_"), findings_for })
+    let workspace = scope.workspace_id.clone().or_else(|| call_args.get("workspaceId").and_then(Value::as_str).map(str::to_string));
+    Ok(Admitted { name: name.to_string(), risk, args: call_args, signature: signature(command), api: command.area == "api" || name.starts_with("api_"), findings_for, workspace, area: command.area.clone() })
 }
 
 /// The actions of `containers_act` that only start, stop or reshape what is there, and can be
@@ -689,6 +885,12 @@ pub(crate) async fn invoke_within(app: &AppHandle, admitted: &Admitted, timeout:
     }
     let payload = json!({ "command": admitted.name, "args": args });
     let mut answer = crate::flows::bridge::ask(app, "app.invoke", payload, timeout, cancel).await.map_err(|error| scrub(app, &error))?;
+    if admitted.risk != "read" {
+        announce_change(app, admitted);
+    }
+    if admitted.name == "remote_load_tree" {
+        strip_closed_hosts(&mut answer);
+    }
     if admitted.api {
         crate::db::api_secrets::mask_for_model(&mut answer);
     }
@@ -703,6 +905,67 @@ pub(crate) async fn invoke_within(app: &AppHandle, admitted: &Admitted, timeout:
     }
     Ok(answer)
 }
+
+/// A write a model made, told to every window so the app it belongs to shows it at once.
+///
+/// The call runs in the main window's `invoke` (`flows::bridge`), straight to the command: the
+/// store of the app that owns the record — Notes, Diagrams, the API client… — never hears of it, and
+/// it kept showing what it had until a workspace switch read everything again (2026-12-14: "no
+/// aparece altiro, hay que cambiarse de workspace y volver a entrar"). Islands and satellites hold
+/// their own copy, so it is an event and not a call in the main window.
+///
+/// Told, never polled: one event per write, and a burst of them (a script's loop) is folded into one
+/// per app and record ([`ANNOUNCE_QUIET`] after the last). Notes, diagrams, designs and database
+/// connections already had their event (a flow's or an agent's write); the rest get `app:changed`
+/// with the area and the command, and a store re-reads only when the command is one that changes
+/// what it shows.
+fn announce_change(app: &AppHandle, admitted: &Admitted) {
+    let (event, payload) = change_event(&admitted.area, &admitted.name, &admitted.args, admitted.workspace.as_deref());
+    let key = format!("{event}\u{1}{payload}");
+    let generation = {
+        let mut pending = ANNOUNCED.lock().unwrap_or_else(|poison| poison.into_inner());
+        let slot = pending.entry(key.clone()).or_insert(0);
+        *slot += 1;
+        *slot
+    };
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(ANNOUNCE_QUIET).await;
+        {
+            let mut pending = ANNOUNCED.lock().unwrap_or_else(|poison| poison.into_inner());
+            if pending.get(&key) != Some(&generation) {
+                return;
+            }
+            pending.remove(&key);
+        }
+        use tauri::Emitter;
+        let _ = app.emit(event, payload);
+    });
+}
+
+/// The event a write is announced with, and its payload — see [`announce_change`].
+fn change_event(area: &str, name: &str, args: &serde_json::Map<String, Value>, workspace: Option<&str>) -> (&'static str, Value) {
+    // `hostId` first: in Remoto's transfers the bare `id` is the transfer's.
+    let id = ["hostId", "id", "noteId", "diagramId", "designId"].iter().find_map(|key| args.get(*key).and_then(Value::as_str));
+    match area {
+        "notes" | "note_relations" => ("notes:changed", json!({ "workspaceId": workspace, "noteId": id })),
+        "diagrams" => ("diagrams:changed", json!({ "workspaceId": workspace, "diagramId": id })),
+        "design" => ("design:changed", json!({ "workspaceId": workspace, "designId": id })),
+        "db" if DB_TREE_WRITE.is_match(name) => ("db:connections-changed", json!(workspace)),
+        _ => ("app:changed", json!({ "area": area, "command": name, "workspaceId": workspace, "id": id })),
+    }
+}
+
+/// How long a burst of writes to one record is waited out before its app is told once.
+const ANNOUNCE_QUIET: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// The announcements waiting out [`ANNOUNCE_QUIET`], by event and payload, with the latest write's
+/// number: only the task of the last one emits.
+static ANNOUNCED: LazyLock<std::sync::Mutex<std::collections::HashMap<String, u64>>> = LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+/// The database commands that change the connections tree (connections, their folders, consoles) —
+/// not a statement run on one, which the list does not show.
+static DB_TREE_WRITE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"connection|group|console").expect("valid pattern"));
 
 /// Whether models may use a messaging connection or an observability source is a switch the person
 /// sets on it. A model may save one (asked first), but not move that switch: a record it saves
@@ -897,6 +1160,115 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_apps_commands_do_not_write_in_a_repository_the_chat_left_out() {
+        let dir = std::env::temp_dir().join(format!("cf-gw-scope-{}", uuid::Uuid::new_v4().simple()));
+        let mk = |name: &str| {
+            let path = dir.join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            path.canonicalize().unwrap()
+        };
+        let (web, api, billing) = (mk("web"), mk("api"), mk("billing"));
+        let repos = vec![
+            ("w".to_string(), web.display().to_string()),
+            ("a".to_string(), api.display().to_string()),
+            ("b".to_string(), billing.display().to_string()),
+        ];
+        let args = |value: Value| value.as_object().cloned().unwrap();
+        // A repository chat on `web`, widened to `api`.
+        let limits = WriteLimits { writable: vec![web.clone(), api.clone()], excluded: Vec::new() };
+        assert!(write_refusal(&limits, &args(json!({"repoPath": web.join("src").display().to_string(), "relPath": "x.ts"})), &repos).is_none());
+        assert!(write_refusal(&limits, &args(json!({"repoPath": api.display().to_string()})), &repos).is_none(), "picked");
+        assert!(write_refusal(&limits, &args(json!({"repoPath": billing.display().to_string()})), &repos).is_some(), "a sibling it was not given");
+        assert!(write_refusal(&limits, &args(json!({"projectId": "b"})), &repos).is_some(), "by id too");
+        assert!(write_refusal(&limits, &args(json!({"request": {"repoPath": billing.display().to_string()}})), &repos).is_some(), "nested");
+        assert!(write_refusal(&limits, &args(json!({"path": "/somewhere/else/x"})), &repos).is_none(), "outside every repository: not this rule's");
+        // A workspace chat that left `billing` out.
+        let limits = WriteLimits { writable: Vec::new(), excluded: vec![billing.clone()] };
+        assert!(write_refusal(&limits, &args(json!({"repoPath": billing.join("a").display().to_string()})), &repos).is_some());
+        assert!(write_refusal(&limits, &args(json!({"repoPath": api.display().to_string()})), &repos).is_none());
+        // Not confined at all: nothing to say.
+        assert!(write_refusal(&WriteLimits::default(), &args(json!({"repoPath": billing.display().to_string()})), &repos).is_none());
+    }
+
+    #[test]
+    fn a_remote_hosts_switch_is_read_like_a_database_connections_and_an_old_host_stays_open() {
+        use crate::agentcli::AiAccess;
+        assert_eq!(remote_access(r#"{"kind":"azureBlob"}"#), AiAccess::Write, "saved before the switch: as open as it was");
+        assert_eq!(remote_access(r#"{"ai_access":null}"#), AiAccess::Write);
+        assert_eq!(remote_access(r#"{"ai_access":""}"#), AiAccess::None);
+        assert_eq!(remote_access(r#"{"ai_access":"read"}"#), AiAccess::Read);
+        assert_eq!(remote_access(r#"{"ai_access":"write"}"#), AiAccess::Write);
+        assert_eq!(remote_access(r#"{"ai_access":"anything"}"#), AiAccess::None);
+    }
+
+    #[test]
+    fn a_remote_host_answers_to_its_switch() {
+        use crate::agentcli::AiAccess;
+        assert!(remote_gate(AiAccess::None, "remote_list_files", "read").is_err(), "closed: not even a listing");
+        assert!(remote_gate(AiAccess::Read, "remote_list_files", "read").is_ok());
+        assert!(remote_gate(AiAccess::Read, "remote_download_file", "write").is_ok(), "a download reads the host");
+        assert!(remote_gate(AiAccess::Read, "remote_make_dir", "write").is_err(), "a folder is a change");
+        assert!(remote_gate(AiAccess::Read, "remote_upload_file", "destructive").is_err());
+        assert!(remote_gate(AiAccess::Write, "remote_make_dir", "write").is_ok());
+        assert!(remote_gate(AiAccess::Write, "remote_delete_container", "destructive").is_ok(), "still asked: it is destructive");
+    }
+
+    #[test]
+    fn a_host_a_model_saves_keeps_the_persons_switch() {
+        let mut spec = json!(r#"{"kind":"azureBlob","ai_access":"write"}"#);
+        set_host_switch(&mut spec, Some(""));
+        let parsed: Value = serde_json::from_str(spec.as_str().unwrap()).unwrap();
+        assert_eq!(parsed["ai_access"], "", "a new one is born closed, whatever the model wrote");
+        assert_eq!(parsed["kind"], "azureBlob");
+        let mut spec = json!({"kind": "ssh", "ai_access": "write"});
+        set_host_switch(&mut spec, None);
+        assert!(spec.get("ai_access").is_none(), "an old host the model saves stays an old host");
+        let mut spec = json!({"kind": "ssh"});
+        set_host_switch(&mut spec, Some("read"));
+        assert_eq!(spec["ai_access"], "read");
+    }
+
+    #[test]
+    fn closed_hosts_are_not_in_the_list_a_model_reads() {
+        let mut answer = json!({"hosts": [
+            {"id": "a", "spec": r#"{"ai_access":""}"#},
+            {"id": "b", "spec": r#"{"ai_access":"read"}"#},
+            {"id": "c", "spec": "{}"},
+        ], "groups": []});
+        strip_closed_hosts(&mut answer);
+        let ids: Vec<&str> = answer["hosts"].as_array().unwrap().iter().map(|h| h["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["b", "c"]);
+    }
+
+    #[test]
+    fn a_download_inside_the_run_or_the_temporary_folder_is_inside() {
+        let temp = std::env::temp_dir();
+        let roots = vec!["/Users/someone/repo".to_string()];
+        assert!(inside_roots("/Users/someone/repo/out/x.json", &roots));
+        assert!(inside_roots(temp.join("x.json").to_str().unwrap(), &roots));
+        assert!(!inside_roots("/Users/someone/.ssh/authorized_keys", &roots));
+        assert!(!inside_roots("/Users/someone/repo/../.zshrc", &roots), "`..` is folded before comparing");
+        assert!(!inside_roots("out/x.json", &roots), "relative: lands wherever the process is");
+    }
+
+    #[test]
+    fn a_models_write_is_announced_to_the_app_that_shows_it() {
+        let args = |value: Value| value.as_object().cloned().unwrap();
+        let (event, payload) = change_event("notes", "notes_save_note", &args(json!({"id": "n1", "content": "x"})), Some("w"));
+        assert_eq!((event, payload), ("notes:changed", json!({"workspaceId": "w", "noteId": "n1"})));
+        let (event, payload) = change_event("diagrams", "diagrams_create_diagram", &args(json!({"workspaceId": "w", "title": "t"})), Some("w"));
+        assert_eq!((event, payload), ("diagrams:changed", json!({"workspaceId": "w", "diagramId": null})), "a new one: the list is read again");
+        assert_eq!(change_event("note_relations", "notes_add_relation", &args(json!({"noteId": "n2", "otherId": "n3"})), None).1["noteId"], "n2");
+        assert_eq!(change_event("design", "design_create", &args(json!({})), Some("w")).0, "design:changed");
+        assert_eq!(change_event("db", "db_update_connection", &args(json!({})), Some("w")), ("db:connections-changed", json!("w")));
+        let (event, payload) = change_event("db", "db_execute", &args(json!({})), Some("w"));
+        assert_eq!(event, "app:changed", "a statement does not change the connections tree");
+        assert_eq!(payload["command"], "db_execute");
+        let (event, payload) = change_event("api", "api_create_request", &args(json!({"collectionId": "c"})), Some("w"));
+        assert_eq!((event, payload["area"].clone(), payload["workspaceId"].clone()), ("app:changed", json!("api"), json!("w")));
+    }
+
+    #[test]
     fn a_model_saving_a_connection_leaves_its_switch_for_models_as_the_person_set_it() {
         let mut record = json!({"id": "", "name": "Local", "spec": {"url": "http://localhost:15672", "aiAccess": "write"}});
         set_models_switch(record.as_object_mut().unwrap(), "");
@@ -918,7 +1290,7 @@ mod tests {
     fn the_catalogue_loads_and_hides_what_cannot_be_called() {
         assert!(CATALOG.len() > 1000, "{}", CATALOG.len());
         assert!(CATALOG.iter().any(|c| c.name == "get_ado_pat" && c.risk == "blocked"));
-        let scope = Scope { root: "/tmp/r", session: "s", acts: false, workspace_id: Some("w".into()), project: None, scripts: false, with_call: true, on_screen: None };
+        let scope = Scope { root: "/tmp/r", session: "s", acts: false, workspace_id: Some("w".into()), project: None, scripts: false, with_call: true, on_screen: None, limits: WriteLimits::default() };
         let listed = list(&scope, &json!({"query": "ado pat"}));
         assert!(!listed.contains("get_ado_pat("), "{listed}");
         assert!(listed.contains("Plan mode"), "{listed}");
@@ -926,7 +1298,7 @@ mod tests {
 
     #[test]
     fn the_app_in_view_comes_first() {
-        let scope = |view: Option<&str>| Scope { root: "/tmp/r", session: "s", acts: true, workspace_id: Some("w".into()), project: None, scripts: false, with_call: true, on_screen: view.map(str::to_string) };
+        let scope = |view: Option<&str>| Scope { root: "/tmp/r", session: "s", acts: true, workspace_id: Some("w".into()), project: None, scripts: false, with_call: true, on_screen: view.map(str::to_string), limits: WriteLimits::default() };
         let first = |listed: &str| listed.lines().find(|l| l.starts_with("- ")).unwrap_or_default().to_string();
         let area_of = |line: &str| {
             let name = line.trim_start_matches("- ").split('(').next().unwrap_or_default().to_string();
@@ -960,7 +1332,7 @@ mod tests {
 
     #[test]
     fn a_call_stays_in_the_workspace() {
-        let scope = Scope { root: "/Users/me/repo", session: "s", acts: true, workspace_id: Some("w1".into()), project: None, scripts: false, with_call: true, on_screen: None };
+        let scope = Scope { root: "/Users/me/repo", session: "s", acts: true, workspace_id: Some("w1".into()), project: None, scripts: false, with_call: true, on_screen: None, limits: WriteLimits::default() };
         let roots = vec!["/Users/me/repo".to_string()];
         let args = |v: Value| v.as_object().unwrap().clone();
         assert!(outside(&scope, "git", &args(json!({"workspaceId": "w2"})), &roots).is_some());
@@ -980,7 +1352,7 @@ mod tests {
 
     #[test]
     fn a_path_that_climbs_or_links_out_of_the_workspace_is_outside() {
-        let scope = Scope { root: "/Users/me/repo", session: "s", acts: true, workspace_id: None, project: None, scripts: false, with_call: true, on_screen: None };
+        let scope = Scope { root: "/Users/me/repo", session: "s", acts: true, workspace_id: None, project: None, scripts: false, with_call: true, on_screen: None, limits: WriteLimits::default() };
         let roots = vec!["/Users/me/repo".to_string()];
         let args = |v: Value| v.as_object().unwrap().clone();
         assert!(outside(&scope, "git", &args(json!({"path": "/Users/me/repo/../../../etc/passwd"})), &roots).is_some());
@@ -996,7 +1368,7 @@ mod tests {
         {
             std::os::unix::fs::symlink("/etc", repo.join("out")).unwrap();
             let repo_text = repo.to_string_lossy().to_string();
-            let scope = Scope { root: &repo_text, session: "s", acts: true, workspace_id: None, project: None, scripts: false, with_call: true, on_screen: None };
+            let scope = Scope { root: &repo_text, session: "s", acts: true, workspace_id: None, project: None, scripts: false, with_call: true, on_screen: None, limits: WriteLimits::default() };
             let roots = vec![repo_text.clone()];
             let inside = repo.join("new-file.txt").to_string_lossy().to_string();
             let linked = repo.join("out").join("hosts").to_string_lossy().to_string();
@@ -1071,7 +1443,7 @@ mod tests {
 
     #[test]
     fn a_flow_a_model_saves_never_keeps_trust() {
-        let acts = Scope { root: "/tmp/r", session: "s", acts: true, workspace_id: Some("w".into()), project: None, scripts: true, with_call: true, on_screen: None };
+        let acts = Scope { root: "/tmp/r", session: "s", acts: true, workspace_id: Some("w".into()), project: None, scripts: true, with_call: true, on_screen: None, limits: WriteLimits::default() };
         let admitted = admit(&acts, "flows_save_flow", Some(&json!({"id": "f1", "spec": "{}", "keepTrust": true}))).expect("admitted");
         assert_eq!(admitted.args.get("keepTrust"), Some(&json!(false)));
     }
@@ -1093,7 +1465,7 @@ mod tests {
 
     #[test]
     fn plan_mode_admits_reads_and_refuses_the_rest_before_anything_runs() {
-        let plan = Scope { root: "/tmp/r", session: "s", acts: false, workspace_id: Some("w".into()), project: None, scripts: true, with_call: true, on_screen: None };
+        let plan = Scope { root: "/tmp/r", session: "s", acts: false, workspace_id: Some("w".into()), project: None, scripts: true, with_call: true, on_screen: None, limits: WriteLimits::default() };
         let read = CATALOG.iter().find(|c| c.risk == "read" && c.args.iter().all(|a| a.optional)).expect("a read command without arguments");
         assert!(admit(&plan, &read.name, None).is_ok());
         let write = CATALOG.iter().find(|c| c.risk == "write").expect("a write command");
@@ -1115,7 +1487,7 @@ mod tests {
         assert_eq!(Size::of(LARGE_ANSWER + 1), Size::Large);
         assert_eq!(Size::of(MAX_ANSWER + 1), Size::Cut);
         // A run without scripts is never pointed at one.
-        let off = Scope { root: "/tmp/r", session: "hint-off", acts: true, workspace_id: None, project: None, scripts: false, with_call: true, on_screen: None };
+        let off = Scope { root: "/tmp/r", session: "hint-off", acts: true, workspace_id: None, project: None, scripts: false, with_call: true, on_screen: None, limits: WriteLimits::default() };
         assert!((0..5).all(|_| script_hint(&off, Size::Cut).is_none()));
     }
 

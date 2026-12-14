@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useHostContentChanged } from "../../state/remoteStore";
 import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import {
@@ -335,6 +336,13 @@ export function QueuePanel({ hostId }: { hostId: string }) {
   useEffect(() => {
     void loadQueues();
   }, [loadQueues]);
+
+  // A chat's model created, filled or emptied a queue on this account: the list and the open
+  // queue's front are read again. A peek consumes nothing, so reading again changes nothing there.
+  useHostContentChanged(hostId, () => {
+    void loadQueues();
+    if (selected) void peek(selected);
+  });
 
   // Selecting a queue starts it over. A sort key belongs to the messages it was clicked over — one
   // queue's bodies say nothing about another's order — and so does the selection.

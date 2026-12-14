@@ -1,6 +1,6 @@
 /**
  * Swallows the webview's own context menu, so the only thing a right-click can open is one of the
- * app's.
+ * app's — in a text field, the app's Cortar / Copiar / Pegar (`textFieldMenu`).
  *
  * This window is not a browser tab, but the webview inside it still believes it is one: right-click
  * anywhere the app hasn't claimed and the platform offers *its* menu — Reload, Back, Forward, Save
@@ -56,15 +56,14 @@ export function startContextMenuGuard() {
     // Someone upstream already answered this right-click with a menu of their own.
     if (event.defaultPrevented) return;
 
-    const target = event.target;
-    if (target instanceof Element && isTextField(target) && !target.closest(HIDDEN_INPUT_SURFACE)) {
-      // A real text field, and the app has no editing menu of its own to put here. What the
-      // platform offers on one of these is Cut/Copy/Paste — the OS editing menu, not the browser's
-      // — and taking it away would leave right-click-paste working in every other app on the
-      // machine but not in this one, on the 150-odd fields where a token or a URL gets pasted.
-      return;
-    }
-
     event.preventDefault();
+    const target = event.target;
+    if (target instanceof HTMLElement && isTextField(target) && !target.closest(HIDDEN_INPUT_SURFACE)) {
+      // A real text field: right-click-paste has to keep working on the 150-odd fields where a token
+      // or a URL gets pasted, but in the app's own menu — Cortar, Copiar, Pegar. The platform's one
+      // brought Writing Tools, Spelling, Font, Speech, AutoFill… in the system's look (2026-12-14).
+      const { clientX, clientY } = event;
+      void import("./textFieldMenu").then(({ openTextFieldMenu }) => openTextFieldMenu(target, clientX, clientY));
+    }
   });
 }

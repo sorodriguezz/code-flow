@@ -121,8 +121,10 @@ impl AiEngine for OpenCodeEngine {
         if !inv.read_only {
             // A server started with other variables is another server (`acp::run`), so a
             // conversation's sub-agent choice gets its own and the rest keep the shared one.
-            let env = with_subagents(None, inv).map(|config| vec![("OPENCODE_CONFIG_CONTENT".to_string(), config)]).unwrap_or_default();
-            return crate::ai::AcpSession { env, own_modes, ..Default::default() };
+            // Its edits asked of the app, which lets through the ones inside the turn's repositories
+            // and refuses the rest (`acp::edit_outside`): opencode asks for nothing by itself.
+            let config = asking_for_edits(with_subagents(None, inv));
+            return crate::ai::AcpSession { env: vec![("OPENCODE_CONFIG_CONTENT".to_string(), config)], own_modes, ..Default::default() };
         }
         match acp_read_only_config(inv) {
             Some(config) => crate::ai::AcpSession {
@@ -421,6 +423,30 @@ fn run_config(inv: &AiInvocation) -> Option<String> {
         config["agent"][READ_ONLY_AGENT] = read_only_agent(false);
     }
     Some(config.to_string())
+}
+
+/// `config` (or, with none, the user's own `OPENCODE_CONFIG_CONTENT`) with opencode's edits asked
+/// of its ACP client — a turn that acts may change only the repositories it was given, and the app
+/// can judge only what it is asked. A rule of the user's that already denies or asks, or that sets
+/// edits by path, stands; only a blanket yes (or none) becomes a question.
+fn asking_for_edits(config: Option<String>) -> String {
+    let base = config.or_else(|| std::env::var("OPENCODE_CONFIG_CONTENT").ok().filter(|text| !text.trim().is_empty())).unwrap_or_else(|| "{}".into());
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&base) else { return base };
+    if !value.is_object() {
+        return base;
+    }
+    let permission = value["permission"].take();
+    value["permission"] = match permission {
+        serde_json::Value::Object(map) => serde_json::Value::Object(map),
+        serde_json::Value::String(all) => serde_json::json!({ "*": all }),
+        _ => serde_json::json!({}),
+    };
+    let edit = &value["permission"]["edit"];
+    let blanket_yes = edit.is_null() || edit.as_str() == Some("allow");
+    if blanket_yes && value["permission"]["*"].as_str() != Some("deny") {
+        value["permission"]["edit"] = "ask".into();
+    }
+    value.to_string()
 }
 
 /// `config` (or, with none, the user's own `OPENCODE_CONFIG_CONTENT`) with the chat turn's
@@ -1056,6 +1082,21 @@ mod tests {
         assert_eq!(with_subagents(None, &inv), None, "a read-only turn denies them already");
     }
 
+    /// A turn that acts asks the app for its edits, so the ones outside its repositories can be
+    /// refused — unless the user's own config already denies, asks or rules them by path.
+    #[test]
+    fn a_turn_that_acts_asks_the_app_for_its_edits() {
+        use super::asking_for_edits;
+        let read = |text: &str| serde_json::from_str::<serde_json::Value>(&asking_for_edits(Some(text.into()))).unwrap();
+        assert_eq!(read("{}")["permission"]["edit"], "ask");
+        assert_eq!(read(r#"{"permission":"allow","mcp":{}}"#)["permission"], serde_json::json!({ "*": "allow", "edit": "ask" }));
+        assert_eq!(read(r#"{"permission":{"edit":"allow"}}"#)["permission"]["edit"], "ask");
+        assert_eq!(read(r#"{"permission":{"edit":"deny"}}"#)["permission"]["edit"], "deny");
+        assert_eq!(read(r#"{"permission":{"edit":{"*":"allow","secret/**":"deny"}}}"#)["permission"]["edit"]["secret/**"], "deny");
+        assert!(read(r#"{"permission":"deny"}"#)["permission"].get("edit").is_none());
+        assert_eq!(asking_for_edits(Some("not json".into())), "not json");
+    }
+
 
     /// 2.x's `run`: no `--dir` (the folder is where it starts) and `--auto` for the long flag it
     /// dropped. 1.x keeps the flags it was written for.
@@ -1121,11 +1162,14 @@ mod tests {
             assert!(shell.contains_key(&format!("git {line}")));
         }
 
-        // A turn that acts asks for no mode, and leaves the app's own if the session was left in one.
+        // A turn that acts asks for no mode, and leaves the app's own if the session was left in one;
+        // its edits are asked of the app (`asking_for_edits`), which keeps them in its repositories.
         let mut acts = AiInvocation::new("p", "");
         acts.auto_approve_edits = true;
         let needs = engine.acp_session(&acts);
-        assert!(needs.env.is_empty() && needs.mode.is_none());
+        assert!(needs.mode.is_none());
+        let config: serde_json::Value = serde_json::from_str(&needs.env[0].1).unwrap();
+        assert_eq!(config["permission"]["edit"], "ask");
         assert!(needs.own_modes.iter().any(|mode| mode == READ_ONLY_AGENT));
     }
 

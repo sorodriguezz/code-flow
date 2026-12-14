@@ -355,6 +355,22 @@ export interface RemoteHostSpec {
   /** The Azure-only settings. Meaningless unless `isAzureKind(kind)`. */
   azure: AzureSpec;
   notes: string;
+  /**
+   * What chats and agents may do on this host — «Acceso de IA», the database connections' switch.
+   * `""` none, `"read"` reads only, `"write"` reads and changes (each one the catalogue marks
+   * destructive still asked). A new host is saved with `""` (the backend writes it). Absent on a
+   * host saved before the switch existed, which stays as open as it was: read as `"write"`.
+   */
+  ai_access?: RemoteAiAccess;
+}
+
+/** See `RemoteHostSpec.ai_access`. */
+export type RemoteAiAccess = "" | "read" | "write";
+
+/** What a host lets models do, as the backend reads it (`app_gateway::remote_access`). */
+export function hostAiAccess(spec: Pick<RemoteHostSpec, "ai_access">): RemoteAiAccess {
+  if (spec.ai_access === undefined || spec.ai_access === null) return "write";
+  return spec.ai_access === "read" || spec.ai_access === "write" ? spec.ai_access : "";
 }
 
 /** A stored host: the database row, whose `spec` is `RemoteHostSpec` as JSON. */

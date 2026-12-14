@@ -824,6 +824,71 @@ pub fn default_spoken_summary_template() -> String {
     ai::SPOKEN_SUMMARY_PROMPT.to_string()
 }
 
+/// The other repositories of the workspace a conversation was widened to, from the panel's «repos»
+/// chip: `wanted` less the chat's own. An id that names no repository of the workspace is refused
+/// rather than dropped — a stale pick would otherwise turn quietly into a narrower turn than the
+/// user asked for.
+fn scoped_repos(
+    projects: Vec<crate::db::models::Project>,
+    own: &str,
+    wanted: Option<&[String]>,
+) -> Result<Vec<crate::db::models::Project>, String> {
+    let wanted: Vec<&String> = wanted.unwrap_or_default().iter().filter(|id| id.as_str() != own).collect();
+    if let Some(unknown) = wanted.iter().find(|id| !projects.iter().any(|p| &p.id == **id)) {
+        return Err(format!("unknown repository for this workspace: {unknown}"));
+    }
+    Ok(projects.into_iter().filter(|p| wanted.iter().any(|id| **id == p.id)).collect())
+}
+
+/// What the model is told about the repositories a conversation was widened to: where they are and
+/// what they are on, and that it works in them as in its own.
+fn scope_note(own: &str, repos: &[crate::workspace_chat::RepoLine]) -> String {
+    let mut out = format!(
+        "[Repositorios de esta conversación — lo añade CodeFlow; el usuario los eligió en el chat]\nAdemás de {own} (el directorio de trabajo), este turno trabaja en:"
+    );
+    for repo in repos {
+        out.push_str(&format!("\n- {} — {}", repo.name, repo.path));
+        if !repo.on_disk {
+            out.push_str(" (no está en disco)");
+        } else if !repo.branch.is_empty() {
+            out.push_str(&format!(" (rama {})", repo.branch));
+        }
+        if repo.on_disk && !repo.is_git {
+            out.push_str(" (no es un repositorio git: sus cambios no se pueden deshacer)");
+        }
+    }
+    out.push_str("\nPuedes leerlos y cambiarlos con rutas absolutas. Los demás repositorios del workspace no están en esta conversación: no los cambies.");
+    out
+}
+
+/// A turn's changes as its row keeps them: `{"id", "paths"}` for the chat's own repository — the
+/// shape every reader already takes — and, when it changed others it was widened to, `also`: one
+/// `{"repo", "path", "id", "paths"}` each, the workspace chat's shape. `None` when nothing changed.
+fn turn_record(
+    own: Option<crate::git::checkpoint::TurnChange>,
+    others: Vec<crate::git::checkpoint::TurnChange>,
+    repos: &[crate::workspace_chat::RepoLine],
+) -> Option<String> {
+    if own.is_none() && others.is_empty() {
+        return None;
+    }
+    let mut record = match own {
+        Some(change) => serde_json::json!({ "id": change.id, "paths": change.paths }),
+        None => serde_json::json!({ "id": "", "paths": [] }),
+    };
+    if !others.is_empty() {
+        let also: Vec<serde_json::Value> = others
+            .into_iter()
+            .map(|change| {
+                let repo = repos.iter().find(|repo| repo.path == change.path).map(|repo| repo.name.clone()).unwrap_or_default();
+                serde_json::json!({ "repo": repo, "path": change.path, "id": change.id, "paths": change.paths })
+            })
+            .collect();
+        record["also"] = serde_json::Value::Array(also);
+    }
+    Some(record.to_string())
+}
+
 /// Snapshots the working tree before an AI action that can write to it, so the run is undoable.
 /// Best-effort by design: a repo that can't be snapshotted (no HEAD yet, an unreadable index)
 /// must not block the action the user actually asked for — they just don't get the undo button.
@@ -1513,6 +1578,11 @@ pub async fn send_chat_message(
     // The composer's «Subagentes»: their model and how many at once for this turn; what it leaves
     // unchosen is Settings' — see `subagent_gate::TurnChoice`.
     subagents: Option<crate::subagent_gate::TurnChoice>,
+    // The panel's «repos» chip: other repositories of the same workspace this conversation was
+    // widened to. The turn works in them too — handed to the engine, writable, told to the model,
+    // and each one with its restore point — see [`scoped_repos`]. `None` or empty: this repository
+    // alone, as every turn ran before.
+    repos: Option<Vec<String>>,
 ) -> Result<ChatReply, String> {
     let plan = plan.unwrap_or(false);
     let full_access = !plan && permissions.as_deref() == Some(super::chat_cmd::FULL_PERMISSIONS);
@@ -1593,7 +1663,17 @@ pub async fn send_chat_message(
     // its contexts, probes MCP servers or snapshots the repository used to find no run and be
     // dropped — see `ai_runs::Reservation`. The engine then sees it at once.
     let _reservation = ai_runs::reserve(&app, run_id.as_deref());
+    // The other repositories this conversation works in («repos» in the panel). Not for a chain's
+    // step, which brings its own, nor for an agent's task, which works in its own worktree.
+    let scope_lines = if step.is_some() || conversation_id.as_deref().is_some_and(|id| id.starts_with(queries::AGENT_CONVERSATION_PREFIX)) {
+        Vec::new()
+    } else {
+        let conn = db.0.lock().map_err(|e| e.to_string())?;
+        let all = queries::list_projects(&conn, &workspace_id).map_err(|e| e.to_string())?;
+        crate::workspace_chat::repo_lines(scoped_repos(all, &project_id, repos.as_deref())?)
+    };
     let presence = ai_locks::enter(&project.local_path, &ai::chat_presence_label(&message));
+    let _scope_presence = ai_locks::enter_all(&crate::workspace_chat::extra_dirs(&scope_lines), &ai::chat_presence_label(&message));
     // What a hybrid plan or review takes from its run: the run's other repositories, handed to the
     // CLI as extra directories, and whether this review round answers in the review's JSON.
     let (extra_dirs, review_json) = match step.as_ref().filter(|s| s.kind == "hybrid" && s.phase != "execute") {
@@ -1610,6 +1690,13 @@ pub async fn send_chat_message(
         }
         None => (Vec::new(), false),
     };
+    let mut extra_dirs = extra_dirs;
+    extra_dirs.extend(crate::workspace_chat::extra_dirs(&scope_lines));
+    // Every repository this turn may change: its own, then the ones it was widened to that can hold
+    // a restore point. One writer lock and one checkpoint each.
+    let turn_repos: Vec<String> = std::iter::once(project.local_path.clone())
+        .chain(scope_lines.iter().filter(|repo| repo.on_disk && repo.is_git).map(|repo| repo.path.clone()))
+        .collect();
 
     // «Pausar» (`crate::chat_pause`): a paused conversation carries on in the session its paused turn
     // ran in — newer than the one the frontend holds, which is the session from before that turn.
@@ -2025,6 +2112,9 @@ pub async fn send_chat_message(
         if plan {
             compiler.add(Piece::new("plan", Origin::UserInstruction, Tier::Mandatory, ai::PLAN_MODE_NOTE).permission(crate::context::compiler::Permission::Any));
         }
+        if !scope_lines.is_empty() {
+            compiler.add(Piece::new("scope_repos", Origin::Workspace, Tier::Essential, scope_note(&project.name, &scope_lines)).said(Scope::Workspace));
+        }
         // A command for the CLI goes to it as the user wrote it: everything appended above is
         // addressed to a model answering a question, and it is exactly what stopped `/compact`
         // from being read as a command. Same rule, same reason, as in `chat_cmd::chat_send`.
@@ -2105,15 +2195,15 @@ pub async fn send_chat_message(
     // With «un turno que escribe por repositorio» on, a writing turn holds this working copy until
     // it ends; a second one waits on the busy marker (`ai_locks::writers`). Before the checkpoint,
     // so a refused turn has nothing to settle.
-    let _writer = ai_locks::writers(std::slice::from_ref(&project.local_path), !analysis)?;
+    let _writer = ai_locks::writers(&turn_repos, !analysis)?;
     // The standards: the state of the files as the turn starts, to tell afterwards whether it changed any.
     if let Some(conv) = conversation_id.as_deref() {
         crate::harness::evidence::turn_start(conv, &project.local_path).await;
     }
-    let checkpoint = if plan && config.engine.enforces_read_only() {
-        None
+    let checkpoints: Vec<Option<String>> = if plan && config.engine.enforces_read_only() {
+        vec![None; turn_repos.len()]
     } else {
-        crate::git::checkpoint::snapshot_turn(std::slice::from_ref(&project.local_path), "chat").await.pop().flatten()
+        crate::git::checkpoint::snapshot_turn(&turn_repos, "chat").await
     };
     // The reply as it is written, for the panel that asked (Claude alone produces it; every other
     // engine ignores the sink). Keyed by run: the panel matches fragments on the run id it minted.
@@ -2250,11 +2340,12 @@ pub async fn send_chat_message(
     //
     // A cancelled or failed turn is settled the same way: what it managed to write stays reviewable
     // (see the error branch below).
-    let turn_change = crate::git::checkpoint::settle_turn(vec![(project.local_path.clone(), checkpoint)]).await.pop();
+    let mut kept = crate::git::checkpoint::settle_turn(turn_repos.iter().cloned().zip(checkpoints).collect()).await;
+    let turn_change = kept.iter().position(|change| change.path == project.local_path).map(|at| kept.remove(at));
     if let Some((planned, change)) = hdp_planned.as_mut().zip(turn_change.as_ref()) {
         planned.note_breach(change.paths.clone());
     }
-    let turn_checkpoint = turn_change.map(|change| serde_json::json!({ "id": change.id, "paths": change.paths }).to_string());
+    let turn_checkpoint = turn_record(turn_change, kept, &scope_lines);
     // Read after the run, not before: it's cached per binary, so only the very first turn of an
     // app session pays for the probe, and it never sits between the user pressing send and the
     // engine starting.
@@ -2900,6 +2991,44 @@ mod tests {
             assert!(told.contains("no uses Redis y agrega pruebas de concurrencia"), "{told}");
             assert!(!told.contains("cf:steer") && !told.contains(ai_runs::CANCELLED_MARKER), "{told}");
         }
+    }
+
+    /// A repository chat widened to others: their changes ride under `also`, each with its own
+    /// restore point and name, and a turn that changed only them is still recorded.
+    #[test]
+    fn a_turn_in_other_repositories_is_recorded_per_repository() {
+        use crate::git::checkpoint::TurnChange;
+        let line = |name: &str| crate::workspace_chat::RepoLine { id: name.into(), name: name.into(), path: format!("/w/{name}"), branch: "main".into(), on_disk: true, is_git: true, spec_dirs: vec![], git_state: String::new() };
+        let change = |path: &str, id: &str| TurnChange { path: path.into(), id: id.into(), paths: vec!["f".into()] };
+        assert_eq!(turn_record(None, vec![], &[]), None);
+        let own: serde_json::Value = serde_json::from_str(&turn_record(Some(change("/w/web", "c1")), vec![], &[]).unwrap()).unwrap();
+        assert_eq!(own, serde_json::json!({ "id": "c1", "paths": ["f"] }));
+        let only_other: serde_json::Value = serde_json::from_str(&turn_record(None, vec![change("/w/api", "c2")], &[line("api")]).unwrap()).unwrap();
+        assert_eq!(only_other, serde_json::json!({ "id": "", "paths": [], "also": [{ "repo": "api", "path": "/w/api", "id": "c2", "paths": ["f"] }] }));
+        let project = |id: &str| crate::db::models::Project {
+            id: id.into(),
+            workspace_id: "w".into(),
+            name: id.into(),
+            local_path: format!("/w/{id}"),
+            remote_url: None,
+            color: String::new(),
+            icon: String::new(),
+            ado_org: None,
+            ado_project: None,
+            ado_repo_id: None,
+            github_owner: None,
+            github_repo: None,
+            github_host: None,
+            gitlab_project: None,
+            gitlab_host: None,
+            sort_order: 0,
+            created_at: String::new(),
+            bitbucket_workspace: None,
+            bitbucket_repo: None,
+        };
+        let picked = scoped_repos(vec![project("web"), project("api"), project("ops")], "web", Some(&["web".into(), "api".into()])).unwrap();
+        assert_eq!(picked.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["api"]);
+        assert!(scoped_repos(vec![project("web")], "web", Some(&["gone".into()])).is_err());
     }
 
     /// A failed turn (out of quota) keeps its question out of the replay — unless the engine had taken

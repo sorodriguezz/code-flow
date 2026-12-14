@@ -1,5 +1,6 @@
 import { scopeAfter } from "../lib/scopeAfter";
 import { create } from "zustand";
+import { isForWorkspace, onAppChanged } from "../lib/appChanges";
 import {
   apiAddHistory,
   apiClearCookies,
@@ -2134,6 +2135,22 @@ useWorkspaceStore.subscribe((state, previous) => {
 
 /** While the API client is in an island the island owns its tree and tabs; this window's copy stops
  *  persisting, lets go of its tabs and is read again on the way back — see `lib/islandSync`. */
+/**
+ * A chat's model changed the API client (`lib/appChanges`): the part it changed is read again —
+ * collections, folders and requests, the environments, or the cookies. Sending a request changes
+ * none of them, so it reads nothing (its history entry arrives the way a send from here does).
+ */
+onAppChanged("api", (change) => {
+  const state = useApiStore.getState();
+  if (!isForWorkspace(change, state.workspaceId)) return;
+  const { command } = change;
+  if (/environment/.test(command)) void state.reloadEnvironments().catch(() => {});
+  else if (/cookie/.test(command)) void state.reloadCookies().catch(() => {});
+  else if (/history/.test(command)) void state.reloadHistory().catch(() => {});
+  else if (API_TREE_WRITE.test(command)) void state.reloadTree().catch(() => {});
+});
+const API_TREE_WRITE = /^api_(create|update|delete|duplicate|move|reorder|import|resolve_conflict|set_collection_scope)/;
+
 registerIslandApp(["api:requests"], {
   isLoaded: () => useApiStore.getState().workspaceId !== null || useApiStore.getState().loading,
   flush: () => persistTabs(useApiStore.getState),

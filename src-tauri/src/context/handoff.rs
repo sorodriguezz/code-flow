@@ -212,14 +212,17 @@ impl<'a> From<&'a crate::db::models::ActivityLogEntry> for TurnRecord<'a> {
 pub fn progress(turns: &[TurnRecord<'_>], paused: bool, queued: usize) -> Progress {
     let mut changed: Vec<String> = Vec::new();
     for turn in turns {
-        let paths = turn
-            .checkpoint
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-            .and_then(|value| value.get("paths").and_then(|p| p.as_array()).cloned())
-            .unwrap_or_default();
-        for path in paths.iter().filter_map(|p| p.as_str()) {
-            if !changed.iter().any(|known| known == path) {
-                changed.push(path.to_string());
+        let record = turn.checkpoint.and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok()).unwrap_or_default();
+        // The chat's own repository's files as they are; those of a repository the conversation was
+        // widened to (`also`), under its name — `api/src/x.ts` is not this repository's `src/x.ts`.
+        let own = record.get("paths").and_then(|p| p.as_array()).into_iter().flatten().filter_map(|p| p.as_str()).map(str::to_string);
+        let also = record.get("also").and_then(|a| a.as_array()).into_iter().flatten().flat_map(|repo| {
+            let name = repo.get("repo").and_then(|n| n.as_str()).unwrap_or_default().to_string();
+            repo.get("paths").and_then(|p| p.as_array()).into_iter().flatten().filter_map(|p| p.as_str()).map(move |path| if name.is_empty() { path.to_string() } else { format!("{name}/{path}") }).collect::<Vec<_>>()
+        });
+        for path in own.chain(also) {
+            if !changed.iter().any(|known| *known == path) {
+                changed.push(path);
             }
         }
     }
