@@ -1,4 +1,5 @@
 import { DEFAULT_CHAT_PERMISSIONS, permissionsArg, type ChatPermissions } from "../lib/chatPermissions";
+import { parseEngineCompaction, type EngineCompaction } from "../lib/engineCompaction";
 import { hasChoice, parseChatSubagents, subagentsArg, type ChatSubagents } from "../lib/chatSubagents";
 import { create } from "zustand";
 import { speakAnswer } from "../lib/speech/speakAnswer";
@@ -333,6 +334,8 @@ export interface WsChatMessage extends ChatBubbleMessage {
   context?: ContextSource[];
   /** On an answer: what the turn cost, when the engine said. `undefined` is unreported, not zero. */
   usage?: TurnUsage;
+  /** On an answer: the engine compacted its own session in this turn (`lib/engineCompaction`). */
+  engineCompaction?: EngineCompaction;
   /** On an answer: folders the engine could write in that are not git repositories, so edits there
    *  cannot be undone from CodeFlow. Restored from the row on reload. */
   unprotectedDirs?: string[];
@@ -381,6 +384,7 @@ export function messageFromRow(row: ChatMessageRow): WsChatMessage {
     traceId: traceIdOf(row.trace, row.id),
     context: row.context && row.context.length > 0 ? row.context : undefined,
     usage: row.usage ?? undefined,
+    engineCompaction: parseEngineCompaction(row.engineCompaction),
     unprotectedDirs:
       row.unprotectedDirs && row.unprotectedDirs.length > 0
         ? row.unprotectedDirs
@@ -1583,6 +1587,7 @@ export const useWorkspaceChatStore = create<WsChatState>((set, get) => {
                 ? reply.context
                 : undefined,
             usage: reply.usage ?? undefined,
+            engineCompaction: parseEngineCompaction(reply.engine_compaction),
             unprotectedDirs:
               reply.unprotected_dirs && reply.unprotected_dirs.length > 0
                 ? reply.unprotected_dirs
@@ -1600,7 +1605,8 @@ export const useWorkspaceChatStore = create<WsChatState>((set, get) => {
             streamText: "",
             // `undefined` from an engine that does not report it leaves the last measurement
             // standing, the way the row does — emptying the gauge would read as "no context".
-            contextTokens: reply.context_tokens ?? s.contextTokens,
+            // After the engine compacted, the figure before it is the session it threw away.
+            contextTokens: reply.context_tokens ?? (reply.engine_compaction ? null : s.contextTokens),
             // This turn measured itself, or it did not — see `contextStale`. A `/context` or
             // `/usage` asked the model nothing, so the last figure is as current as it was.
             contextStale: reply.context_tokens == null ? (leavesContextAsIs(trimmed) ? s.contextStale : true) : false,

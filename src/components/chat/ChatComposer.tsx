@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { ComposerCommandsHelp, startWith } from "./ComposerCommandsHelp";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { ArrowUp, ListPlus, Pause, Paperclip, Pin, Puzzle, Square, X } from "lucide-react";
 import { ChatModelPicker } from "../ai/ChatModelPicker";
@@ -21,7 +22,7 @@ import type { ChatSubagents } from "../../lib/chatSubagents";
 import { CavemanChip } from "./CavemanChip";
 import { McpMenu } from "./McpMenu";
 import type { ChatAttachment, SkillPick } from "../../lib/tauri/chatCommands";
-import { CommandMenu, appCommandFor, type ChatAppCommand, type CommandSurface } from "./CommandMenu";
+import { CommandMenu, appCommandFor, cliEscape, type ChatAppCommand, type CommandSurface } from "./CommandMenu";
 import { COLUMN_GUTTER, READING_COLUMN } from "./chatChrome";
 import { providerCapabilities, providerDisplayLabel } from "../../lib/aiProviders";
 import { useAutosizeTextarea } from "../../lib/useAutosizeTextarea";
@@ -256,13 +257,15 @@ export function ChatComposer({
     // sent those seven characters to the model — the menu could only be used by clicking a row,
     // which is the one way nobody uses a slash command. See `appCommandFor` for what counts as one;
     // anything that does not is an ordinary message, including a line that merely starts with `/`.
-    const command = appCommandFor(trimmed, surface);
+    // `//name`: the CLI's own command that an app command of the same name hides, sent past it.
+    const escaped = cliEscape(trimmed);
+    const command = escaped ? null : appCommandFor(trimmed, surface);
     if (command) {
       onDraftChange("");
       onRunAppCommand(command.id, command.args);
       return;
     }
-    onSend(trimmed, skill);
+    onSend(escaped ?? trimmed, skill);
     onDraftChange("");
     setSkill(null);
   }, [draft, sending, queue, disabled, onSend, onDraftChange, onRunAppCommand, surface, skill]);
@@ -644,6 +647,22 @@ export function ChatComposer({
               >
                 <Pin size={14} />
               </button>
+            )}
+            {/* Every command of this chat in one list. Not in the quick ask box: it has none. */}
+            {surface !== "quick" && (
+              <ComposerCommandsHelp
+                square
+                surface={surface}
+                onInsert={(text) => {
+                  const { draft: next, caret } = startWith(draftRef.current, text);
+                  draftRef.current = next;
+                  onDraftChange(next);
+                  requestAnimationFrame(() => {
+                    boxRef.current?.focus();
+                    boxRef.current?.setSelectionRange(caret, caret);
+                  });
+                }}
+              />
             )}
 
             {sending ? (

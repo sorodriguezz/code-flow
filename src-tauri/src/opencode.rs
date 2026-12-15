@@ -1014,6 +1014,7 @@ fn interpret_output(
             // figure for the *final* prompt — only a cumulative total, which is a bill and not a
             // gauge. The chat's context meter estimates instead, and says so.
             context_tokens: None,
+            compaction: None,
         });
     }
 
@@ -1047,7 +1048,7 @@ fn interpret_output(
     }
     // No events means no session id to report. `None` costs this conversation its continuity (the
     // next turn starts fresh and re-sends the project context) but never resumes the wrong one.
-    Ok(AiRun { text: text.to_string(), session_id: None, model: None, usage: None, context_tokens: None })
+    Ok(AiRun { text: text.to_string(), session_id: None, model: None, usage: None, context_tokens: None, compaction: None })
 }
 
 /// Rewrites opencode's bare "Session not found" into something actionable. It means the id we asked

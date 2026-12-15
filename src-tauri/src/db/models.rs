@@ -1018,6 +1018,12 @@ pub struct ActivityLogEntry {
     /// `None` — see `migrations::add_question_files_to_activity_log`.
     #[serde(default)]
     pub question_files: Option<String>,
+    /// The engine's own compaction in this turn, as JSON `ai::EngineCompaction`
+    /// (`{trigger, preTokens, postTokens}`): Claude summarised its session — by `/compact` or because
+    /// it filled — and the context after it is `postTokens`, not the transcript. `None` for every
+    /// other turn.
+    #[serde(default)]
+    pub engine_compaction: Option<String>,
 }
 
 /// A finished PR review or pre-commit analysis run — `meta` is a small JSON blob (e.g.
@@ -2022,6 +2028,12 @@ pub struct ChatMessageRow {
     /// a file a later turn overwrote reports its new size rather than the one it had here.
     pub outputs: Option<String>,
     pub created_at: String,
+    /// The engine's own compaction in this turn, as JSON `ai::EngineCompaction`
+    /// (`{trigger, preTokens, postTokens}`): Claude summarised its session — by `/compact` or because
+    /// it filled — and the context after it is `postTokens`, not the transcript. `None` for every
+    /// other turn.
+    #[serde(default)]
+    pub engine_compaction: Option<String>,
 }
 
 /// A conversation whose title or whose message bodies matched a search, with the stretch that hit.

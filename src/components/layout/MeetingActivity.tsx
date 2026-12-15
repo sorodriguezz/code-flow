@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { AudioLines } from "lucide-react";
+import { AudioLines, FileText, Pause, Play, Square, Trash2 } from "lucide-react";
 import { Tooltip } from "../common/Tooltip";
+import { ContextMenu, type MenuItem } from "../common/ContextMenu";
 import { ensureMeetingEvents, useMeetingsStore } from "../../state/meetingsStore";
 import { meetingsDetail } from "../../lib/tauri/meetingsCommands";
 import { revealNote } from "../../lib/notesBridge";
@@ -17,7 +18,9 @@ function clock(ms: number): string {
 /**
  * «Reuniones» in the bar: the meeting being recorded — a red dot and its time, from every view and
  * window — or the one being finished, with how far along it is. Nothing at all otherwise, the rule
- * `FlowsActivity` keeps. Pressing it opens the note.
+ * `FlowsActivity` keeps. Pressing a recording opens its menu: its note, pause, stop — stop always
+ * there, so a recording whose note was lost or is somewhere out of reach can still be ended from
+ * here. Pressing one being finished opens its note.
  */
 export function MeetingActivity() {
   const t = useT();
@@ -27,6 +30,7 @@ export function MeetingActivity() {
   const progress = useMeetingsStore((s) => (s.status?.processing ? s.progress[s.status.processing] : undefined));
   const at = useMeetingsStore((s) => s.statusAt);
   const [now, setNow] = useState(Date.now());
+  const [menu, setMenu] = useState<DOMRect | null>(null);
 
   useEffect(() => ensureMeetingEvents(), []);
   useEffect(() => {
@@ -45,17 +49,41 @@ export function MeetingActivity() {
 
   if (recording) {
     const elapsed = recording.paused ? recording.elapsedMs : recording.elapsedMs + Math.max(0, now - at);
+    const meetings = useMeetingsStore.getState();
+    const items: MenuItem[] = [
+      { label: t("meetings.bar.open"), icon: FileText, onClick: () => open(recording.meetingId) },
+      {
+        label: recording.paused ? t("meetings.resume") : t("meetings.pause"),
+        icon: recording.paused ? Play : Pause,
+        onClick: () => void meetings.pause(recording.meetingId, !recording.paused),
+      },
+      { label: t("meetings.stop"), icon: Square, separated: true, onClick: () => void meetings.stop(recording.meetingId) },
+      { label: t("meetings.discard"), icon: Trash2, danger: true, onClick: () => void meetings.discard(recording.meetingId) },
+    ];
     return (
-      <Tooltip label={recording.paused ? t("meetings.bar.paused") : t("meetings.bar.recording")} description={t("meetings.bar.open")}>
-        <button
-          type="button"
-          onClick={() => open(recording.meetingId)}
-          className="flex h-[22px] items-center gap-[5px] rounded-md px-1.5 text-[12px] tabular-nums text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)]"
-        >
-          <span className={`h-[7px] w-[7px] rounded-full bg-[var(--cf-danger)] ${recording.paused ? "opacity-40" : "animate-pulse"}`} aria-hidden />
-          {clock(elapsed)}
-        </button>
-      </Tooltip>
+      <>
+        <Tooltip label={recording.paused ? t("meetings.bar.paused") : t("meetings.bar.recording")} description={t("meetings.bar.menu")}>
+          <button
+            type="button"
+            onClick={(event) => {
+              setMenu(event.currentTarget.getBoundingClientRect());
+            }}
+            className="flex h-[22px] items-center gap-[5px] rounded-md px-1.5 text-[12px] tabular-nums text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)]"
+          >
+            <span className={`h-[7px] w-[7px] rounded-full bg-[var(--cf-danger)] ${recording.paused ? "opacity-40" : "animate-pulse"}`} aria-hidden />
+            {clock(elapsed)}
+          </button>
+        </Tooltip>
+        {menu && (
+          <ContextMenu
+            x={menu.left}
+            y={menu.top}
+            anchor={{ top: menu.top, bottom: menu.bottom, left: menu.left, right: menu.right }}
+            items={items}
+            onClose={() => setMenu(null)}
+          />
+        )}
+      </>
     );
   }
   const percent = progress ? Math.round(progress.fraction * 100) : null;

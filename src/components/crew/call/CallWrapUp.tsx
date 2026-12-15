@@ -4,6 +4,7 @@
  */
 import { useEffect, useState } from "react";
 import { CheckCircle2, CircleDashed, ListChecks, Loader2, MessageSquareText, Play, Rocket } from "lucide-react";
+import { LoadingDots } from "../../common/BouncingDots";
 import type { CallState } from "../../../lib/tauri/teamCallCommands";
 import { agentColorVar } from "../../../lib/agents/agentColors";
 import { followInMain } from "../../../lib/agents/talk";
@@ -58,7 +59,7 @@ export function CallWrapUp({ call, onClose }: { call: CallState; onClose: () => 
     return (
       <div className="grid min-h-0 flex-1 place-items-center rounded-xl bg-[var(--cf-sunken)] p-6 text-center">
         <div>
-          <Loader2 className="mx-auto mb-3 h-6 w-6 animate-spin text-[var(--cf-accent)]" />
+          <LoadingDots className="mx-auto mb-3" />
           <b className="block text-[13.5px]">{l("El líder está escribiendo el acta…", "The lead is writing the minutes…")}</b>
           <span className="mt-1 block text-[12px] text-[var(--cf-text-muted)]">{l("Qué se acordó y quién hace qué.", "What was agreed and who does what.")}</span>
         </div>

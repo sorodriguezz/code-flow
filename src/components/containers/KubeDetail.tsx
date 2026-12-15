@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Activity, ArrowRightLeft, Check, Eye, EyeOff, ExternalLink, Loader2, Play, RefreshCw, RotateCw, Scaling, Trash2 } from "lucide-react";
+import { LoadingDots } from "../common/BouncingDots";
 import { openInvestigate } from "../../state/observeStore";
 import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import { Select } from "../common/Select";
@@ -438,7 +439,7 @@ function KubeText({ selection, kind, name, namespace, view }: { selection: Conta
         <p className="p-4 text-[12px] text-[var(--cf-danger)]">{error}</p>
       ) : text === null ? (
         <div className="flex flex-1 items-center justify-center text-[var(--cf-text-muted)]">
-          <Loader2 size={14} className="animate-spin" />
+          <LoadingDots />
         </div>
       ) : (
         <TextView value={draft ?? text} language={view === "yaml" ? "yaml" : "plaintext"} editable={editable} onChange={setDraft} />

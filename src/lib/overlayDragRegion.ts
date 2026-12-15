@@ -1,6 +1,6 @@
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import { isMac } from "./platform";
+import { currentPlatform, isMac } from "./platform";
 import { toggleMaximize } from "./windowControls";
+import { dragWindowFromPress } from "./windowDrag";
 
 /**
  * Keeps the title bar draggable while a modal's backdrop is covering it.
@@ -164,6 +164,28 @@ export function startOverlayDragRegion() {
   // also zoom the window on release. Tauri splits macOS out the same way and for the same reason.
   let zoomAnchor: { x: number; y: number } | null = null;
 
+  if (currentPlatform() === "windows") {
+    // Ahead of Tauri's own handler (`drag.js`, on the document): on Windows it starts the drag on
+    // the press itself, and a quick click can leave the window refusing every drag after it — see
+    // `windowDrag`. Same rules for what drags; only *when* changes. In the capture phase on the
+    // window, so it is decided before Tauri's listener ever sees the press.
+    window.addEventListener(
+      "mousedown",
+      (event) => {
+        if (event.button !== 0 || (event.detail !== 1 && event.detail !== 2)) return;
+        if (!(event.target instanceof HTMLElement) || resolve(pathOf(event.target)) !== "drag") return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (event.detail === 2) {
+          void toggleMaximize().catch((e: unknown) => console.error("toggleMaximize", e));
+          return;
+        }
+        dragWindowFromPress(event);
+      },
+      true,
+    );
+  }
+
   document.addEventListener("mousedown", (event) => {
     if (event.detail !== 1 && event.detail !== 2) return;
     const press = coveredWindowPress(event);
@@ -207,9 +229,7 @@ export function startOverlayDragRegion() {
       void toggleMaximize().catch((e: unknown) => console.error("toggleMaximize", e));
       return;
     }
-    void getCurrentWindow()
-      .startDragging()
-      .catch((e: unknown) => console.error("startDragging", e));
+    dragWindowFromPress(event);
   });
 
   document.addEventListener("mouseup", (event) => {

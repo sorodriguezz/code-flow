@@ -18,6 +18,7 @@ import {
   Square,
   Trash2,
 } from "lucide-react";
+import { LoadingDots } from "../common/BouncingDots";
 import { openInvestigate } from "../../state/observeStore";
 import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import { ContextMenu, type MenuItem } from "../common/ContextMenu";
@@ -331,7 +332,7 @@ function ContainerDetail({ selection }: { selection: ContainerSelection }) {
       <div className="relative flex min-h-0 flex-1">
         {pendingTab && (
           <div className="absolute inset-0 z-10 flex items-center justify-center bg-[var(--cf-surface)] text-[var(--cf-text-muted)]">
-            <Loader2 size={14} className="animate-spin" />
+            <LoadingDots />
           </div>
         )}
         {!ctr && visited.has("logs") && (
@@ -388,7 +389,7 @@ function ContainerInfo({ selection, row }: { selection: ContainerSelection; row:
   if (!summary)
     return (
       <div className="flex flex-1 items-center justify-center text-[var(--cf-text-muted)]">
-        <Loader2 size={14} className="animate-spin" />
+        <LoadingDots />
       </div>
     );
   const asText = (value: string[] | string | null) => (Array.isArray(value) ? value.join(" ") : value ?? "");

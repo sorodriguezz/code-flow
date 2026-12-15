@@ -150,6 +150,16 @@ export const meetingsSetMicGain = (gain: number) => invoke<void>("meetings_set_m
 /** Goes on recording with another microphone (`""` = the system's default); rejects with why it did
  *  not open, the recording keeping the one it had. */
 export const meetingsSwitchMic = (meetingId: string, device: string) => invoke<void>("meetings_switch_mic", { meetingId, device });
+/** A speaker or headset whose sound the meeting records as «the computer's audio». */
+export interface OutputDevice {
+  id: string;
+  name: string;
+  isDefault: boolean;
+}
+/** The outputs the computer's audio can be recorded from. */
+export const meetingsOutputs = () => invoke<OutputDevice[]>("meetings_outputs");
+/** Records the computer's audio from another output mid-recording — `""` for the system's own. */
+export const meetingsSwitchOutput = (meetingId: string, device: string) => invoke<void>("meetings_switch_output", { meetingId, device });
 export const meetingsPause = (meetingId: string, paused: boolean) => invoke<void>("meetings_pause", { meetingId, paused });
 /** `transcribe` overrides the «Al detener» setting for this recording; omitted, the setting decides. */
 export const meetingsStop = (meetingId: string, transcribe?: boolean) => invoke<Meeting>("meetings_stop", { meetingId, transcribe });
@@ -262,6 +272,13 @@ export const onMeetingMonitor = (f: (e: MonitorEvent) => void): Promise<Unlisten
 export const onMeetingLine = (f: (e: LineEvent) => void): Promise<UnlistenFn> => listen<LineEvent>("meetings:line", (e) => f(e.payload));
 export const onMeetingState = (f: (e: StateEvent) => void): Promise<UnlistenFn> => listen<StateEvent>("meetings:state", (e) => f(e.payload));
 export const onMeetingProgress = (f: (e: ProgressEvent) => void): Promise<UnlistenFn> => listen<ProgressEvent>("meetings:progress", (e) => f(e.payload));
+/** An input of the recording moved to the system's new default device, was lost, or came back. */
+export interface InputEvent {
+  meetingId: string;
+  channel: "mic" | "system";
+  what: "changed" | "lost" | "back";
+}
+export const onMeetingInput = (f: (e: InputEvent) => void): Promise<UnlistenFn> => listen<InputEvent>("meetings:input", (e) => f(e.payload));
 export const onMeetingLag = (f: (e: LagEvent) => void): Promise<UnlistenFn> => listen<LagEvent>("meetings:lag", (e) => f(e.payload));
 export const onMeetingDownload = (f: (e: DownloadEvent) => void): Promise<UnlistenFn> => listen<DownloadEvent>("meetings:download", (e) => f(e.payload));
 export const onMeetingDetected = (f: (e: DetectedEvent) => void): Promise<UnlistenFn> => listen<DetectedEvent>("meetings:detected", (e) => f(e.payload));

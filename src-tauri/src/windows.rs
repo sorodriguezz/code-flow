@@ -1763,12 +1763,12 @@ pub async fn open_attention(app: AppHandle) -> Result<String, String> {
 
 /// What Codi asked the ask box to start with (`quick.open`): taken once by the box, on its first
 /// mount or on `quick-ask:codi`.
-static QUICK_DRAFT: Mutex<Option<Option<String>>> = Mutex::new(None);
+static QUICK_DRAFT: Mutex<Option<(Option<String>, bool)>> = Mutex::new(None);
 
 /// The box Codi opens is a new one, with `draft` written in it when given.
 pub fn set_quick_ask_draft(draft: Option<String>) {
     if let Ok(mut slot) = QUICK_DRAFT.lock() {
-        *slot = Some(draft);
+        *slot = Some((draft, false));
     }
 }
 
@@ -1776,12 +1776,26 @@ pub fn set_quick_ask_draft(draft: Option<String>) {
 #[derive(Serialize)]
 pub struct QuickDraft {
     text: Option<String>,
+    /// Asked to go as it stands (a chat's `?pregunta`), not only to be written in the box.
+    send: bool,
 }
 
 /// What Codi left for the ask box, once — `None` when Codi asked for nothing.
 #[tauri::command]
 pub fn quick_ask_take_draft() -> Option<QuickDraft> {
-    QUICK_DRAFT.lock().ok().and_then(|mut slot| slot.take()).map(|text| QuickDraft { text })
+    QUICK_DRAFT.lock().ok().and_then(|mut slot| slot.take()).map(|(text, send)| QuickDraft { text, send })
+}
+
+/// A chat's `?pregunta`: the ask box opens with the question and sends it — an answer on the side,
+/// outside the conversation it was typed in.
+#[tauri::command]
+pub async fn quick_ask_ask(app: AppHandle, text: String) -> Result<String, String> {
+    if let Ok(mut slot) = QUICK_DRAFT.lock() {
+        *slot = Some((Some(text), true));
+    }
+    let label = open_quick_ask(app.clone()).await?;
+    let _ = tauri::Emitter::emit_to(&app, label.as_str(), "quick-ask:codi", ());
+    Ok(label)
 }
 
 /// What the hotkey, the tray item and the frontend all call. See [`open_quick_ask`].
@@ -2434,4 +2448,30 @@ mod tests {
         assert_eq!(resized_frame(start, (0.0, 50.0), edges("n"), min, Some(550.0)), (100.0, 200.0, 600.0, 450.0));
     }
 
+}
+
+/// Starts moving the window that asked — on Windows only while the primary mouse button is still
+/// down.
+///
+/// tao marks a window "dragging" before it posts the caption press, and only the end of a move loop
+/// (`WM_EXITSIZEMOVE`) clears the mark. A press that reaches it after the button was released — a
+/// quick click, the first half of a double-click on the title bar — never starts that loop, and from
+/// then on every drag of the window is ignored until something else ends a move loop (resizing it
+/// from an edge, which is how users found their way out). The frontend already starts only on a
+/// move with the button held (`lib/windowDrag`); this closes the last gap, the IPC between that
+/// move and here.
+#[tauri::command]
+pub fn window_start_drag(window: tauri::WebviewWindow) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
+        // `GetAsyncKeyState` reads the physical buttons: with them swapped, the primary is the right.
+        let primary = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 { VK_RBUTTON } else { VK_LBUTTON };
+        let held = unsafe { GetAsyncKeyState(i32::from(primary)) } as u16 & 0x8000 != 0;
+        if !held {
+            return Ok(());
+        }
+    }
+    window.start_dragging().map_err(|e| e.to_string())
 }

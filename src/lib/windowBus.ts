@@ -9,6 +9,8 @@ import type { IslandTab } from "./editorIslands";
 import type { ExplorerClipboardSnapshot } from "../state/explorerClipboardStore";
 import type { SettingsSectionId } from "../state/uiStore";
 import type { NotificationInput } from "../state/notificationStore";
+import type { AppCmd } from "./appCommands";
+import type { AppVerbCall } from "./appVerbs";
 
 /**
  * How the windows tell each other things.
@@ -217,6 +219,26 @@ export type WindowMessage =
    * links to. An island has no panel of its own, so the main window opens it (`lib/chatIslands`).
    */
   | { kind: "panel-open"; to: string; target: PanelTarget }
+  /**
+   * A `:` command typed in a window that is not the main one (`lib/appCommandRun`). The main window
+   * holds the rail, the sidebar and the list of windows, so it is the one that carries it out.
+   */
+  | { kind: "app-command"; to: string; command: AppCmd }
+  /**
+   * An app island told to show another workspace — `:notes isle TRANSPORTE` while Notes is already
+   * in an island. The same as picking it in that window's own title bar.
+   */
+  | { kind: "island-workspace"; to: string; workspaceId: string }
+  /**
+   * A `:` verb for an app that lives in an island (`:notes open Diario`): the island holds the app's
+   * stores, so it is the one that runs it (`lib/appVerbs`).
+   */
+  | { kind: "app-verb"; to: string; call: AppVerbCall }
+  /**
+   * An app island saying it is up and listening — what a verb asked together with `isle` waits for
+   * before it is sent (`:notes isle open Diario`).
+   */
+  | { kind: "app-verb-ready"; to: string; refId: string }
   /**
    * A workspace chat island asking to show another of its workspace's chats in its own window — a
    * pick from its history. The main window knows whether that conversation is running or held by

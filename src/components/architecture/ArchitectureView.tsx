@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import { LoaderCircle } from "lucide-react";
+import {  } from "lucide-react";
+import { LoadingDots } from "../common/BouncingDots";
 import { ResizeHandle } from "../common/ResizeHandle";
 import { CollapsedPanelBar, useCollapsiblePanel } from "../common/CollapsedPanelBar";
 import { ViewSkeleton } from "../common/ViewSkeleton";
@@ -19,7 +20,7 @@ function ArchitectureLoading({ opening = false }: { opening?: boolean }) {
   const t = useT();
   return (
     <div role="status" className="grid min-h-0 flex-1 place-items-center bg-[var(--cf-sunken)] text-[13px] text-[var(--cf-text-muted)]">
-      <span className="flex items-center gap-2"><LoaderCircle size={16} className="animate-spin text-[var(--cf-accent)]" />{t(opening ? "arch.loading.document" : "arch.loading.workspace")}</span>
+      <span className="flex items-center gap-2"><LoadingDots />{t(opening ? "arch.loading.document" : "arch.loading.workspace")}</span>
     </div>
   );
 }

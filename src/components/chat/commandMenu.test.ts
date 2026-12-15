@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { appCommandFor } from "./CommandMenu";
+import { appCommandFor, cliEscape, commandsForSurface } from "./CommandMenu";
+import { startWith } from "./ComposerCommandsHelp";
 
 /**
  * What a typed line does when Enter is pressed.
@@ -76,11 +77,12 @@ describe("appCommandFor", () => {
 });
 
 describe("appCommandFor, per composer", () => {
-  it("gives the panel its own /clear and leaves /compact to the CLI", () => {
-    // In a repository conversation `/compact` is Claude's own command, sent through as written, and
-    // `/clear` is the app's: the next question simply starts a fresh engine session.
+  it("gives the panel its own /clear and /compact", () => {
+    // `/compact` is the app's in the panel too, routed by engine: Claude's own inside its session,
+    // the app's for the rest — before, on Codex or OpenCode it opened a terminal.
     expect(appCommandFor("/clear", "panel")).toEqual({ id: "clear", args: "" });
-    expect(appCommandFor("/compact", "panel")).toBeNull();
+    expect(appCommandFor("/compact", "panel")).toEqual({ id: "compact", args: "" });
+    expect(appCommandFor("/compact conserva las rutas", "panel")).toEqual({ id: "compact", args: "conserva las rutas" });
     expect(appCommandFor("/new", "panel")).toEqual({ id: "new", args: "" });
     expect(appCommandFor("/caveman", "panel")).toBeNull();
   });
@@ -102,9 +104,8 @@ describe("appCommandFor, per composer", () => {
 
   it("keeps the free chat's commands as they were", () => {
     expect(appCommandFor("/compact")).toEqual({ id: "compact", args: "" });
-    // The free chat has no `/clear` of its own — typed there, it goes to the CLI.
-    expect(appCommandFor("/clear")).toBeNull();
-    expect(appCommandFor("/clear", "chat")).toBeNull();
+    // `/clear` is the app's here too: Claude's reset its session without the app knowing.
+    expect(appCommandFor("/clear", "chat")).toEqual({ id: "clear", args: "" });
   });
 });
 
@@ -117,5 +118,46 @@ describe("appCommandFor on the workspace chat", () => {
     expect(appCommandFor("/branch", "workspace")).toEqual({ id: "branch", args: "" });
     expect(appCommandFor("/continue", "workspace")).toEqual({ id: "continue", args: "" });
     expect(appCommandFor("/move", "workspace")).toBeNull();
+  });
+});
+
+describe("/mcp", () => {
+  it("is the app's in the repository and workspace chats, with what follows it", () => {
+    expect(appCommandFor("/mcp", "panel")).toEqual({ id: "mcp", args: "" });
+    expect(appCommandFor("/mcp jira qué tengo abierto", "workspace")).toEqual({ id: "mcp", args: "jira qué tengo abierto" });
+  });
+  it("passes through in the Chat app, where the CLI's own commands are offered", () => {
+    expect(appCommandFor("/mcp", "chat")).toBeNull();
+  });
+});
+
+describe("collisions with the CLIs' own commands", () => {
+  it("leaves every / to the CLI in the quick ask box, instead of swallowing it", () => {
+    expect(appCommandFor("/new", "quick")).toBeNull();
+    expect(appCommandFor("/compact", "quick")).toBeNull();
+  });
+  it("reaches a CLI command hidden by an app one with //name", () => {
+    expect(cliEscape("//test unit")).toBe("/test unit");
+    expect(cliEscape("  //review-pr 12")).toBe("/review-pr 12");
+    expect(cliEscape("/test")).toBeNull();
+    expect(cliEscape("// comentario")).toBeNull();
+    expect(cliEscape("//a\nb")).toBeNull();
+  });
+});
+
+describe("the «/» list", () => {
+  it("lists each chat's own commands, and none in the quick ask box", () => {
+    const panel = commandsForSurface("panel").map((c) => c.name);
+    expect(panel).toContain("/goal");
+    expect(panel).toContain("/mcp");
+    expect(commandsForSurface("chat").map((c) => c.name)).toContain("/branch");
+    expect(commandsForSurface("quick")).toEqual([]);
+  });
+
+  it("puts what is picked at the start of the box, keeping what was written after it", () => {
+    expect(startWith("", "/goal ")).toEqual({ draft: "/goal ", caret: 6 });
+    expect(startWith("arregla el build", "/goal ")).toEqual({ draft: "/goal arregla el build", caret: 6 });
+    expect(startWith("  npm test", "!")).toEqual({ draft: "!npm test", caret: 1 });
+    expect(startWith("algo", "/status")).toEqual({ draft: "/status algo", caret: 8 });
   });
 });

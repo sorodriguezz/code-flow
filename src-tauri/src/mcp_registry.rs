@@ -482,6 +482,15 @@ pub fn live_candidates(
     )
 }
 
+/// The one server named `name` that a turn could run with — enabled, trusted, not excluded —
+/// whatever its switch says: `/mcp name …` asks for it by name, which is the switch for that call.
+pub fn live_candidate_named(conn: &Connection, workspace_id: &str, name: &str) -> Option<LiveCandidates> {
+    let overrides = BTreeMap::from([(switch_key(name), true)]);
+    let LiveCandidates(rows) = live_candidates(conn, workspace_id, "", &overrides);
+    let row = rows.into_iter().find(|row| row.name.eq_ignore_ascii_case(name))?;
+    Some(LiveCandidates(vec![row]))
+}
+
 /// [`live_candidates`] with their secrets read from `store`. Takes no database lock.
 pub fn unseal_live(candidates: LiveCandidates, store: &dyn SecretStore) -> Vec<LiveServer> {
     candidates

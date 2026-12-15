@@ -52,6 +52,33 @@ pub async fn mcp_probe(db: State<'_, Db>, server: McpServerInput) -> Result<crat
     Ok(crate::mcp_probe::probe(&target).await)
 }
 
+/// The server declared in CodeFlow that `/mcp name` names, ready to start: secrets read with the
+/// database lock released (a keychain prompt must not hold every database command behind it).
+fn named_server(db: &State<'_, Db>, workspace_id: &str, name: &str) -> Result<mcp_registry::LiveServer, String> {
+    let candidate = {
+        let conn = db.0.lock().map_err(|e| e.to_string())?;
+        mcp_registry::live_candidate_named(&conn, workspace_id, name)
+    };
+    let candidate = candidate.ok_or_else(|| format!("MCP_NOT_DIRECT: {name}"))?;
+    mcp_registry::unseal_live(candidate, &os_store()).into_iter().next().ok_or_else(|| format!("MCP_NOT_DIRECT: {name}"))
+}
+
+/// The tools of a server declared in CodeFlow, by name — what `/mcp name` suggests after it.
+#[tauri::command]
+pub async fn mcp_tools(db: State<'_, Db>, workspace_id: String, name: String) -> Result<crate::mcp_probe::McpProbe, String> {
+    let server = named_server(&db, &workspace_id, &name)?;
+    Ok(crate::mcp_probe::probe(&server).await)
+}
+
+/// `/mcp name tool key=value`: runs one tool of a server declared in CodeFlow and returns what it
+/// answered, with no model in between. Typing the tool and its arguments is the approval.
+#[tauri::command]
+pub async fn mcp_call(db: State<'_, Db>, workspace_id: String, name: String, tool: String, arguments: serde_json::Value) -> Result<crate::mcp_probe::McpCallResult, String> {
+    let server = named_server(&db, &workspace_id, &name)?;
+    let arguments = if arguments.is_null() { serde_json::json!({}) } else { arguments };
+    Ok(crate::mcp_probe::call_tool(&server, &tool, arguments).await)
+}
+
 /// One server a CLI already has, offered for import. Secrets are named, never sent: an import
 /// re-reads the CLI's config on the backend and seals the values straight into the keychain.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]

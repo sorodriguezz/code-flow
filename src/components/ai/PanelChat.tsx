@@ -26,6 +26,7 @@ import { ChatArtifactsMenu } from "../chat/ArtifactCards";
 import type { ContextReading } from "../chat/ContextMeter";
 import { insertCodeAtCaret, useApplyCodeStore } from "../../lib/codeToEditor";
 import { estimateTokens } from "../../lib/contextWindow";
+import { sinceEngineCompaction } from "../../lib/engineCompaction";
 import { providerCapabilities } from "../../lib/aiProviders";
 import { branchChatConversation } from "../../lib/tauri/commands";
 import { useRepoChatCompaction } from "./useRepoChatCompaction";
@@ -267,7 +268,21 @@ export function PanelChat({
    * the questions already queued were asked of the session they were written in, and only the ones
    * after it should start fresh. `/new` and `/export` act on the tab, not on a turn, and run now.
    */
-  const runAppCommand = (command: ChatAppCommand) => {
+  const runAppCommand = (command: ChatAppCommand, args = "") => {
+    if (command === "compact") {
+      // One `/compact`, whatever the engine: Claude compacts inside its own session (sent as the
+      // next turn, with what to keep); every other engine is compacted by the app. Before this,
+      // `/compact` on Codex or OpenCode was nobody's — Enter opened a terminal.
+      if (provider === "claude") {
+        useChatStore.getState().submit(projectId, conversationId, args ? `/compact ${args}` : "/compact", { files: [] });
+        toBottom();
+      } else if (session.persisted && session.messages.length > 0) {
+        void compaction.compact();
+      } else {
+        pushErrorToast(t("chat.compactNothingYet"));
+      }
+      return;
+    }
     if (command === "new") {
       openNewChat(projectId);
     } else if (command === "clear") {
@@ -319,7 +334,7 @@ export function PanelChat({
     isEditing: () => Boolean(useChatStore.getState().editing[conversationId]),
     sendEdit: (text, skill) => useChatStore.getState().submitEdit(projectId, conversationId, text, { skill }),
     cancelEdit: () => useChatStore.getState().cancelEdit(conversationId),
-    runAppCommand: (command) => runAppCommand(command),
+    runAppCommand: (command, args) => runAppCommand(command, args),
     stop: () => {
       const runId = useChatStore.getState().byConversation[conversationId]?.runId;
       if (runId) void useAiRunStore.getState().cancel(runId);
@@ -457,6 +472,8 @@ export function PanelChat({
 
   // Where a pinned file may come from: this chat's repository.
   const pinProjects = useMemo(() => (project ? [project] : []), [project]);
+  /** Where `!` and the repository commands run: this chat's repository. */
+  const shellRepos = useMemo(() => (project ? [{ id: project.id, name: project.name, path: project.local_path }] : []), [project]);
 
   // ── Code blocks → editor ──────────────────────────────────────────────────────────────────
   const codeTarget = useMemo<CodeBlockTarget>(
@@ -504,9 +521,11 @@ export function PanelChat({
   const contextReading = useMemo<ContextReading | undefined>(() => {
     if (session.messages.length === 0) return undefined;
     const since = session.messages.map((m) => !!m.contextReset).lastIndexOf(true);
-    const counted = (since < 0 ? session.messages : session.messages.slice(since)).map((m) => m.content).join("\n\n");
+    // Past Claude's own compaction, what it kept and the turns after — not the turns it summarised.
+    const engine = sinceEngineCompaction(since < 0 ? session.messages : session.messages.slice(since), !!session.sessionId);
+    const counted = engine.messages.map((m) => m.content).join("\n\n");
     const measured = session.resetPending ? null : session.contextTokens;
-    const estimated = estimateTokens(counted);
+    const estimated = engine.base + estimateTokens(counted);
     return {
       tokens: measured ?? estimated,
       measured: measured !== null,
@@ -851,6 +870,7 @@ export function PanelChat({
               mention={mention}
               staged={staged}
               pinProjects={pinProjects}
+              repos={shellRepos}
               editing={editing}
               queueKey={queueKey}
               ops={composerOps}

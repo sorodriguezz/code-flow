@@ -3,9 +3,12 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("./editorIslands", () => ({ focusEditorOn: vi.fn(), openInMainWindow: vi.fn() }));
 vi.mock("./windowIdentity", () => ({ WINDOW: { main: true } }));
 vi.mock("../state/uiStore", () => ({ useUiStore: { getState: () => ({ openInEditor: vi.fn() }) } }));
+vi.mock("../state/toastStore", () => ({ pushErrorToast: vi.fn() }));
+vi.mock("../state/languageStore", () => ({ translate: (key: string) => key }));
+vi.mock("./tauri/commands", () => ({ listRepoFiles: vi.fn(), statEditorFile: vi.fn() }));
 vi.mock("../state/workspaceStore", () => ({ useWorkspaceStore: { getState: () => ({ projectsByWorkspace: {} }) } }));
 
-import { locateRepoFile, locateWorkspaceFile } from "./openRepoFile";
+import { findByName, locateRepoFile, locateWorkspaceFile } from "./openRepoFile";
 
 const projects = [
   { id: "api", local_path: "/work/acme/api" },
@@ -71,5 +74,31 @@ describe("locateWorkspaceFile", () => {
 
   it("never falls back for an absolute path outside the workspace", () => {
     expect(locateWorkspaceFile("/etc/hosts", projects, "api")).toBeNull();
+  });
+});
+
+describe("findByName", () => {
+  const listings = [
+    { projectId: "api", files: ["README.md", "src/app.ts"] },
+    { projectId: "docs", files: ["changes/old/2026-11-30-send-to-core.md", "changes/2026-11-30-send-to-core.md"] },
+  ];
+
+  it("finds a bare name wherever it lives, the shortest path in the first repository that has it", () => {
+    expect(findByName("2026-11-30-send-to-core.md", listings)).toEqual({ projectId: "docs", relPath: "changes/2026-11-30-send-to-core.md" });
+    expect(findByName("README.md", listings)).toEqual({ projectId: "api", relPath: "README.md" });
+  });
+
+  it("matches a partial path on whole segments only", () => {
+    expect(findByName("old/2026-11-30-send-to-core.md", listings)).toEqual({
+      projectId: "docs",
+      relPath: "changes/old/2026-11-30-send-to-core.md",
+    });
+    expect(findByName("app.ts", [{ projectId: "x", files: ["src/myapp.ts"] }])).toBeNull();
+  });
+
+  it("says nothing for a name no repository has, an absolute path or one that climbs out", () => {
+    expect(findByName("missing.md", listings)).toBeNull();
+    expect(findByName("/etc/hosts", listings)).toBeNull();
+    expect(findByName("../README.md", listings)).toBeNull();
   });
 });

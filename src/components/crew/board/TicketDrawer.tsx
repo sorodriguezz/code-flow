@@ -8,6 +8,7 @@
  */
 import { useEffect, useState } from "react";
 import { ArrowRight, ExternalLink, Loader2, X } from "lucide-react";
+import { LoadingDots } from "../../common/BouncingDots";
 import { Markdown } from "../../common/Markdown";
 import { openExternalUrl } from "../../../lib/tauri/commands";
 import { ticketsDetail, type Ticket, type TicketDetail } from "../../../lib/tauri/ticketCommands";
@@ -132,7 +133,7 @@ export function TicketDrawer({ uid }: { uid: string }) {
       <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-4">
         {detail === undefined ? (
           <p className="flex items-center gap-2 text-[12.5px] text-[var(--cf-text-muted)]">
-            <Loader2 className="h-4 w-4 animate-spin" />
+            <LoadingDots />
             {l("Leyendo el ticket…", "Reading the ticket…")}
           </p>
         ) : detail === null ? (

@@ -16,6 +16,7 @@ import {
   Server,
   Trash2,
 } from "lucide-react";
+import { LoadingDots } from "../common/BouncingDots";
 import { EmptyState } from "../common/EmptyState";
 import { ResizeHandle } from "../common/ResizeHandle";
 import { TransferBar, formatSize, joinRemote, parentRemote } from "./remoteChrome";
@@ -548,7 +549,7 @@ function FilePane({
       <div className="min-h-0 flex-1 overflow-auto">
         {listing === null ? (
           <div className="flex h-full items-center justify-center">
-            <Loader2 size={16} className="animate-spin text-[var(--cf-text-muted)]" />
+            <LoadingDots />
           </div>
         ) : listing.entries.length === 0 ? (
           <p className="px-3 py-8 text-center text-[12px] text-[var(--cf-text-muted)]">

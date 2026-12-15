@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AppWindow, ExternalLink, LoaderCircle, Network, RefreshCw, Search, Square, X } from "lucide-react";
+import { LoadingDots } from "../common/BouncingDots";
 import { Checkbox } from "../common/Checkbox";
 import { Tooltip } from "../common/Tooltip";
 import { confirmAction } from "../../state/confirmStore";
@@ -156,7 +157,7 @@ export function PortsPanel({ onOpenService, onClose }: { onOpenService: (id: str
       <div className="min-h-0 flex-1 overflow-auto">
         {rows === null && readError ? null : rows === null ? (
           <div className="flex h-full items-center justify-center text-[var(--cf-text-muted)]">
-            <LoaderCircle size={16} className="animate-spin" />
+            <LoadingDots />
           </div>
         ) : shown.length === 0 ? (
           <div className="flex h-full items-center justify-center p-6 text-center text-[12px] text-[var(--cf-text-muted)]">

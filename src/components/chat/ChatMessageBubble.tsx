@@ -1,7 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { SteerTicks } from "./SteerTicks";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { Check, ChevronDown, Copy, CornerDownRight, FileText, GitBranch, ImageIcon, Pencil, Puzzle, RefreshCw, Square, Volume2, type LucideIcon } from "lucide-react";
+import { Check, ChevronDown, Copy, FoldVertical, CornerDownRight, FileText, GitBranch, ImageIcon, Pencil, Puzzle, RefreshCw, Square, Volume2, type LucideIcon } from "lucide-react";
 import { speakNow } from "../../lib/speech/speakAnswer";
 import { useSpeechStore } from "../../state/speechStore";
 import { speakable } from "../../lib/speech/speakable";
@@ -9,7 +9,7 @@ import { splitAttachmentNote } from "../../lib/attachmentNote";
 import { splitSteers } from "../../lib/chatSteer";
 import { renderChatMarkdown } from "../../lib/chatMarkdown";
 import { useChatLocalFiles, type ChatFileOpener } from "./useChatLocalFiles";
-import { canOpenRepoFile, openRepoFile } from "../../lib/openRepoFile";
+import { canOpenRepoFile, openNamedFile } from "../../lib/openRepoFile";
 import { useRichChatBlocks } from "./richBlocks";
 import { parseClaudeError } from "../../lib/claudeError";
 import { modelDisplayLabel, providerDisplayLabel } from "../../lib/aiProviders";
@@ -38,6 +38,8 @@ import { ContextBars } from "./ContextBars";
 import { useConversationStore } from "../../state/conversationStore";
 import { markCodeRefs, pathsFromToolArgs, resolveCodeRef } from "../../lib/codeRefs";
 import { useWorkspaceStore } from "../../state/workspaceStore";
+import { useTerminalStore } from "../../state/terminalStore";
+import { commandsOf, isRunnableFence, pickRunRepo, type RunRepo } from "../../lib/chatCodeRun";
 import { parseRunSteps, touchedFiles } from "../../lib/runSteps";
 import { parseContextBreakdown } from "../../lib/contextBreakdown";
 import { bodyForBlock, fileNameForBlock, pathFromFirstLine } from "../../lib/codeFileName";
@@ -52,6 +54,7 @@ import { Tooltip } from "../common/Tooltip";
 import { markersIn } from "../../lib/attachmentMarkers";
 import { TurnChangesCard, type TurnChangePart } from "../ai/TurnReview";
 import type { ContextSource } from "../../lib/editorContext";
+import { compactionFigures, type EngineCompaction } from "../../lib/engineCompaction";
 
 /**
  * What a bubble needs to know about a turn.
@@ -82,6 +85,9 @@ export interface ChatBubbleMessage {
   /** What this turn spent, when the engine reported it — drawn quietly in the stamp. Absent means
    *  nothing was reported, not that it was free. */
   usage?: TurnUsage;
+  /** The engine compacted its own session in this turn (Claude's `/compact`, or because it filled)
+   *  — drawn as a fact of the turn, so the meter dropping is not a mystery. */
+  engineCompaction?: EngineCompaction;
   /** What the engine printed while producing this answer. */
   trace?: AiRunLine[];
   /** The model's reasoning behind this answer, when the engine streamed it. Folded with the trace
@@ -348,6 +354,10 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
     [message.isError, message.content],
   );
 
+  const storeRepoId = useConversationStore((s) => (s.activeId ? (s.byConversation[s.activeId]?.projectId ?? null) : null));
+  const repoId = codeTarget?.projectId ?? storeRepoId;
+  const spans = codeTarget?.spans;
+
   const bodyRef = useCodeBlockActions(markup, {
     copy: t("chat.copyCode"),
     copyShort: t("chat.copyCodeShort"),
@@ -357,11 +367,12 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
     fileStem: t("chat.codeFileStem"),
     insert: t("chat.insertCode"),
     apply: t("chat.applyCode"),
-  }, codeTarget);
-
-  const storeRepoId = useConversationStore((s) => (s.activeId ? (s.byConversation[s.activeId]?.projectId ?? null) : null));
-  const repoId = codeTarget?.projectId ?? storeRepoId;
-  const spans = codeTarget?.spans;
+    run: t("chat.runCode"),
+    runShort: t("chat.runCodeShort"),
+    runIn: t("chat.runCodeIn"),
+    runPick: t("chat.runCodePick"),
+    runNoRepo: t("chat.runCodeNoRepo"),
+  }, codeTarget, { repoId, spans });
 
   // Hovering a reference shows the full path it names, the way the source chips under the answer
   // do — resolved against the files this turn read or changed, then any path its commands and
@@ -387,7 +398,7 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
   const fileOpener = useMemo<ChatFileOpener>(
     () => ({
       can: (path) => canOpenRepoFile(path, repoId, spans),
-      open: (path, line) => void openRepoFile(path, line, repoId, spans),
+      open: (path, line) => void openNamedFile(path, line, repoId, spans),
     }),
     [repoId, spans],
   );
@@ -894,6 +905,94 @@ interface CodeBlockLabels {
   /** «Insertar en el editor» and «Aplicar al archivo…», drawn only with a `CodeBlockTarget`. */
   insert: string;
   apply: string;
+  /** The ▶ on a shell block: its tooltip, its word, the tooltip naming the repository («Ejecutar en
+   *  la terminal de {repo}»), the picker's heading, and what is said when there is no repository. */
+  run: string;
+  runShort: string;
+  runIn: string;
+  runPick: string;
+  runNoRepo: string;
+}
+
+/** Where a shell block can run: the chat's repository, or a workspace chat's repositories. */
+interface CodeRunScope {
+  repoId: string | null;
+  spans?: readonly { id: string; local_path: string }[];
+}
+
+/** The repositories a block of this chat may run in, named as the app names them. A repository
+ *  chat has one; a workspace chat its own; a chat tied to none, the active workspace's. */
+function runCandidates(scope: CodeRunScope): RunRepo[] {
+  const { projectsByWorkspace, activeWorkspaceId } = useWorkspaceStore.getState();
+  const all = Object.values(projectsByWorkspace).flat();
+  const byId = new Map(all.map((project) => [project.id, project]));
+  const named = (id: string, path: string): RunRepo => ({ id, name: byId.get(id)?.name ?? path.split(/[\\/]/).pop() ?? path, path });
+  if (scope.spans && scope.spans.length > 0) return scope.spans.map((span) => named(span.id, span.local_path));
+  if (scope.repoId) {
+    const project = byId.get(scope.repoId);
+    return project ? [named(project.id, project.local_path)] : [];
+  }
+  return (activeWorkspaceId ? (projectsByWorkspace[activeWorkspaceId] ?? []) : []).map((project) => named(project.id, project.local_path));
+}
+
+/** The text right before a block — its paragraph and the ones above it — where an answer says where
+ *  a command runs («desde la carpeta de api»). The last ~800 characters are plenty. */
+function textBefore(frame: HTMLElement, host: HTMLElement): string {
+  let text = "";
+  for (let node: HTMLElement | null = frame; node && node !== host && text.length < 800; node = node.parentElement) {
+    for (let sib = node.previousElementSibling; sib && text.length < 800; sib = sib.previousElementSibling) {
+      text = `${sib.textContent ?? ""}\n${text}`;
+    }
+  }
+  return text.slice(-800);
+}
+
+/** A small list under the ▶ to choose the repository when the answer does not say which. Plain DOM,
+ *  like the bar it hangs from; gone on a choice, Escape, or a click anywhere else. */
+function openRunPicker(anchor: HTMLElement, heading: string, repos: readonly RunRepo[], choose: (repo: RunRepo) => void) {
+  document.querySelector(".cf-chat-run-menu")?.remove();
+  const menu = document.createElement("div");
+  menu.className = "cf-chat-run-menu";
+  menu.setAttribute("role", "menu");
+  const title = document.createElement("div");
+  title.className = "cf-chat-run-menu-title";
+  title.textContent = heading;
+  menu.append(title);
+  const close = () => {
+    menu.remove();
+    document.removeEventListener("mousedown", outside, true);
+    document.removeEventListener("keydown", onKey, true);
+  };
+  const outside = (e: MouseEvent) => {
+    if (!menu.contains(e.target as Node)) close();
+  };
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      close();
+    }
+  };
+  for (const repo of repos) {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = "cf-chat-run-menu-item";
+    item.setAttribute("role", "menuitem");
+    item.textContent = repo.name;
+    item.title = repo.path;
+    item.addEventListener("click", () => {
+      close();
+      choose(repo);
+    });
+    menu.append(item);
+  }
+  document.body.append(menu);
+  const box = anchor.getBoundingClientRect();
+  const width = menu.offsetWidth;
+  menu.style.left = `${Math.max(8, Math.min(box.right - width, window.innerWidth - width - 8))}px`;
+  menu.style.top = `${box.bottom + 4}px`;
+  document.addEventListener("mousedown", outside, true);
+  document.addEventListener("keydown", onKey, true);
+  (menu.querySelector(".cf-chat-run-menu-item") as HTMLElement | null)?.focus();
 }
 
 /**
@@ -921,6 +1020,7 @@ const APPLY_ICON: readonly IconShape[] = [
   ["path", { d: "M12 13V7" }],
   ["path", { d: "M9 17h6" }],
 ];
+const PLAY_ICON: readonly IconShape[] = [["polygon", { points: "6 3 20 12 6 21 6 3" }]];
 const DOWNLOAD_ICON: readonly IconShape[] = [
   ["path", { d: "M12 15V3" }],
   ["path", { d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" }],
@@ -1011,8 +1111,11 @@ function barButton(shapes: readonly IconShape[], title: string, text?: string): 
  * prop, an inline `{{ __html: html }}`, is precisely the one that brings it back. With the observer
  * such a rewrite costs a redraw, not the colours.
  */
-function useCodeBlockActions(markup: { __html: string } | null, labels: CodeBlockLabels, target?: CodeBlockTarget) {
+function useCodeBlockActions(markup: { __html: string } | null, labels: CodeBlockLabels, target?: CodeBlockTarget, runScope?: CodeRunScope) {
   const { copy: copyLabel, copyShort, copied, copyFailed, save: saveLabel, fileStem, insert: insertLabel, apply: applyLabel } = labels;
+  const { run: runLabel, runShort, runIn, runPick, runNoRepo } = labels;
+  const runRepoId = runScope?.repoId ?? null;
+  const runSpans = runScope?.spans;
   const ref = useRef<HTMLDivElement>(null);
 
   // Coloured once per markup, not again on a theme switch: the spans carry references to the scheme
@@ -1161,6 +1264,33 @@ function useCodeBlockActions(markup: { __html: string } | null, labels: CodeBloc
         bar.append(insert, apply);
       }
       bar.append(save, copy);
+      // ▶ on a shell block: typed into the terminal of the repository it belongs to and run there,
+      // in the dock, where the user sees it — see `lib/chatCodeRun`.
+      const fence = fenceLabelOf(className);
+      if (fence && isRunnableFence(fence) && runScope) {
+        const repos = runCandidates({ repoId: runRepoId, spans: runSpans });
+        const raw = (pre.querySelector("code") ?? pre).textContent ?? "";
+        const commands = commandsOf(fence, raw);
+        const chosen = pickRunRepo(repos, commands, textBefore(frame, host), runRepoId);
+        const chosenRepo = repos.find((repo) => repo.id === chosen) ?? null;
+        const run = barButton(PLAY_ICON, chosenRepo ? runIn.replace("{repo}", chosenRepo.name) : runLabel, runShort);
+        run.classList.add("cf-chat-code-run");
+        const runThere = (repo: RunRepo) =>
+          void useTerminalStore
+            .getState()
+            .sendText(repo.id, repo.path, commands)
+            .catch((e: unknown) => pushErrorToast(String(e)));
+        run.addEventListener("click", () => {
+          if (!commands) return;
+          // Read again on the click: the workspace may have gained a repository since the bar drew.
+          const now = runCandidates({ repoId: runRepoId, spans: runSpans });
+          const repo = now.find((candidate) => candidate.id === chosen);
+          if (repo) runThere(repo);
+          else if (now.length > 0) openRunPicker(run, runPick, now, runThere);
+          else pushErrorToast(runNoRepo);
+        });
+        bar.insertBefore(run, name.nextSibling);
+      }
       frame.prepend(bar);
     };
 
@@ -1178,7 +1308,7 @@ function useCodeBlockActions(markup: { __html: string } | null, labels: CodeBloc
         if (pre) frame.replaceWith(pre);
       });
     };
-  }, [markup, copyLabel, copyShort, copied, copyFailed, saveLabel, fileStem, insertLabel, applyLabel, target]);
+  }, [markup, copyLabel, copyShort, copied, copyFailed, saveLabel, fileStem, insertLabel, applyLabel, target, runLabel, runShort, runIn, runPick, runNoRepo, runRepoId, runSpans, !!runScope]);
   return ref;
 }
 
@@ -1289,6 +1419,22 @@ function ChatStamp({
         });
       }
     }
+  }
+  // The engine summarised its own session in this turn: at rest, not on hover — it is why the meter
+  // just dropped, and why the model may no longer recall the detail of the turns above.
+  if (message.role === "assistant" && message.engineCompaction) {
+    const compaction = message.engineCompaction;
+    const figures = compactionFigures(compaction);
+    const auto = compaction.trigger === "auto";
+    parts.push({
+      node: (
+        <span className="inline-flex items-center gap-1" title={t(auto ? "chat.engineCompactedAutoHint" : "chat.engineCompactedHint")}>
+          <FoldVertical size={11} />
+          {t(auto ? "chat.engineCompactedAuto" : "chat.engineCompacted")}
+          {figures && ` · ${figures}`}
+        </span>
+      ),
+    });
   }
   if (when) parts.push({ node: when.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" }) });
   // What went in with the question, as one more fact of the turn and in the same voice as the rest

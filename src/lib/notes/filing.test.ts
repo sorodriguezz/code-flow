@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findMonthBook, meetingsHome, monthBookName, monthGroups } from "./filing";
+import { dayBookName, findDayBook, findMonthBook, meetingsHome, monthBookName, monthGroups } from "./filing";
 
 const book = (id: string, name: string, parent_id: string | null = null, sort_order = 0) => ({ id, name, parent_id, sort_order });
 const note = (id: string, book_id: string | null, created_at = "2026-11-18T12:00:00") => ({ id, book_id, created_at });
@@ -17,13 +17,21 @@ describe("where a dated note is filed", () => {
     expect(findMonthBook(books, "m", new Date(2026, 11, 3))).toBeUndefined();
   });
 
-  it("sends new meetings to the book that already holds most of them, whatever it is called", () => {
-    const books = [book("info", "Información general", null, 0), book("daily", "Daily Reuniones", null, 1), book("nov", "Noviembre 2026", "daily"), book("named", "Reuniones", null, 2)];
-    const notes = [note("a", "info"), note("b", "nov"), note("c", "nov"), note("d", "daily"), note("e", "named")];
-    expect(meetingsHome(books, notes, new Set(["a", "b", "c"]), "Reuniones")?.id).toBe("daily");
-    // With no meeting anywhere, the book of that name; with neither, none: the caller makes it.
-    expect(meetingsHome(books, notes, new Set(), "reuniones")?.id).toBe("named");
-    expect(meetingsHome(books.slice(0, 3), notes, new Set(), "Reuniones")).toBeUndefined();
+  it("sends new meetings to the root book called Reuniones, never one that merely holds meetings", () => {
+    const books = [book("daily", "Daily Reuniones", null, 1), book("nov", "Noviembre 2026", "daily"), book("sub", "Reuniones", "daily"), book("named", "reuniones", null, 2)];
+    expect(meetingsHome(books, ["Reuniones", "Meetings"])?.id).toBe("named");
+    expect(meetingsHome([book("m", "Meetings")], ["Reuniones", "Meetings"])?.id).toBe("m");
+    // None at the root: the caller makes it.
+    expect(meetingsHome(books.slice(0, 3), ["Reuniones", "Meetings"])).toBeUndefined();
+  });
+
+  it("names and finds a day's book inside its month, in either language", () => {
+    const monday = new Date(2026, 11, 14);
+    expect(dayBookName(monday, "es")).toBe("Lunes 14");
+    expect(dayBookName(monday, "en")).toBe("Monday 14");
+    const books = [book("dec", "Diciembre 2026", "m"), book("d14", "monday 14", "dec"), book("x", "Lunes 14", "other")];
+    expect(findDayBook(books, "dec", monday)?.id).toBe("d14");
+    expect(findDayBook(books, "dec", new Date(2026, 11, 15))).toBeUndefined();
   });
 
   it("groups a book's loose notes by the month they were written, oldest first", () => {

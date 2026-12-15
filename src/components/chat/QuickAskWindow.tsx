@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { dragWindowFromPress } from "../../lib/windowDrag";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ArrowUpRight, MessagesSquare, X } from "lucide-react";
 import { ChatComposer } from "./ChatComposer";
@@ -88,6 +89,9 @@ export function QuickAskWindow() {
     (s) => (conversationId ? s.byConversation[conversationId] : undefined) ?? EMPTY_CONVERSATION,
   );
   const sendingRef = useRef(false);
+  /** A `?pregunta` from a chat, waiting for the box to be a new conversation to go out. */
+  const pendingAsk = useRef<string | null>(null);
+  const [askTick, setAskTick] = useState(0);
   sendingRef.current = session.sending;
 
   /** The files the last answer produced, resolved against the live listing — the same join
@@ -132,6 +136,14 @@ export function QuickAskWindow() {
         .then((asked) => {
           if (!asked) return;
           if (!sendingRef.current) setConversationId(null);
+          // A chat's `?pregunta` comes to be answered, not to be written: it goes as soon as the
+          // box is a new conversation (the effect below).
+          if (asked.send && asked.text && !sendingRef.current) {
+            pendingAsk.current = asked.text;
+            setDraft("");
+            setAskTick((n) => n + 1);
+            return;
+          }
           setDraft(asked.text ?? "");
           useUiStore.setState((s) => ({ chatComposerFocus: s.chatComposerFocus + 1 }));
         })
@@ -203,6 +215,13 @@ export function QuickAskWindow() {
     },
     [conversationId, submit, send, create, provider, routedModel],
   );
+
+  useEffect(() => {
+    const text = pendingAsk.current;
+    if (!text || conversationId !== null) return;
+    pendingAsk.current = null;
+    onSend(text);
+  }, [askTick, conversationId, onSend]);
 
   const onStop = useCallback(() => {
     if (conversationId) stopTurn(conversationId);
@@ -290,7 +309,7 @@ export function QuickAskWindow() {
           // Keeps the press from starting a text selection that the drag would then smear across
           // the window. The platform's move loop takes the pointer from here.
           event.preventDefault();
-          void getCurrentWindow().startDragging();
+          dragWindowFromPress(event.nativeEvent);
         }}
         className="flex h-7 shrink-0 cursor-default select-none items-center justify-end px-2"
       >
@@ -393,6 +412,9 @@ export function QuickAskWindow() {
         // below.
         // Always repo-less by construction (see `onSend`), so the only question is the setting.
         canWriteFiles={fileGeneration}
+        // No app commands here (`quick`): before, `/new` or `/compact` typed in this box matched the
+        // chat's and were swallowed by this no-op — the box emptied and nothing happened.
+        surface="quick"
         onRunAppCommand={() => {}}
         queue={composerQueue}
       />

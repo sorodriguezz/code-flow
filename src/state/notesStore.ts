@@ -38,7 +38,7 @@ import { describePath, isChangedOnDisk } from "../lib/editorFiles";
 import { serializeTags, parseTags } from "../lib/notes/tags";
 import { builtInTemplates, LATER_BUILT_INS, toTemplate } from "../lib/notes/templates";
 import { descendantIds } from "../lib/notes/tree";
-import { findMonthBook, monthBookName, monthGroups } from "../lib/notes/filing";
+import { dayBookName, findDayBook, findMonthBook, monthBookName, monthGroups } from "../lib/notes/filing";
 import type { ImportedMarkdown } from "../lib/notes/importMarkdown";
 import { notifyUnsavedChanged, registerUnsavedProvider } from "../lib/unsavedWork";
 import { chooseAction, confirmAction } from "./confirmStore";
@@ -462,6 +462,8 @@ interface NotesState {
   /** The book of `date`'s month inside `parentId` («Noviembre 2026»), made when missing — where a
    *  dated note is filed (`lib/notes/filing`). */
   monthBook: (parentId: string, date?: Date) => Promise<string | null>;
+  /** The book of `date`'s day inside a month's book (`monthBook`), made when missing. */
+  dayBook: (monthId: string, date?: Date) => Promise<string | null>;
   /** Moves the notes sitting directly in `bookId` into a book per month inside it, by when each was
    *  written. Answers with how many moved. */
   organizeBookByMonth: (bookId: string) => Promise<number>;
@@ -743,6 +745,14 @@ function withSavedMeta(notes: Note[], note: Note): Note[] {
         }
       : existing,
   );
+}
+
+/** Stops the meeting recording into one of `noteIds`, if there is one. Read lazily: the meetings
+ *  store files its notes through this one. */
+async function stopRecordingInto(noteIds: string[]): Promise<void> {
+  const { useMeetingsStore } = await import("./meetingsStore");
+  const recording = useMeetingsStore.getState().status?.recording;
+  if (recording && noteIds.includes(recording.noteId)) await useMeetingsStore.getState().stop(recording.meetingId);
 }
 
 export const useNotesStore = create<NotesState>((set, get) => ({
@@ -1471,6 +1481,9 @@ export const useNotesStore = create<NotesState>((set, get) => ({
 
   deleteNote: async (id) => {
     stopNoteAiRuns(get().aiByNote, [id]);
+    // A meeting recording into it stops first, kept like any stopped one: left running, it would
+    // go on recording into a note in the trash, and its bar would open a note that is not there.
+    await stopRecordingInto([id]);
     try {
       // Into the trash, history and all — see `note_queries::trash_note`. Which is why there is no
       // confirmation in front of this any more: it is undone from the trash.
@@ -1686,6 +1699,12 @@ export const useNotesStore = create<NotesState>((set, get) => ({
     return get().createBook(parentId, monthBookName(date, filingLanguage()));
   },
 
+  dayBook: async (monthId, date = new Date()) => {
+    const existing = findDayBook(get().books, monthId, date);
+    if (existing) return existing.id;
+    return get().createBook(monthId, dayBookName(date, filingLanguage()));
+  },
+
   organizeBookByMonth: async (bookId) => {
     await get().flush();
     let moved = 0;
@@ -1857,6 +1876,7 @@ export const useNotesStore = create<NotesState>((set, get) => ({
       (note) => note.book_id !== null && doomed.has(note.book_id),
     );
     stopNoteAiRuns(get().aiByNote, doomedNotes.map((note) => note.id));
+    await stopRecordingInto(doomedNotes.map((note) => note.id));
     try {
       await notesDeleteBook(id);
       // Everything written inside goes to the trash with it. Re-read rather than patched locally,

@@ -10,24 +10,29 @@ import { isCancellation, newRunId, useAiRunStore } from "../../../state/aiRunSto
 import { useToastStore } from "../../../state/toastStore";
 import { notify } from "../../../state/notificationStore";
 import { errorDetail, viewOnScreen } from "../../../lib/notifyGaps";
+import { prepareToRecord } from "./meetingSetupState";
 
 /**
  * The notes a meeting starts from: one that is recording the moment it exists («Reunión ahora», and
  * the card the call detector raises), and one written before it («Preparar reunión»).
  *
- * Both are filed the same way — in the book the workspace's meetings already live in, whatever it is
- * called, inside that month's book (`lib/notes/filing`) — so a meeting and what was prepared for it
- * sit together and a year of them is twelve books.
+ * Both are filed the same way — «Reuniones › month › day» (`lib/notes/filing`) — so a meeting and
+ * what was prepared for it sit together, and a year of them is twelve books.
  */
 
-/** This month's book inside the workspace's meetings book; both made when missing. */
+/**
+ * Today's book for meetings: «Reuniones › Diciembre 2026 › Lunes 15», each made when missing. Always
+ * under the root book «Reuniones» (or «Meetings»), whatever other book already holds meetings —
+ * a detected call and «Reunión ahora» land in the same place.
+ */
 async function meetingsBookNow(): Promise<string | null> {
   const notes = useNotesStore.getState();
-  const home =
-    meetingsHome(notes.books, notes.notes, useMeetingsStore.getState().notesWith, translate("meetings.bookName"))?.id ??
-    (await notes.createBook(null, translate("meetings.bookName")));
+  const names = [translate("meetings.bookName"), "Reuniones", "Meetings"];
+  const home = meetingsHome(notes.books, names)?.id ?? (await notes.createBook(null, translate("meetings.bookName")));
   if (!home) return null;
-  return (await useNotesStore.getState().monthBook(home)) ?? home;
+  const now = new Date();
+  const month = (await useNotesStore.getState().monthBook(home, now)) ?? home;
+  return (await useNotesStore.getState().dayBook(month, now)) ?? month;
 }
 
 /** The open workspace with its notes loaded in this window, or `null` with none open. */
@@ -43,6 +48,11 @@ async function workspaceNotes(): Promise<string | null> {
 export async function startMeetingNote(title: string, kind: "virtual" | "room"): Promise<void> {
   const workspaceId = await workspaceNotes();
   if (!workspaceId) return;
+  // Missing setup opens the wizard, new devices the check — and the meeting records after either;
+  // closed, nothing is made: no empty note left behind.
+  const ready = await prepareToRecord(kind);
+  if (!ready) return;
+  kind = ready;
   const book = await meetingsBookNow();
   if (!book) return;
   const noteId = await useNotesStore.getState().createNote(book);

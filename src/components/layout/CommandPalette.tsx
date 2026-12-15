@@ -22,6 +22,9 @@ import {
   type PaletteItem,
 } from "../../lib/paletteItems";
 import { ensureLastOpenedLoaded } from "../../lib/projectLastOpened";
+import { appCommandTarget, suggestAppCommands } from "../../lib/appCommands";
+import { onItemsRead } from "../../lib/appCommandItems";
+import { appCommandContext, appSuggestionDetail, appSuggestionIcon, runAppCommand } from "../../lib/appCommandRun";
 import { useShortcutsStore } from "../../state/shortcutsStore";
 import { CONTENT_DEBOUNCE_MS, CONTENT_MIN_QUERY, contentItems } from "../../lib/paletteContent";
 import { linksSearch } from "../../lib/tauri/linksCommands";
@@ -73,6 +76,7 @@ export function CommandPalette({ scope = "all", onClose }: { scope?: PaletteScop
         t,
         workspaces,
         projects,
+        projectsByWorkspace,
         missing,
         notARepo,
         satellites,
@@ -83,7 +87,7 @@ export function CommandPalette({ scope = "all", onClose }: { scope?: PaletteScop
       }),
     // `folderFlows` is read by the rows through the store, not passed — listed so the armed flows
     // arriving rebuilds them.
-    [workspaces, projects, missing, notARepo, satellites, branches, t, activeView, quickAskChord, folderFlows, shortcutOverrides, historyReady],
+    [workspaces, projects, projectsByWorkspace, missing, notARepo, satellites, branches, t, activeView, quickAskChord, folderFlows, shortcutOverrides, historyReady],
   );
 
   // How often each place and action was used in the last 30 days, every workspace — read once per
@@ -136,10 +140,40 @@ export function CommandPalette({ scope = "all", onClose }: { scope?: PaletteScop
     };
   }, [query, scope, activeWorkspaceId, t]);
 
-  const filtered = useMemo(
-    () => [...filterPaletteItems(withFrequent, groups, query), ...(content.query === query.trim() ? content.items : [])],
-    [withFrequent, groups, query, content],
-  );
+  // `:` — the app's own commands (`lib/appCommands`): `:notes isle TRANSPORTE`, `:repo api`. Past
+  // the command's first word only its rows; before that, its words first and then the search on
+  // what follows the colon, so `:rama` still finds a branch.
+  const commandMode = scope === "all" && query.trimStart().startsWith(":");
+  // `:notes open …` lists the notes, read on demand: drawn again once a list arrives.
+  const [itemsRead, setItemsRead] = useState(0);
+  useEffect(() => (commandMode ? onItemsRead(() => setItemsRead((n) => n + 1)) : undefined), [commandMode]);
+  const commandItems = useMemo<PaletteItem[] | null>(() => {
+    if (!commandMode) return null;
+    const ctx = appCommandContext(workspaces, projectsByWorkspace, activeWorkspaceId);
+    return suggestAppCommands(query, ctx).map((s) => ({
+      key: `cmd:${s.text}`,
+      icon: appSuggestionIcon(s) ?? Search,
+      label: s.text,
+      group: "commands" as const,
+      hint: appSuggestionDetail(s, t),
+      completion: s.complete,
+      ...(s.command ? {} : { keepOpen: true as const }),
+      onSelect: () => {
+        if (s.command) void runAppCommand(s.command);
+      },
+    }));
+    // `itemsRead` only says the lists changed; the context reads them.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [commandMode, query, workspaces, projectsByWorkspace, activeWorkspaceId, t, itemsRead]);
+
+  const filtered = useMemo(() => {
+    if (commandItems) {
+      const rest = query.trimStart().slice(1);
+      if (appCommandTarget(query) && /\s/.test(rest)) return commandItems;
+      return [...commandItems, ...filterPaletteItems(withFrequent, groups, rest)];
+    }
+    return [...filterPaletteItems(withFrequent, groups, query), ...(content.query === query.trim() ? content.items : [])];
+  }, [commandItems, withFrequent, groups, query, content]);
 
   // The row Enter would pick, moved by ↑/↓ and by the pointer. Back to the top whenever the list
   // changes under it.
@@ -151,9 +185,14 @@ export function CommandPalette({ scope = "all", onClose }: { scope?: PaletteScop
   }, [active]);
 
   const choose = (item: PaletteItem) => {
+    // `:repo`, `:ws`: a word that needs more after it goes in the field, and the palette stays.
+    if (item.keepOpen && item.completion) {
+      setQuery(item.completion);
+      return;
+    }
     // A «Frecuentes» row counts as the row it repeats — or it would only ever count itself.
     // A thing opened is not a command used: counting it would file one row per note under «Frecuentes».
-    if (item.group !== "content") trackPaletteCommand(item.origin?.group ?? item.group, item.origin?.key ?? item.key);
+    if (item.group !== "content" && !item.key.startsWith("cmd:")) trackPaletteCommand(item.origin?.group ?? item.group, item.origin?.key ?? item.key);
     item.onSelect();
     onClose();
   };
@@ -200,6 +239,12 @@ export function CommandPalette({ scope = "all", onClose }: { scope?: PaletteScop
                 setActive((i) => (filtered.length ? (i - 1 + filtered.length) % filtered.length : 0));
               }
               if (e.key === "Enter" && filtered[active]) choose(filtered[active]);
+              // A `:` command's row: Tab completes it in the field, to go on typing.
+              const completion = filtered[active]?.completion;
+              if (e.key === "Tab" && !e.shiftKey && completion) {
+                e.preventDefault();
+                setQuery(completion);
+              }
             }}
             placeholder={scope === "all" ? t("titlebar.searchPlaceholder") : t(GROUP_LABEL_KEY[groups[0]])}
             className="min-w-0 flex-1 bg-transparent text-[15px] outline-none placeholder:text-[var(--cf-text-faint)]"

@@ -22,6 +22,7 @@ import {
   onMeetingDetected,
   onMeetingDownload,
   onMeetingLag,
+  onMeetingInput,
   onMeetingLevel,
   onMeetingMonitor,
   onMeetingLine,
@@ -43,7 +44,8 @@ import { watchSettings } from "../lib/settingsSync";
 import { setNotificationSoundsSuppressed } from "../lib/notificationSound";
 import { isMainWindow } from "../lib/windowIdentity";
 import { translate } from "./languageStore";
-import { pushErrorToast } from "./toastStore";
+import { pushErrorToast, useToastStore } from "./toastStore";
+import { formatBytes } from "./systemLoadStore";
 import { notify, registerNotificationAction, resolveNotification } from "./notificationStore";
 import { activeWorkspaceId, errorDetail, settingsButton, settingsOnScreen, windowVisible } from "../lib/notifyGaps";
 import { useConfirmStore } from "./confirmStore";
@@ -80,6 +82,9 @@ export const KEYS = {
   consent: "meetings_consent_seen",
   micGain: "meetings_mic_gain",
   afterStop: "meetings_after_stop",
+  output: "meetings_output_device",
+  checked: "meetings_devices_checked",
+  voicesOffered: "meetings_voices_offered",
 } as const;
 
 export interface MeetingSettings {
@@ -102,6 +107,11 @@ export interface MeetingSettings {
   micGain: number;
   /** «Detener» transcribes at once; `false` keeps the recording to be transcribed later. */
   transcribeOnStop: boolean;
+  /** The output whose sound is recorded as the computer's audio: `""` follows the system's. */
+  output: string;
+  /** The microphone and output last confirmed before recording, `"mic|output"` as resolved ids —
+   *  the pre-record check shows again when they differ. `""` until the first check. */
+  checkedDevices: string;
 }
 
 const DEFAULT_SETTINGS: MeetingSettings = {
@@ -120,6 +130,8 @@ const DEFAULT_SETTINGS: MeetingSettings = {
   consentSeen: false,
   micGain: 1,
   transcribeOnStop: true,
+  output: "",
+  checkedDevices: "",
 };
 
 /** How many levels each channel keeps for the waveform. */
@@ -178,6 +190,8 @@ interface MeetingsState {
   pause: (meetingId: string, paused: boolean) => Promise<void>;
   /** `transcribe` overrides the «Al detener» setting for this one recording. */
   stop: (meetingId: string, transcribe?: boolean) => Promise<void>;
+  /** The meeting a «Detener» is waiting on — the button says so, and a second press does nothing. */
+  stopping: string | null;
   /** Transcribes a recording that was kept for later. */
   /** With `who`, who the user said was there (the roster dialog). */
   transcribe: (meetingId: string, who?: MeetingRosterArgs) => Promise<void>;
@@ -238,7 +252,26 @@ function parseSettings(raw: Record<string, string>): MeetingSettings {
     consentSeen: raw[KEYS.consent] === "1",
     micGain: Number.parseFloat(raw[KEYS.micGain] ?? "") || 1,
     transcribeOnStop: raw[KEYS.afterStop] !== "keep",
+    output: raw[KEYS.output] ?? "",
+    checkedDevices: raw[KEYS.checked] ?? "",
   };
+}
+
+/**
+ * After the first meeting is written: voice separation, offered once. «Preparar» installs only what
+ * a first recording needs; telling who said what is the step after, asked for when it makes sense.
+ */
+function offerVoices() {
+  void getSettings([KEYS.voicesOffered]).then((raw) => {
+    if (raw[KEYS.voicesOffered] === "1") return;
+    const status = useMeetingsStore.getState().status;
+    if (!status?.voicesSupported || status.voicesInstalled) return;
+    void setSetting(KEYS.voicesOffered, "1");
+    useToastStore.getState().pushToast(translate("meetings.voicesOffer.message", { size: formatBytes(status.voicesBytes) }), "info", {
+      action: { label: translate("meetings.voicesOffer.action"), run: () => void useMeetingsStore.getState().install("voices") },
+      lifetimeMs: 20000,
+    });
+  }).catch(() => {});
 }
 
 /** Replaces `meeting` in a note's list, or adds it. */
@@ -276,6 +309,7 @@ export const useMeetingsStore = create<MeetingsState>((set, get) => ({
   meter: EMPTY_METER,
   meterError: { mic: null, system: null },
   micMuted: false,
+  stopping: null,
   setMicMuted: (muted) => {
     set({ micMuted: muted });
     void meetingsSetMicMuted(muted).catch((error) => pushErrorToast(String(error)));
@@ -396,12 +430,17 @@ export const useMeetingsStore = create<MeetingsState>((set, get) => ({
   },
 
   stop: async (meetingId, transcribe) => {
+    if (get().stopping === meetingId) return;
+    set({ stopping: meetingId });
     try {
       const meeting = await meetingsStop(meetingId, transcribe);
       set((state) => ({ byNote: withMeeting(state.byNote, meeting), levels: { mic: [], system: [] }, meter: EMPTY_METER, micMuted: false, lag: null }));
-      await get().refreshStatus();
     } catch (error) {
       pushErrorToast(String(error));
+    } finally {
+      set({ stopping: null });
+      // Read again either way: a stop that failed may still have ended it, and the bar must say so.
+      await get().refreshStatus();
     }
   },
 
@@ -540,6 +579,12 @@ export function ensureMeetingEvents() {
       return { details: { ...state.details, [meetingId]: { ...detail, lines, speakers } } };
     });
   });
+  void onMeetingInput(({ meetingId, channel, what }) => {
+    if (store.getState().status?.recording?.meetingId !== meetingId || !isMainWindow()) return;
+    // Said once, in the main window: a headset plugged in mid-call, a microphone that went quiet.
+    const key = `meetings.input.${channel}.${what}` as const;
+    useToastStore.getState().pushToast(translate(key), what === "lost" ? "error" : "info");
+  });
   void onMeetingLag(({ meetingId, lagMs, behind }) => {
     if (store.getState().status?.recording?.meetingId !== meetingId) return;
     store.setState({ lag: { ms: lagMs, behind } });
@@ -604,6 +649,7 @@ export function ensureMeetingEvents() {
     // A transcription can take minutes after the call ends: a notification that opens the note,
     // not a toast that expires while the user is elsewhere. The policy keeps it quiet when Notes is
     // the view on screen.
+    if (status === "ready" && isMainWindow()) offerVoices();
     if (status === "ready" && isMainWindow()) {
       notify({
         source: "notes",

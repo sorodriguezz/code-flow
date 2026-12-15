@@ -61,7 +61,7 @@ const BROWSER_PLUMBING = /^(?:browser_layout|browser_seen|browser_state|browser_
  *  brought up (2026-11-24), or the repository's own ESLint — whose config is code (2026-12-12). Through `app_call` they run in the app's own
  *  process, outside the CLI's sandbox and its permission prompt, so a turn that may act still asks
  *  first (2026-11-18; the kernel, the debuggee and the manifest 2026-11-24). */
-const EXECUTES = /^(?:reviewer_run|codi_run_command|scaffold_run|run_test_command|resolve_finding_with_ai|approve_hybrid_plan|debug_start|debug_start_adapter|lsp_start|containers_run|db_execute|db_apply_edits|db_restore_run|db_import_csv|db_backup_run|notebook_kernel_execute|debug_evaluate|eslint_lint|eslint_fix|containers_apply|containers_sandbox_create|containers_sandbox_exec|containers_market_up_job|containers_envs_create|containers_envs_clone|containers_envs_up|containers_helm_install|containers_helm_upgrade|story_cases_run)$/;
+const EXECUTES = /^(?:reviewer_run|codi_run_command|chat_shell_run|scaffold_run|run_test_command|resolve_finding_with_ai|approve_hybrid_plan|debug_start|debug_start_adapter|lsp_start|containers_run|db_execute|db_apply_edits|db_restore_run|db_import_csv|db_backup_run|notebook_kernel_execute|debug_evaluate|eslint_lint|eslint_fix|containers_apply|containers_sandbox_create|containers_sandbox_exec|containers_market_up_job|containers_envs_create|containers_envs_clone|containers_envs_up|containers_helm_install|containers_helm_upgrade|story_cases_run)$/;
 
 /** Commands whose effect leaves this machine or lands where the user did not look: a push, a line
  *  typed into one of the app's terminals (outside the shell policy the CLI's Bash is held to), a

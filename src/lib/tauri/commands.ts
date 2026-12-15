@@ -1,4 +1,5 @@
 import type { ContextSource, EditorContextPayload } from "../editorContext";
+import type { EngineCompaction } from "../engineCompaction";
 import type { ChatSubagents } from "../chatSubagents";
 import { invoke } from "./invoke";
 import type {
@@ -1916,6 +1917,8 @@ export interface ChatReply {
   checkpoint?: string | null;
   /** What the engine held in context on the last step of this turn, when it reports it (Claude). */
   context_tokens?: number | null;
+  /** Claude compacted its own session in this turn — `context_tokens` is what it kept. */
+  engine_compaction?: EngineCompaction | null;
   /** What CodeFlow put in front of the engine besides the question — «Contexto usado». */
   context?: ContextSource[];
   /** The memory a "recuerda que…" in the question saved, approved. */

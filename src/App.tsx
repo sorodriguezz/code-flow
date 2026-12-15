@@ -36,6 +36,7 @@ import { EmptyState } from "./components/common/EmptyState";
 import { ToastContainer } from "./components/common/Toast";
 import { DictationOverlay } from "./components/dictation/DictationOverlay";
 import { MeetingSuggestion } from "./components/notes/meetings/MeetingSuggestion";
+import { MeetingSetupHost } from "./components/notes/meetings/MeetingSetup";
 import { TitleTooltips } from "./components/common/TitleTooltips";
 import { NotificationPopups } from "./components/layout/NotificationPopups";
 import { CliUpdateCards } from "./components/layout/CliUpdateCards";
@@ -868,6 +869,8 @@ export default function App() {
         Promise.resolve(installChatIslands()),
         // One chat asking another to continue (`lib/chatDelegate`): main holds every chat no island does.
         import("./lib/chatDelegate").then((m) => m.installChatDelegate()),
+        // `:` commands typed in an island: main carries them out (`lib/appCommandRun`).
+        import("./lib/appCommandRun").then((m) => m.installAppCommands()),
       ]);
       useAccentStore.getState().apply(useThemeStore.getState().resolved);
       // Reads whether the guided tour has already been run, and — if it hasn't — arms the
@@ -1590,6 +1593,7 @@ export default function App() {
       <DictationOverlay />
       {/* «¿Tomar notas de esta reunión?» when a call app takes the microphone — it only asks. */}
       <MeetingSuggestion />
+      <MeetingSetupHost />
       {/* Watches the notification store rather than being pushed to, so every `notify` gets a card
           — including the ones a paired phone raises, which no call site here knows about. */}
       <NotificationPopups />

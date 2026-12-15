@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Loader2, Trash2 } from "lucide-react";
+import { LoadingDots } from "../common/BouncingDots";
 import { buttonClass } from "../common/Button";
 import { formatBytes } from "../../lib/toolbox/numbers";
 import { diskIsTight, reclaimable, shares, visibleCategories } from "../../lib/storageView";
@@ -29,7 +30,7 @@ export function StorageBlock() {
   }, []);
   useEffect(load, [load]);
 
-  if (!usage) return <Loader2 size={14} className="animate-spin text-[var(--cf-text-muted)]" />;
+  if (!usage) return <LoadingDots />;
   const rows = visibleCategories(usage);
   const widths = shares(rows);
 

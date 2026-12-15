@@ -61,6 +61,17 @@ const REOPEN_FIRST: Duration = Duration::from_secs(1);
 const REOPEN_MAX: Duration = Duration::from_secs(30);
 /// A stream that lived this long resets the wait: its device was fine, whatever ended it.
 const HEALTHY: Duration = Duration::from_secs(30);
+/// How often a channel that follows the system's default device asks which one that is. A headset
+/// plugged in mid-call becomes the default; the stream already open does not follow it by itself —
+/// on macOS the computer's audio stays tapped on the speakers it started on, and records silence.
+const DEFAULT_CHECK: Duration = Duration::from_millis(1500);
+/// A microphone that delivers nothing for this long is treated as lost and opened again. A
+/// microphone always delivers (silence too); the system channel does not — Windows' loopback is
+/// quiet while nothing plays — so only the microphone is watched this way.
+const MIC_STALL: Duration = Duration::from_secs(4);
+/// How long stopping waits for a channel's thread before leaving it behind: one stuck in the audio
+/// system (a device in the middle of changing) must not keep «Detener» from answering.
+const STOP_WAIT: Duration = Duration::from_secs(8);
 /// At most one line per this long about glitches (under/overruns), and about failed reopens.
 const GLITCH_LOG_EVERY: Duration = Duration::from_secs(60);
 const REOPEN_LOG_EVERY: Duration = Duration::from_secs(30);
@@ -111,6 +122,11 @@ pub fn apply_gain(samples: &mut [f32], gain: f32) {
 /// What a channel's level callback hears: the channel, its RMS and its peak (fractions of full scale).
 pub type OnLevel = Arc<dyn Fn(Channel, f32, f32) + Send + Sync>;
 
+/// What happened to a channel's input while recording, for the windows to say: `changed` (the
+/// system's default device changed and the recording moved to it), `lost` (the device stopped
+/// answering; it is being reopened) or `back` (reopened after a loss).
+pub type OnNotice = Arc<dyn Fn(Channel, &'static str) + Send + Sync>;
+
 /// The microphone was refused — the same code «Dictar» answers with.
 pub const MIC_DENIED: &str = "MIC_DENIED";
 pub const MIC_NONE: &str = "MIC_NONE";
@@ -128,6 +144,8 @@ pub struct LiveAudio {
 pub struct Sources {
     /// An input's id (`dictation_device`), `""` for the default.
     pub mic_device: String,
+    /// The output recorded as the call's side (`meetings_output_device`), `""` for the default.
+    pub system_device: String,
     /// Record the computer's output too.
     pub system: bool,
 }
@@ -141,6 +159,8 @@ struct Clock {
     stop: AtomicBool,
     /// Another microphone asked for, until the microphone's thread takes it.
     mic_switch: Mutex<Option<SwitchRequest>>,
+    /// The same, for the output recorded as the call's side.
+    system_switch: Mutex<Option<SwitchRequest>>,
 }
 
 /// A microphone to go on with, and where to say whether it opened.
@@ -159,28 +179,35 @@ const SWITCH_WAIT: Duration = Duration::from_secs(10);
 /// Changes the microphone of a recording under way — held apart from the [`Recording`], so whoever
 /// keeps that behind a lock need not hold it while a device opens.
 #[derive(Clone)]
-pub struct MicSwitch(Arc<Clock>);
+pub struct MicSwitch(Arc<Clock>, Channel);
 
 impl MicSwitch {
-    /// Goes on recording with microphone `device` (`""` = the system's default). Returns once it
-    /// is the one being recorded, or with why it did not open — the recording then keeps the
-    /// microphone it had. Blocking: a device takes a moment to open.
+    fn slot(&self) -> &Mutex<Option<SwitchRequest>> {
+        match self.1 {
+            Channel::Mic => &self.0.mic_switch,
+            Channel::System => &self.0.system_switch,
+        }
+    }
+
+    /// Goes on recording with `device` (`""` = the system's default) — a microphone, or for the
+    /// system channel an output. Returns once it is the one being recorded, or with why it did not
+    /// open — the recording then keeps the device it had. Blocking: a device takes a moment to open.
     pub fn to(&self, device: String) -> Result<(), String> {
         if self.0.stop.load(Ordering::SeqCst) {
             return Err("That meeting is not being recorded".into());
         }
         let (reply, answer) = std::sync::mpsc::channel();
         let id = SWITCH_IDS.fetch_add(1, Ordering::SeqCst);
-        *self.0.mic_switch.lock().unwrap_or_else(|p| p.into_inner()) = Some(SwitchRequest { id, device, reply });
+        *self.slot().lock().unwrap_or_else(|p| p.into_inner()) = Some(SwitchRequest { id, device, reply });
         match answer.recv_timeout(SWITCH_WAIT) {
             Ok(result) => result,
             // Not taken (the recording stopped meanwhile), or a later request took its place.
             Err(_) => {
-                let mut pending = self.0.mic_switch.lock().unwrap_or_else(|p| p.into_inner());
+                let mut pending = self.slot().lock().unwrap_or_else(|p| p.into_inner());
                 if pending.as_ref().is_some_and(|request| request.id == id) {
                     pending.take();
                 }
-                Err("The microphone could not be changed: the recording did not answer".into())
+                Err("The input could not be changed: the recording did not answer".into())
             }
         }
     }
@@ -248,7 +275,12 @@ impl Recording {
 
     /// The handle that changes this recording's microphone.
     pub fn mic_switch(&self) -> MicSwitch {
-        MicSwitch(self.clock.clone())
+        MicSwitch(self.clock.clone(), Channel::Mic)
+    }
+
+    /// The handle that changes which output is recorded as the call's side.
+    pub fn output_switch(&self) -> MicSwitch {
+        MicSwitch(self.clock.clone(), Channel::System)
     }
 
     /// Stops both channels, closes their last pieces, and says how much each wrote.
@@ -260,8 +292,16 @@ impl Recording {
         self.clock.stop.store(true, Ordering::SeqCst);
         let mut written = Written::default();
         let mut failure = None;
+        let until = Instant::now() + STOP_WAIT;
         for (channel, thread) in self.threads.drain(..) {
-            match thread.join().unwrap_or_else(|_| Err("A recording thread stopped unexpectedly".into())) {
+            let Some(joined) = join_until(thread, until) else {
+                // Stuck in the audio system: left to end on its own. Its closed pieces are on disk;
+                // the one it was writing is lost.
+                crate::applog::warn(&format!("meetings: the {} channel did not stop in time; leaving it behind", channel.as_str()));
+                failure.get_or_insert_with(|| format!("The {} input did not stop in time", channel.as_str()));
+                continue;
+            };
+            match joined.unwrap_or_else(|_| Err("A recording thread stopped unexpectedly".into())) {
                 Ok(samples) => match channel {
                     Channel::Mic => written.mic = samples,
                     Channel::System => written.system = Some(samples),
@@ -274,6 +314,17 @@ impl Recording {
             _ => Ok(written),
         }
     }
+}
+
+/// Joins `thread` if it ends by `until`; `None` (and the thread left running) if it does not.
+pub fn join_until<T>(thread: JoinHandle<T>, until: Instant) -> Option<std::thread::Result<T>> {
+    while !thread.is_finished() {
+        if Instant::now() >= until {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Some(thread.join())
 }
 
 impl Drop for Recording {
@@ -292,6 +343,7 @@ pub fn start(
     meeting: &std::path::Path,
     sources: Sources,
     on_level: OnLevel,
+    on_notice: OnNotice,
     live: Option<Sender<LiveAudio>>,
 ) -> Result<Recording, String> {
     let clock = Arc::new(Clock {
@@ -301,6 +353,7 @@ pub fn start(
         paused: AtomicBool::new(false),
         stop: AtomicBool::new(false),
         mic_switch: Mutex::new(None),
+        system_switch: Mutex::new(None),
     });
     let mut channels = vec![Channel::Mic];
     if sources.system {
@@ -312,11 +365,15 @@ pub fn start(
         let writer = ChunkWriter::open(meeting, channel)?;
         let thread_clock = clock.clone();
         let on_level = on_level.clone();
+        let on_notice = on_notice.clone();
         let live = live.clone();
-        let device = sources.mic_device.clone();
+        let device = match channel {
+            Channel::Mic => sources.mic_device.clone(),
+            Channel::System => sources.system_device.clone(),
+        };
         let thread = std::thread::Builder::new()
             .name(format!("meeting-{}", channel.as_str()))
-            .spawn(move || run_channel(channel, device, writer, thread_clock, on_level, live, ready_tx))
+            .spawn(move || run_channel(channel, device, writer, thread_clock, on_level, on_notice, live, ready_tx))
             .map_err(|e| e.to_string())?;
         match ready_rx.recv() {
             Ok(Ok(())) => threads.push((channel, thread)),
@@ -418,8 +475,33 @@ fn describe(error: cpal::Error, channel: Channel) -> String {
     }
 }
 
-/// The device a channel reads: the chosen microphone (or the default input), or the default output
-/// for the system channel.
+/// One output, for the picker of what is recorded as the call's side. `id` is cpal's stable
+/// `host:device` string — what `meetings_output_device` stores.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutputDevice {
+    pub id: String,
+    pub name: String,
+    pub is_default: bool,
+}
+
+/// Every output the system offers right now, the default flagged.
+pub fn outputs() -> Vec<OutputDevice> {
+    stream_health::enter_mta();
+    let host = cpal::default_host();
+    let default = host.default_output_device().and_then(|device| device.id().ok()).map(|id| id.to_string());
+    let Ok(devices) = host.output_devices() else { return Vec::new() };
+    devices
+        .filter_map(|device| {
+            let id = device.id().ok()?.to_string();
+            let name = device.description().map(|about| about.name().to_string()).unwrap_or_else(|_| id.clone());
+            Some(OutputDevice { is_default: default.as_deref() == Some(id.as_str()), id, name })
+        })
+        .collect()
+}
+
+/// The device a channel reads: the chosen microphone or output, or the system's default when none
+/// was chosen or the chosen one is not plugged in.
 fn device(host: &cpal::Host, channel: Channel, id: &str) -> Result<cpal::Device, String> {
     match channel {
         Channel::Mic => {
@@ -428,7 +510,12 @@ fn device(host: &cpal::Host, channel: Channel, id: &str) -> Result<cpal::Device,
                 .flatten();
             chosen.or_else(|| host.default_input_device()).ok_or_else(|| MIC_NONE.to_string())
         }
-        Channel::System => host.default_output_device().ok_or_else(|| format!("{SYSTEM_DENIED}: no output device")),
+        Channel::System => {
+            let chosen = (!id.is_empty())
+                .then(|| id.parse::<cpal::DeviceId>().ok().and_then(|parsed| host.device_by_id(&parsed)))
+                .flatten();
+            chosen.or_else(|| host.default_output_device()).ok_or_else(|| format!("{SYSTEM_DENIED}: no output device"))
+        }
     }
 }
 
@@ -502,12 +589,31 @@ fn open(channel: Channel, id: &str, inbox: Arc<Mutex<Inbox>>) -> Result<(cpal::S
     }
 }
 
+/// The system's default device for `channel` right now — what a channel that follows it compares.
+fn default_id(channel: Channel) -> Option<cpal::DeviceId> {
+    let host = cpal::default_host();
+    match channel {
+        Channel::Mic => host.default_input_device(),
+        Channel::System => host.default_output_device(),
+    }?
+    .id()
+    .ok()
+}
+
+/// Whether the device the user chose is plugged in now.
+fn present(id: &str) -> bool {
+    let host = cpal::default_host();
+    id.parse::<cpal::DeviceId>().ok().is_some_and(|parsed| host.device_by_id(&parsed).is_some())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run_channel(
     channel: Channel,
     device_id: String,
     mut writer: ChunkWriter,
     clock: Arc<Clock>,
     on_level: OnLevel,
+    on_notice: OnNotice,
     live: Option<Sender<LiveAudio>>,
     ready: Sender<Result<(), String>>,
 ) -> Result<usize, String> {
@@ -535,16 +641,26 @@ fn run_channel(
     // What the microphone left behind heard last, already at the recording's rate.
     let mut carried: Vec<f32> = Vec::new();
     let mut failure: Option<String> = None;
+    // The device the user chose (`""`: the system's default, followed when it changes): a
+    // microphone, or the output recorded as the call's side. A chosen one stays put.
+    let mut choice = device_id;
+    let follows_default = |choice: &str| choice.is_empty();
+    let mut bound = if follows_default(&choice) { default_id(channel) } else { None };
+    // A chosen device that was not plugged in when the stream opened: the default stands in, and the
+    // chosen one takes over again as soon as it is back.
+    let mut on_choice = follows_default(&choice) || present(&choice);
+    let mut default_check = Instant::now() + DEFAULT_CHECK;
     while !clock.stop.load(Ordering::SeqCst) {
         std::thread::sleep(TICK);
         let asked = match channel {
             Channel::Mic => clock.mic_switch.lock().unwrap_or_else(|p| p.into_inner()).take(),
-            Channel::System => None,
+            Channel::System => clock.system_switch.lock().unwrap_or_else(|p| p.into_inner()).take(),
         };
         if let Some(SwitchRequest { device, reply, .. }) = asked {
             // The other microphone hears into an inbox of its own, so the two never mix; the one
             // in use goes on until that one runs.
             let fresh = Arc::new(Mutex::new(Inbox::default()));
+            let chosen = device.clone();
             let result = open(channel, &device, fresh.clone()).map(|(switched, rate)| {
                 drop(stream.take());
                 let tail = std::mem::take(&mut inbox.lock().unwrap_or_else(|p| p.into_inner()).samples);
@@ -559,10 +675,72 @@ fn run_channel(
                 }
                 crate::applog::info(&format!("meetings: {} input changed, now at {rate} Hz", channel.as_str()));
             });
-            if let Err(error) = &result {
-                crate::applog::warn(&format!("meetings: changing the {} input: {error}; keeping the one in use", channel.as_str()));
+            match &result {
+                Ok(()) => {
+                    choice = chosen;
+                    bound = if follows_default(&choice) { default_id(channel) } else { None };
+                    on_choice = follows_default(&choice) || present(&choice);
+                }
+                Err(error) => {
+                    crate::applog::warn(&format!("meetings: changing the {} input: {error}; keeping the one in use", channel.as_str()));
+                }
             }
             let _ = reply.send(result);
+        }
+        // The system's default changed (a headset plugged in, the call moved to headphones): a
+        // channel that follows it moves too, without a gap — the new one opens before the old goes.
+        if Instant::now() >= default_check {
+            default_check = Instant::now() + DEFAULT_CHECK;
+            // Where to move, if anywhere: the new default for a channel that follows it, or the
+            // chosen device for one that was standing in with the default until it came back.
+            let target = if stream.is_none() {
+                None
+            } else if follows_default(&choice) {
+                let current = default_id(channel);
+                (current.is_some() && current != bound).then_some(current)
+            } else if !on_choice && present(&choice) {
+                Some(None)
+            } else {
+                None
+            };
+            if let Some(current) = target {
+                {
+                    let fresh = Arc::new(Mutex::new(Inbox::default()));
+                    let wanted = if follows_default(&choice) { "" } else { choice.as_str() };
+                    match open(channel, wanted, fresh.clone()) {
+                        Ok((moved, rate)) => {
+                            drop(stream.take());
+                            let tail = std::mem::take(&mut inbox.lock().unwrap_or_else(|p| p.into_inner()).samples);
+                            resampler.push(&tail, &mut carried);
+                            inbox = fresh;
+                            stream = Some(moved);
+                            opened_at = Instant::now();
+                            backoff.reset();
+                            if rate != stream_rate {
+                                stream_rate = rate;
+                                resampler = Resampler::new(rate);
+                            }
+                            if follows_default(&choice) {
+                                bound = current;
+                                crate::applog::info(&format!("meetings: {} input followed the system's default, now at {rate} Hz", channel.as_str()));
+                            } else {
+                                on_choice = true;
+                                crate::applog::info(&format!("meetings: {} input is back on the chosen device, at {rate} Hz", channel.as_str()));
+                            }
+                            on_notice(channel, "changed");
+                        }
+                        Err(error) => {
+                            if let Some(held) = reopen_log.allow(Instant::now()) {
+                                crate::applog::warn(&format!(
+                                    "meetings: following the default {} device: {error}; keeping the one in use{}",
+                                    channel.as_str(),
+                                    stream_health::more(held)
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
         }
         let (raw, last, lost, glitches, glitch) = {
             let mut inbox = inbox.lock().unwrap_or_else(|p| p.into_inner());
@@ -575,6 +753,14 @@ fn run_channel(
             )
         };
         let now = Instant::now();
+        // A microphone that stopped delivering — a device that went quiet without saying so.
+        let lost = lost.or_else(|| {
+            let stalled = channel == Channel::Mic
+                && stream.is_some()
+                && !clock.paused.load(Ordering::SeqCst)
+                && last.map_or(opened_at.elapsed(), |at| at.elapsed()) >= MIC_STALL;
+            stalled.then(|| format!("no audio for {} s", MIC_STALL.as_secs()))
+        });
         if glitches > 0 {
             glitches_unlogged += glitches;
             if glitch_log.allow(now).is_some() {
@@ -594,11 +780,22 @@ fn run_channel(
             let wait = backoff.next_wait();
             retry_at = now + wait;
             crate::applog::warn(&format!("meetings: {} input lost: {error}; reopening in {} s", channel.as_str(), wait.as_secs()));
+            on_notice(channel, "lost");
         }
         if stream.is_none() && now >= retry_at {
-            match open(channel, "", inbox.clone()) {
+            // The device the user chose first — the default only when it is not there.
+            let wanted = choice.as_str();
+            // A fresh inbox: what the lost stream left in the old one is not this one's.
+            inbox = Arc::new(Mutex::new(Inbox::default()));
+            match open(channel, wanted, inbox.clone()) {
                 Ok((reopened, rate)) => {
                     crate::applog::info(&format!("meetings: {} input reopened at {rate} Hz", channel.as_str()));
+                    on_notice(channel, "back");
+                    if follows_default(&choice) {
+                        bound = default_id(channel);
+                    } else {
+                        on_choice = present(&choice);
+                    }
                     stream = Some(reopened);
                     opened_at = Instant::now();
                     if rate != stream_rate {
@@ -687,6 +884,7 @@ mod tests {
             paused: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             mic_switch: Mutex::new(None),
+            system_switch: Mutex::new(None),
         })
     }
 
@@ -704,7 +902,7 @@ mod tests {
     #[test]
     fn another_microphone_is_asked_of_the_thread_and_its_answer_comes_back() {
         let clock = idle_clock();
-        let switch = MicSwitch(clock.clone());
+        let switch = MicSwitch(clock.clone(), Channel::Mic);
         let thread = answer(clock.clone(), Ok(()));
         assert_eq!(switch.to("headset".into()), Ok(()));
         assert_eq!(thread.join().unwrap(), "headset");
@@ -719,14 +917,14 @@ mod tests {
     fn a_recording_that_stopped_changes_no_microphone() {
         let clock = idle_clock();
         clock.stop.store(true, Ordering::SeqCst);
-        assert!(MicSwitch(clock.clone()).to("headset".into()).is_err());
+        assert!(MicSwitch(clock.clone(), Channel::Mic).to("headset".into()).is_err());
         assert!(clock.mic_switch.lock().unwrap().is_none());
     }
 
     #[test]
     fn a_request_replaced_by_a_later_one_leaves_the_later_one_waiting() {
         let clock = idle_clock();
-        let first = MicSwitch(clock.clone());
+        let first = MicSwitch(clock.clone(), Channel::Mic);
         let waiting = std::thread::spawn(move || first.to("one".into()));
         while clock.mic_switch.lock().unwrap().is_none() {
             std::thread::sleep(Duration::from_millis(5));
@@ -754,7 +952,7 @@ mod tests {
         let on_level: OnLevel = Arc::new(move |_, _, _| {
             counted.fetch_add(1, Ordering::Relaxed);
         });
-        let recording = start(&dir, Sources { mic_device: String::new(), system: which == "system" }, on_level, None).expect("the inputs open");
+        let recording = start(&dir, Sources { mic_device: String::new(), system_device: String::new(), system: which == "system" }, on_level, Arc::new(|_, _| {}), None).expect("the inputs open");
         std::thread::sleep(Duration::from_millis(1_500));
         recording.pause();
         std::thread::sleep(Duration::from_millis(700));

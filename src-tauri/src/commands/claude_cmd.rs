@@ -49,6 +49,10 @@ pub struct ChatReply {
     /// What the engine held in context on the last step of this turn, when it reports it (Claude)
     /// — the composer's meter. See `AiRun::context_tokens`.
     context_tokens: Option<i64>,
+    /// Claude compacted its own session in this turn (`/compact`, or because it filled) — the
+    /// transcript draws the mark, and `context_tokens` is what it kept.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    engine_compaction: Option<crate::ai::EngineCompaction>,
     /// What CodeFlow put in front of the engine besides the question — «Contexto usado».
     context: Vec<crate::context::ContextSource>,
     /// The memory a "recuerda que…" in the question saved, approved — the panel says so.
@@ -532,6 +536,33 @@ fn config_for(conn: &Connection, task: AiTask, workspace_id: Option<&str>, chose
         }
         _ => load_ai_config_in(conn, task, workspace_id),
     }
+}
+
+/// `/btw` in an assistant chat: a question on the side of the conversation, answered apart from it
+/// by the conversation's own engine and model (`provider`/`model`; the Chat task's routing when
+/// they are not given). `context` is the conversation's end as the chat renders it. Nothing is
+/// written to the conversation, and the turn that may be running is not touched.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn chat_side_question(
+    app: AppHandle,
+    db: State<'_, Db>,
+    context: String,
+    question: String,
+    provider: Option<String>,
+    model: Option<String>,
+    run_id: Option<String>,
+    workspace_id: Option<String>,
+) -> Result<String, String> {
+    let config = {
+        let conn = db.0.lock().map_err(|e| e.to_string())?;
+        let chosen = provider.as_deref().map(|p| (p, model.as_deref().unwrap_or("")));
+        config_for(&conn, AiTask::Chat, workspace_id.as_deref(), chosen)?
+    };
+    ai_runs::scoped(app, run_id, async {
+        ai::side_question(&*config.engine, &config.binary, &config.model, &context, &question).await
+    })
+    .await
 }
 
 /// [`draft_pr_comment_reply`] on a chosen engine — Flujos' "Responder con IA".
@@ -2536,6 +2567,9 @@ pub async fn send_chat_message(
             if let Some(usage) = run.usage.as_ref().filter(|usage| !usage.is_empty()) {
                 let _ = queries::set_activity_usage(&conn, &entry.id, &serde_json::to_string(usage).unwrap_or_default());
             }
+            if let Some(json) = run.compaction.as_ref().and_then(|c| serde_json::to_string(c).ok()) {
+                let _ = queries::set_activity_engine_compaction(&conn, &entry.id, &json);
+            }
             // The artifacts the answer carries, filed by name (`chat_refs::artifacts`).
             crate::chat_refs::file_and_announce(
                 &title_app,
@@ -2597,6 +2631,7 @@ pub async fn send_chat_message(
         account_changed,
         checkpoint: turn_checkpoint,
         context_tokens: run.context_tokens,
+        engine_compaction: run.compaction.clone(),
         context: context_sources,
         learned_memory,
         learned_outcome,
@@ -2710,6 +2745,7 @@ async fn run_hybrid_execute(
                 account_changed: false,
                 checkpoint: None,
                 context_tokens: None,
+                engine_compaction: None,
                 context: Vec::new(),
                 learned_memory: None,
                 learned_outcome: None,

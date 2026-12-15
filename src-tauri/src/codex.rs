@@ -713,6 +713,7 @@ fn interpret_output(success: bool, status_label: &str, stdout: &str, stderr: &st
         // figure for the *final* prompt — only a cumulative total, which is a bill and not a
         // gauge. The chat's context meter estimates instead, and says so.
         context_tokens: None,
+        compaction: None,
     })
 }
 

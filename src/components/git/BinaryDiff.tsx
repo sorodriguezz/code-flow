@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Columns2, Download, FileQuestion, Layers, LoaderCircle, SplitSquareHorizontal } from "lucide-react";
+import { LoadingDots } from "../common/BouncingDots";
 import { Segmented } from "../common/Segmented";
 import { buttonClass } from "../common/Button";
 import { chipClass } from "../common/recipes";
@@ -100,7 +101,7 @@ export function BinaryDiff({ file, sides }: { file: FileDiffInfo; sides: DiffSid
   if (!pair || pair.key !== key) {
     return (
       <div className="flex h-full items-center justify-center">
-        <LoaderCircle size={16} className="animate-spin text-[var(--cf-text-muted)]" />
+        <LoadingDots />
       </div>
     );
   }

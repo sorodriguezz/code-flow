@@ -175,6 +175,8 @@ export interface ChatMessageRow {
    * directory, so a file deleted from disk stops being offered rather than leaving a row that lies.
    */
   outputs?: string[] | string | null;
+  /** The engine's own compaction in this turn, as the JSON the column holds — `lib/engineCompaction`. */
+  engineCompaction?: string | null;
   /** Workspace-chat assistant messages only, and only when the turn had them: what the live reply
    *  carried as `context` / `usage` / `unprotected_dirs`, restored on reload. Already parsed (not
    *  JSON strings); absent otherwise. `usage` keeps the snake_case fields of `TurnUsage`. */

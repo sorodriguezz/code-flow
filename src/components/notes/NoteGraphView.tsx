@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { LoaderCircle, Maximize2, ZoomIn, ZoomOut } from "lucide-react";
+import { Maximize2, ZoomIn, ZoomOut } from "lucide-react";
+import { LoadingDots } from "../common/BouncingDots";
 import { layoutGroups } from "../../lib/notes/graphLayout";
 import { mergeGraphEdges, pairKey } from "../../lib/notes/relations";
 import { bounds, createSimulation, isSettled, nodeAt, reheat, step, type SimLink, type SimNode, type Simulation } from "../../lib/notes/graphSim";
@@ -58,7 +59,7 @@ export function NoteGraphView({ visibleIds }: { visibleIds: Set<string> }) {
   if (!graph) {
     return (
       <div className="flex h-full items-center justify-center">
-        <LoaderCircle size={16} className="animate-spin text-[var(--cf-text-muted)]" />
+        <LoadingDots />
       </div>
     );
   }

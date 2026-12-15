@@ -1107,6 +1107,8 @@ export interface ActivityLogEntry {
   usage?: string | null;
   /** What the question carried: JSON `{files: [{id, name, path, isImage}], skill}`, or null. */
   question_files?: string | null;
+  /** The engine's own compaction in this turn, as JSON `EngineCompaction` — `lib/engineCompaction`. */
+  engine_compaction?: string | null;
 }
 
 export interface JobHistoryEntry {

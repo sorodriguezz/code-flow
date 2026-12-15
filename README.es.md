@@ -12,7 +12,7 @@ request y mira su build; prueba el endpoint, consulta la base de datos, mira den
 entra a la máquina o al contenedor donde corre, sin salir de la ventana. **Tú decides qué modelo
 hace qué.**
 
-![versión](https://img.shields.io/badge/versión-3.0.18-6C5CE7)
+![versión](https://img.shields.io/badge/versión-3.0.19-6C5CE7)
 ![plataforma](https://img.shields.io/badge/plataforma-Windows%20%7C%20macOS-2D3436)
 ![proveedores](https://img.shields.io/badge/IA-7%20motores-00B894)
 ![idiomas](https://img.shields.io/badge/idiomas-EN%20%7C%20ES-0984E3)
@@ -286,6 +286,28 @@ misma caja para escribir.
 - **Cita lo que tengas**: escribir `@` muestra todas las categorías — archivos, notas, historias,
   diseños, `@ticket:`, `@pr:`, `@pipeline:`, `@request:`. Una petición citada nunca lleva su
   dirección ni sus credenciales.
+- **`!` ejecuta un comando y el modelo lee lo que imprimió**: `!pnpm test` corre en el
+  repositorio y adjunta el comando y su salida a tu próximo mensaje; ⌘Enter lo envía de inmediato.
+  En el chat del workspace, un chip (o `/repo`) elige el repositorio. Mientras corre, la franja sobre
+  la caja muestra sus últimas líneas, cuánto lleva y Detener.
+- **Otros prefijos**: `&` deja un comando corriendo en la terminal, `#123` apunta a un PR, work
+  item, commit o ejecución del CI que el modelo lee antes de responder, `+postit`, `+note`, `+task`
+  y `+prompt` guardan el texto sin enviarlo, y `?` hace una pregunta rápida aparte sin tocar la
+  conversación. Las palabras de los comandos van siempre en inglés.
+- **Comandos `:` para cada app, con sugerencias paso a paso**: `:app [isle] [WORKSPACE] [acción]
+  [nombre]`. Por ejemplo, `:notes isle TRANSPORTE open Diario`, `:remote shell prod`, `:flows run
+  Deploy`, `:db connect Ventas`, `:container kubernetes pods`, `:keys generate` o `:tools jwt`. Cada
+  app tiene sus acciones, y `back` la devuelve de su isla. `:repo api changes` abre un repositorio de
+  cualquier workspace en esa pestaña, `:ws` cambia de workspace, `:settings` abre Ajustes y `:term`
+  maneja la terminal. En cada paso se sugiere la siguiente palabra, con tus notas, hosts o flujos
+  reales. Tab completa y Enter ejecuta, en el chat y en la paleta de comandos.
+- **Repositorios de otro workspace en su ventana**: el menú de cada workspace tiene «Abrir
+  repositorio en ventana ›», y la paleta los lista al escribir su nombre, sin cambiar de workspace.
+- **Comandos que actúan aquí**: `/goal` (con `!comando`, el chat sigue hasta que pase), `/btw` (una
+  pregunta al margen que se responde aparte, sin entrar al historial),
+  `/diff`, `/status`, `/problems`, `/term`, `/run`, `/test`, `/pr`, `/ci`, `/logs`, `/repo` y
+  `/mcp` (consultar un servidor MCP a través del modelo, o ejecutar directo una de sus
+  herramientas). El menú `/` marca lo nuevo y lista los prefijos al pie.
 - **Contexto fijado**: un archivo, una nota o unas instrucciones que un chat tiene presentes sin
   volver a pegarlas. Viajan una vez por sesión del motor, y de nuevo solo si cambian.
 - **Adjuntos con número en el texto**: una imagen, un documento o cualquier archivo que adjuntas,
@@ -1117,8 +1139,11 @@ escribe el resumen o el acta.
 - **«Reunión ahora»** crea la nota, la abre y empieza a grabar en un solo paso, como videollamada o
   presencial. La app también puede sugerir tomar notas cuando Teams, Zoom o una llamada en el
   navegador empieza a usar el micrófono.
-- **El micrófono se cambia sin detener la grabación**: la barra de la reunión tiene la lista de
-  micrófonos, y al elegir otro la grabación sigue con ese sin corte.
+- **Se prepara en tres pasos**: la primera vez, «Preparar reuniones» pide los permisos, descarga
+  solo el modelo esencial y te deja probar el audio; al terminar graba. «Antes de grabar» vuelve a
+  aparecer cuando cambia el micrófono o la salida.
+- **El micrófono y la salida se cambian sin detener la grabación**: la barra de la reunión tiene
+  las dos listas. La salida puede seguir a la del sistema o quedar fijada en unos audífonos.
 - **Se transcribe en este equipo**, con Whisper o Parakeet, salvo que elijas un servicio en la
   nube. Los cuadernos marcados «solo local» siempre se transcriben aquí.
 - **Las voces se separan** en Persona 1, Persona 2…, y se reconocen las que guardaste.
@@ -1128,6 +1153,9 @@ escribe el resumen o el acta.
 - **Las reuniones que se continúan quedan relacionadas.** Una nota muestra qué reunión continúa,
   qué se resolvió desde entonces y qué sigue pendiente.
 - **El audio se queda en este equipo.** Los respaldos llevan el texto.
+- **Las reuniones se ordenan solas** en «Reuniones › mes › día», sin tocar tus otros cuadernos.
+- **Compartir una nota con un compañero**: un archivo `.cfnote` con el texto y la transcripción de
+  sus reuniones, sin audio ni relaciones, que el otro importa en su CodeFlow.
 
 ## 🔑 Llavero, un gestor de contraseñas en la app
 

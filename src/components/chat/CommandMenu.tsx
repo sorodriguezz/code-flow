@@ -1,9 +1,21 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MutableRefObject } from "react";
 import {
+  Activity,
   BookmarkCheck,
   Eraser,
+  FileDiff,
+  FlaskConical,
+  FolderGit2,
   Forward,
   GitBranch,
+  GitPullRequest,
+  MessageCircleMore,
+  Play,
+  Plug,
+  ScrollText,
+  Target,
+  TriangleAlert,
+  Workflow,
   MessageSquarePlus,
   MessageSquareShare,
   Puzzle,
@@ -48,7 +60,33 @@ const SKILL_SOURCE_KEYS: Record<ProviderSkill["source"], TranslationKey> = {
 };
 
 /** The commands this app answers itself. Never sent to a CLI — see the component's note. */
-export type ChatAppCommand = "new" | "export" | "branch" | "continue" | "compact" | "caveman" | "clear" | "move";
+export type ChatAppCommand =
+  | "new"
+  | "export"
+  | "branch"
+  | "continue"
+  | "compact"
+  | "caveman"
+  | "clear"
+  | "move"
+  | ComposerCommand;
+
+/**
+ * The commands the assistant's two chats (a repository's, a workspace's) answer in the composer
+ * itself — they gather something from the repository or the app and attach it to the next question
+ * (`useChatPrefixes`), or set how the conversation goes (`/goal`, `/btw`, `/repo`).
+ */
+export type ComposerCommand = "goal" | "btw" | "diff" | "status" | "problems" | "term" | "run" | "test" | "pr" | "ci" | "logs" | "repo" | "mcp";
+
+export const COMPOSER_COMMANDS: readonly ComposerCommand[] = ["goal", "btw", "diff", "status", "problems", "term", "run", "test", "pr", "ci", "logs", "repo", "mcp"];
+
+export function isComposerCommand(id: ChatAppCommand): id is ComposerCommand {
+  return (COMPOSER_COMMANDS as readonly string[]).includes(id);
+}
+
+/** Composer commands that want words after them: picked from the menu, they are written in the box
+ *  for the user to finish rather than run. */
+export const COMMANDS_WITH_ARGS: readonly ChatAppCommand[] = ["goal", "btw", "run", "logs", "repo", "mcp"];
 
 /**
  * Which composer the menu belongs to — they offer different app commands.
@@ -60,7 +98,7 @@ export type ChatAppCommand = "new" | "export" | "branch" | "continue" | "compact
  * The workspace chat of the assistant has `/new`, `/export`, `/clear`, `/compact`, `/branch`,
  * `/continue` and `/caveman` (it sends through the free chat's `chat_send`, which applies the row's level).
  */
-export type CommandSurface = "chat" | "panel" | "workspace";
+export type CommandSurface = "chat" | "panel" | "workspace" | "quick";
 
 interface AppCommand {
   id: ChatAppCommand;
@@ -80,6 +118,8 @@ interface AppCommand {
    * a command name is an ordinary message and is sent as one.
    */
   takesArgs?: boolean;
+  /** Added in this version: the row says «nuevo». */
+  fresh?: boolean;
 }
 
 const APP_COMMANDS: AppCommand[] = [
@@ -91,20 +131,52 @@ const APP_COMMANDS: AppCommand[] = [
   { id: "caveman", name: "/caveman", icon: SpellCheck, descriptionKey: "chat.cmdCaveman", takesArgs: true },
   { id: "clear", name: "/clear", icon: Eraser, descriptionKey: "chat.cmdClear" },
   { id: "move", name: "/move", icon: MessageSquareShare, descriptionKey: "chat.cmdMove" },
+  { id: "goal", name: "/goal", icon: Target, descriptionKey: "chat.cmdGoal", takesArgs: true, fresh: true },
+  { id: "btw", name: "/btw", icon: MessageCircleMore, descriptionKey: "chat.cmdBtw", takesArgs: true, fresh: true },
+  { id: "diff", name: "/diff", icon: FileDiff, descriptionKey: "chat.cmdDiff", takesArgs: true, fresh: true },
+  { id: "status", name: "/status", icon: Activity, descriptionKey: "chat.cmdStatus", fresh: true },
+  { id: "problems", name: "/problems", icon: TriangleAlert, descriptionKey: "chat.cmdProblems", fresh: true },
+  { id: "term", name: "/term", icon: SquareTerminal, descriptionKey: "chat.cmdTerm", fresh: true },
+  { id: "run", name: "/run", icon: Play, descriptionKey: "chat.cmdRun", takesArgs: true, fresh: true },
+  { id: "test", name: "/test", icon: FlaskConical, descriptionKey: "chat.cmdTest", takesArgs: true, fresh: true },
+  { id: "pr", name: "/pr", icon: GitPullRequest, descriptionKey: "chat.cmdPr", fresh: true },
+  { id: "ci", name: "/ci", icon: Workflow, descriptionKey: "chat.cmdCi", fresh: true },
+  { id: "logs", name: "/logs", icon: ScrollText, descriptionKey: "chat.cmdLogs", takesArgs: true, fresh: true },
+  { id: "repo", name: "/repo", icon: FolderGit2, descriptionKey: "chat.cmdRepo", takesArgs: true, fresh: true },
+  // The CLIs' own `/mcp` is interactive (Claude Code, Codex) and never offered here; this one lists
+  // the servers, asks one, or runs one of its tools (`lib/chatMcp`).
+  { id: "mcp", name: "/mcp", icon: Plug, descriptionKey: "chat.cmdMcp", takesArgs: true, fresh: true },
 ];
 
 /** Which app commands each composer offers — see `CommandSurface`. */
 const SURFACE_COMMANDS: Record<CommandSurface, ChatAppCommand[]> = {
-  chat: ["new", "export", "branch", "continue", "compact", "caveman"],
-  panel: ["new", "clear", "export", "move"],
+  // `/clear` is the app's in every chat: Claude's own reset its session without the app knowing,
+  // so a later replay (another engine, a branch) carried what the user had just cleared.
+  chat: ["new", "export", "clear", "branch", "continue", "compact", "caveman"],
+  // The quick ask box: a one-off question. None of the chats' commands act on it, and a `/` it
+  // swallowed is worse than one sent — so every `/` goes to the CLI as written.
+  quick: [],
+  // `/compact` is the app's here too, and routed by engine (`PanelChat`): Claude's own inside its
+  // session, the app's for the rest — one command, never a terminal or a literal "/compact".
+  panel: ["new", "clear", "compact", "export", "move", "goal", "btw", "diff", "status", "problems", "term", "run", "test", "pr", "ci", "logs", "mcp"],
   // The workspace chat of the assistant: a new one, out as a file, `/clear`, and the app's own
   // compaction, branch and continuation — the same backend the free chat's use. `/move` acts on the
   // free chat's sidebar, which this one is not in.
-  workspace: ["new", "export", "clear", "compact", "branch", "continue", "caveman"],
+  workspace: ["new", "export", "clear", "compact", "branch", "continue", "caveman", "goal", "btw", "diff", "status", "problems", "term", "run", "test", "pr", "ci", "logs", "repo", "mcp"],
 };
 
 function appCommandsOf(surface: CommandSurface): AppCommand[] {
   return APP_COMMANDS.filter((command) => SURFACE_COMMANDS[surface].includes(command.id));
+}
+
+/** This composer's own commands, for the list the «/» button opens (`ComposerCommandsHelp`). */
+export function commandsForSurface(surface: CommandSurface): readonly { name: string; icon: LucideIcon; descriptionKey: TranslationKey; takesArgs: boolean }[] {
+  return appCommandsOf(surface).map((command) => ({
+    name: command.name,
+    icon: command.icon,
+    descriptionKey: command.descriptionKey,
+    takesArgs: !!command.takesArgs,
+  }));
 }
 
 /**
@@ -137,6 +209,17 @@ export function appCommandFor(
   // a question about a slash command, rather than an action taken by surprise.
   if (args && !command.takesArgs) return null;
   return { id: command.id, args };
+}
+
+/**
+ * `//name …`: a CLI's own command that one of this composer's hides — a `/test` of the user's next
+ * to the app's `/test`. One slash is taken off and the rest goes to the CLI as written, past every
+ * app command and prefix. `null` for anything else.
+ */
+export function cliEscape(line: string): string | null {
+  const text = line.trim();
+  if (text.includes("\n") || !/^\/\/[\p{L}\p{N}_:-]/u.test(text)) return null;
+  return text.slice(1);
 }
 
 /**
@@ -267,10 +350,13 @@ export function CommandMenu({
   const others = useMemo(
     () =>
       passThrough
-        // A provider command with the name of one of this composer's own would never run — Enter
-        // takes the app's — so it is not offered beside it.
-        .filter((command) => !appCommands.some((app) => app.name === command.name))
-        .filter((command) => command.name.replace(/^\//, "").toLowerCase().startsWith(query))
+        // A provider command with the name of one of this composer's own: `/name` runs the app's,
+        // so the CLI's is offered as `//name` (`cliEscape`). Not the built-ins the app's command
+        // stands in for (`/compact`, `/clear`): reaching those would put the CLI's session and the
+        // app's record of it out of step again — the reason the app's exists.
+        .filter((command) => command.source !== "builtin" || !appCommands.some((app) => app.name === command.name))
+        .map((command) => (appCommands.some((app) => app.name === command.name) ? { ...command, name: `/${command.name}`, shadowed: true } : { ...command, shadowed: false }))
+        .filter((command) => command.name.replace(/^\/+/, "").toLowerCase().startsWith(query.replace(/^\//, "")))
         .slice(0, 40),
     [passThrough, appCommands, query],
   );
@@ -364,7 +450,12 @@ export function CommandMenu({
             >
               <command.icon size={12} className="shrink-0 text-[var(--cf-text-muted)]" />
               <span className="font-mono text-[12px] text-[var(--cf-text)]">{command.name}</span>
-              <span className="truncate text-[11px] text-[var(--cf-text-muted)]">{t(command.descriptionKey)}</span>
+              <span className="min-w-0 flex-1 truncate text-[11px] text-[var(--cf-text-muted)]">{t(command.descriptionKey)}</span>
+              {command.fresh && (
+                <span className="shrink-0 rounded-full border border-[color-mix(in_oklab,var(--cf-accent)_45%,transparent)] px-1.5 text-[10px] leading-[15px] text-[var(--cf-accent)]">
+                  {t("chat.commandNew")}
+                </span>
+              )}
             </button>
           ))}
         </>
@@ -409,9 +500,10 @@ export function CommandMenu({
         <>
           <SectionHeading text={t("chat.commandsProvider", { provider: providerName })} />
           {others.map((command) => {
-            const description = command.description_key
+            const own = command.description_key
               ? t(command.description_key as TranslationKey)
               : command.description;
+            const description = command.shadowed ? `${t("chat.cmdShadowed", { name: command.name.slice(1) })}${own ? ` · ${own}` : ""}` : own;
             return (
               <button
                 key={command.name}
@@ -487,6 +579,31 @@ export function CommandMenu({
           ))}
         </>
       )}
+      {(surface === "panel" || surface === "workspace") && <PrefixLegend />}
+    </div>
+  );
+}
+
+/** The menu's foot, in the repository and workspace chats: the other characters a message can start
+ *  with, since nothing else on screen says they exist. */
+function PrefixLegend() {
+  const t = useT();
+  const items: [string, TranslationKey][] = [
+    ["!", "chat.prefixShell"],
+    ["&", "chat.prefixBackground"],
+    ["#", "chat.prefixRef"],
+    [":", "chat.prefixAction"],
+    ["+", "chat.prefixCapture"],
+    ["?", "chat.prefixAsk"],
+    ["@", "chat.prefixMention"],
+  ];
+  return (
+    <div className="sticky bottom-0 -mb-1 mt-1 flex flex-wrap gap-x-3 gap-y-0.5 border-t border-[var(--cf-border)] bg-[var(--cf-surface-raised)] px-3 py-1.5 text-[10.5px] text-[var(--cf-text-muted)]">
+      {items.map(([mark, key]) => (
+        <span key={mark}>
+          <b className="font-mono text-[var(--cf-accent)]">{mark}</b> {t(key)}
+        </span>
+      ))}
     </div>
   );
 }

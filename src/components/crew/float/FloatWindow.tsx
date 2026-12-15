@@ -12,6 +12,7 @@
  * (`teamChatWindowStore`, `teamCallStore`); this window asks it and is told.
  */
 import { useEffect, useMemo, useRef, useState, type HTMLAttributes, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { dragWindowFromPress } from "../../../lib/windowDrag";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Loader2, Minus, Square, Unlink, X } from "lucide-react";
 import { FLOAT, type FloatRef } from "../../../lib/floats";
@@ -40,7 +41,7 @@ function useGrip(): HTMLAttributes<HTMLDivElement> {
         if (event.button !== 0 || (event.target as HTMLElement).closest(PRESSABLE)) return;
         event.preventDefault();
         if (event.detail >= 2) void toggleMaximize().catch(() => {});
-        else void getCurrentWindow().startDragging().catch(() => {});
+        else dragWindowFromPress(event.nativeEvent);
       },
     }),
     [],

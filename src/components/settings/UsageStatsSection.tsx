@@ -532,6 +532,7 @@ const TASK_LABELS: Record<string, TranslationKey> = {
   "workspace-doc": "usage.task.workspaceDoc",
   "repair-json": "usage.task.repairJson",
   "chat-title": "usage.task.chatTitle",
+  "side-question": "usage.task.sideQuestion",
   flows: "usage.task.flows",
   "flow-build": "usage.task.flowBuild",
   "repo-diagram": "usage.task.repoDiagram",

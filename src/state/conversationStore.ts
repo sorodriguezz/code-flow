@@ -1,4 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
+import { parseEngineCompaction, type EngineCompaction } from "../lib/engineCompaction";
 import { permissionsArg } from "../lib/chatPermissions";
 import { subagentsArg } from "../lib/chatSubagents";
 import { useChatStore } from "./chatStore";
@@ -9,6 +10,7 @@ import {
   chatBranchConversation,
   chatCavemanLevels,
   chatCavemanResolve,
+  chatClearContext,
   chatCompact,
   chatContinueInNewThread,
   chatContextWindow,
@@ -157,7 +159,9 @@ const sendNowAfterPause = new Map<string, string>();
  * `turn` is provisional for a turn this window just sent and authoritative for anything read back
  * from disk; the backend assigns the real one and the next read picks it up.
  */
-export interface ConversationMessage extends Omit<ChatMessageRow, "trace"> {
+export interface ConversationMessage extends Omit<ChatMessageRow, "trace" | "engineCompaction"> {
+  /** On an answer: the engine compacted its own session in this turn (`lib/engineCompaction`). */
+  engineCompaction?: EngineCompaction;
   /** What the engine printed while producing this answer. Only present when the transcript was read
    *  with traces, or when the turn happened in this session. */
   trace?: AiRunLine[];
@@ -625,6 +629,7 @@ function toMessage(row: ChatMessageRow): ConversationMessage {
     trace: traceOf(row.trace),
     traceId: traceIdOf(row.trace, row.id),
     outputs: pathsOf(row.outputs),
+    engineCompaction: parseEngineCompaction(row.engineCompaction),
   };
 }
 
@@ -958,6 +963,13 @@ interface ConversationState {
    * written after a `/compact`.
    */
   compact: (conversationId: string, guidance?: string) => Promise<boolean>;
+  /**
+   * `/clear`: the next turn starts without the earlier history (`chat_clear_context`), and the
+   * transcript draws «contexto reiniciado» above it. The app's, not the CLI's: Claude's own `/clear`
+   * reset its session without the app knowing, so a later replay (another engine, a branch) still
+   * carried everything the user had just cleared.
+   */
+  clearContext: (conversationId: string) => Promise<void>;
   /** Throws the summary away, so the whole transcript is replayed again. Instant and free. */
   uncompact: (conversationId: string) => Promise<void>;
 
@@ -1658,6 +1670,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
           // uncovered by the typewriter, `open` declines to re-read while the reveal is running,
           // so waiting for one would leave the chips missing for as long as the reveal lasts.
           outputs: reply.outputs.length > 0 ? reply.outputs : undefined,
+          engineCompaction: parseEngineCompaction(reply.engine_compaction),
           // A copy of the live log, never the store's own array — see `snapshotTrace`.
           trace: trace.length > 0 ? trace : undefined,
         };
@@ -1674,7 +1687,9 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
           // `null` and not `?? current.contextTokens`: a turn that said nothing is exactly what the
           // meter has to know about — see `ConversationSession.contextTokens`. Except a `/context`
           // or `/usage`, which asked the model nothing and so left the last figure standing.
-          contextTokens: reply.context_tokens ?? (leavesContextAsIs(trimmed) ? current.contextTokens : null),
+          // After the engine compacted, the figure before it is the session it threw away.
+          contextTokens:
+            reply.context_tokens ?? (!reply.engine_compaction && leavesContextAsIs(trimmed) ? current.contextTokens : null),
           sending: false,
           runId: null,
           runStartedAt: null,
@@ -2406,6 +2421,22 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
   },
 
   compacting: {},
+
+  clearContext: async (conversationId) => {
+    try {
+      const row = await chatClearContext(conversationId);
+      set((s) => ({
+        conversations: s.conversations.map((c) => (c.id === conversationId ? { ...c, ...row } : c)),
+        byConversation: s.byConversation[conversationId]
+          ? { ...s.byConversation, [conversationId]: { ...s.byConversation[conversationId], sessionId: null, contextTokens: undefined } }
+          : s.byConversation,
+      }));
+      pushSuccessToast(translate("chat.clearedContext"));
+    } catch (e) {
+      const text = String(e);
+      pushErrorToast(isRepoBusy(e) ? translate("chat.clearWhileRunning") : text);
+    }
+  },
 
   compact: async (conversationId, guidance) => {
     // Two guards for two different collisions. A second compaction would summarise a summary being

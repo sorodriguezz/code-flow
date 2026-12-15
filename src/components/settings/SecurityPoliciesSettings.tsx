@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { CheckCircle2, Loader2, TriangleAlert } from "lucide-react";
+import { LoadingDots } from "../common/BouncingDots";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { Button } from "../common/Button";
 import { Checkbox } from "../common/Checkbox";
@@ -107,7 +108,7 @@ export function SecurityPoliciesSettings() {
       </div>
       {!workspaceId && <p className="text-[11.5px] text-[var(--cf-text-muted)]">{t("settings.policies.noWorkspace")}</p>}
       {!stored || !draft ? (
-        <Loader2 size={14} className="animate-spin text-[var(--cf-text-muted)]" />
+        <LoadingDots />
       ) : (
         <>
           {(scope === "workspace" || stored.source === "builtIn") && <p className="text-[11.5px] text-[var(--cf-text-faint)]">{t(`settings.policies.source.${stored.source}`)}</p>}

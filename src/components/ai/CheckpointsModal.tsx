@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, History, Loader2, RotateCcw, Trash2, X } from "lucide-react";
+import { LoadingDots } from "../common/BouncingDots";
 import {
   aiCheckpointChangedPaths,
   deleteAiCheckpoint,
@@ -226,7 +227,7 @@ export function CheckpointsModal({ repoPath, onClose }: { repoPath: string; onCl
         <div className="min-h-0 flex-1 overflow-auto p-3">
           {checkpoints === null ? (
             <div className="flex justify-center py-8">
-              <Loader2 size={16} className="animate-spin text-[var(--cf-text-muted)]" />
+              <LoadingDots />
             </div>
           ) : checkpoints.length === 0 ? (
             <EmptyState icon={History} title={t("checkpoints.empty")} subtitle={t("checkpoints.emptyHint")} />

@@ -75,6 +75,9 @@ pub mod key {
     pub const BENCH: &str = "meetings_bench";
     /// The microphone, shared with «Dictar».
     pub const DEVICE: &str = "dictation_device";
+    /// The output whose sound is recorded as the call's side (cpal's device id); `""` = the system's
+    /// default, followed when it changes.
+    pub const OUTPUT: &str = "meetings_output_device";
     /// Words whisper should spell right — names, products, acronyms — one prompt for every meeting.
     pub const VOCABULARY: &str = "meetings_vocabulary";
     /// The microphone's gain, linear (`1` = as the device hears it).
@@ -137,6 +140,8 @@ pub struct Settings {
     pub threads: i32,
     pub audio_days: i64,
     pub device: String,
+    /// The output recorded as the call's side, `""` = the system's default.
+    pub output: String,
     pub vocabulary: String,
     pub mic_gain: f32,
     /// «Detener» transcribes at once, unless the user chose to keep recordings for later.
@@ -154,6 +159,7 @@ pub fn load_settings(conn: &Connection) -> Settings {
         threads: get(key::THREADS).trim().parse().unwrap_or(0),
         audio_days: get(key::AUDIO_DAYS).trim().parse().unwrap_or(30),
         device: get(key::DEVICE),
+        output: get(key::OUTPUT),
         vocabulary: get(key::VOCABULARY),
         mic_gain: get(key::MIC_GAIN).trim().parse().unwrap_or(1.0),
         transcribe_on_stop: get(key::AFTER_STOP).trim() != "keep",

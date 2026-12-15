@@ -7,6 +7,7 @@ import type { editor as MonacoEditorNS } from "monaco-editor";
 // dependency, which is what keeps the 4 MB editor out of the entry chunk.
 import "../../lib/monacoSetup";
 import { AlertTriangle, Check, ChevronLeft, ChevronRight, GitMerge, Loader2, RotateCcw, Trash2, X } from "lucide-react";
+import { LoadingDots } from "../common/BouncingDots";
 import { AiSparkles } from "../common/AiGlyph";
 import { ThinkingOrb } from "../common/ThinkingOrb";
 import { resolveConflictSide, resolveConflictWithAi } from "../../lib/tauri/commands";
@@ -345,7 +346,7 @@ export function ConflictResolveModal({
     if (!detail || initial === null) {
       return (
         <div className="flex h-full items-center justify-center">
-          <Loader2 size={18} className="animate-spin text-[var(--cf-accent)]" />
+          <LoadingDots />
         </div>
       );
     }

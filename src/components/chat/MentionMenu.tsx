@@ -22,7 +22,7 @@ import {
 } from "../../lib/mentionCitations";
 import type { LinkCard } from "../../types/links";
 import type { TranslationKey } from "../../lib/i18n/translations";
-import { useLanguageStore, useT } from "../../state/languageStore";
+import { useT } from "../../state/languageStore";
 
 /**
  * `@` in the assistant's chats: type `@` and part of a name, pick a row, and the question carries the
@@ -402,10 +402,13 @@ export function mentionName(repoName: string): string {
   return repoName.trim().split(/\s+/).join("-");
 }
 
-/** The words `@cambios` / `@rama` go by in the user's language — the backend reads both. */
-function specialWords(language: string): { changes: string; branch: string } {
-  return language === "es" ? { changes: "cambios", branch: "rama" } : { changes: "changes", branch: "branch" };
-}
+/** `@changes` and `@branch` — English whatever the interface language, like every word typed after a
+ *  prefix (user, 2026-12-15). The backend still reads `cambios` and `rama`, which older messages use. */
+const SPECIAL_WORDS = { changes: "changes", branch: "branch" } as const;
+/** The Spanish words those used to be, which a start still finds them by (`@cam` → `@changes`). */
+const SPECIAL_ALIASES = { changes: "cambios", branch: "rama" } as const;
+const specialMatch = (kind: keyof typeof SPECIAL_WORDS, typed: string) =>
+  SPECIAL_WORDS[kind].startsWith(typed) || SPECIAL_ALIASES[kind].startsWith(typed);
 
 /** The `@word` being typed at the caret — its start in the text and what follows the `@` — or
  *  `null` when the caret is not in one. An email's `@` has a letter before it, so it is not one. */
@@ -461,7 +464,6 @@ export function useMentions({
   onInsert: (next: { text: string; caret: number }) => void;
 }) {
   const t = useT();
-  const language = useLanguageStore((s) => s.language);
   const noteMention = workspaceId ? noteMentionAt(text, caret) : null;
   const mention = noteMention ?? mentionAt(text, caret);
   const [dismissedAt, setDismissedAt] = useState<number | null>(null);
@@ -513,7 +515,7 @@ export function useMentions({
     // code offers (its repositories, or its first files).
     if (query === "") {
       const groupLabel = { code: t("chat.mentionGroupCode"), workspace: t("chat.mentionGroupWorkspace") };
-      const categories: MentionItem[] = mentionCategories(language, { repoChat: !!repoPath && !repos, workspace: !!workspaceId }).map((c) => ({
+      const categories: MentionItem[] = mentionCategories({ repoChat: !!repoPath && !repos, workspace: !!workspaceId }).map((c) => ({
         kind: c.kind,
         insert: c.word,
         label: c.word,
@@ -590,13 +592,14 @@ export function useMentions({
     if (workspaceId && query.length >= 2) {
       const lower = query.toLowerCase();
       if ("chat:".startsWith(lower)) refRows.push({ kind: "chat", insert: "chat:", label: "chat:", detail: t("chat.mentionChat") });
-      const word = language === "es" ? "artefacto:" : "artifact:";
+      // Inserted in English whatever the language; a Spanish start (`@dise`) still finds its row.
+      const word = "artifact:";
       if (word.startsWith(lower) || "artefacto:".startsWith(lower)) refRows.push({ kind: "artifact", insert: word, label: word, detail: t("chat.mentionArtifact") });
-      const designWord = language === "es" ? "diseño:" : "design:";
+      const designWord = "design:";
       if (DESIGN_WORDS.some((w) => w.startsWith(lower))) refRows.push({ kind: "design", insert: designWord, label: designWord, detail: t("chat.mentionDesign") });
-      const storyHint = language === "es" ? "historia:" : "story:";
+      const storyHint = "story:";
       if (STORY_WORDS.some((w) => w.startsWith(lower))) refRows.push({ kind: "story", insert: storyHint, label: storyHint, detail: t("chat.mentionStory") });
-      const architectureHint = language === "es" ? "arquitectura:" : "architecture:";
+      const architectureHint = "architecture:";
       if (ARCHITECTURE_WORDS.some((w) => w.startsWith(lower))) refRows.push({ kind: "architecture", insert: architectureHint, label: architectureHint, detail: t("chat.mentionArchitecture") });
       for (const kind of ["ticket", "pr", "pipeline", "request", "commit"] as const) {
         const word = LINK_MENTION_WORDS[kind];
@@ -607,13 +610,13 @@ export function useMentions({
       refRows.push({ kind: "commit", insert: LINK_MENTION_WORDS.commit, label: LINK_MENTION_WORDS.commit, detail: t("chat.mentionCommit") });
     }
     if (repos) {
-      const words = specialWords(language);
+      const words = SPECIAL_WORDS;
       /** `@repo:cambios` and `@repo:rama` for `repo`, narrowed by what was typed after the colon. */
       const diffRows = (repo: { name: string }, typed: string): MentionItem[] => {
         const name = mentionName(repo.name);
         const rows: MentionItem[] = [];
-        if (words.changes.startsWith(typed)) rows.push({ kind: "changes", insert: `${name}:${words.changes}`, label: `${name}:${words.changes}`, detail: t("chat.mentionChanges") });
-        if (words.branch.startsWith(typed)) rows.push({ kind: "branch", insert: `${name}:${words.branch}`, label: `${name}:${words.branch}`, detail: t("chat.mentionBranch") });
+        if (specialMatch("changes", typed)) rows.push({ kind: "changes", insert: `${name}:${words.changes}`, label: `${name}:${words.changes}`, detail: t("chat.mentionChanges") });
+        if (specialMatch("branch", typed)) rows.push({ kind: "branch", insert: `${name}:${words.branch}`, label: `${name}:${words.branch}`, detail: t("chat.mentionBranch") });
         return rows;
       };
       if (diffRepo) return diffRows(diffRepo, query.slice(colon + 1).toLowerCase());
@@ -640,11 +643,11 @@ export function useMentions({
           .map((repo) => ({ kind: "repo" as const, insert: `${mentionName(repo.name)}/`, label: mentionName(repo.name), detail: repo.path })),
       ];
     }
-    const words = specialWords(language);
+    const words = SPECIAL_WORDS;
     const needle = query.toLowerCase();
     const special: MentionItem[] = [];
-    if (words.changes.startsWith(needle)) special.push({ kind: "changes", insert: words.changes, label: words.changes, detail: t("chat.mentionChanges") });
-    if (words.branch.startsWith(needle)) special.push({ kind: "branch", insert: words.branch, label: words.branch, detail: t("chat.mentionBranch") });
+    if (specialMatch("changes", needle)) special.push({ kind: "changes", insert: words.changes, label: words.changes, detail: t("chat.mentionChanges") });
+    if (specialMatch("branch", needle)) special.push({ kind: "branch", insert: words.branch, label: words.branch, detail: t("chat.mentionBranch") });
     const found: MentionItem[] = symbols.map((hit) => ({
       kind: "symbol",
       insert: `${hit.path}:${hit.start}-${hit.end}`,
@@ -655,7 +658,7 @@ export function useMentions({
     special.push(...refRows);
     const rest = MAX_ROWS - special.length - found.length;
     return [...special, ...found, ...rankPaths(paths, query, Math.max(0, rest)).map((path) => pathItem(path))];
-  }, [active, noteMention, notes, repos, inRepo, paths, pathQuery, query, symbols, language, t, workspaceId, chatRefs, designs, storyWord, stories, architecture, linkMention?.kind, linkMention?.needle, ownCommits, linkCards, commits, repoPath, diffRepo, colon]);
+  }, [active, noteMention, notes, repos, inRepo, paths, pathQuery, query, symbols, t, workspaceId, chatRefs, designs, storyWord, stories, architecture, linkMention?.kind, linkMention?.needle, ownCommits, linkCards, commits, repoPath, diffRepo, colon]);
 
   const [index, setIndex] = useState(0);
   useEffect(() => setIndex(0), [mention?.query, mention?.start]);

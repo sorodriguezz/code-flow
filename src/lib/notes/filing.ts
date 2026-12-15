@@ -35,35 +35,25 @@ export function findMonthBook<B extends BookLike>(books: B[], parentId: string, 
   return books.find((book) => book.parent_id === parentId && names.some((name) => same(book.name, name)));
 }
 
-/** The book at the root of the tree that `bookId` hangs from. */
-function rootOf<B extends BookLike>(books: B[], bookId: string | null): B | undefined {
-  let book = books.find((candidate) => candidate.id === bookId);
-  for (let depth = 0; book?.parent_id && depth < 32; depth++) {
-    const parent = books.find((candidate) => candidate.id === book?.parent_id);
-    if (!parent) break;
-    book = parent;
-  }
-  return book;
+/** «Lunes 15» / «Monday 15»: the day's book inside its month's — a day of meetings in one place. */
+export function dayBookName(date: Date, language: Language): string {
+  const weekday = date.toLocaleDateString(language === "en" ? "en-US" : "es-ES", { weekday: "long" });
+  return `${weekday.charAt(0).toLocaleUpperCase()}${weekday.slice(1)} ${date.getDate()}`;
+}
+
+/** The book of `date`'s day inside `parentId` (a month's book), in either language. */
+export function findDayBook<B extends BookLike>(books: B[], parentId: string, date: Date): B | undefined {
+  const names = [dayBookName(date, "es"), dayBookName(date, "en")];
+  return books.find((book) => book.parent_id === parentId && names.some((name) => same(book.name, name)));
 }
 
 /**
- * The book new meetings go to: the root book that already holds the most notes with a meeting
- * (in it or in a book inside it), so they keep landing where the user keeps them whatever that book
- * is called; with no meeting anywhere, the root book named `fallbackName`. `undefined` when neither
- * exists — the caller makes one.
+ * The book new meetings go to: the root book called «Reuniones» — or «Meetings», whichever language
+ * made it. Always that one, never a book that merely holds meetings: a «Daily» the user keeps for
+ * something else is left alone (2026-12-15). `undefined` when there is none — the caller makes it.
  */
-export function meetingsHome<B extends BookLike>(books: B[], notes: NoteLike[], withMeeting: ReadonlySet<string>, fallbackName: string): B | undefined {
-  const held = new Map<string, number>();
-  for (const note of notes) {
-    if (!withMeeting.has(note.id)) continue;
-    const root = rootOf(books, note.book_id);
-    if (root) held.set(root.id, (held.get(root.id) ?? 0) + 1);
-  }
-  const roots = books.filter((book) => !book.parent_id);
-  const most = roots
-    .filter((book) => held.has(book.id))
-    .sort((a, b) => (held.get(b.id) ?? 0) - (held.get(a.id) ?? 0) || a.sort_order - b.sort_order)[0];
-  return most ?? roots.find((book) => same(book.name, fallbackName));
+export function meetingsHome<B extends BookLike>(books: B[], names: readonly string[]): B | undefined {
+  return books.find((book) => !book.parent_id && names.some((name) => same(book.name, name)));
 }
 
 /**

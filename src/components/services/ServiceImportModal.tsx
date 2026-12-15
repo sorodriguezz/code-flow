@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { ChevronRight, Container, LoaderCircle, Plus, Radar } from "lucide-react";
+import { ChevronRight, Container, Plus, Radar } from "lucide-react";
+import { LoadingDots } from "../common/BouncingDots";
 import { ApiModal, GhostButton, PrimaryButton } from "../api/ApiModal";
 import { Checkbox } from "../common/Checkbox";
 import { Select } from "../common/Select";
@@ -179,7 +180,7 @@ export function ServiceImportModal({
       <div className="min-h-0 flex-1 overflow-y-auto">
         {found === null ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 text-[12px] text-[var(--cf-text-muted)]">
-            <LoaderCircle size={18} className="animate-spin" />
+            <LoadingDots />
             {t("services.import.reading")}
           </div>
         ) : found.length === 0 ? (

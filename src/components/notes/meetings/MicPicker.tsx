@@ -17,7 +17,7 @@ import { useT } from "../../../state/languageStore";
  * The list is read again when the window comes back to the front, so a headset plugged in a
  * moment ago is there to pick.
  */
-export function MicPicker({ onChange, disabled = false }: { onChange?: (next: string, previous: string) => void; disabled?: boolean }) {
+export function MicPicker({ onChange, disabled = false, wide = false }: { onChange?: (next: string, previous: string) => void; disabled?: boolean; wide?: boolean }) {
   const t = useT();
   const device = useDictationStore((s) => s.device);
   const [inputs, setInputs] = useState<MicInput[] | null>(null);
@@ -32,7 +32,7 @@ export function MicPicker({ onChange, disabled = false }: { onChange?: (next: st
     return () => window.removeEventListener("focus", reload);
   }, [reload]);
   return (
-    <div className="w-[230px] shrink-0">
+    <div className={wide ? "w-full" : "w-[230px] shrink-0"}>
       <Select
         size="sm"
         value={device}

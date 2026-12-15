@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { Download, Loader2 } from "lucide-react";
+import { Download } from "lucide-react";
+import { LoadingDots } from "../common/BouncingDots";
 import { ApiModal, Field, GhostButton, PrimaryButton } from "../api/ApiModal";
 import { Checkbox } from "../common/Checkbox";
 import { useRemoteStore } from "../../state/remoteStore";
@@ -153,7 +154,7 @@ export function ImportSshConfigModal({ onClose }: { onClose: () => void }) {
         <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
           {available === null ? (
             <div className="flex h-full items-center justify-center gap-2 text-[var(--cf-text-muted)]">
-              <Loader2 size={16} className="animate-spin" />
+              <LoadingDots />
               <span className="text-[12px]">{t("remote.importScanning")}</span>
             </div>
           ) : available.length === 0 ? (

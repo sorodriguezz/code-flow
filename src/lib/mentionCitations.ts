@@ -104,33 +104,35 @@ export function matchCommits<T extends { id: string; summary: string }>(commits:
 /** One row of what a bare `@` lists: the word to type on into, and which sentence explains it. */
 export interface MentionCategory {
   kind: "changes" | "branch" | "chat" | "artifact" | "design" | "story" | "architecture" | LinkMentionKind;
-  /** What goes after the `@`: `cambios`, `chat:`, `ticket:`… */
+  /** What goes after the `@`: `changes`, `chat:`, `ticket:`… */
   word: string;
   group: "code" | "workspace";
 }
 
 /**
  * Every category a bare `@` offers, in the order listed: what the code has to say first, then the
- * things of the workspace. `repoChat`: the chat has one repository, so `@cambios`, `@rama` and
+ * things of the workspace. `repoChat`: the chat has one repository, so `@changes`, `@branch` and
  * `@commit:` mean something; `workspace`: there is one to cite from.
+ *
+ * The words are English whatever the interface language — every word typed after a prefix is (user,
+ * 2026-12-15). The backend still reads the Spanish ones (`cambios`, `diseño:`…) older messages carry.
  */
-export function mentionCategories(language: string, opts: { repoChat: boolean; workspace: boolean }): MentionCategory[] {
-  const es = language === "es";
+export function mentionCategories(opts: { repoChat: boolean; workspace: boolean }): MentionCategory[] {
   const out: MentionCategory[] = [];
   if (opts.repoChat) {
-    out.push({ kind: "changes", word: es ? "cambios" : "changes", group: "code" });
-    out.push({ kind: "branch", word: es ? "rama" : "branch", group: "code" });
+    out.push({ kind: "changes", word: "changes", group: "code" });
+    out.push({ kind: "branch", word: "branch", group: "code" });
   }
   if (opts.repoChat || opts.workspace) out.push({ kind: "commit", word: LINK_MENTION_WORDS.commit, group: "code" });
   if (!opts.workspace) return out;
   out.push({ kind: "pr", word: LINK_MENTION_WORDS.pr, group: "code" });
   out.push({ kind: "pipeline", word: LINK_MENTION_WORDS.pipeline, group: "code" });
   out.push({ kind: "ticket", word: LINK_MENTION_WORDS.ticket, group: "workspace" });
-  out.push({ kind: "story", word: es ? "historia:" : "story:", group: "workspace" });
-  out.push({ kind: "design", word: es ? "diseño:" : "design:", group: "workspace" });
-  out.push({ kind: "architecture", word: es ? "arquitectura:" : "architecture:", group: "workspace" });
+  out.push({ kind: "story", word: "story:", group: "workspace" });
+  out.push({ kind: "design", word: "design:", group: "workspace" });
+  out.push({ kind: "architecture", word: "architecture:", group: "workspace" });
   out.push({ kind: "request", word: LINK_MENTION_WORDS.request, group: "workspace" });
   out.push({ kind: "chat", word: "chat:", group: "workspace" });
-  out.push({ kind: "artifact", word: es ? "artefacto:" : "artifact:", group: "workspace" });
+  out.push({ kind: "artifact", word: "artifact:", group: "workspace" });
   return out;
 }

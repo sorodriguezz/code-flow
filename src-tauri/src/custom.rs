@@ -196,6 +196,7 @@ impl AiEngine for CustomEngine {
             model: None,
             usage: None,
             context_tokens: None,
+            compaction: None,
         })
     }
 }

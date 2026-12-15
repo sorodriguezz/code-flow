@@ -16,6 +16,7 @@ import {
   type NodeProps,
 } from "@xyflow/react";
 import { ArrowRightLeft, ChevronRight, FileCode2, FileQuestion, Folder, FolderTree, GitFork, LoaderCircle, Network, RefreshCw, Repeat, Search, Users, Waypoints, Workflow, X } from "lucide-react";
+import { LoadingDots } from "../common/BouncingDots";
 import { Tooltip } from "../common/Tooltip";
 import { Segmented } from "../common/Segmented";
 import { buttonClass, iconButtonClass } from "../common/Button";
@@ -642,7 +643,7 @@ function CodeMap() {
             <p className="p-4 text-[12.5px] text-[var(--cf-danger)]">{error}</p>
           ) : !graph ? (
             <div className="flex h-full items-center justify-center gap-2 text-[12.5px] text-[var(--cf-text-muted)]">
-              <LoaderCircle size={14} className="animate-spin" />
+              <LoadingDots />
               {t("codemap.building")}
             </div>
           ) : graph.nodes.length === 0 ? (

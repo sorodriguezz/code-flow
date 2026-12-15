@@ -48,10 +48,31 @@ export interface McpServerInput {
   plainHeaders?: string[];
 }
 
+/** One argument of a tool, from its schema. */
+export interface McpToolParam {
+  name: string;
+  /** `string`, `number`, `boolean`, `array`, `object`, or `""`. */
+  kind: string;
+  required: boolean;
+  description: string;
+}
+
 /** One tool a probed server listed. */
 export interface McpProbeTool {
   name: string;
   description: string;
+  params: McpToolParam[];
+}
+
+/** What a direct call (`/mcp server tool …`) returned. */
+export interface McpCallResult {
+  /** The call reached the tool and it answered — maybe with an error of its own (`isError`). */
+  ok: boolean;
+  isError: boolean;
+  stage: string;
+  error: string;
+  text: string;
+  elapsedMs: number;
 }
 
 /** Mirrors `mcp_probe::McpProbe` — what «Probar» found. */
@@ -90,3 +111,8 @@ export const mcpImport = (workspaceId: string, source: "claude" | "codex", names
   invoke<McpServer[]>("mcp_import", { workspaceId, source, names });
 /** Starts or reaches the server as `server` describes it — unsaved edits included — and lists its tools. */
 export const mcpProbe = (server: McpServerInput) => invoke<McpProbe>("mcp_probe", { server });
+/** The tools of a server declared in CodeFlow, by its name — started for the listing and stopped. */
+export const mcpTools = (workspaceId: string, name: string) => invoke<McpProbe>("mcp_tools", { workspaceId, name });
+/** Runs one tool of a server declared in CodeFlow, with no model in between. */
+export const mcpCall = (workspaceId: string, name: string, tool: string, args: Record<string, unknown>) =>
+  invoke<McpCallResult>("mcp_call", { workspaceId, name, tool, arguments: args });

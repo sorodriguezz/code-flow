@@ -27,6 +27,7 @@ import {
   Trash2,
   X,
   FolderInput,
+  Share2,
 } from "lucide-react";
 import { ContextMenu, type MenuItem } from "../common/ContextMenu";
 import { NoteTreeRow } from "./NoteTreeRow";
@@ -515,6 +516,11 @@ export function NoteExplorer() {
           icon: FileUp,
           onClick: () => void importMarkdownFiles(bookId),
         },
+        {
+          label: t("notes.share.import"),
+          icon: Share2,
+          onClick: () => void import("../../lib/notes/noteShare").then((m) => m.importSharedNotes(bookId)),
+        },
         // The loose notes of this book into a book per month, by when each was written — what a
         // book of meetings or dailies turns into by hand after a few weeks.
         {
@@ -653,6 +659,12 @@ export function NoteExplorer() {
           : [];
       })(),
       ...noteRepoItems(noteId),
+      {
+        label: t("notes.share.action"),
+        icon: Share2,
+        separated: true,
+        onClick: () => void import("../../lib/notes/noteShare").then((m) => m.shareNotes([noteId])),
+      },
       {
         // No confirmation: it lands in the trash, which is where it is undone.
         label: t("notes.moveToTrash"),
@@ -803,6 +815,11 @@ export function NoteExplorer() {
                         { label: t("notes.importMarkdownFiles"), icon: FileUp, onClick: () => void importMarkdownFiles(null) },
                         { label: t("notes.importObsidian"), icon: FolderInput, onClick: () => void importVault("folder") },
                         { label: t("notes.importNotion"), icon: FolderInput, onClick: () => void importVault("zip") },
+                        {
+                          label: t("notes.share.import"),
+                          icon: Share2,
+                          onClick: () => void import("../../lib/notes/noteShare").then((m) => m.importSharedNotes(null)),
+                        },
                       ],
                     },
                   ],

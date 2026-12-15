@@ -12,7 +12,7 @@ and watch its build; test the endpoint, query the database, look inside the brok
 machine or the container it runs on without leaving the window. **You decide which model does
 what.**
 
-![version](https://img.shields.io/badge/version-3.0.18-6C5CE7)
+![version](https://img.shields.io/badge/version-3.0.19-6C5CE7)
 ![platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-2D3436)
 ![providers](https://img.shields.io/badge/AI-7%20engines-00B894)
 ![languages](https://img.shields.io/badge/languages-EN%20%7C%20ES-0984E3)
@@ -283,6 +283,27 @@ same box to write in.
 - **Cite what you have**: typing `@` shows every category — files, notes, stories, designs,
   `@ticket:`, `@pr:`, `@pipeline:`, `@request:`. A cited request never carries its address or its
   credentials.
+- **`!` runs a command, and the model reads what it printed**: `!pnpm test` runs in the
+  repository and attaches the command and its output to your next message; ⌘Enter sends it right
+  away. In the workspace chat a chip (or `/repo`) picks the repository. While it runs, the strip
+  above the box shows its last lines, how long it has taken, and Stop.
+- **Other prefixes**: `&` leaves a command running in the terminal, `#123` points at a PR, work item,
+  commit or CI run the model reads before answering, `+postit`, `+note`, `+task` and `+prompt` save
+  the text without sending it, and `?` asks a quick side question without touching the conversation.
+  Command words are always English.
+- **`:` commands for every app, suggested word by word**: `:app [isle] [WORKSPACE] [action] [name]`.
+  For example `:notes isle TRANSPORTE open Diary`, `:remote shell prod`, `:flows run Deploy`, `:db
+  connect Sales`, `:container kubernetes pods`, `:keys generate` or `:tools jwt`. Each app has its
+  own actions, and `back` brings it home from its island. `:repo api changes` opens a repository of
+  any workspace on that tab, `:ws` switches workspace, `:settings` opens Settings and `:term` drives
+  the terminal. Every step suggests the next word, with your real notes, hosts or flows. Tab
+  completes and Enter runs, in the chat and in the command palette.
+- **Repositories of another workspace in their own window**: each workspace's menu has «Open
+  repository in a window ›», and the palette lists them as you type their name, without switching
+  workspace.
+- **Commands that act here**: `/goal` (with `!command`, the chat keeps going until it passes),
+  `/btw` (a side question answered on its own, kept out of the history), `/diff`, `/status`, `/problems`, `/term`, `/run`, `/test`, `/pr`, `/ci`, `/logs`,
+  `/repo` and `/mcp` (ask an MCP server through the model, or run one of its tools directly). The `/` menu marks what is new and lists the prefixes at its foot.
 - **Pinned context**: a file, a note or instructions a chat keeps in mind without pasting them
   again. They travel once per engine session, and again only when they change.
 - **Attachments numbered in the text**: an image, a document or any file you attach, paste or drop
@@ -1079,8 +1100,11 @@ writes the summary or the minutes.
 - **«Meeting now»** creates the note, opens it and starts recording in one step, for a call or in
   person. The app can also suggest taking notes when Teams, Zoom or a browser call starts using the
   microphone.
-- **The microphone changes without stopping the recording**: the meeting's bar lists the
-  microphones, and picking another one carries the recording on with it, with no cut.
+- **Set up in three steps**: the first time, «Prepare meetings» asks for the permissions,
+  downloads only the essential model and lets you test the audio; when done, it records. «Before
+  recording» shows again whenever the microphone or the output changes.
+- **The microphone and the output change without stopping the recording**: the meeting's bar lists
+  both. The output can follow the system's or stay pinned to a headset.
 - **Transcribed on this computer**, with Whisper or Parakeet, unless you choose a cloud service.
   Notebooks marked local-only are always transcribed here.
 - **Speakers are told apart** as Person 1, Person 2…, and the voices you saved are recognised.
@@ -1090,6 +1114,9 @@ writes the summary or the minutes.
 - **Meetings that follow one another are related.** A note shows which meeting it continues, what
   has been settled since and what is still open.
 - **The audio stays on this computer.** Backups carry the text.
+- **Meetings file themselves** under «Meetings › month › day», leaving your other notebooks alone.
+- **Share a note with a teammate**: a `.cfnote` file with the text and its meetings' transcripts, no
+  audio and no relations, that they import into their own CodeFlow.
 
 ## 🔑 Llavero, a password manager in the app
 

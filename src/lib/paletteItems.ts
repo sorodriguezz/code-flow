@@ -1,5 +1,6 @@
 import {
   Activity,
+  AppWindow,
   ArrowDownToLine,
   ArrowUpFromLine,
   Bot,
@@ -43,6 +44,7 @@ import { railAppsInOrder, repoTabsInOrder } from "./positionalViews";
 import { openInvestigate } from "../state/observeStore";
 import { TOOLS } from "./toolbox/catalog";
 import { appByKey, openRailApp } from "./railApps";
+import { runAppCommand } from "./appCommandRun";
 import { canPasteJsonHere, pasteJsonInFocusedEditor } from "../components/editor/pasteJsonAsCode";
 import { WORKSPACE_ICONS } from "../components/layout/WorkspaceGlyph";
 import { fetchNow, pullNow, pushNow } from "./gitActions";
@@ -91,6 +93,8 @@ export function fold(text: string): string {
 }
 
 export type PaletteGroup =
+  /** `:` commands (`lib/appCommands`) — only ever filled by a query that starts with a colon. */
+  | "commands"
   | "frequent"
   | "workspaces"
   | "projects"
@@ -117,12 +121,20 @@ export interface PaletteItem {
   keywords?: string;
   /** On a «Frecuentes» row: the row it repeats, which is what gets counted when it is chosen. */
   origin?: { group: PaletteGroup; key: string };
+  /** Listed only once something is typed — one row per repository of every workspace would bury
+   *  the empty palette. */
+  needsQuery?: true;
+  /** A `:` command's row: what Tab puts in the field. */
+  completion?: string;
+  /** A `:` word that needs more after it (`:repo`): choosing it puts `completion` in the field
+   *  instead of closing the palette. */
+  keepOpen?: true;
 }
 
 /** A scoped opening (from the "switch repository" / "switch workspace" / "switch branch"
  * shortcuts) narrows the palette to one group, so it acts as a dedicated picker. */
 export const SCOPE_GROUPS: Record<PaletteScope, PaletteGroup[]> = {
-  all: ["frequent", "workspaces", "projects", "branches", "views", "actions", "api", "tools", "settings", "content"],
+  all: ["commands", "frequent", "workspaces", "projects", "branches", "views", "actions", "api", "tools", "settings", "content"],
   workspaces: ["workspaces"],
   projects: ["projects"],
 };
@@ -269,6 +281,7 @@ export const PALETTE_ALIASES: Record<string, string> = {
 };
 
 export const GROUP_LABEL_KEY: Record<PaletteGroup, TranslationKey> = {
+  commands: "palette.commands",
   frequent: "titlebar.frequent",
   workspaces: "sidebar.workspaces",
   projects: "sidebar.projects",
@@ -287,6 +300,8 @@ export interface PaletteSources {
   workspaces: Workspace[];
   /** The active workspace's repositories. */
   projects: Project[];
+  /** Every workspace's repositories, for «open in its own window» across workspaces. */
+  projectsByWorkspace?: Record<string, Project[]>;
   missing: ReadonlySet<string>;
   notARepo: ReadonlySet<string>;
   satellites: SatelliteInfo[];
@@ -305,6 +320,7 @@ export function paletteSourcesNow(t: Translate): PaletteSources {
     t,
     workspaces: workspace.workspaces,
     projects: workspace.activeWorkspaceId ? (workspace.projectsByWorkspace[workspace.activeWorkspaceId] ?? []) : [],
+    projectsByWorkspace: workspace.projectsByWorkspace,
     missing,
     notARepo,
     satellites: useWindowStore.getState().satellites,
@@ -319,6 +335,7 @@ export function buildPaletteItems({
   t,
   workspaces,
   projects,
+  projectsByWorkspace,
   missing,
   notARepo,
   satellites,
@@ -376,6 +393,24 @@ export function buildPaletteItems({
       group: "projects",
       onSelect: () => setActiveProject(p.id),
     }));
+
+  // Any workspace's repository, in a window of its own, without switching this window to it — the
+  // same as `:repo <name> isle`. Only for a query: these are one row per repository of every
+  // workspace. One already in its window is that window, brought forward.
+  const windowItems: PaletteItem[] = workspaces.flatMap((w) =>
+    (projectsByWorkspace?.[w.id] ?? [])
+      .filter((p) => !missing.has(p.local_path) && !notARepo.has(p.local_path))
+      .map((p) => ({
+        key: `project-window:${p.id}`,
+        icon: AppWindow,
+        label: p.name,
+        group: "projects" as const,
+        hint: t("palette.repoInWindow", { workspace: w.name }),
+        keywords: `${w.name} window ventana isle isla`,
+        needsQuery: true as const,
+        onSelect: () => void runAppCommand({ kind: "repo", projectId: p.id, workspaceId: w.id, isle: true }),
+      })),
+  );
 
   const branchItems: PaletteItem[] = branches.map((b) => ({
     key: `branch:${b.name}`,
@@ -646,6 +681,7 @@ export function buildPaletteItems({
   return [
     ...workspaceItems,
     ...projectItems,
+    ...windowItems,
     ...branchItems,
     ...viewItems,
     ...actionItems,
@@ -673,7 +709,7 @@ export function filterPaletteItems(items: PaletteItem[], groups: PaletteGroup[],
   const inScope = items.filter(
     (item) =>
       groups.includes(item.group) &&
-      (words.length > 0 ? item.group !== "frequent" : item.group !== "tools"),
+      (words.length > 0 ? item.group !== "frequent" : item.group !== "tools" && !item.needsQuery),
   );
   const hits =
     words.length === 0

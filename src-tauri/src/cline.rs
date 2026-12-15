@@ -702,6 +702,7 @@ fn interpret_output(
             // figure for the *final* prompt — only a cumulative total, which is a bill and not a
             // gauge. The chat's context meter estimates instead, and says so.
             context_tokens: None,
+            compaction: None,
         });
     }
 

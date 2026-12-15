@@ -24,6 +24,7 @@ pub mod containers_sandbox_cmd;
 pub mod containers_local_cmd;
 pub mod checkpoint_cmd;
 pub mod tests_cmd;
+pub mod chat_shell_cmd;
 pub mod claude_cmd;
 pub mod fix_verify;
 pub mod codemap_cmd;

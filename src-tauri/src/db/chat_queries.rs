@@ -62,7 +62,7 @@ const CONVERSATION_FROM: &str =
 /// The message columns, in the order [`map_message`] reads them.
 const MESSAGE_COLUMNS: &str = "id, conversation_id, turn, role, content, provider, model, \
                                engine_version, response_time_ms, is_error, is_cancelled, trace, \
-                               outputs, created_at";
+                               outputs, created_at, engine_compaction";
 
 /// The same list without the trace itself — but **`outputs` is still read**. It is a short array of
 /// filenames, not a megabyte of log, and it is what the chips under an answer are drawn from:
@@ -77,7 +77,7 @@ const MESSAGE_COLUMNS_NO_TRACE: &str = "id, conversation_id, turn, role, content
                                         model, engine_version, response_time_ms, is_error, \
                                         is_cancelled, \
                                         CASE WHEN trace IS NULL OR trace = '' OR trace = '[]' THEN NULL ELSE '' END, \
-                                        outputs, created_at";
+                                        outputs, created_at, engine_compaction";
 
 /// How many characters a generated title may be. Roughly what fits on one line of the sidebar at
 /// its default width; past that the row elides and the extra characters are storage nobody reads.
@@ -155,6 +155,7 @@ fn map_message(row: &rusqlite::Row) -> rusqlite::Result<ChatMessageRow> {
         trace: row.get(11)?,
         outputs: row.get(12)?,
         created_at: row.get(13)?,
+        engine_compaction: row.get(14)?,
     })
 }
 
@@ -624,14 +625,15 @@ pub fn set_compaction(
 /// The undo for the above, and it is a real one: nothing was deleted when the conversation was
 /// compacted — every message is still its own row — so dropping the summary restores the full
 /// context exactly. `context_tokens` is cleared here too, and for the mirror-image reason: whatever
-/// was last measured described the *compacted* context, which is not the one being restored. The session token is *not* restored, because it cannot be: the engine that
-/// minted it has long since been told a shorter story, and resuming it now would continue from the
-/// summary while the app believed it had gone back to the full transcript.
+/// was last measured described the *compacted* context, which is not the one being restored. The
+/// session is dropped too: any session started since the compaction was seeded with the summary,
+/// and resuming it would continue from the summary while the app believed it had gone back to the
+/// full transcript. Without one, the next turn opens a fresh session and is sent the whole thing.
 pub fn clear_compaction(conn: &Connection, id: &str) -> rusqlite::Result<()> {
     conn.execute(
         "UPDATE chat_conversations
          SET compacted_summary = '', compacted_through_turn = NULL,
-             context_tokens = NULL, updated_at = ?2
+             engine_session_id = NULL, context_tokens = NULL, updated_at = ?2
          WHERE id = ?1",
         params![id, now()],
     )?;
@@ -914,8 +916,8 @@ pub fn append_message(conn: &Connection, msg: &ChatMessageRow) -> rusqlite::Resu
     conn.execute(
         "INSERT INTO chat_messages
              (id, conversation_id, turn, role, content, provider, model, engine_version,
-              response_time_ms, is_error, is_cancelled, trace, outputs, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+              response_time_ms, is_error, is_cancelled, trace, outputs, created_at, engine_compaction)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
             msg.id,
             msg.conversation_id,
@@ -931,6 +933,7 @@ pub fn append_message(conn: &Connection, msg: &ChatMessageRow) -> rusqlite::Resu
             msg.trace,
             msg.outputs,
             if msg.created_at.is_empty() { at.clone() } else { msg.created_at.clone() },
+            msg.engine_compaction,
         ],
     )?;
     conn.execute(
@@ -1305,6 +1308,7 @@ pub fn move_from_panel(conn: &Connection, moving: &PanelMove) -> rusqlite::Resul
             trace: None,
             outputs: None,
             created_at: entry.created_at.clone(),
+            engine_compaction: None,
         };
         append_message(&tx, &question)?;
         append_message(
@@ -1481,6 +1485,7 @@ mod tests {
             trace: None,
             outputs: None,
             created_at: String::new(),
+            engine_compaction: None,
         }
     }
 
@@ -1815,6 +1820,23 @@ mod tests {
         );
     }
 
+    /// The engine's own compaction is filed with the answer of the turn it happened in and read
+    /// back with the transcript — with and without traces — so a reopened thread still shows it.
+    #[test]
+    fn an_engine_compaction_is_kept_with_its_answer() {
+        let conn = seeded();
+        let chat = create_conversation(&conn, "w1", None, "claude", None, "", "").unwrap();
+        append_message(&conn, &user_message(&chat.id, 0, "/compact")).unwrap();
+        let json = r#"{"trigger":"manual","preTokens":152000,"postTokens":9100}"#;
+        let answer = ChatMessageRow { engine_compaction: Some(json.into()), ..assistant_message(&chat.id, 0, "", None) };
+        append_message(&conn, &answer).unwrap();
+        for with_trace in [false, true] {
+            let rows = list_messages(&conn, &chat.id, with_trace).unwrap();
+            assert_eq!(rows[1].engine_compaction.as_deref(), Some(json));
+            assert!(rows[0].engine_compaction.is_none());
+        }
+    }
+
     /// A written title is asked for once — at the first answer — and only while the thread still
     /// carries its automatic name. A failed first turn does not count as that answer.
     #[test]
@@ -2131,7 +2153,9 @@ mod tests {
             "a measurement of the context that was just replaced is not a measurement of anything"
         );
 
-        // Undoing it restores the full replay and does **not** invent a session to resume.
+        // A turn after the compaction opened a session seeded with the summary…
+        update_session(&conn, &chat.id, Some("seeded-with-summary"), "claude", None, "claude-sonnet-4-5", Some(900)).unwrap();
+        // …and undoing it drops that session too: resuming it would go on from the summary.
         clear_compaction(&conn, &chat.id).unwrap();
         let undone = get_conversation(&conn, &chat.id).unwrap().unwrap();
         assert_eq!(undone.compacted_summary, "");

@@ -37,6 +37,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
+import { LoadingDots } from "../common/BouncingDots";
 import { EmptyState } from "../common/EmptyState";
 import { ColumnsModal } from "../common/ColumnsModal";
 import { DataGrid, autoFitWidth, autoFitWidths, type GridColumn } from "../common/DataGrid";
@@ -1937,7 +1938,7 @@ function DetailDrawer({
         <p className="whitespace-pre-wrap p-3 text-[11px] leading-relaxed text-[var(--cf-danger)]">{failure}</p>
       ) : kind === "properties" ? (
         properties === null ? (
-          <Loader2 size={14} className="m-4 animate-spin self-center text-[var(--cf-text-muted)]" />
+          <LoadingDots className="m-4" />
         ) : (
           <div className="p-2">
             <p className="break-all pb-2 font-mono text-[10.5px] text-[var(--cf-text-muted)]">{properties.url}</p>
@@ -1950,7 +1951,7 @@ function DetailDrawer({
           </div>
         )
       ) : snapshots === null ? (
-        <Loader2 size={14} className="m-4 animate-spin self-center text-[var(--cf-text-muted)]" />
+        <LoadingDots className="m-4" />
       ) : snapshots.length === 0 ? (
         <p className="p-3 text-[11px] leading-relaxed text-[var(--cf-text-muted)]">{t("remote.objNoSnapshots")}</p>
       ) : (

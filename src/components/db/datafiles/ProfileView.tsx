@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { AlertTriangle, Fingerprint, Loader2, RefreshCw, ScanSearch, Search, Square, X } from "lucide-react";
+import { LoadingDots } from "../../common/BouncingDots";
 import { buttonClass, iconButtonClass } from "../../common/Button";
 import { fieldClass } from "../../common/recipes";
 import { Tooltip } from "../../common/Tooltip";
@@ -43,7 +44,7 @@ export function ProfileView({
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
         <p className="flex items-center gap-2 text-[13px] text-[var(--cf-text-muted)]" role="status">
-          <Loader2 size={14} className="animate-spin" />
+          <LoadingDots />
           {t("datafiles.profile.running", { name: subject })}
         </p>
         <p className="max-w-[30rem] text-[12px] leading-snug text-[var(--cf-text-faint)]">{t("datafiles.profile.runningHint")}</p>

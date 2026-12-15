@@ -2111,6 +2111,7 @@ pub fn run(conn: &Connection) -> rusqlite::Result<()> {
     add_notes_to_chat_messages(conn)?;
     add_usage_to_activity_log(conn)?;
     add_question_files_to_activity_log(conn)?;
+    add_engine_compaction(conn)?;
     add_effort_to_agents(conn)?;
     add_identity_to_agents(conn)?;
     add_roster_to_meetings(conn)?;
@@ -2179,6 +2180,19 @@ pub(crate) fn add_notes_to_chat_messages(conn: &Connection) -> rusqlite::Result<
 
 /// What a repository chat turn spent, as the engine reported it (`ai::AiUsage` as JSON). `NULL` when
 /// the engine said nothing, and for turns recorded before this was kept.
+/// Where a turn records the engine's own compaction (`ai::EngineCompaction` as JSON): a repository
+/// chat's turn in `activity_log`, a free chat's answer in `chat_messages`. NULL for every turn
+/// before this was kept, and for every turn in which the engine did not compact.
+pub(crate) fn add_engine_compaction(conn: &Connection) -> rusqlite::Result<()> {
+    if table_exists(conn, "activity_log")? && !has_column(conn, "activity_log", "engine_compaction")? {
+        conn.execute_batch("ALTER TABLE activity_log ADD COLUMN engine_compaction TEXT;")?;
+    }
+    if table_exists(conn, "chat_messages")? && !has_column(conn, "chat_messages", "engine_compaction")? {
+        conn.execute_batch("ALTER TABLE chat_messages ADD COLUMN engine_compaction TEXT;")?;
+    }
+    Ok(())
+}
+
 pub(crate) fn add_usage_to_activity_log(conn: &Connection) -> rusqlite::Result<()> {
     if !has_column(conn, "activity_log", "usage")? {
         conn.execute_batch("ALTER TABLE activity_log ADD COLUMN usage TEXT;")?;

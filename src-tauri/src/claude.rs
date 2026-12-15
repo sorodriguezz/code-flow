@@ -1293,6 +1293,49 @@ fn usage_of(parsed: &ClaudeCliResult) -> Option<AiUsage> {
 /// `None` when no assistant event carried usage, which covers a run that failed before answering
 /// and any future output format this does not recognise. The caller falls back to an estimate and
 /// says that it has.
+/// The last compaction the stream reports (`compact_boundary`), with its trigger and the context
+/// before and after it.
+fn last_compaction(stdout: &str) -> Option<crate::ai::EngineCompaction> {
+    stdout.lines().rev().filter(|line| line.contains(COMPACT_BOUNDARY)).find_map(|line| {
+        let event = serde_json::from_str::<serde_json::Value>(line.trim()).ok()?;
+        if event.get(SUBTYPE_FIELD).and_then(serde_json::Value::as_str) != Some(COMPACT_BOUNDARY) {
+            return None;
+        }
+        let meta = event.get("compact_metadata");
+        let number = |name: &str| meta.and_then(|m| m.get(name)).and_then(serde_json::Value::as_i64).filter(|n| *n > 0);
+        Some(crate::ai::EngineCompaction {
+            trigger: meta.and_then(|m| m.get("trigger")).and_then(serde_json::Value::as_str).unwrap_or("auto").to_string(),
+            pre_tokens: number("pre_tokens"),
+            post_tokens: number("post_tokens"),
+        })
+    })
+}
+
+/// What the session holds once the run is over: the last step's prompt — or, when the session was
+/// compacted after the last step (a `/compact`, which asks the model nothing, or a compaction at the
+/// end of a turn), what the compaction left (`post_tokens`). Before this, a `/compact` reported no
+/// figure, the previous one stayed, and the meter went on showing the full context — which the
+/// app's own compaction then read as a reason to compact again.
+fn context_after(stdout: &str) -> Option<i64> {
+    for line in stdout.lines().rev() {
+        let line = line.trim();
+        if line.contains(COMPACT_BOUNDARY) {
+            if let Some(after) = serde_json::from_str::<serde_json::Value>(line)
+                .ok()
+                .filter(|event| event.get(SUBTYPE_FIELD).and_then(serde_json::Value::as_str) == Some(COMPACT_BOUNDARY))
+            {
+                return after.get("compact_metadata").and_then(|m| m.get("post_tokens")).and_then(serde_json::Value::as_i64).filter(|n| *n > 0);
+            }
+        }
+        if line.contains("\"assistant\"") {
+            if let Some(tokens) = last_step_context(line) {
+                return Some(tokens);
+            }
+        }
+    }
+    None
+}
+
 fn last_step_context(stdout: &str) -> Option<i64> {
     for line in stdout.lines().rev() {
         let line = line.trim();
@@ -1442,7 +1485,8 @@ fn interpret_output(
             session_id: parsed.and_then(|p| p.session_id),
             model,
             usage,
-            context_tokens: last_step_context(stdout),
+            context_tokens: context_after(stdout),
+            compaction: last_compaction(stdout),
         });
     }
 
@@ -1459,7 +1503,8 @@ fn interpret_output(
             session_id: verdict.session_id.clone(),
             model: last_step_model(stdout).or_else(|| model_used(verdict)),
             usage: usage_of(verdict),
-            context_tokens: last_step_context(stdout),
+            context_tokens: context_after(stdout),
+            compaction: last_compaction(stdout),
         });
     }
 
@@ -1487,7 +1532,7 @@ fn interpret_output(
     if refusal_reply(&readable, None) {
         return Err(format!("{QUOTA_MARKER}{readable}"));
     }
-    Ok(AiRun { text: readable, session_id: None, model: None, usage: None, context_tokens: None })
+    Ok(AiRun { text: readable, session_id: None, model: None, usage: None, context_tokens: None, compaction: None })
 }
 
 const COMPACT_BOUNDARY: &str = "compact_boundary";
@@ -2202,12 +2247,35 @@ mod tests {
         assert_eq!(compacted_sessions(&stdout), vec!["cf5e83bd".to_string()]);
         let run = interpret_output(true, "exit status: 0", &stdout, "").unwrap();
         assert_eq!(run.text, "");
+        // What the compaction left, not nothing — and the compaction itself, for the app to file.
+        assert_eq!(run.context_tokens, Some(9100));
+        assert_eq!(
+            run.compaction,
+            Some(crate::ai::EngineCompaction { trigger: "manual".into(), pre_tokens: Some(152000), post_tokens: Some(9100) })
+        );
         assert_eq!(run.session_id.as_deref(), Some("cf5e83bd"), "the compacted session goes on");
         assert_eq!(run.model.as_deref(), Some("claude-opus-4-8"));
     }
 
     /// `/clear` is the same shape, and the session it hands on is the *new* one the verdict names —
     /// resuming the old id would quietly bring back everything that was just cleared.
+    /// Compacted at the start of a turn (the context was full), then the turn ran: the meter takes
+    /// the last step's prompt, which already describes the compacted session.
+    #[test]
+    fn an_automatic_compaction_before_the_answer_leaves_the_last_step_as_the_context() {
+        let stdout = [
+            r#"{"type":"system","subtype":"compact_boundary","session_id":"s","compact_metadata":{"trigger":"auto","pre_tokens":190000,"post_tokens":12000}}"#,
+            r#"{"type":"assistant","message":{"usage":{"input_tokens":300,"cache_read_input_tokens":14000}}}"#,
+        ]
+        .join("\n");
+        assert_eq!(context_after(&stdout), Some(14300));
+        assert_eq!(last_compaction(&stdout).map(|c| c.trigger), Some("auto".to_string()));
+        // No compaction, no change from before.
+        let plain = r#"{"type":"assistant","message":{"usage":{"input_tokens":900}}}"#;
+        assert_eq!(context_after(plain), Some(900));
+        assert_eq!(last_compaction(plain), None);
+    }
+
     #[test]
     fn a_clear_hands_on_the_new_session() {
         let stdout = [

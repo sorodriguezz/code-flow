@@ -2,6 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { permissionsArg, type ChatPermissions } from "../lib/chatPermissions";
 import { parseChatSubagents, subagentsArg, type ChatSubagents } from "../lib/chatSubagents";
 import { parseTurnUsage } from "../lib/wsChatTurnNotes";
+import { parseEngineCompaction, type EngineCompaction } from "../lib/engineCompaction";
 import {
   collectEditorContext,
   parseContextSources,
@@ -200,6 +201,8 @@ export interface ChatMessage {
   /** On an answer: what the turn spent, as the engine reported it. Absent when it reported nothing —
    *  which is not the same as free. Live only. */
   usage?: TurnUsage;
+  /** On an answer: the engine compacted its own session in this turn (`lib/engineCompaction`). */
+  engineCompaction?: EngineCompaction;
   /** On an answer: what CodeFlow put in front of the engine — «Contexto usado». Read back from the
    *  row too. */
   context?: ContextSource[];
@@ -457,6 +460,7 @@ export function turnsToMessages(entries: ActivityLogEntry[], cleared: readonly n
         traceId: traceIdOf(e.trace, e.id),
         changes: parseTurnChanges(e.checkpoint),
         usage: parseTurnUsage(e.usage),
+        engineCompaction: parseEngineCompaction(e.engine_compaction),
         context: (() => {
           const sources = parseContextSources(e.context);
           return sources.length > 0 ? sources : undefined;
@@ -1297,6 +1301,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
               plan: plan || undefined,
               changes: parseTurnChanges(reply.checkpoint),
               usage: reply.usage ?? undefined,
+              engineCompaction: parseEngineCompaction(reply.engine_compaction),
               context:
                 reply.context && reply.context.length > 0
                   ? reply.context
@@ -1307,7 +1312,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
           model: reply.model ?? session.model,
           // A `/context` or `/usage` asked the model nothing: the figure before it still holds,
           // where dropping it fell back to the transcript's estimate, a fraction of the real prompt.
-          contextTokens: reply.context_tokens ?? (leavesContextAsIs(trimmed) ? session.contextTokens : null),
+          // After the engine compacted, the figure before it is the session it threw away.
+          contextTokens:
+            reply.context_tokens ?? (!reply.engine_compaction && leavesContextAsIs(trimmed) ? session.contextTokens : null),
           sending: false,
           runId: null,
           runStartedAt: null,

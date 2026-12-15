@@ -1,13 +1,20 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
-import { ArrowUp, ListPlus, Pause, Pencil, Square } from "lucide-react";
+import { ArrowUp, ListPlus, Pause, Pencil, Square, Target, X } from "lucide-react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { AttachmentBar } from "../chat/AttachmentBar";
 import { shiftMarkers } from "../../lib/attachmentMarkers";
 import { useAttachmentMarkers } from "../chat/useAttachmentMarkers";
 import { hasMarkers, MarkerOverlay, NO_WRITING_SUGGESTIONS } from "../chat/MarkerOverlay";
 import { SkillChip } from "../chat/ChatComposer";
-import { CommandMenu, appCommandFor, type ChatAppCommand, type CommandSurface } from "../chat/CommandMenu";
+import { CommandMenu, appCommandFor, cliEscape, isComposerCommand, type ChatAppCommand, type CommandSurface } from "../chat/CommandMenu";
+import { ComposerPicker } from "../chat/ComposerPicker";
+import { ShellRunStrip } from "../chat/ShellRunStrip";
+import { BtwCards } from "../chat/BtwCards";
+import { Select } from "../common/Select";
+import { useChatPrefixes } from "./useChatPrefixes";
+import type { PrefixRepo } from "../../lib/chatPrefixes";
 import { ComposerPlusMenu } from "../chat/ComposerPlusMenu";
+import { ComposerCommandsHelp, startWith } from "../chat/ComposerCommandsHelp";
 import { McpMenu } from "../chat/McpMenu";
 import { MentionMenu, useMentions } from "../chat/MentionMenu";
 import { QueuedMessages, type ComposerQueue } from "../chat/QueuedMessages";
@@ -27,6 +34,7 @@ import type { ChatAttachment, SkillPick } from "../../lib/tauri/chatCommands";
 import { useAutosizeTextarea } from "../../lib/useAutosizeTextarea";
 import { isImagePath, useImageDrop } from "../../lib/useImageDrop";
 import { useModelReadsImages } from "../../lib/useModelReadsImages";
+import { isMac } from "../../lib/platform";
 import { useAiPanelStore } from "../../state/aiPanelStore";
 import { useChatQueue, useChatQueueHold, type QueuedChatMessage } from "../../state/chatQueueStore";
 import { registerDictationSend } from "../../state/dictationStore";
@@ -106,7 +114,12 @@ export interface PanelComposerProps {
   /** Plan mode on or off — the keyboard's way to the chip under the box (`lib/assistantKeys`). */
   onTogglePlan: () => void;
   onOpenTerminal?: () => void;
+  /** Where `!`, `&` and the repository commands (`/diff`, `/test`…) run: the repository chat's one,
+   *  the workspace chat's all — the chip in `!` mode, or `/repo`, picks among them. */
+  repos?: readonly PrefixRepo[];
 }
+
+const NO_REPOS: readonly PrefixRepo[] = [];
 
 /**
  * The composer of the assistant's two chats — the repository's and the workspace's.
@@ -139,6 +152,18 @@ export function PanelComposer(props: PanelComposerProps) {
   useAutosizeTextarea(boxRef, draft, MAX_COMPOSER_HEIGHT);
   /** Where the caret is in the box — what the `@` menu reads the mention being typed from. */
   const [caret, setCaret] = useState(0);
+  // A command or prefix picked from the «/» list goes at the start of the box, where it acts.
+  const insertAtStart = (text: string) => {
+    const { draft: next, caret: at } = startWith(useAiPanelStore.getState().drafts[tabKey] ?? "", text);
+    setDraft(next);
+    requestAnimationFrame(() => {
+      const box = boxRef.current;
+      if (!box) return;
+      box.focus();
+      box.setSelectionRange(at, at);
+      setCaret(at);
+    });
+  };
   const mentions = useMentions({
     ...props.mention,
     workspaceId,
@@ -153,6 +178,30 @@ export function PanelComposer(props: PanelComposerProps) {
       });
     },
   });
+
+  // `!`, `&`, `#`, `:`, `+`, `?` and the commands that act here (`/goal`, `/diff`, `/test`…).
+  const lastAnswer = useMemo(() => [...messages].reverse().find((m) => m.role === "assistant")?.content ?? null, [messages]);
+  const prefixes = useChatPrefixes({
+    tabKey,
+    conversationId,
+    workspaceId,
+    repos: props.repos ?? NO_REPOS,
+    draft,
+    setDraft,
+    caret,
+    sending,
+    cancelling,
+    ops,
+    onSent: () => onSent.current(),
+    lastAnswer,
+    messages,
+    provider,
+    model,
+    mcpScope: { accountId: account ?? "system", workspaceId, projectId, conversationId: projectId ? null : persisted ? conversationId : null },
+    mcpHeld: props.mcpHeld,
+  });
+  const shellMode = prefixes.prefix === "!" || prefixes.prefix === "&";
+  const pickerKeys = prefixes.pickerKeys;
 
   // The skill staged for the next question — dropped when the engine changes, since a skill is one
   // CLI's and the next engine may not have it.
@@ -172,22 +221,37 @@ export function PanelComposer(props: PanelComposerProps) {
   /** The open `/` menu's key handler — arrows, Enter / Tab, Escape — called before the box's own. */
   const slashKeys = useRef<((e: ReactKeyboardEvent) => boolean) | null>(null);
 
-  const submit = () => {
+  const submit = (mod = false) => {
     // From the store, not the render: a send asked for from outside can land before the re-render.
     const text = (useAiPanelStore.getState().drafts[tabKey] ?? "").trim();
     if (!text) return;
+    // `//name`: the CLI's own command that an app command of the same name hides — sent as `/name`,
+    // past the prefixes, the app's commands and the `#` note (which would become its arguments).
+    const escaped = cliEscape(text);
+    if (escaped) {
+      ops.current.send(escaped, skill);
+      setDraft("");
+      setSkill(null);
+      onSent.current();
+      return;
+    }
+    // `!ls`, `&pnpm dev`, `+note …`, `?…`, `:notes isle …` — run here, never sent as written.
+    if (prefixes.submit(text, mod)) return;
     // A typed app command runs instead of being sent — `/clear` must not reach a model as seven
     // characters. Anything else starting with a slash is the CLI's, and goes through as written.
     const command = appCommandFor(text, surface);
     if (command) {
       ops.current.cancelEdit();
       setDraft("");
-      ops.current.runAppCommand(command.id, command.args);
+      if (isComposerCommand(command.id)) prefixes.runCommand(command.id, command.args);
+      else ops.current.runAppCommand(command.id, command.args);
       return;
     }
+    // A `#123` in the words: the model is told what each reference is, so it reads it first.
+    const outgoing = prefixes.outgoing(text);
     if (ops.current.isEditing()) {
       // The box keeps its text until the thread was cut (the user may decline, or the cut be refused).
-      void ops.current.sendEdit(text, skill).then((sent) => {
+      void ops.current.sendEdit(outgoing, skill).then((sent) => {
         if (!sent) return;
         setDraft("");
         setSkill(null);
@@ -195,7 +259,7 @@ export function PanelComposer(props: PanelComposerProps) {
       });
       return;
     }
-    ops.current.send(text, skill);
+    ops.current.send(outgoing, skill);
     setDraft("");
     setSkill(null);
     onSent.current();
@@ -375,13 +439,12 @@ export function PanelComposer(props: PanelComposerProps) {
     : undefined;
 
   /** Ghost text from the local completion model, when it is on — see `useComposerGhost`. */
-  const lastAnswer = useMemo(() => [...messages].reverse().find((m) => m.role === "assistant")?.content ?? null, [messages]);
   const completion = useComposerGhost({
     boxRef,
     text: draft,
     setText: setDraft,
     context: { place: props.ghostPlace, lastAnswer },
-    suppressed: menuOpen || mentions.open,
+    suppressed: menuOpen || mentions.open || shellMode || prefixes.picker !== null,
   });
 
   // ↑/↓ in an empty box: the questions already asked here (`lib/composerHistory`).
@@ -391,11 +454,24 @@ export function PanelComposer(props: PanelComposerProps) {
   const onKeyDown = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
     // The `/` menu, while it is open: arrows walk it, Enter/Tab pick, Escape hides it.
     if (menuOpen && slashKeys.current?.(e)) return;
+    // A prefix's list (`:` actions, `+` captures, `#` references, `/run`'s scripts) the same way.
+    if (!menuOpen && prefixes.picker && pickerKeys.current?.(e)) return;
     // The `@` menu takes its keys first: arrows walk it, Enter/Tab pick, Escape hides it.
     if (mentions.onKeyDown(e)) return;
     // Then a shown suggestion: Tab takes it, Ctrl/Cmd+→ a word, Escape hides it.
     if (completion.onKeyDown(e)) return;
     const composing = isImeKey(e);
+    // `!` and `&`: Enter runs, ⌘/Ctrl+Enter runs and sends the output now, Esc empties the box.
+    if (shellMode && !composing && e.key === "Enter" && !e.shiftKey && !e.altKey) {
+      e.preventDefault();
+      submit(isMac() ? e.metaKey : e.ctrlKey);
+      return;
+    }
+    if (shellMode && !composing && e.key === "Escape" && !sending) {
+      e.preventDefault();
+      setDraft("");
+      return;
+    }
     // Esc leaves an edit: the box goes back to a new question, empty.
     if (e.key === "Escape" && editing && !menuOpen && !composing) {
       e.preventDefault();
@@ -438,7 +514,7 @@ export function PanelComposer(props: PanelComposerProps) {
   useShortcutHandlers(
     {
       "chat.planModeComposer": () => {
-        if (menuOpen || mentions.open) return false;
+        if (menuOpen || mentions.open || prefixes.picker) return false;
         togglePlan.current();
       },
     },
@@ -484,7 +560,9 @@ export function PanelComposer(props: PanelComposerProps) {
           scope={{ accountId: account ?? "system", workspaceId, projectId, conversationId: persisted ? conversationId : null }}
           onRunApp={(command) => {
             setDraft("");
-            ops.current.runAppCommand(command, "");
+            if (isComposerCommand(command)) prefixes.runCommand(command, "");
+            else ops.current.runAppCommand(command, "");
+            boxRef.current?.focus();
           }}
           onInsert={(name) => {
             setDraft(`${name} `);
@@ -515,7 +593,36 @@ export function PanelComposer(props: PanelComposerProps) {
           onDeletePrompt={(prompt) => workspaceId && useSavedPromptsStore.getState().remove(workspaceId, prompt.name)}
         />
       )}
+      {prefixes.picker && !menuOpen && !mentions.open && (
+        <ComposerPicker model={prefixes.picker} keysRef={pickerKeys} onDismiss={prefixes.dismissPicker} />
+      )}
       {mentions.open && !menuOpen && <MentionMenu items={mentions.items} index={mentions.index} onPick={mentions.pick} listboxId={mentions.listboxId} />}
+      <ShellRunStrip tabKey={tabKey} repos={props.repos ?? NO_REPOS} />
+      <BtwCards
+        tabKey={tabKey}
+        onUse={(text) => {
+          setDraft(draft.trim() ? `${draft.trimEnd()}\n\n${text}` : text);
+          boxRef.current?.focus();
+        }}
+      />
+      {prefixes.goal && (
+        // The goal the chat works toward (`/goal`): said above the box, with a way to drop it.
+        <p className="mb-1.5 flex items-center gap-1.5 px-0.5 text-[11px] text-[var(--cf-text-muted)]">
+          <Target size={10} className="shrink-0 text-[var(--cf-accent)]" />
+          <span className="min-w-0 flex-1 truncate" title={prefixes.goal.text}>
+            {prefixes.goal.check ? t("chat.goal.bannerCheck", { goal: prefixes.goal.text, command: prefixes.goal.check }) : t("chat.goal.banner", { goal: prefixes.goal.text })}
+          </span>
+          <button
+            type="button"
+            onClick={prefixes.clearGoal}
+            title={t("chat.goal.clear")}
+            aria-label={t("chat.goal.clear")}
+            className="shrink-0 rounded p-0.5 hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)]"
+          >
+            <X size={10} />
+          </button>
+        </p>
+      )}
       <QueuedMessages queue={queue} />
       <HdpTurnBanner conversationId={conversationId} sending={sending} />
       {textMenu.menu}
@@ -527,13 +634,36 @@ export function PanelComposer(props: PanelComposerProps) {
         onPointerEnter={() => setTreeOver(true)}
         onPointerLeave={() => setTreeOver(false)}
         className={`flex flex-col gap-1.5 rounded-xl border bg-[var(--cf-surface-raised)] p-1.5 focus-within:border-[color-mix(in_oklab,var(--cf-accent)_45%,var(--cf-border))] ${
-          dropOver || (treeDragging && treeOver) ? "border-[var(--cf-accent)]" : "border-[var(--cf-border)]"
+          dropOver || (treeDragging && treeOver) || shellMode ? "border-[var(--cf-accent)]" : "border-[var(--cf-border)]"
         }`}
       >
         {/* What the chat keeps in mind on every turn, above what goes with this message only. */}
         <PinnedChips scope={pinScope} onOpen={() => setPinsOpen(true)} />
         <AttachmentBar files={staged} numbered canSeeImages={readsImages} providerLabel={providerLabel} onRemove={markers.removeStaged} />
         {skill && <SkillChip name={skill.name} onRemove={() => setSkill(null)} />}
+        {shellMode && (
+          // `!` / `&` mode: where it runs (a chip, or a menu when the chat spans several repositories)
+          // and what Enter does here.
+          <div className="flex min-w-0 items-center gap-1.5 px-1 text-[11px] text-[var(--cf-text-muted)]">
+            <span className="shrink-0 rounded-md bg-[color-mix(in_oklab,var(--cf-accent)_16%,transparent)] px-1.5 py-0.5 font-mono font-semibold text-[var(--cf-accent)]">
+              {prefixes.prefix === "&" ? t("chat.shell.modeBackground") : t("chat.shell.mode")}
+            </span>
+            <span className="shrink-0">{t("chat.shell.in")}</span>
+            {(props.repos ?? NO_REPOS).length > 1 ? (
+              <Select
+                size="sm"
+                value={prefixes.repo?.id ?? ""}
+                onChange={prefixes.chooseRepo}
+                options={(props.repos ?? NO_REPOS).map((r) => ({ value: r.id, label: r.name }))}
+                ariaLabel={t("chat.shell.repo")}
+              />
+            ) : (
+              <span className="truncate font-medium text-[var(--cf-text)]">{prefixes.repo?.name ?? t("chat.runCodeNoRepo")}</span>
+            )}
+            <span className="flex-1" />
+            <span className="hidden truncate sm:inline">{prefixes.prefix === "&" ? t("chat.shell.hintBackground") : t("chat.shell.hint")}</span>
+          </div>
+        )}
         <div className="relative flex flex-col">
           <GhostOverlay boxRef={boxRef} text={draft} ghost={completion.ghost} />
           {/* With a marker in the text the layer draws it, in colour, and the box only its caret. */}
@@ -556,7 +686,7 @@ export function PanelComposer(props: PanelComposerProps) {
             aria-label={askLabel}
             className={`relative max-h-[180px] w-full resize-none bg-transparent px-1.5 py-1 text-[13px] leading-relaxed outline-none placeholder:text-[var(--cf-text-muted)] ${
               hasMarkers(draft, staged.length) ? "text-transparent caret-[var(--cf-text)]" : ""
-            }`}
+            } ${shellMode ? "font-mono" : ""}`}
           />
         </div>
         {/* Inside the box: what acts on this message — add to it, dictate it, send it. */}
@@ -584,6 +714,8 @@ export function PanelComposer(props: PanelComposerProps) {
                 />
               )}
             />
+            {/* Every command and prefix of this chat, for whoever has not learnt them yet. */}
+            <ComposerCommandsHelp surface={surface} onInsert={(text) => insertAtStart(text)} />
             <span className="flex-1" />
             {sending ? (
               <>
@@ -592,7 +724,7 @@ export function PanelComposer(props: PanelComposerProps) {
                 {draft.trim() && (
                   <button
                     type="button"
-                    onClick={submit}
+                    onClick={() => submit()}
                     title={t("chat.queueAdd")}
                     aria-label={t("chat.queueAdd")}
                     className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-[var(--cf-border)] text-[var(--cf-text-muted)] hover:text-[var(--cf-text)]"
@@ -626,7 +758,7 @@ export function PanelComposer(props: PanelComposerProps) {
                 <DictationMic field={boxRef} className="h-6 w-6" iconSize={13} />
                 <button
                   type="button"
-                  onClick={submit}
+                  onClick={() => submit()}
                   disabled={!draft.trim()}
                   title={t("chat.send")}
                   aria-label={t("chat.send")}

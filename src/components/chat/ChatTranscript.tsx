@@ -512,6 +512,7 @@ const TranscriptTurn = memo(function TranscriptTurn({
       thinking: message.thinking ?? undefined,
       isError: message.isError,
       isCancelled: message.isCancelled,
+      engineCompaction: message.engineCompaction,
     }),
     [message],
   );

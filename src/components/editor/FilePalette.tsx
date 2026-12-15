@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Clock, FileSearch, Loader2 } from "lucide-react";
+import { Clock, FileSearch } from "lucide-react";
+import { LoadingDots } from "../common/BouncingDots";
 import { listRepoFiles } from "../../lib/tauri/commands";
 import { FileGlyph } from "../common/FileGlyph";
 import { Kbd } from "../common/Button";
@@ -146,7 +147,7 @@ export function FilePalette({
         <div ref={listRef} className="flex-1 overflow-auto p-1.5">
           {files === null ? (
             <p className="flex items-center justify-center gap-2 px-2 py-6 text-[13px] text-[var(--cf-text-muted)]">
-              <Loader2 size={14} className="animate-spin" />
+              <LoadingDots />
               {t("editor.loading")}
             </p>
           ) : matches.length === 0 ? (

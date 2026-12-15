@@ -98,6 +98,7 @@ const TEXT_TASKS: &[&str] = &[
     task::PR_DESCRIPTION,
     task::COMMENT_REPLY,
     task::CHAT_TITLE,
+    task::SIDE_QUESTION,
     task::REPAIR_JSON,
     task::ANALYZE,
     task::NOTE_WRITE,
@@ -738,6 +739,7 @@ async fn text(session: &Session, inv: &AiInvocation<'_>, ctx: &Option<RunCtx>, c
         model: Some(session.live.model.clone()),
         usage: usage_of(outcome.prompt_tokens, outcome.completion_tokens),
         context_tokens: outcome.prompt_tokens.map(|tokens| tokens as i64),
+        compaction: None,
     })
 }
 
@@ -1184,6 +1186,7 @@ async fn agent(
                 model: Some(session.live.model.clone()),
                 usage: usage_of(Some(prompt_total), Some(completion_total)),
                 context_tokens: last_prompt.map(|tokens| tokens as i64),
+                compaction: None,
             });
         }
 
@@ -1256,6 +1259,7 @@ async fn agent(
         model: Some(session.live.model.clone()),
         usage: usage_of(Some(prompt_total), Some(completion_total)),
         context_tokens: last_prompt.map(|tokens| tokens as i64),
+        compaction: None,
     })
 }
 

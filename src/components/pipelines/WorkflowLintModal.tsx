@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, CircleX, FileCheck2, LoaderCircle } from "lucide-react";
+import { AlertTriangle, CircleX, FileCheck2 } from "lucide-react";
+import { LoadingDots } from "../common/BouncingDots";
 import { ApiModal } from "../api/ApiModal";
 import { chipClass, rowClass, sectionLabelClass } from "../common/recipes";
 import { ciActionlint, listDir, readFileText, type ActionlintHit } from "../../lib/tauri/commands";
@@ -126,7 +127,7 @@ export function WorkflowLintModal({ localPath, onClose }: { localPath: string; o
           <p className="p-2 text-[12.5px] text-[var(--cf-danger)]">{error}</p>
         ) : !rows ? (
           <div className="flex items-center gap-2 p-2 text-[12.5px] text-[var(--cf-text-muted)]">
-            <LoaderCircle size={14} className="animate-spin" />
+            <LoadingDots />
             {t("pipelines.lint.running")}
           </div>
         ) : files === 0 ? (

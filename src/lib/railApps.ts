@@ -246,16 +246,18 @@ export function openRailApp(app: WorkspaceApp): "opened" | "focused" {
 }
 
 /**
- * Sends the app out to a window of its own, and takes it off this one. Resolves to whether the
+ * Sends the app out to a window of its own, and takes it off this one — on `workspaceId` when given.
+ * Resolves to whether the
  * window was built — `false` when it was refused (the limit is reached, the backend said no).
  */
-export async function sendRailAppOut(app: WorkspaceApp): Promise<boolean> {
+export async function sendRailAppOut(app: WorkspaceApp, workspaceId?: string | null): Promise<boolean> {
   // Read as the press found it: whether the app is the one on screen is decided by where the user
   // was when they asked, not by wherever the view is once the window exists.
   const { activeView, apiWorkspace } = useUiStore.getState();
   // What this window still owes the database goes first, so the island boots onto it.
   await flushBeforeIsland(appKey(app));
-  const moved = await useWindowStore.getState().detach("app", appKey(app), translate(app.labelKey));
+  // On another workspace when asked for one (`:notes isle TRANSPORTE`); this window's otherwise.
+  const moved = await useWindowStore.getState().detach("app", appKey(app), translate(app.labelKey), undefined, workspaceId);
   // Only once the window actually exists: refused (the limit is reached, the backend said no) the
   // app stays exactly where it was, rather than leaving this window on an empty view.
   if (!moved) return false;

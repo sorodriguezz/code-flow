@@ -3790,6 +3790,46 @@ body.cf-dragging * {
   background: var(--cf-hover);
   color: var(--cf-text);
 }
+/* The ▶ of a shell block: the one action that does something, so it wears the accent. */
+.cf-chat-code-btn.cf-chat-code-run {
+  color: var(--cf-accent);
+}
+.cf-chat-code-btn.cf-chat-code-run svg {
+  fill: currentColor;
+}
+/* Its repository picker, when the answer does not say where the block runs. */
+.cf-chat-run-menu {
+  position: fixed;
+  z-index: 1000;
+  min-width: 180px;
+  max-width: 320px;
+  padding: 4px;
+  border: 1px solid var(--cf-border);
+  border-radius: 8px;
+  background: var(--cf-surface-raised-solid, var(--cf-surface-raised));
+  box-shadow: var(--cf-shadow-modal);
+  font-size: 12.5px;
+}
+.cf-chat-run-menu-title {
+  padding: 4px 8px 6px;
+  font-size: 11px;
+  color: var(--cf-text-muted);
+}
+.cf-chat-run-menu-item {
+  display: block;
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: 6px;
+  text-align: left;
+  color: var(--cf-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cf-chat-run-menu-item:is(:hover, :focus-visible) {
+  background: var(--cf-hover);
+  outline: none;
+}
 .cf-chat-code-btn[data-done] {
   color: var(--cf-success);
 }
@@ -4597,12 +4637,12 @@ html:has(.cf-round-shell) body {
 
    Off: whatever moves only to look good arrives finished. A 1 ms run rather than `none`, so an
    animation that holds its last frame still lands on it and `animationend` still fires. What
-   reports progress keeps moving — a spinner, a working sub-agent's bar, a run's shimmering
+   reports progress keeps moving — the loading dots, a working sub-agent's bar, a run's shimmering
    headline («Trabajando», «Pensando»…), and the hold ring and bar, which carry their own
    durations inline and count down a hold the user is still pressing. */
-:root[data-motion="off"] *:not(.animate-spin, .cf-hold-ring, .cf-hold-bar, .cf-lane-progress, .cf-text-shimmer),
-:root[data-motion="off"] *:not(.animate-spin, .cf-hold-ring, .cf-hold-bar, .cf-lane-progress, .cf-text-shimmer)::before,
-:root[data-motion="off"] *:not(.animate-spin, .cf-hold-ring, .cf-hold-bar, .cf-lane-progress, .cf-text-shimmer)::after {
+:root[data-motion="off"] *:not(.animate-spin, .cf-bounce-dot, .cf-hold-ring, .cf-hold-bar, .cf-lane-progress, .cf-text-shimmer),
+:root[data-motion="off"] *:not(.animate-spin, .cf-bounce-dot, .cf-hold-ring, .cf-hold-bar, .cf-lane-progress, .cf-text-shimmer)::before,
+:root[data-motion="off"] *:not(.animate-spin, .cf-bounce-dot, .cf-hold-ring, .cf-hold-bar, .cf-lane-progress, .cf-text-shimmer)::after {
   animation-duration: 1ms !important;
   animation-delay: 0s !important;
   animation-iteration-count: 1 !important;

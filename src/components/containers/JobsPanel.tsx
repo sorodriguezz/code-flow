@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { ChevronDown, ChevronUp, Loader2, Play, X } from "lucide-react";
+import { LoadingDots } from "../common/BouncingDots";
 import { Button } from "../common/Button";
 import { docStripClass, docTabClass } from "../common/recipes";
 import { TerminalPane } from "../terminal/TerminalPane";
@@ -92,7 +93,7 @@ export function JobsPanel() {
             <div className="min-w-0 flex-1 whitespace-pre-wrap p-3 text-[12px] text-[var(--cf-danger)]">{job.error}</div>
           ) : (
             <div className="flex flex-1 items-center justify-center text-[var(--cf-text-muted)]">
-              <Loader2 size={14} className="animate-spin" />
+              <LoadingDots />
             </div>
           )}
         </div>

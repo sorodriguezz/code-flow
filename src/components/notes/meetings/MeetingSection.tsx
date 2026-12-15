@@ -19,6 +19,7 @@ import {
   UserPlus,
   Users,
   VolumeX,
+  Loader2,
 } from "lucide-react";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { ContextMenu, type MenuItem } from "../../common/ContextMenu";
@@ -33,6 +34,8 @@ import { MeetingRoster, type RosterPurpose } from "./MeetingRoster";
 import { currentTurn, missingVoices, speakerTurn } from "./roster";
 import { MicCheck } from "./MicCheck";
 import { MicPicker } from "./MicPicker";
+import { OutputPicker } from "./OutputPicker";
+import { prepareToRecord } from "./meetingSetupState";
 import { transcriptFile, type TranscriptFormat } from "./transcriptExport";
 import { writeFileBytes } from "../../../lib/tauri/commands";
 import { channelsOf, clock, duration, speakerColor, speakerName } from "./meetingLabels";
@@ -46,6 +49,7 @@ import {
   meetingsSaveVoice,
   meetingsSetLineSpeaker,
   meetingsSwitchMic,
+  meetingsSwitchOutput,
   meetingsUpdateLine,
   meetingsVoices,
   type Meeting,
@@ -229,7 +233,14 @@ function StartStrip({ noteId, workspaceId }: { noteId: string; workspaceId: stri
 
   const start = async () => {
     setBusy(true);
-    const ok = await useMeetingsStore.getState().start({ noteId, workspaceId, kind, mode: mode || undefined, language: language === "auto" ? "" : language });
+    // The devices are on screen here with their meters: only missing setup asks first (the wizard).
+    const ready = await prepareToRecord(kind, { checked: true });
+    if (!ready) {
+      setBusy(false);
+      void meetingsMonitor(true, kind === "virtual").catch(() => {});
+      return;
+    }
+    const ok = await useMeetingsStore.getState().start({ noteId, workspaceId, kind: ready, mode: mode || undefined, language: language === "auto" ? "" : language });
     setBusy(false);
     if (ok) {
       useMeetingsStore.getState().setStartOpen(null);
@@ -286,7 +297,7 @@ function StartStrip({ noteId, workspaceId }: { noteId: string; workspaceId: stri
         <button type="button" className={buttonClass({ variant: "ghost", size: "sm" })} onClick={() => useMeetingsStore.getState().setStartOpen(null)}>
           {t("common.cancel")}
         </button>
-        <button type="button" disabled={busy || !status?.canRecord} className={buttonClass({ variant: "primary", size: "sm" })} onClick={() => void start()}>
+        <button type="button" disabled={busy || !status} className={buttonClass({ variant: "primary", size: "sm" })} onClick={() => void start()}>
           <span className="h-2 w-2 rounded-full bg-[var(--cf-danger)]" aria-hidden />
           {t("meetings.start")}
         </button>
@@ -297,10 +308,15 @@ function StartStrip({ noteId, workspaceId }: { noteId: string; workspaceId: stri
           <MicPicker onChange={() => void meetingsMonitor(true, kind === "virtual").catch(() => {})} />
           <MicCheck />
         </span>
-        {kind === "virtual" && <MicCheck channel="system" />}
+        {kind === "virtual" && (
+          <span className="flex shrink-0 items-center gap-2">
+            <OutputPicker onChange={() => void meetingsMonitor(true, true).catch(() => {})} />
+            <MicCheck channel="system" />
+          </span>
+        )}
       </div>
       <p className="text-[11.5px] text-[var(--cf-text-muted)]">{modeHint[effective]}</p>
-      {!status?.canRecord && <p className="text-[11.5px] text-[var(--cf-warning)]">{t("meetings.needEngine")}</p>}
+      {status && !status.canRecord && <p className="text-[11.5px] text-[var(--cf-text-muted)]">{t("meetings.setup.stripHint")}</p>}
       {!settings.consentSeen && (
         <div className="flex items-center gap-2 text-[11.5px] text-[var(--cf-text-muted)]">
           <span className="min-w-0 flex-1">{t("meetings.consentHint")}</span>
@@ -361,6 +377,27 @@ function RecordingMic({ meetingId }: { meetingId: string }) {
   );
 }
 
+/** The output the meeting's other voices are recorded from, changed without stopping — the call
+ *  moved to the headset halfway. A pinned output that does not open leaves the choice as it was. */
+function RecordingOutput({ meetingId }: { meetingId: string }) {
+  const t = useT();
+  const [switching, setSwitching] = useState(false);
+  return (
+    <OutputPicker
+      disabled={switching}
+      onChange={(next, previous) => {
+        setSwitching(true);
+        void meetingsSwitchOutput(meetingId, next)
+          .catch(async (error) => {
+            await useMeetingsStore.getState().saveSetting("output", previous);
+            pushErrorToast(t("meetings.output.switchFailed", { error: String(error) }));
+          })
+          .finally(() => setSwitching(false));
+      }}
+    />
+  );
+}
+
 function RecordBar({ meetingId }: { meetingId: string }) {
   const t = useT();
   const recording = useMeetingsStore((s) => s.status?.recording ?? null);
@@ -368,6 +405,7 @@ function RecordBar({ meetingId }: { meetingId: string }) {
   const lag = useMeetingsStore((s) => s.lag);
   const detail = useMeetingsStore((s) => s.details[meetingId]);
   const transcribeOnStop = useMeetingsStore((s) => s.settings.transcribeOnStop);
+  const stopping = useMeetingsStore((s) => s.stopping === meetingId);
   const elapsed = useElapsed();
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -412,9 +450,14 @@ function RecordBar({ meetingId }: { meetingId: string }) {
           {paused ? <Play size={12} /> : <Pause size={12} />}
           {paused ? t("meetings.resume") : t("meetings.pause")}
         </button>
-        <button type="button" className={buttonClass({ variant: "secondary", size: "sm", className: "text-[var(--cf-danger)]" })} onClick={() => void useMeetingsStore.getState().stop(meetingId)}>
-          <Square size={11} fill="currentColor" />
-          {t("meetings.stop")}
+        <button
+          type="button"
+          disabled={stopping}
+          className={buttonClass({ variant: "secondary", size: "sm", className: "text-[var(--cf-danger)]" })}
+          onClick={() => void useMeetingsStore.getState().stop(meetingId)}
+        >
+          {stopping ? <Loader2 size={11} className="animate-spin" /> : <Square size={11} fill="currentColor" />}
+          {stopping ? t("meetings.stopping") : t("meetings.stop")}
         </button>
         <button type="button" className={ICON_BUTTON} aria-label={t("notes.moreActions")} onClick={(e) => setMenu({ x: e.clientX, y: e.clientY })}>
           <MoreHorizontal size={13} />
@@ -426,7 +469,12 @@ function RecordBar({ meetingId }: { meetingId: string }) {
           <RecordingMic meetingId={meetingId} />
           <MicCheck compact />
         </span>
-        {twoChannels && <MicCheck compact channel="system" />}
+        {twoChannels && (
+          <span className="flex shrink-0 items-center gap-2">
+            <RecordingOutput meetingId={meetingId} />
+            <MicCheck compact channel="system" />
+          </span>
+        )}
       </div>
       {liveMode && lines.length > 0 && (
         <div ref={list} className="max-h-[160px] overflow-y-auto px-3 py-1.5">

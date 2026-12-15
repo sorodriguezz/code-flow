@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Loader2, RotateCw } from "lucide-react";
+import { RotateCw } from "lucide-react";
+import { LoadingDots } from "../common/BouncingDots";
 import { TerminalPane } from "../terminal/TerminalPane";
 import { closeTerminal } from "../../lib/tauri/commands";
 import { onTerminalExit } from "../../lib/tauri/events";
@@ -114,7 +115,7 @@ export function SessionPane({
         </>
       ) : (
         <div className="flex flex-1 items-center justify-center text-[var(--cf-text-muted)]">
-          <Loader2 size={14} className="animate-spin" />
+          <LoadingDots />
         </div>
       )}
     </div>

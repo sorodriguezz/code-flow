@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type HTMLAttributes, type ReactNode } from "react";
 import { ListPlus, Loader2, MessageSquare, MessageSquarePlus, Phone, X } from "lucide-react";
+import { LoadingDots } from "../../common/BouncingDots";
 import { openTeamChatWindow, useTeamChatStore, teamChatBusy } from "../../../state/teamChatStore";
 import { showingTeamChat } from "../../../state/teamChatWindowStore";
 import { pushErrorToast } from "../../../state/toastStore";
@@ -146,7 +147,7 @@ export function TeamChatContent({ chatId, onClose, controls, grip, shown = true 
         {onClose && <button type="button" onClick={onClose} title={l("Cerrar", "Close")} aria-label={l("Cerrar chat del equipo", "Close team chat")} className={iconButtonClass({ size: "sm" })}><X className="h-4 w-4" /></button>}
       </div>
       {!state ? (
-        <div className="grid flex-1 place-items-center p-6 text-[12.5px] text-[var(--cf-text-muted)]">{loading ? <Loader2 className="h-5 w-5 animate-spin" /> : l("No se pudo abrir la conversación.", "The conversation could not be opened.")}</div>
+        <div className="grid flex-1 place-items-center p-6 text-[12.5px] text-[var(--cf-text-muted)]">{loading ? <LoadingDots /> : l("No se pudo abrir la conversación.", "The conversation could not be opened.")}</div>
       ) : (
         <>
           <div ref={scroll} className="min-h-0 flex-1 overflow-y-auto px-4 py-4">

@@ -66,6 +66,42 @@ pub struct McpProbe {
 pub struct ProbeTool {
     pub name: String,
     pub description: String,
+    /// What it takes, from its `inputSchema` — the required ones first — so a direct call
+    /// (`/mcp server tool key=value`) can be written without reading the server's docs.
+    pub params: Vec<ToolParam>,
+}
+
+/// One argument of a tool.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolParam {
+    pub name: String,
+    /// The JSON type it declares (`string`, `number`, `boolean`, `array`, `object`), or empty.
+    pub kind: String,
+    pub required: bool,
+    pub description: String,
+}
+
+/// A tool to run once the handshake is done — a direct call instead of a listing.
+#[derive(Debug, Clone)]
+pub struct ToolCall {
+    pub tool: String,
+    pub arguments: Value,
+}
+
+/// What a direct call returned.
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct McpCallResult {
+    /// The call reached the tool and it answered — even when it answered with an error of its own.
+    pub ok: bool,
+    /// The tool said it failed (`isError`), or the call never got to it (then `stage` says where).
+    pub is_error: bool,
+    pub stage: String,
+    pub error: String,
+    /// What it answered, as text: its text blocks, resources and structured content in order.
+    pub text: String,
+    pub elapsed_ms: u64,
 }
 
 /// A failure, and the stage it happened in.
@@ -79,27 +115,28 @@ fn fail(stage: &'static str, error: impl Into<String>) -> Failed {
     Failed { stage, error: error.into() }
 }
 
-/// What the handshake and the listing returned.
+/// What the handshake and the listing returned — or, for a direct call, the call's result.
 #[derive(Default)]
 struct Found {
     info: Value,
     tools: Vec<ProbeTool>,
+    called: Option<Value>,
 }
 
-/// Probes `server`, never longer than [`START_LIMIT`] + [`LIST_LIMIT`].
-pub async fn probe(server: &LiveServer) -> McpProbe {
-    let started = Instant::now();
-    let log: Arc<Mutex<VecDeque<String>>> = Arc::default();
-    let mut noise = 0usize;
+/// How long a tool may take to answer a direct call.
+const CALL_LIMIT: Duration = Duration::from_secs(120);
+
+/// Starts or reaches `server` and has the conversation: a listing, or `call`.
+async fn reach<'a>(server: &'a LiveServer, call: Option<&ToolCall>, log: Arc<Mutex<VecDeque<String>>>, noise: &mut usize) -> (Result<Found, Failed>, &'a str) {
     let mut transport = server.transport.as_str();
     let outcome = match server.transport.as_str() {
-        "stdio" => stdio(server, log.clone(), &mut noise).await,
-        "http" => match streamable(server).await {
+        "stdio" => stdio(server, call, log, noise).await,
+        "http" => match streamable(server, call).await {
             // A server of the older transport refuses the POST (404/405, or a 400 for a missing
             // session) or answers it with something that is not JSON-RPC: try it the old way
             // before calling it broken.
             Err(failed) if failed.stage == "start" || failed.error.starts_with("the answer is not JSON") => {
-                match legacy_sse(server).await {
+                match legacy_sse(server, call).await {
                     Ok(found) => {
                         transport = "sse";
                         Ok(found)
@@ -109,9 +146,70 @@ pub async fn probe(server: &LiveServer) -> McpProbe {
             }
             other => other,
         },
-        "sse" => legacy_sse(server).await,
+        "sse" => legacy_sse(server, call).await,
         other => Err(fail("start", format!("unknown transport: {other}"))),
     };
+    (outcome, transport)
+}
+
+/// Runs one tool of `server` with `arguments` and returns what it answered — `/mcp server tool …`
+/// in a chat, without a model in between. Never longer than [`START_LIMIT`] + [`CALL_LIMIT`].
+pub async fn call_tool(server: &LiveServer, tool: &str, arguments: Value) -> McpCallResult {
+    let started = Instant::now();
+    let log: Arc<Mutex<VecDeque<String>>> = Arc::default();
+    let mut noise = 0usize;
+    let call = ToolCall { tool: tool.to_string(), arguments };
+    let (outcome, _) = reach(server, Some(&call), log.clone(), &mut noise).await;
+    let secrets: Vec<&str> = server.env.iter().chain(server.headers.iter()).map(|(_, v)| v.as_str()).collect();
+    let mask = |text: &str| mask_secrets(text, &secrets);
+    let mut report = McpCallResult { elapsed_ms: started.elapsed().as_millis() as u64, ..Default::default() };
+    match outcome.and_then(|found| found.called.ok_or_else(|| fail("tools", "the server offers no tools"))) {
+        Ok(result) => {
+            report.ok = true;
+            report.is_error = result.get("isError").and_then(Value::as_bool).unwrap_or(false);
+            report.text = mask(&result_text(&result));
+        }
+        Err(failed) => {
+            report.is_error = true;
+            report.stage = failed.stage.to_string();
+            let tail: Vec<String> = log.lock().map(|lines| lines.iter().rev().take(5).rev().cloned().collect()).unwrap_or_default();
+            report.error = mask(&if tail.is_empty() { failed.error } else { format!("{}\n{}", failed.error, tail.join("\n")) });
+        }
+    }
+    report
+}
+
+/// A `tools/call` result as text: text blocks as they are, a resource by its text or its URI, an
+/// image or audio named, and the structured content (pretty JSON) when nothing else said anything.
+fn result_text(result: &Value) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for block in result.get("content").and_then(Value::as_array).into_iter().flatten() {
+        match block.get("type").and_then(Value::as_str).unwrap_or_default() {
+            "text" => parts.push(text(block, &["text"])),
+            "resource" => {
+                let body = text(block, &["resource", "text"]);
+                parts.push(if body.is_empty() { format!("[resource {}]", text(block, &["resource", "uri"])) } else { body });
+            }
+            "resource_link" => parts.push(format!("[{}]({})", text(block, &["name"]), text(block, &["uri"]))),
+            "image" => parts.push(format!("[image {}]", text(block, &["mimeType"]))),
+            "audio" => parts.push(format!("[audio {}]", text(block, &["mimeType"]))),
+            other => parts.push(format!("[{other}]")),
+        }
+    }
+    if parts.iter().all(|p| p.trim().is_empty()) {
+        if let Some(structured) = result.get("structuredContent") {
+            return serde_json::to_string_pretty(structured).unwrap_or_default();
+        }
+    }
+    parts.join("\n\n")
+}
+
+/// Probes `server`, never longer than [`START_LIMIT`] + [`LIST_LIMIT`].
+pub async fn probe(server: &LiveServer) -> McpProbe {
+    let started = Instant::now();
+    let log: Arc<Mutex<VecDeque<String>>> = Arc::default();
+    let mut noise = 0usize;
+    let (outcome, transport) = reach(server, None, log.clone(), &mut noise).await;
     let secrets: Vec<&str> = server.env.iter().chain(server.headers.iter()).map(|(_, v)| v.as_str()).collect();
     let mask = |text: &str| mask_secrets(text, &secrets);
     let mut report = McpProbe {
@@ -204,6 +302,7 @@ fn page_of(result: &Value) -> (Vec<ProbeTool>, Option<String>) {
                             .chars()
                             .take(200)
                             .collect(),
+                        params: params_of(tool.get("inputSchema")),
                     })
                 })
                 .collect()
@@ -213,6 +312,30 @@ fn page_of(result: &Value) -> (Vec<ProbeTool>, Option<String>) {
     (tools, next)
 }
 
+/// A tool's arguments from its JSON Schema: the required ones first, each with its type and the
+/// first line of its description.
+fn params_of(schema: Option<&Value>) -> Vec<ToolParam> {
+    let Some(schema) = schema else { return Vec::new() };
+    let required: Vec<&str> = schema.get("required").and_then(Value::as_array).map(|r| r.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    let mut params: Vec<ToolParam> = schema
+        .get("properties")
+        .and_then(Value::as_object)
+        .map(|props| {
+            props
+                .iter()
+                .map(|(name, prop)| ToolParam {
+                    name: name.clone(),
+                    kind: prop.get("type").and_then(Value::as_str).unwrap_or_default().to_string(),
+                    required: required.contains(&name.as_str()),
+                    description: prop.get("description").and_then(Value::as_str).unwrap_or_default().lines().next().unwrap_or_default().chars().take(120).collect(),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    params.sort_by_key(|p| !p.required);
+    params
+}
+
 /// Whether a server said it has tools at all. One without the capability is a working server with
 /// nothing to list — `tools/list` would be refused.
 fn offers_tools(info: &Value) -> bool {
@@ -220,7 +343,7 @@ fn offers_tools(info: &Value) -> bool {
 }
 
 /// The whole conversation, over any way of sending one message and awaiting the answer with `id`.
-async fn converse<F, Fut>(mut send: F) -> Result<Found, Failed>
+async fn converse<F, Fut>(call: Option<&ToolCall>, mut send: F) -> Result<Found, Failed>
 where
     F: FnMut(Value, Option<i64>, Duration, &'static str) -> Fut,
     Fut: std::future::Future<Output = Result<Option<Value>, Failed>>,
@@ -230,8 +353,16 @@ where
         .ok_or_else(|| fail("initialize", "the server did not answer the handshake"))?;
     let info = result_of(answer, "initialize")?;
     send(initialized(), None, LIST_LIMIT, "initialize").await?;
-    let mut found = Found { info, tools: Vec::new() };
+    let mut found = Found { info, tools: Vec::new(), called: None };
     if !offers_tools(&found.info) {
+        return Ok(found);
+    }
+    if let Some(call) = call {
+        let message = request(2, "tools/call", json!({"name": call.tool, "arguments": call.arguments}));
+        let answer = send(message, Some(2), CALL_LIMIT, "call")
+            .await?
+            .ok_or_else(|| fail("call", "the server did not answer tools/call"))?;
+        found.called = Some(result_of(answer, "call")?);
         return Ok(found);
     }
     let mut cursor: Option<String> = None;
@@ -254,7 +385,7 @@ where
 // stdio
 // ---------------------------------------------------------------------------------------------
 
-async fn stdio(server: &LiveServer, log: Arc<Mutex<VecDeque<String>>>, noise: &mut usize) -> Result<Found, Failed> {
+async fn stdio(server: &LiveServer, call: Option<&ToolCall>, log: Arc<Mutex<VecDeque<String>>>, noise: &mut usize) -> Result<Found, Failed> {
     if server.command.trim().is_empty() {
         return Err(fail("start", "no command to start"));
     }
@@ -300,7 +431,7 @@ async fn stdio(server: &LiveServer, log: Arc<Mutex<VecDeque<String>>>, noise: &m
         let stdin = &mut stdin;
         // The sender is re-borrowed per message; `converse` awaits each before the next.
         let stdin = Arc::new(tokio::sync::Mutex::new(stdin));
-        converse(move |message, want, limit, stage| {
+        converse(call, move |message, want, limit, stage| {
             let lines = lines.clone();
             let noise_count = noise_count.clone();
             let stdin = stdin.clone();
@@ -445,11 +576,11 @@ fn answer_in(value: Value, want: i64) -> Option<Value> {
 }
 
 /// Streamable HTTP: a POST per message, the session id carried from the handshake on.
-async fn streamable(server: &LiveServer) -> Result<Found, Failed> {
+async fn streamable(server: &LiveServer, call: Option<&ToolCall>) -> Result<Found, Failed> {
     let client = client()?;
     let session: Arc<Mutex<Option<String>>> = Arc::default();
     let negotiated: Arc<Mutex<Option<String>>> = Arc::default();
-    let found = converse(|message, want, limit, stage| {
+    let found = converse(call, |message, want, limit, stage| {
         let client = client.clone();
         let session = session.clone();
         let negotiated = negotiated.clone();
@@ -543,7 +674,7 @@ fn describe_send(error: &reqwest::Error) -> String {
 
 /// The 2024-11-05 transport: a GET stream names the endpoint to POST to, and the answers come back
 /// on the stream.
-async fn legacy_sse(server: &LiveServer) -> Result<Found, Failed> {
+async fn legacy_sse(server: &LiveServer, call: Option<&ToolCall>) -> Result<Found, Failed> {
     let client = client()?;
     let response = tokio::time::timeout(
         START_LIMIT,
@@ -606,7 +737,7 @@ async fn legacy_sse(server: &LiveServer) -> Result<Found, Failed> {
     }) {
         Err(failed) => Err(failed),
         Ok(endpoint) => {
-            converse(|message, want, limit, stage| {
+            converse(call, |message, want, limit, stage| {
                 let client = client.clone();
                 let events = events.clone();
                 let endpoint = endpoint.clone();
@@ -672,7 +803,7 @@ mod tests {
             "tools": [{"name": "search", "description": "Finds things.\nMore detail."}, {"name": "bare"}],
             "nextCursor": "p2"
         }));
-        assert_eq!(tools[0], ProbeTool { name: "search".into(), description: "Finds things.".into() });
+        assert_eq!((tools[0].name.as_str(), tools[0].description.as_str()), ("search", "Finds things."));
         assert_eq!(tools[1].description, "");
         assert_eq!(next.as_deref(), Some("p2"));
     }
@@ -733,5 +864,60 @@ sleep 30
         assert_eq!(report.stage, "initialize");
         assert!(report.error.contains("exited"), "{}", report.error);
         assert!(report.log.iter().any(|l| l.contains("missing API_KEY")), "{:?}", report.log);
+    }
+
+    #[test]
+    fn a_tools_params_come_from_its_schema_required_first() {
+        let params = params_of(Some(&json!({
+            "type": "object",
+            "properties": {"limit": {"type": "number"}, "query": {"type": "string", "description": "What to find.\nMore."}},
+            "required": ["query"]
+        })));
+        assert_eq!(params[0], ToolParam { name: "query".into(), kind: "string".into(), required: true, description: "What to find.".into() });
+        assert_eq!((params[1].name.as_str(), params[1].required), ("limit", false));
+        assert!(params_of(None).is_empty());
+    }
+
+    #[test]
+    fn a_call_result_reads_as_text() {
+        let result = json!({"content": [
+            {"type": "text", "text": "Two issues."},
+            {"type": "resource", "resource": {"uri": "jira://A-1", "text": "A-1 Broken login"}},
+            {"type": "image", "mimeType": "image/png", "data": "…"}
+        ]});
+        assert_eq!(result_text(&result), "Two issues.\n\nA-1 Broken login\n\n[image image/png]");
+        // Nothing but structured content: shown as JSON.
+        assert_eq!(result_text(&json!({"content": [], "structuredContent": {"n": 2}})), "{\n  \"n\": 2\n}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_tool_is_called_directly_and_its_error_is_reported_as_the_tools() {
+        let script = r#"
+read init
+echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"fake","version":"0.1"}}}'
+read note
+read call
+case "$call" in
+  *'"query":"login"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"A-1 Broken login"}]}}' ;;
+  *) echo '{"jsonrpc":"2.0","id":2,"result":{"isError":true,"content":[{"type":"text","text":"query is required"}]}}' ;;
+esac
+sleep 30
+"#;
+        let server = LiveServer {
+            name: "fake".into(),
+            transport: "stdio".into(),
+            command: "sh".into(),
+            args: vec!["-c".into(), script.into()],
+            env: vec![],
+            url: String::new(),
+            headers: vec![],
+        };
+        let found = call_tool(&server, "search", json!({"query": "login"})).await;
+        assert!(found.ok && !found.is_error, "{found:?}");
+        assert_eq!(found.text, "A-1 Broken login");
+        let refused = call_tool(&server, "search", json!({})).await;
+        assert!(refused.ok && refused.is_error, "{refused:?}");
+        assert_eq!(refused.text, "query is required");
     }
 }

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ago } from "../../lib/relativeAgo";
 import { createPortal } from "react-dom";
 import { History, Loader2, RotateCcw, Undo2, X } from "lucide-react";
+import { LoadingDots } from "../common/BouncingDots";
 import * as gitApi from "../../lib/tauri/gitCommands";
 import type { ReflogEntry, ReflogOp } from "../../lib/tauri/gitCommands";
 import { useRepoStore } from "../../state/repoStore";
@@ -112,7 +113,7 @@ export function ReflogModal({ onClose }: { onClose: () => void }) {
         <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
           {entries === null ? (
             <div className="flex h-24 items-center justify-center">
-              <Loader2 size={16} className="animate-spin text-[var(--cf-text-muted)]" />
+              <LoadingDots />
             </div>
           ) : (
             entries.map((entry) => (

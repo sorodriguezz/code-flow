@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowDown, ArrowUp, Check, ChevronsUpDown, MessageSquare, Palette, Pencil, Plus, Shapes, Trash2 } from "lucide-react";
+import { AppWindow, ArrowDown, ArrowUp, ArrowUpRight, Check, ChevronsUpDown, FolderGit2, MessageSquare, Palette, Pencil, Plus, Shapes, Trash2 } from "lucide-react";
 import { useWorkspaceStore } from "../../state/workspaceStore";
 import { useAiRunStore } from "../../state/aiRunStore";
 import { useT } from "../../state/languageStore";
@@ -16,6 +16,8 @@ import { fieldClass } from "../common/recipes";
 import { INITIALS_ICON, WORKSPACE_ICONS, WorkspaceGlyph } from "./WorkspaceGlyph";
 import { openWorkspaceChatIsland, workspaceChatIslands } from "../../lib/workspaceChatIslands";
 import { useWindowStore } from "../../state/windowStore";
+import { runAppCommand } from "../../lib/appCommandRun";
+import type { Project } from "../../types/domain";
 
 /** The workspaces with a model running in them right now — the dot on their row. */
 function useBusyWorkspaces(): Set<string> {
@@ -70,6 +72,8 @@ export function WorkspaceSwitcher({ collapsed = false }: { collapsed?: boolean }
   /** Repositories per workspace, read when the menu opens — the store only holds the ones whose
    *  workspace has been visited. */
   const [counts, setCounts] = useState<Record<string, number>>({});
+  /** The lists those counts came from — «Abrir repositorio en ventana» names them. */
+  const [listed, setListed] = useState<Record<string, Project[]>>({});
   /** The workspace being renamed in place, and the name being typed. */
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
   /** Where a row's right-click menu was opened, and for which workspace. */
@@ -115,9 +119,10 @@ export function WorkspaceSwitcher({ collapsed = false }: { collapsed?: boolean }
     });
     setOpen(true);
     // Read fresh each time it opens: a repository moved or added from another window since.
-    void Promise.all(
-      workspaces.map(async (ws) => [ws.id, (await listProjects(ws.id).catch(() => [])).length] as const),
-    ).then((pairs) => setCounts(Object.fromEntries(pairs)));
+    void Promise.all(workspaces.map(async (ws) => [ws.id, await listProjects(ws.id).catch(() => [])] as const)).then((pairs) => {
+      setListed(Object.fromEntries(pairs));
+      setCounts(Object.fromEntries(pairs.map(([id, list]) => [id, list.length])));
+    });
   };
 
   const toggle = () => {
@@ -164,6 +169,32 @@ export function WorkspaceSwitcher({ collapsed = false }: { collapsed?: boolean }
    * is. Delete keeps Settings' two rules — never the last one, never one still holding repositories
    * — and says which applies instead of hiding the entry.
    */
+  /**
+   * «Abrir repositorio en ventana ›»: any of this workspace's repositories in a window of its own,
+   * without moving this window off the workspace it is on — the same as `:repo <name> isle`. One
+   * already in its window says so and brings it forward.
+   */
+  const repoWindowItem = (id: string): MenuItem => {
+    const repos = projectsByWorkspace[id] ?? listed[id] ?? [];
+    if (repos.length === 0) return { label: t("sidebar.wsRepoWindowEmpty"), icon: AppWindow, disabled: true, onClick: () => {} };
+    return {
+      label: t("sidebar.wsRepoWindow"),
+      icon: AppWindow,
+      onClick: () => {},
+      children: repos.map((project) => {
+        const inWindow = satellites.some((s) => s.kind === "repo" && s.ref_id === project.id);
+        return {
+          label: inWindow ? t("sidebar.wsRepoWindowOpen", { name: project.name }) : project.name,
+          icon: inWindow ? ArrowUpRight : FolderGit2,
+          onClick: () => {
+            dismiss();
+            void runAppCommand({ kind: "repo", projectId: project.id, workspaceId: id, isle: true });
+          },
+        };
+      }),
+    };
+  };
+
   const rowMenuItems = (id: string): MenuItem[] => {
     const ws = workspaces.find((item) => item.id === id);
     if (!ws) return [];
@@ -183,6 +214,7 @@ export function WorkspaceSwitcher({ collapsed = false }: { collapsed?: boolean }
           });
         },
       },
+      repoWindowItem(id),
       {
         label: t("sidebar.wsRename"),
         icon: Pencil,

@@ -2549,7 +2549,7 @@ function SidebarFoot({ collapsed }: { collapsed: boolean }) {
       // The glyph the running-services badge in the status bar wears, so the two read as one thing.
       icon: <CirclePlay size={17} />,
       label: t("services.title"),
-      tip: t("services.toggle"),
+      tip: hint("shell.services", t("services.toggle")),
       running: servicesRunning,
     },
   ];

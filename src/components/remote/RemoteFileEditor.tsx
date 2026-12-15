@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import Editor from "@monaco-editor/react";
-import { FileCode2, Loader2 } from "lucide-react";
+import { FileCode2 } from "lucide-react";
+import { LoadingDots } from "../common/BouncingDots";
 import { ApiModal, GhostButton, PrimaryButton } from "../api/ApiModal";
 import { OVERFLOW_SAFE_OPTIONS } from "../../lib/monacoSetup";
 import { languageForPath } from "../../lib/monacoLanguage";
@@ -131,7 +132,7 @@ export function RemoteFileEditor({
         <div className="h-full overflow-hidden rounded-md border border-[var(--cf-border)]">
           {text === null ? (
             <div className="flex h-full items-center justify-center">
-              <Loader2 size={16} className="animate-spin text-[var(--cf-text-muted)]" />
+              <LoadingDots />
             </div>
           ) : (
             <Editor

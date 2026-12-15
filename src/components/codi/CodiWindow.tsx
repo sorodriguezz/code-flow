@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { dragWindowFromPress } from "../../lib/windowDrag";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { ChevronsDownUp, ChevronsUpDown, CornerDownLeft, X } from "lucide-react";
 import { ThinkingOrb } from "../common/ThinkingOrb";
@@ -191,7 +192,7 @@ function CodiStrip({ expanded, onToggle }: { expanded: boolean; onToggle: () => 
       onMouseDown={(event) => {
         if (event.button !== 0 || event.target !== event.currentTarget) return;
         event.preventDefault();
-        void getCurrentWindow().startDragging();
+        dragWindowFromPress(event.nativeEvent);
       }}
       className="flex h-8 shrink-0 cursor-default select-none items-center gap-2 pl-3.5 pr-1.5"
     >

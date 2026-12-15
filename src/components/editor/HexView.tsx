@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
+import { LoadingDots } from "../common/BouncingDots";
 import { readFileBytes } from "../../lib/tauri/commands";
 import { hexDump } from "../../lib/hexDump";
 import { formatBytes } from "../../state/systemLoadStore";
@@ -45,7 +46,7 @@ export function HexView({ repoPath, path }: { repoPath: string; path: string }) 
   if (total === null) {
     return (
       <div className="flex h-full items-center justify-center">
-        <Loader2 size={16} className="animate-spin text-[var(--cf-text-muted)]" />
+        <LoadingDots />
       </div>
     );
   }

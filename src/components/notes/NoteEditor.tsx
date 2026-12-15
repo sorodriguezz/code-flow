@@ -27,6 +27,7 @@ import {
   Trash2,
   X,
   History as HistoryIcon,
+  Share2,
 } from "lucide-react";
 import { ContextMenu, type MenuItem } from "../common/ContextMenu";
 import { NotePreview } from "./NotePreview";
@@ -461,9 +462,15 @@ export function NoteEditor() {
                     onClick: () => askInWorkspaceChat(note.workspace_id, askAboutNote(t("chat.askNote"), note.title)),
                   },
                   {
+                    // A file a teammate imports: the note and its meetings' transcripts, nothing else.
+                    label: t("notes.share.action"),
+                    icon: Share2,
+                    separated: true,
+                    onClick: () => void import("../../lib/notes/noteShare").then((m) => m.shareNotes([note.id])),
+                  },
+                  {
                     label: t("notes.exportMarkdown"),
                     icon: Download,
-                    separated: true,
                     onClick: () => exportAs("md"),
                   },
                   {

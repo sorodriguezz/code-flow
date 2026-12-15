@@ -29,6 +29,7 @@ import { openWorkspaceChat, startPanelChatWith } from "../../lib/aiPanelNav";
 import { SYSTEM_ACCOUNT, resolveAccount } from "../../lib/aiAccounts";
 import { providerCapabilities } from "../../lib/aiProviders";
 import { estimateTokens } from "../../lib/contextWindow";
+import { sinceEngineCompaction } from "../../lib/engineCompaction";
 import { useEffortSupported } from "../../lib/useEffortSupport";
 import { workspaceChatSnapshot, type ChatAttachment, type ContextReset, type WorkspaceChatSnapshot } from "../../lib/tauri/chatCommands";
 import { resendableFiles } from "../../lib/resendableFiles";
@@ -102,6 +103,8 @@ export function WorkspaceChat({
     });
   const cancelling = useAiRunStore((s) => (session.runId ? (s.cancelling[session.runId] ?? false) : false));
   const projects = useWorkspaceStore((s) => s.projectsByWorkspace[workspaceId] ?? NO_PROJECTS);
+  /** Where `!` and the repository commands can run: every repository of the workspace (`/repo` picks). */
+  const shellRepos = useMemo(() => projects.map((p) => ({ id: p.id, name: p.name, path: p.local_path })), [projects]);
   const repoCount = projects.length;
   const activeProjectId = useWorkspaceStore((s) => s.activeProjectId);
 
@@ -271,16 +274,16 @@ export function WorkspaceChat({
     // On a compacted thread the turns the summary stands for are not sent again: the summary is,
     // in their place — counting them reported a context the compaction had already got rid of.
     const summarised = compactedThrough !== null && compactedThrough >= startsAt;
-    const counted = [
-      summarised ? compactedSummary : "",
-      ...session.messages.filter((m) => m.turn >= startsAt && (!summarised || m.turn > compactedThrough)).map((m) => m.content),
-    ]
+    const sent = session.messages.filter((m) => m.turn >= startsAt && (!summarised || m.turn > compactedThrough));
+    // Past Claude's own compaction, what it kept and the turns after — its session holds no more.
+    const engine = sinceEngineCompaction(sent, !!session.engineSessionId);
+    const counted = [engine.messages !== sent ? "" : summarised ? compactedSummary : "", ...engine.messages.map((m) => m.content)]
       .filter(Boolean)
       .join("\n\n");
     const window = meterModel ? (windowByModel[meterModel] ?? null) : null;
     const resumes = providerCapabilities(session.provider || provider).resumesSessions && Boolean(session.engineSessionId) && !waiting;
     const measured = waiting ? null : session.contextTokens;
-    const estimated = estimateTokens(counted);
+    const estimated = engine.base + estimateTokens(counted);
     return {
       // An earlier turn's figure is a floor once the thread has talked on: see `ChatView`.
       tokens: measured === null ? estimated : session.contextStale ? Math.max(measured, estimated) : measured,
@@ -296,9 +299,10 @@ export function WorkspaceChat({
       summary: summarised ? compactedSummary : "",
       compacting,
       sentKey: conversationId,
-      // The app's own compaction, which works on any engine, and not the word `/compact` sent as a
-      // question — this chat replays its prefix rather than resuming a CLI session, so that word
-      // reached the model and was answered as the question it looked like.
+      // The app's own compaction, which works on any engine, and not the word `/compact` sent to the
+      // CLI: the app keeps the record of what this chat carries (its summary, its resets), and a
+      // compaction made inside the CLI's session would leave that record describing a history the
+      // session no longer holds.
       onCompact: session.persisted ? () => void useWorkspaceChatStore.getState().compact(conversationId) : undefined,
       onUncompact: () => void useWorkspaceChatStore.getState().uncompact(conversationId),
     };
@@ -709,6 +713,7 @@ export function WorkspaceChat({
           mention={mention}
           staged={staged}
           pinProjects={projects}
+          repos={shellRepos}
           editing={editing}
           queueKey={queueKey}
           ops={composerOps}

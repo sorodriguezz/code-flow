@@ -84,6 +84,8 @@ import { chatTabKey, wsChatTabKey } from "./state/aiPanelStore";
 const ApiView = lazy(() => import("./components/api/ApiView").then((m) => ({ default: m.ApiView })));
 const AgentsView = lazy(() => import("./components/crew/CrewView").then((m) => ({ default: m.CrewView })));
 const StoriesView = lazy(() => import("./components/stories/StoriesView").then((m) => ({ default: m.StoriesView })));
+// Where a meeting started on this island gets ready to record (`meetingSetupState`).
+const MeetingSetupHost = lazy(() => import("./components/notes/meetings/MeetingSetup").then((m) => ({ default: m.MeetingSetupHost })));
 const RemoteView = lazy(() => import("./components/remote/RemoteView").then((m) => ({ default: m.RemoteView })));
 const NotesView = lazy(() => import("./components/notes/NotesView").then((m) => ({ default: m.NotesView })));
 const VaultView = lazy(() => import("./components/vault/VaultView").then((m) => ({ default: m.VaultView })));
@@ -302,6 +304,36 @@ function AppWindow({ refId }: { refId: string }) {
   /** The main window's rail asked this island to come back (its corner button on the app). */
   useEffect(() => listenForReturnRequests(), []);
 
+  /** `:notes isle TRANSPORTE` with this island already open: it turns to that workspace, as its own
+   *  title-bar picker would. */
+  useEffect(
+    () =>
+      onWindowMessage((message) => {
+        if (message.kind !== "island-workspace" || message.to !== WINDOW.label) return;
+        const store = useWorkspaceStore.getState();
+        if (store.activeWorkspaceId !== message.workspaceId) store.setActiveWorkspace(message.workspaceId);
+      }),
+    [],
+  );
+
+  /** A `:` verb for this app (`:notes open Diario`): this window holds the app's stores, so it is
+   *  the one that runs it. */
+  useEffect(
+    () =>
+      onWindowMessage((message) => {
+        if (message.kind !== "app-verb" || message.to !== WINDOW.label) return;
+        void import("./lib/appVerbs").then((m) => m.runAppVerb(message.call));
+      }),
+    [],
+  );
+
+  /** Up and on a workspace: a verb typed together with `isle` (`:notes isle open Diario`) waits in
+   *  the main window for this before it is sent. */
+  const ready = workspaceId !== null && workspaceId !== "";
+  useEffect(() => {
+    if (ready) void sendTo(MAIN_LABEL, { kind: "app-verb-ready", to: MAIN_LABEL, refId });
+  }, [ready, refId]);
+
   useEffect(() => {
     if (refId !== "diagrams") return;
     return onWindowMessage((message) => {
@@ -374,6 +406,11 @@ function AppWindow({ refId }: { refId: string }) {
   return (
     <ErrorBoundary resetKey={refId}>
       <Suspense fallback={<ViewSkeleton />}>{entry.render()}</Suspense>
+      {refId === "notes" && (
+        <Suspense fallback={null}>
+          <MeetingSetupHost />
+        </Suspense>
+      )}
     </ErrorBoundary>
   );
 }

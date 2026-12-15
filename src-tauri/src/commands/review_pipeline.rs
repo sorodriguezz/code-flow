@@ -1297,7 +1297,7 @@ mod pipeline_tests {
             if !success {
                 return Err(format!("script failed: {}", stderr.trim()));
             }
-            Ok(AiRun { text: stdout.to_string(), session_id: None, model: Some("script-1".into()), usage: None, context_tokens: None })
+            Ok(AiRun { text: stdout.to_string(), session_id: None, model: Some("script-1".into()), usage: None, context_tokens: None, compaction: None })
         }
     }
 

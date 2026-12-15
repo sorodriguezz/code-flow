@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, Loader2, MonitorOff } from "lucide-react";
+import { AlertTriangle, MonitorOff } from "lucide-react";
+import { LoadingDots } from "../common/BouncingDots";
 import RFB from "@novnc/novnc";
 import { useT } from "../../state/languageStore";
 import { vncCredentials, vncMissingCredential } from "../../lib/remote/vncAuth";
@@ -199,7 +200,7 @@ export function VncCanvas({
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[var(--cf-surface)]/90 p-6 text-center">
           {state === "connecting" ? (
             <>
-              <Loader2 size={20} className="animate-spin text-[var(--cf-text-muted)]" />
+              <LoadingDots />
               <p className="text-[12px] text-[var(--cf-text-muted)]">{t("remote.vncConnecting")}</p>
             </>
           ) : (

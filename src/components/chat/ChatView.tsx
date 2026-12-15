@@ -19,6 +19,7 @@ import { useContinueThreadStore } from "../../state/continueThreadStore";
 import { chatQueueKey, useChatQueue, useChatQueueHold } from "../../state/chatQueueStore";
 import type { ComposerQueue } from "./QueuedMessages";
 import { estimateTokens } from "../../lib/contextWindow";
+import { sinceEngineCompaction } from "../../lib/engineCompaction";
 import { appendQuote, passageForNewChat } from "../../lib/quoteSelection";
 import { providerCapabilities } from "../../lib/aiProviders";
 import { useLayoutStore } from "../../state/layoutStore";
@@ -433,7 +434,12 @@ export function ChatView() {
 
     const cut = conversation.compactedThroughTurn;
     const summary = conversation.compactedSummary ?? "";
-    const replayed = cut === null ? session.messages : session.messages.filter((m) => m.turn > cut);
+    const sent = cut === null ? session.messages : session.messages.filter((m) => m.turn > cut);
+    // Past Claude's own compaction, what it kept and the turns after — its session holds no more,
+    // and the app's own summary from before it is inside what it kept.
+    const engine = sinceEngineCompaction(sent, !!session.sessionId);
+    const replayed = engine.messages;
+    const engineCut = engine.messages !== sent;
     /**
      * The row keeps the last measurement there has ever been, and the session knows whether the
      * *last turn* produced one — see `ConversationSession.contextTokens`. Preferring the live
@@ -444,7 +450,7 @@ export function ChatView() {
     const row = conversation.contextTokens ?? null;
     const measured = live ?? row;
     const stale = live === null && row !== null;
-    const estimated = estimateTokens([summary, ...replayed.map((m) => m.content)].filter(Boolean).join("\n\n"));
+    const estimated = engine.base + estimateTokens([engineCut ? "" : summary, ...replayed.map((m) => m.content)].filter(Boolean).join("\n\n"));
     const window = windowByModel[model] ?? null;
     // Both halves, because either one alone is wrong: a provider that cannot resume never has a
     // token, and a provider that can may still be starting fresh — which is exactly the state a
@@ -731,6 +737,10 @@ export function ChatView() {
           break;
         case "export":
           void exportTranscript();
+          break;
+        case "clear":
+          // The app's `/clear`, not Claude's: the CLI's reset its session behind the app's back.
+          if (activeId) void useConversationStore.getState().clearContext(activeId);
           break;
         case "compact":
           // The same action the meter's button runs, plus the one thing the button cannot offer:

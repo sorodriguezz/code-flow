@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { CircleX, LoaderCircle, RefreshCw } from "lucide-react";
+import { CircleX, RefreshCw } from "lucide-react";
+import { LoadingDots } from "../common/BouncingDots";
 import { iconButtonClass } from "../common/Button";
 import { Tooltip } from "../common/Tooltip";
 import { flowsFailedRuns, type FlowRunRow } from "../../lib/tauri/flowsCommands";
@@ -68,7 +69,7 @@ export function FailuresView() {
         {error ? (
           <p className="text-[12.5px] text-[var(--cf-danger)]">{error}</p>
         ) : !runs ? (
-          <LoaderCircle size={16} className="animate-spin text-[var(--cf-text-muted)]" />
+          <LoadingDots />
         ) : runs.length === 0 ? (
           <p className="text-[12.5px] text-[var(--cf-text-muted)]">{t("flows.failures.none")}</p>
         ) : (

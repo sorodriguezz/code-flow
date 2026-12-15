@@ -146,6 +146,10 @@ pub struct ChatReply {
     /// this is the turn's own, and without it the meter could only ever read the row, so it stayed
     /// on whatever the last measured turn had said.
     context_tokens: Option<i64>,
+    /// Claude compacted its own session in this turn (`/compact`, or because it filled): the
+    /// transcript draws the mark, and `context_tokens` is what it kept.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    engine_compaction: Option<crate::ai::EngineCompaction>,
     /// The memory a workspace chat's "recuerda que…" saved, and what saving it did — as the
     /// repository chat's reply says them (`claude_cmd::ChatResponse`).
     learned_memory: Option<String>,
@@ -857,6 +861,7 @@ fn stopped_row(turn: InflightTurn) -> ChatMessageRow {
         trace: None,
         outputs: None,
         created_at: String::new(),
+        engine_compaction: None,
     }
 }
 
@@ -1855,6 +1860,7 @@ pub async fn chat_send(
                 // A question writes nothing; only the answer can.
                 outputs: None,
                 created_at: String::new(),
+                engine_compaction: None,
             },
         )
         .map_err(|e| e.to_string())?;
@@ -2678,6 +2684,7 @@ pub async fn chat_send(
                         // the user is entitled to whatever that was.
                         outputs: produced(),
                         created_at: String::new(),
+                        engine_compaction: None,
                     },
                 );
                 // A turn that failed halfway may have changed files all the same.
@@ -2740,6 +2747,7 @@ pub async fn chat_send(
             trace: trace_json.clone(),
             outputs: produced(),
             created_at: String::new(),
+            engine_compaction: run.compaction.as_ref().and_then(|c| serde_json::to_string(c).ok()),
         };
         match chat_queries::append_message(&conn, &row) {
             Ok(()) => {
@@ -2830,6 +2838,15 @@ pub async fn chat_send(
                     // standing rather than emptying the gauge.
                     run.context_tokens,
                 );
+                // The engine compacted and did not say how much it kept: the figure from before is
+                // the session it threw away, and leaving it standing would have the meter (and the
+                // 80 % check before the next turn) compact a session that is already small.
+                if run.compaction.is_some() && run.context_tokens.is_none() {
+                    let _ = conn.execute(
+                        "UPDATE chat_conversations SET context_tokens = NULL WHERE id = ?1",
+                        rusqlite::params![conversation_id],
+                    );
+                }
                 let created_at = chat_queries::list_messages(&conn, &conversation_id, false)
                     .ok()
                     .and_then(|rows| {
@@ -2875,6 +2892,7 @@ pub async fn chat_send(
         outputs: produced_paths,
         checkpoints: turn_checkpoints,
         context_tokens: run.context_tokens,
+        engine_compaction: run.compaction.clone(),
         learned_memory,
         learned_outcome,
         context: context_sources,
@@ -2927,6 +2945,7 @@ async fn flow_turn(
                 trace: None,
                 outputs: None,
                 created_at: String::new(),
+                engine_compaction: None,
             },
         )
         .map_err(|e| e.to_string())?;
@@ -2976,6 +2995,7 @@ async fn flow_turn(
                     trace: None,
                     outputs: None,
                     created_at: String::new(),
+                    engine_compaction: None,
                 },
             );
             return Err(error);
@@ -2998,6 +3018,7 @@ async fn flow_turn(
             trace: None,
             outputs: None,
             created_at: String::new(),
+            engine_compaction: None,
         },
     )
     .map_err(|e| e.to_string())?;
@@ -3019,6 +3040,7 @@ async fn flow_turn(
         response_time_ms,
         message_id: assistant_message_id,
         compacted: false,
+        engine_compaction: None,
         outputs: Vec::new(),
         checkpoints: None,
         // A flow is no model with a window to fill.
@@ -3307,8 +3329,8 @@ fn conversation_config(
 /// trigger that fires when the summarising turn can no longer fit either — a limit that only
 /// announces itself once it is too late to do anything about it.
 ///
-/// Above [`CONTEXT_FULL_AT`] in the frontend meter, deliberately: by the time the ring is red the
-/// user has been warned, and this is the backstop for when they did not act on it.
+/// Below the frontend meter's `CONTEXT_FULL_AT` (85 %), deliberately: the compaction has to happen
+/// while the summarising turn still fits, so it runs before the ring turns red rather than after.
 const AUTO_COMPACT_AT: f64 = 0.8;
 
 /// Whether a turn may compact its conversation before running. **Unset means on.**
@@ -3351,6 +3373,10 @@ async fn auto_compact_if_full(
     run_id: Option<&str>,
 ) -> bool {
     let resuming = session_id.is_some() && config.engine.resumes_sessions();
+    // A live session of a CLI that compacts by itself is that CLI's to compact (see `compacts_itself`).
+    if resuming && compacts_itself(config.engine.id()) {
+        return false;
+    }
 
     let full = {
         let Ok(conn) = db.0.lock() else { return false };
@@ -3392,6 +3418,20 @@ async fn auto_compact_if_full(
     }
 }
 
+/// Engines whose CLI compacts a resumed session by itself when it fills, and says nothing about it
+/// — Codex, OpenCode and agy. While their session is alive the CLI is the one that compacts: this
+/// app sees only the transcript on disk, which keeps growing after the CLI has already summarised
+/// its session, so measuring that would compact a second time (one more paid turn, a summary of a
+/// summary, and the CLI's own compaction thrown away with its session). The app still compacts
+/// whenever it builds the history itself — a fresh session, a branch, another engine — and `/compact`
+/// and the meter's button still compact on request.
+///
+/// Claude also compacts itself, but it reports how full its session is: measured, the app's 80 %
+/// comes first between turns, and Claude's own stays as the net for a turn that fills up midway.
+pub(crate) fn compacts_itself(engine: &str) -> bool {
+    matches!(engine, "codex" | "opencode" | "gemini")
+}
+
 /// Whether this conversation is close enough to a limit that the next turn should summarise it.
 ///
 /// Split from [`auto_compact_if_full`] so the decision can be tested without an engine: everything
@@ -3406,7 +3446,11 @@ async fn auto_compact_if_full(
 /// question which genuinely begins with `/` — a bare absolute path — goes without the style rules
 /// for that one turn.
 pub(crate) fn is_cli_command(asked: &str) -> bool {
-    asked.trim_start().starts_with('/')
+    // The first word is the command's name: `/compact`, `/mi-comando`, `/plugin:review`. One with a
+    // second `/` or a dot in it is a path (`/Users/ana/app.ts falla`), which is a question.
+    let first = asked.trim_start().split_whitespace().next().unwrap_or_default();
+    let Some(name) = first.strip_prefix('/') else { return false };
+    !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ':'))
 }
 
 fn needs_compacting(
@@ -4781,6 +4825,7 @@ mod tests {
             trace: None,
             outputs: None,
             created_at: String::new(),
+            engine_compaction: None,
         };
         chat_queries::append_message(&conn, &row("a1", 1, true)).unwrap();
         assert!(failed_turn_changes(&conn, &conv.id, None).unwrap().is_none(), "a cancelled turn that changed nothing");
@@ -4841,6 +4886,7 @@ mod tests {
                 trace: None,
             outputs: None,
                 created_at: String::new(),
+                engine_compaction: None,
             },
         )
         .unwrap();
@@ -5019,6 +5065,7 @@ mod tests {
                 trace: None,
             outputs: None,
                 created_at: String::new(),
+                engine_compaction: None,
             },
         )
         .unwrap();
@@ -5201,6 +5248,14 @@ mod tests {
     /// What this guards is the decoration in `chat_send`: the style rules and the workspace's live
     /// block turned `/compact` into prose beginning with that word, and the model answered it as a
     /// question instead of the CLI running it.
+    /// While their session lives, Codex, OpenCode and agy compact it themselves; the app does not
+    /// measure it a second time. Claude reports its fill, and the rest have no compaction of their own.
+    #[test]
+    fn the_clis_that_compact_their_own_session_are_left_to_it() {
+        assert!(compacts_itself("codex") && compacts_itself("opencode") && compacts_itself("gemini"));
+        assert!(!compacts_itself("claude") && !compacts_itself("grok") && !compacts_itself("cline"));
+    }
+
     #[test]
     fn a_slash_command_is_recognised_whatever_follows_it() {
         assert!(is_cli_command("/compact"));
@@ -5208,6 +5263,11 @@ mod tests {
         assert!(is_cli_command("/compact guarda las decisiones de la API"));
         assert!(is_cli_command("  /clear"));
         assert!(is_cli_command("/mi-comando-propio"));
+        assert!(is_cli_command("/plugin:review 123"));
+        // A path is a question, and gets the rules and the context like any other.
+        assert!(!is_cli_command("/Users/ana/app.ts falla al compilar"));
+        assert!(!is_cli_command("/etc/hosts tiene algo raro"));
+        assert!(!is_cli_command("/"));
         // A question *about* a command is a question.
         assert!(!is_cli_command("¿qué hace /compact?"));
         assert!(!is_cli_command("explica el compact"));

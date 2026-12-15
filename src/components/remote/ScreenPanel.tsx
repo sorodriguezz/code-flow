@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, ExternalLink, Loader2, Monitor, RefreshCw, ShieldCheck } from "lucide-react";
+import { AlertTriangle, ExternalLink, Monitor, RefreshCw, ShieldCheck } from "lucide-react";
+import { LoadingDots } from "../common/BouncingDots";
 import { Pill } from "./remoteChrome";
 import { VncCanvas } from "./VncCanvas";
 import { useRemoteStore, type RemoteScreenTab } from "../../state/remoteStore";
@@ -55,7 +56,7 @@ export function ScreenPanel({ tab }: { tab: RemoteScreenTab }) {
   if (tab.opening) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-2 text-[var(--cf-text-muted)]">
-        <Loader2 size={20} className="animate-spin" />
+        <LoadingDots />
         <p className="text-[12px]">{t("remote.screenOpening")}</p>
       </div>
     );
@@ -131,7 +132,7 @@ export function ScreenPanel({ tab }: { tab: RemoteScreenTab }) {
             />
           ) : (
             <div className="flex h-full items-center justify-center bg-black">
-              <Loader2 size={20} className="animate-spin text-[var(--cf-text-muted)]" />
+              <LoadingDots />
             </div>
           )}
         </div>

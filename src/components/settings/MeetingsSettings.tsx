@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { Check, FolderOpen, Gauge, Mic, Trash2 } from "lucide-react";
+import { Check, ChevronRight, FolderOpen, Gauge, Mic, Trash2 } from "lucide-react";
+import { MeetingsPrepare } from "./MeetingsPrepare";
 import { Select } from "../common/Select";
 import { Segmented } from "../common/Segmented";
 import { Button } from "../common/Button";
@@ -44,6 +45,8 @@ export function MeetingsSettings() {
   const settings = useMeetingsStore((s) => s.settings);
   const downloads = useMeetingsStore((s) => s.downloads);
   const save = useMeetingsStore((s) => s.saveSetting);
+  // Everything below «Preparar todo» is for whoever wants to tune it: folded until asked for.
+  const [advanced, setAdvanced] = useState(false);
 
   useEffect(() => {
     ensureMeetingEvents();
@@ -63,6 +66,18 @@ export function MeetingsSettings() {
 
   return (
     <div className="flex flex-col">
+      <MeetingsPrepare />
+      <button
+        type="button"
+        aria-expanded={advanced}
+        onClick={() => setAdvanced(!advanced)}
+        className="mb-2 flex items-center gap-1.5 self-start rounded-md px-1 py-0.5 text-[12.5px] font-semibold text-[var(--cf-text-muted)] hover:text-[var(--cf-text)]"
+      >
+        <ChevronRight size={13} className={`transition-transform ${advanced ? "rotate-90" : ""}`} />
+        {t("meetings.prepare.advanced")}
+      </button>
+      {advanced && (
+      <div className="flex flex-col">
       <PaneBlock title={t("meetings.settings.transcription")} hint={t("meetings.settings.transcriptionHint")}>
         <div className="flex flex-col gap-3">
           <div className="self-start">
@@ -256,6 +271,8 @@ export function MeetingsSettings() {
           </label>
         </div>
       </PaneBlock>
+      </div>
+      )}
     </div>
   );
 }
@@ -292,7 +309,7 @@ function VocabularyField() {
   );
 }
 
-function CloudFields() {
+export function CloudFields() {
   const t = useT();
   const settings = useMeetingsStore((s) => s.settings);
   const hasKey = useMeetingsStore((s) => s.status?.cloudKey ?? false);

@@ -944,7 +944,7 @@ fn finish(engine: &dyn AiEngine, result: &Value, translator: Translator, session
     if crate::ai::refusal_reply(&text, generated) {
         return Err(format!("{QUOTA_MARKER}{text}"));
     }
-    Ok(AiRun { text, session_id: Some(session), model, usage: usage.filter(|u| !u.is_empty()), context_tokens: translator.context_used })
+    Ok(AiRun { text, session_id: Some(session), model, usage: usage.filter(|u| !u.is_empty()), context_tokens: translator.context_used, compaction: None })
 }
 
 /// A failed `session/prompt` as the error the chat shows — a quota refusal marked as one.

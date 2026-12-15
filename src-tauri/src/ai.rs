@@ -811,6 +811,22 @@ pub struct AiRun {
     /// all of them but Claude. Those conversations fall back to the estimate, and the meter says
     /// which of the two it is showing rather than presenting one as the other.
     pub context_tokens: Option<i64>,
+    /// The engine compacted its own session during this run (Claude's `compact_boundary`: a
+    /// `/compact`, or its automatic one when the context filled) — the last time it did. The app
+    /// files it with the turn so its meter and its own compaction start from there instead of
+    /// counting a history the session no longer holds.
+    pub compaction: Option<EngineCompaction>,
+}
+
+/// A compaction the engine made of its own session, as it reported it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineCompaction {
+    /// `manual` (a `/compact`) or `auto` (the context filled), as the engine says it.
+    pub trigger: String,
+    /// The context before and after, when the engine says.
+    pub pre_tokens: Option<i64>,
+    pub post_tokens: Option<i64>,
 }
 
 /// One finished run's own account of what it spent.
@@ -1483,6 +1499,9 @@ pub mod task {
     pub const NOTEBOOK: &str = "notebook";
     /// A conversation named after its first question — see [`super::chat_title`].
     pub const CHAT_TITLE: &str = "chat-title";
+    /// `/btw`: a question asked on the side of a conversation, answered apart from it — see
+    /// [`super::side_question`].
+    pub const SIDE_QUESTION: &str = "side-question";
     /// A hybrid task's local execution — see [`crate::hybrid`] — recorded at no cost under the
     /// `local-exec` provider. Its plan and review are chain turns like any other and count as chat;
     /// the run itself keeps what each of those spent, for the summary it ends with.
@@ -6525,6 +6544,42 @@ pub async fn chat_title(engine: &dyn AiEngine, binary: &str, model: &str, questi
     inv.task = task::CHAT_TITLE;
     inv.text_only = true;
     Ok(run(engine, binary, inv).await?.text)
+}
+
+/// How much of a conversation a side question carries: its end, which is what the question is
+/// about. A long chat's start is history the question rarely needs.
+const MAX_SIDE_CONTEXT_CHARS: usize = 24_000;
+
+/// What `/btw` is told. Text only: a side question is answered from what the conversation already
+/// holds, and must not set off work of its own next to the turn that may be running.
+const SIDE_QUESTION_PROMPT: &str = "Eres el mismo asistente de la conversación que recibes por la entrada \
+    estándar, y te hacen una pregunta al margen («by the way») mientras la conversación sigue su curso.\n\n\
+    Reglas:\n\
+    - Responde solo la pregunta al margen, en el idioma en que está escrita, breve y directo.\n\
+    - Usa la conversación como contexto; no la continúes, no retomes su tarea y no repitas lo que ya se dijo.\n\
+    - No tienes herramientas en esta respuesta: si la pregunta necesita leer archivos o ejecutar algo, dilo en una línea.\n\
+    - Markdown simple si ayuda; sin preámbulos.";
+
+/// `/btw`: a question on the side of a conversation, answered apart from it. Nothing is written to
+/// the conversation and no engine session is resumed or started for it — the turn that may be
+/// running goes on untouched. `context` is the conversation as the chat renders it.
+pub async fn side_question(engine: &dyn AiEngine, binary: &str, model: &str, context: &str, question: &str) -> Result<String, String> {
+    let question = question.trim();
+    if question.is_empty() {
+        return Err("No hay pregunta".to_string());
+    }
+    let chars: Vec<char> = context.chars().collect();
+    let tail: String = chars[chars.len().saturating_sub(MAX_SIDE_CONTEXT_CHARS)..].iter().collect();
+    let payload = format!(
+        "CONVERSACIÓN HASTA AHORA (contexto; no la continúes):\n{}\n\nPREGUNTA AL MARGEN:\n{question}\n",
+        if tail.trim().is_empty() { "(vacía)" } else { tail.as_str() }
+    );
+    let mut inv = AiInvocation::new(SIDE_QUESTION_PROMPT, &payload);
+    inv.model = model;
+    inv.task = task::SIDE_QUESTION;
+    inv.text_only = true;
+    inv.read_only = true;
+    Ok(strip_code_fence(run(engine, binary, inv).await?.text.trim()))
 }
 
 /// One vote of the decision layer (`crate::decide`) on a cloud model: a finite question, answered

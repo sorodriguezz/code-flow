@@ -57,12 +57,19 @@ interface WindowState {
    *
    * Returns `false` when the window could not be built, so the caller can leave the app where it is
    * rather than marking an icon for a window that never appeared. `at` places a new window — see
-   * `openSatellite`.
+   * `openSatellite`. `workspaceId` opens it on that workspace instead of this window's — `:notes isle
+   * TRANSPORTE`, a repository of another workspace.
 
    * There is no limit on how many: what a machine can hold open is a matter of its memory, which
    * the status bar's panel shows window by window (`SystemMeter`).
    */
-  detach: (kind: DetachableKind, refId: string, title: string, at?: { x: number; y: number }) => Promise<boolean>;
+  detach: (
+    kind: DetachableKind,
+    refId: string,
+    title: string,
+    at?: { x: number; y: number },
+    workspaceId?: string | null,
+  ) => Promise<boolean>;
   focus: (label: string) => Promise<void>;
   /** Whether this app or repository is showing in a window of its own. */
   detachedLabel: (kind: DetachableKind, refId: string) => string | null;
@@ -152,14 +159,14 @@ export const useWindowStore = create<WindowState>((set, get) => ({
     });
   },
 
-  detach: async (kind, refId, title, at) => {
+  detach: async (kind, refId, title, at, onWorkspace) => {
     try {
       // Opened where it was asked for: an app detached while this window sits on "Tienda" shows
       // "Tienda", whatever that window was switched to the last time it was open.
       const chatRef = kind === CHAT_WINDOW_KIND ? parseChatIslandRef(refId) : null;
       const workspaceId = chatRef?.surface === WORKSPACE_CHAT_SURFACE
         ? chatRef.workspaceId
-        : useWorkspaceStore.getState().activeWorkspaceId;
+        : (onWorkspace ?? useWorkspaceStore.getState().activeWorkspaceId);
       await openSatellite(kind, refId, title, workspaceId, at);
       return true;
     } catch (err) {

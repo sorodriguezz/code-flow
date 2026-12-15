@@ -522,7 +522,7 @@ fn interpret_output(
                 if refusal_reply(raw, None) {
                     return Err(format!("{QUOTA_MARKER}{raw}"));
                 }
-                return Ok(AiRun { text: raw.to_string(), session_id: None, model: None, usage: None, context_tokens: None });
+                return Ok(AiRun { text: raw.to_string(), session_id: None, model: None, usage: None, context_tokens: None, compaction: None });
             };
             (reply, None)
         }
@@ -554,6 +554,7 @@ fn interpret_output(
         // Streamed, the last response's own prompt; `json` has only the cumulative total, which is
         // a bill and not a gauge, so the chat's meter estimates instead and says so.
         context_tokens,
+        compaction: None,
     })
 }
 

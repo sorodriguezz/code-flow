@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { FolderOpen, GitBranch, Loader2, Pencil, Plus, RefreshCw, ScanSearch, Trash2 } from "lucide-react";
+import { LoadingDots } from "../common/BouncingDots";
 import { buttonClass } from "../common/Button";
 import { Checkbox } from "../common/Checkbox";
 import { Select } from "../common/Select";
@@ -99,7 +100,7 @@ function ReposPane() {
     };
   }, [reload]);
 
-  if (overview === undefined) return <Loader2 size={14} className="animate-spin text-[var(--cf-text-muted)]" />;
+  if (overview === undefined) return <LoadingDots />;
   const repos = overview?.repos ?? [];
 
   return (

@@ -57,21 +57,20 @@ describe("matchCommits", () => {
 });
 
 describe("mentionCategories", () => {
-  it("lists the repository's own first, then the workspace's, in the user's language", () => {
-    const words = mentionCategories("es", { repoChat: true, workspace: true }).map((c) => c.word);
-    expect(words).toEqual(["cambios", "rama", "commit:", "pr:", "pipeline:", "ticket:", "historia:", "diseño:", "arquitectura:", "request:", "chat:", "artefacto:"]);
-    expect(mentionCategories("en", { repoChat: true, workspace: true }).map((c) => c.word).slice(0, 2)).toEqual(["changes", "branch"]);
+  it("lists the repository's own first, then the workspace's, always in English", () => {
+    const words = mentionCategories({ repoChat: true, workspace: true }).map((c) => c.word);
+    expect(words).toEqual(["changes", "branch", "commit:", "pr:", "pipeline:", "ticket:", "story:", "design:", "architecture:", "request:", "chat:", "artifact:"]);
   });
 
   it("offers no diff words to a chat with no single repository, and nothing of a workspace there is not", () => {
-    const ws = mentionCategories("es", { repoChat: false, workspace: true }).map((c) => c.word);
-    expect(ws).not.toContain("cambios");
+    const ws = mentionCategories({ repoChat: false, workspace: true }).map((c) => c.word);
+    expect(ws).not.toContain("changes");
     expect(ws[0]).toBe("commit:");
-    expect(mentionCategories("es", { repoChat: true, workspace: false }).map((c) => c.word)).toEqual(["cambios", "rama", "commit:"]);
+    expect(mentionCategories({ repoChat: true, workspace: false }).map((c) => c.word)).toEqual(["changes", "branch", "commit:"]);
   });
 
   it("never offers a database connection", () => {
-    const all = mentionCategories("es", { repoChat: true, workspace: true });
+    const all = mentionCategories({ repoChat: true, workspace: true });
     expect(all.some((c) => /db|conex|base/i.test(c.word))).toBe(false);
   });
 });

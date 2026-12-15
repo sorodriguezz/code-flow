@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Check, Cloud, Loader2, RefreshCw, X } from "lucide-react";
+import { LoadingDots } from "../common/BouncingDots";
 import { useRemoteStore } from "../../state/remoteStore";
 import { useT } from "../../state/languageStore";
 import { pushErrorToast, useToastStore } from "../../state/toastStore";
@@ -124,7 +125,7 @@ export function AzureSignInModal({ onClose }: { onClose: () => void }) {
             </div>
           ) : found === null ? (
             <div className="flex items-center justify-center gap-2 py-8 text-[12px] text-[var(--cf-text-muted)]">
-              <Loader2 size={14} className="animate-spin" />
+              <LoadingDots />
               {t("remote.azDiscovering")}
             </div>
           ) : found.length === 0 ? (

@@ -34,6 +34,8 @@ pub const STATE_EVENT: &str = "meetings:state";
 pub const PROGRESS_EVENT: &str = "meetings:progress";
 pub const DOWNLOAD_EVENT: &str = "meetings:download";
 pub const DETECTED_EVENT: &str = "meetings:detected";
+/// An input of the meeting being recorded changed device, was lost or came back.
+pub const INPUT_EVENT: &str = "meetings:input";
 
 /// What is recording and what is being finished — read by `keep_awake` ("busy" holds the machine
 /// awake while either is true) and the quit question.
@@ -391,6 +393,15 @@ struct LevelEvent {
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct InputEvent {
+    meeting_id: String,
+    channel: Channel,
+    /// `changed` · `lost` · `back` — see `recorder::OnNotice`.
+    what: &'static str,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct MonitorEvent {
     channel: Channel,
     level: f32,
@@ -512,14 +523,19 @@ pub async fn meetings_start(
         let on_level: meetings::recorder::OnLevel = Arc::new(move |channel, level, peak| {
             let _ = level_app.emit(LEVEL_EVENT, LevelEvent { meeting_id: level_id.clone(), channel, level, peak });
         });
+        let notice_app = app.clone();
+        let notice_id = meeting.id.clone();
+        let on_notice: meetings::recorder::OnNotice = Arc::new(move |channel, what| {
+            let _ = notice_app.emit(INPUT_EVENT, InputEvent { meeting_id: notice_id.clone(), channel, what });
+        });
         // The recording measures its inputs itself from here on.
         state.monitor.lock().map_err(db_err)?.clear();
         meetings::recorder::set_mic_gain(settings.mic_gain);
         let (live_tx, live_rx) = if mode.live() { let (tx, rx) = std::sync::mpsc::channel(); (Some(tx), Some(rx)) } else { (None, None) };
-        let sources = meetings::recorder::Sources { mic_device: settings.device.clone(), system };
+        let sources = meetings::recorder::Sources { mic_device: settings.device.clone(), system_device: settings.output.clone(), system };
         let started = {
-            let (dir, on_level, live_tx) = (dir.clone(), on_level.clone(), live_tx.clone());
-            tokio::task::spawn_blocking(move || meetings::recorder::start(&dir, sources, on_level, live_tx)).await.map_err(|e| e.to_string())?
+            let (dir, on_level, on_notice, live_tx) = (dir.clone(), on_level.clone(), on_notice.clone(), live_tx.clone());
+            tokio::task::spawn_blocking(move || meetings::recorder::start(&dir, sources, on_level, on_notice, live_tx)).await.map_err(|e| e.to_string())?
         };
         let (recording, warning) = match started {
             Ok(recording) => (recording, None),
@@ -527,9 +543,9 @@ pub async fn meetings_start(
                 // The computer's audio refused: the microphone alone is still a meeting.
                 crate::applog::warn(&format!("meetings: system audio unavailable: {error}"));
                 let _ = std::fs::remove_dir_all(meetings::audio::channel_dir(&dir, Channel::System));
-                let sources = meetings::recorder::Sources { mic_device: settings.device.clone(), system: false };
+                let sources = meetings::recorder::Sources { mic_device: settings.device.clone(), system_device: String::new(), system: false };
                 let dir2 = dir.clone();
-                let mic_only = tokio::task::spawn_blocking(move || meetings::recorder::start(&dir2, sources, on_level, live_tx)).await.map_err(|e| e.to_string())?;
+                let mic_only = tokio::task::spawn_blocking(move || meetings::recorder::start(&dir2, sources, on_level, on_notice, live_tx)).await.map_err(|e| e.to_string())?;
                 match mic_only {
                     Ok(recording) => {
                         let _ = with_db(&app, |conn| {
@@ -645,7 +661,7 @@ pub fn meetings_monitor(app: AppHandle, state: State<MeetingsState>, db: State<D
         meetings::recorder::set_mic_gain(settings.mic_gain);
         let mut channels = vec![(Channel::Mic, settings.device)];
         if system.unwrap_or(false) {
-            channels.push((Channel::System, String::new()));
+            channels.push((Channel::System, settings.output.clone()));
         }
         for (channel, device) in channels {
             let app = app.clone();
@@ -704,6 +720,45 @@ pub async fn meetings_switch_mic(state: State<'_, MeetingsState>, meeting_id: St
     }
 }
 
+/// Goes on recording `meeting_id`'s call side from another output (`""` = the system's default,
+/// followed when it changes). The choice itself is the setting's (`meetings_output_device`), saved by
+/// whoever asks; an output that does not open leaves the recording with the one it had.
+#[tauri::command]
+pub async fn meetings_switch_output(state: State<'_, MeetingsState>, meeting_id: String, device: String) -> Result<(), String> {
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = (state, meeting_id, device);
+        Err("Meetings are not recorded on this system".into())
+    }
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        let switch = {
+            let active = state.active.lock().map_err(db_err)?;
+            let Some(active) = active.as_ref().filter(|a| a.meeting_id == meeting_id) else { return Err("That meeting is not being recorded".into()) };
+            active.recording.output_switch()
+        };
+        tokio::task::spawn_blocking(move || switch.to(device)).await.map_err(|e| e.to_string())?
+    }
+}
+
+/// The outputs whose sound can be recorded as the call's side, the default flagged.
+#[tauri::command]
+pub async fn meetings_outputs() -> Vec<serde_json::Value> {
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        tokio::task::spawn_blocking(|| {
+            meetings::recorder::outputs()
+                .into_iter()
+                .filter_map(|device| serde_json::to_value(device).ok())
+                .collect()
+        })
+        .await
+        .unwrap_or_default()
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    Vec::new()
+}
+
 #[tauri::command]
 pub fn meetings_pause(app: AppHandle, state: State<MeetingsState>, meeting_id: String, paused: bool) -> Result<(), String> {
     let active = state.active.lock().map_err(db_err)?;
@@ -717,6 +772,21 @@ pub fn meetings_pause(app: AppHandle, state: State<MeetingsState>, meeting_id: S
     set_status(&app, &meeting_id, if paused { "paused" } else { "recording" }, "", "");
     let _ = active;
     Ok(())
+}
+
+/// How long stopping waits for the live transcript to finish its queue.
+const LIVE_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Joins `thread` if it ends within `limit`; `None`, leaving it to end on its own, if not.
+fn join_within<T>(thread: std::thread::JoinHandle<T>, limit: std::time::Duration) -> Option<std::thread::Result<T>> {
+    let until = std::time::Instant::now() + limit;
+    while !thread.is_finished() {
+        if std::time::Instant::now() >= until {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    Some(thread.join())
 }
 
 /// Takes the recording out of the state and stops it: the pieces closed, the live text finished
@@ -733,8 +803,16 @@ fn stop_active(active: Active) -> (i64, bool) {
     if let Err(error) = active.recording.stop() {
         crate::applog::warn(&format!("meetings: stopping the recording: {error}"));
     }
+    // The live text finishes what it has queued — bounded: with a cloud engine that can take
+    // minutes, and «Detener» must answer. Left behind, the meeting is simply transcribed whole.
     let complete = match active.live {
-        Some(thread) => thread.join().map(|s| s.complete).unwrap_or(false),
+        Some(thread) => match join_within(thread, LIVE_STOP_WAIT) {
+            Some(joined) => joined.map(|s| s.complete).unwrap_or(false),
+            None => {
+                crate::applog::warn("meetings: the live transcript did not finish in time; the recording will be transcribed whole");
+                false
+            }
+        },
         None => false,
     };
     BUSY.fetch_sub(1, Ordering::SeqCst);
