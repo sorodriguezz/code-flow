@@ -2624,6 +2624,9 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
       case "outline":
         setRightPanel("outline");
         break;
+      case "changes":
+        setRightPanel("changes");
+        break;
       case "splitRight":
         splitGroup();
         break;
@@ -3496,7 +3499,7 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
         >
           {(
             [
-              { id: "changes", icon: GitBranch, label: t("editor.toggleChanges"), shortcut: null, badge: uncommittedCount, tone: "warning" },
+              { id: "changes", icon: GitBranch, label: t("editor.toggleChanges"), shortcut: "editor.changes", badge: uncommittedCount, tone: "warning" },
               { id: "outline", icon: ListTree, label: t("editor.outline"), shortcut: "editor.outline", badge: 0, tone: "warning" },
               ...(conflictsActive
                 ? [{ id: "conflicts", icon: GitMerge, label: t("editor.conflicts"), shortcut: null, badge: conflictCount, tone: "danger" }]

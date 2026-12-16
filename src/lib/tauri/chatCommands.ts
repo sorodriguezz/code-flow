@@ -587,6 +587,9 @@ export const chatSend = (
   editor?: { projectId: string; context: import("../editorContext").EditorContextPayload } | null,
   /** The composer's «Subagentes» — see `lib/chatSubagents`. */
   subagents?: ChatSubagents | null,
+  /** Guide mode, sent with `plan`: the turn answers with a step-by-step for the person — see
+   *  `lib/chatMode`. */
+  guide?: boolean,
 ) =>
   invoke<ChatReply>("chat_send", {
     conversationId,
@@ -598,6 +601,7 @@ export const chatSend = (
     stream: stream ?? null,
     skill: skill ?? null,
     plan: plan ?? null,
+    guide: guide || null,
     repos: repos && repos.length > 0 ? repos : null,
     permissions: permissions ?? null,
     editor: editor ?? null,

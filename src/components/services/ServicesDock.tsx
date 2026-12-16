@@ -684,7 +684,9 @@ export function ServicesDock() {
               </div>
               {/* The services on top, scrolling on their own; the row into the machine's listening
                   ports pinned under them, at the foot of the column, whatever the list's length. */}
-              <div className="min-h-0 flex-1 overflow-y-auto">
+              {/* No bar: in a column this narrow it read as a stray line beside the rows (user, 2026-12-16).
+                  The wheel and the trackpad still scroll it. */}
+              <div className="cf-no-scrollbar min-h-0 flex-1 overflow-y-auto">
                 <ServiceList
                   heading={false}
                   selectedId={selectedId}
@@ -701,7 +703,7 @@ export function ServicesDock() {
               </div>
             </>
           ) : (
-            <div className={`min-h-0 flex-1 overflow-y-auto ${showServices ? "pt-1" : ""}`}>
+            <div className={`cf-no-scrollbar min-h-0 flex-1 overflow-y-auto ${showServices ? "pt-1" : ""}`}>
               {!showServices && <SectionHeader icon={TerminalSquare} label={terminalsLabel} actions={terminalActions} />}
               {!project && (
                 <p className="px-2.5 py-2 text-[11px] text-[var(--cf-text-muted)]">

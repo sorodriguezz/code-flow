@@ -66,12 +66,36 @@ export function firstLine(item: ClipItem): string {
 }
 
 /** The one that the next copy pushes out: the oldest not pinned, once the ten are full. */
-export function leaving(items: ClipItem[]): ClipItem | null {
-  if (items.length < 10) return null;
+export function leaving(items: ClipItem[], limit = 10): ClipItem | null {
+  if (items.filter((item) => !item.pinned).length < limit) return null;
   for (let i = items.length - 1; i >= 0; i--)
     if (!items[i].pinned) return items[i];
   return null;
 }
+
+/** The order the strip and quick paste show: pinned first, so a pinned copy keeps its key (⌘1, ⌘2…)
+ *  whatever is copied after it; then the rest, newest first. Each group keeps the backend's order. */
+export function ordered(items: ClipItem[]): ClipItem[] {
+  return [...items.filter((item) => item.pinned), ...items.filter((item) => !item.pinned)];
+}
+
+/** The loose copies that would leave if the limit went down to `limit`: the oldest past it. Pinned
+ *  ones never leave (`clipboard_history::trim`). */
+export function leavingAt(items: ClipItem[], limit: number): Set<string> {
+  const out = new Set<string>();
+  let loose = 0;
+  for (const item of items) {
+    if (item.pinned) continue;
+    loose += 1;
+    if (loose > limit) out.add(item.id);
+  }
+  return out;
+}
+
+/** The range the user can pick the limit from, and the picks offered as buttons. */
+export const KEEP_MIN = 3;
+export const KEEP_MAX = 100;
+export const KEEP_PRESETS = [5, 10, 20, 50] as const;
 
 /** The field a text can be typed into at `el`: an input, a text area, an editable block, the
  *  editor's or a terminal's own input, or the box of a chat composer under it. */

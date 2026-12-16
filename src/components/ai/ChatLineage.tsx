@@ -62,7 +62,7 @@ export async function startSubchat(scope: LineageScope, draft?: string): Promise
     if (engine) chat.setEngine(id, engine);
     const effort = chat.effortByConversation[parent];
     if (effort) chat.setEffort(id, effort);
-    if (chat.planByConversation[parent]) chat.setPlan(id, true);
+    if (chat.planByConversation[parent]) chat.setMode(id, chat.guideByConversation[parent] ? "guide" : "plan");
     const permissions = chat.permissionsByConversation[parent];
     if (permissions) chat.setPermissions(id, permissions);
   }

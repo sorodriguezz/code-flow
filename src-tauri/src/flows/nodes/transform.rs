@@ -268,10 +268,14 @@ fn split(ctx: &NodeCtx) -> Result<Ports, NodeError> {
     let destination = text(&ctx.params, "destination").trim().to_string();
     let destination = if destination.is_empty() { leaf_name(&field) } else { destination };
     let mut out = Vec::new();
+    let mut missing = 0usize;
     for (index, item) in ctx.items().into_iter().enumerate() {
         let entries = match get_path(&item.json, &field) {
             Some(Value::Array(list)) => list.clone(),
-            Some(Value::Null) | None => continue,
+            Some(Value::Null) | None => {
+                missing += 1;
+                continue;
+            }
             Some(other) => vec![other.clone()],
         };
         for entry in entries {
@@ -289,6 +293,16 @@ fn split(ctx: &NodeCtx) -> Result<Ports, NodeError> {
             };
             out.push(Item::paired(json, index));
         }
+    }
+    // An item without the list gives nothing, as before — but when none had it, the field's name is
+    // the likelier mistake, and an empty output alone does not say so.
+    let items = ctx.items();
+    if missing > 0 && missing == items.len() {
+        let keys: Vec<String> = items.first().and_then(|item| item.json.as_object()).map(|map| map.keys().cloned().collect()).unwrap_or_default();
+        ctx.log(
+            crate::flows::engine::LogStream::Stderr,
+            &format!("No item has \"{field}\": nothing to split (the first item has: {})", if keys.is_empty() { "no fields".to_string() } else { keys.join(", ") }),
+        );
     }
     Ok(vec![out])
 }

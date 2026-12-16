@@ -1090,6 +1090,13 @@ async fn sql(ctx: &NodeCtx) -> Result<Ports, NodeError> {
         return Err(NodeError::failed("Write the query — the items are the table \"items\""));
     }
     let items: Vec<Value> = ctx.items().iter().map(|item| item.json.clone()).collect();
+    // The table's columns, for an error that names one it does not have.
+    let mut columns: Vec<String> = Vec::new();
+    for key in items.iter().filter_map(Value::as_object).flat_map(|map| map.keys()) {
+        if !columns.contains(key) {
+            columns.push(key.clone());
+        }
+    }
     // Off the async worker, with its way out: Stop and the node's time limit tell the connection to
     // interrupt, instead of waiting on a thread that is not going to look up.
     let slot: std::sync::Arc<std::sync::Mutex<Option<rusqlite::InterruptHandle>>> = std::sync::Arc::default();
@@ -1118,7 +1125,14 @@ async fn sql(ctx: &NodeCtx) -> Result<Ports, NodeError> {
     };
     let rows = answered
         .map_err(|e| NodeError::failed(format!("The query could not run: {e}")))?
-        .map_err(|e| NodeError::failed(format!("The query failed: {e}")))?;
+        .map_err(|e| {
+            if e.contains("no such column") {
+                let has = if columns.is_empty() { "no columns: no item had fields".to_string() } else { format!("columns: {}", columns.join(", ")) };
+                NodeError::failed(format!("The query failed: {e} — the table \"items\" has {has}"))
+            } else {
+                NodeError::failed(format!("The query failed: {e}"))
+            }
+        })?;
     Ok(vec![rows.into_iter().map(Item::new).collect()])
 }
 

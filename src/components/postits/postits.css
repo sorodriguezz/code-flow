@@ -112,10 +112,12 @@
   background: rgb(255 255 255 / 0.1);
 }
 
+/* The text: the browser's own editable block, holding the few blocks and marks the pósit's
+   Markdown has (`lib/postitMarkdown`). */
 .cf-postit-text {
   min-height: 0;
   flex: 1;
-  resize: none;
+  overflow-y: auto;
   border: 0;
   background: transparent;
   padding: 0 16px 14px;
@@ -124,11 +126,126 @@
   font-size: 14px;
   line-height: 1.5;
   outline: none;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
   scrollbar-width: thin;
+  cursor: text;
 }
-.cf-postit-text::placeholder {
-  color: currentColor;
+.cf-postit-text:empty::before {
+  content: attr(data-placeholder);
   opacity: 0.45;
+  pointer-events: none;
+}
+.cf-postit-text h3 {
+  margin: 2px 0;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+.cf-postit-text ul,
+.cf-postit-text ol {
+  margin: 0;
+  padding-left: 20px;
+}
+.cf-postit-text ul { list-style: disc; }
+.cf-postit-text ol { list-style: decimal; }
+.cf-postit-text ul ul { list-style: circle; }
+/* A task: no bullet, a box drawn in the item's left padding (a click there ticks it — the editor
+   reads the click's place), the text struck and faded once done. */
+.cf-postit-text ul[data-tasks] {
+  list-style: none;
+  padding-left: 0;
+}
+.cf-postit-text ul[data-tasks] > li {
+  position: relative;
+  padding-left: 22px;
+}
+.cf-postit-text ul[data-tasks] > li::before {
+  content: "";
+  position: absolute;
+  left: 1px;
+  top: 0.32em;
+  height: 14px;
+  width: 14px;
+  box-sizing: border-box;
+  border: 1.5px solid currentColor;
+  border-radius: 4px;
+  opacity: 0.6;
+  cursor: pointer;
+}
+.cf-postit-text ul[data-tasks] > li[data-checked="true"] {
+  text-decoration: line-through;
+  opacity: 0.6;
+}
+.cf-postit-text ul[data-tasks] > li[data-checked="true"]::before {
+  opacity: 1;
+  background: currentColor;
+  /* The tick, cut out of the filled box in the paper's own colour. */
+  box-shadow: inset 0 0 0 2px var(--postit-bg);
+}
+.cf-postit-text code {
+  border-radius: 4px;
+  background: rgb(0 0 0 / 0.09);
+  padding: 0 4px;
+  font-family: var(--cf-font-mono, ui-monospace, monospace);
+  font-size: 0.88em;
+}
+.cf-postit[data-color="6"] .cf-postit-text code {
+  background: rgb(255 255 255 / 0.12);
+}
+
+/* The bar of formats: under the note, and only while it is being written in (the header stays the
+   handle to drag it by). Out of focus the note is just its text. */
+.cf-postit-bar {
+  display: none;
+  flex: none;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 1px;
+  border-top: 1px solid rgb(0 0 0 / 0.1);
+  background: rgb(255 255 255 / 0.2);
+  /* Room on the right for the resize corner; a narrow note wraps the bar to two rows. */
+  padding: 3px 20px 3px 6px;
+  border-radius: 0 0 14px 14px;
+}
+.cf-postit-paper:focus-within .cf-postit-bar {
+  display: flex;
+}
+.cf-postit[data-color="6"] .cf-postit-bar {
+  border-top-color: rgb(255 255 255 / 0.1);
+  background: rgb(255 255 255 / 0.05);
+}
+.cf-postit-bar-btn {
+  display: grid;
+  height: 26px;
+  min-width: 26px;
+  place-items: center;
+  border-radius: 6px;
+  padding: 0 5px;
+  color: inherit;
+  font-size: 13px;
+  opacity: 0.7;
+  cursor: pointer;
+}
+.cf-postit-bar-btn:hover,
+.cf-postit-bar-btn:focus-visible {
+  opacity: 1;
+  background: rgb(0 0 0 / 0.08);
+}
+.cf-postit-bar-btn[aria-pressed="true"] {
+  opacity: 1;
+  background: rgb(0 0 0 / 0.14);
+}
+.cf-postit[data-color="6"] .cf-postit-bar-btn:hover,
+.cf-postit[data-color="6"] .cf-postit-bar-btn[aria-pressed="true"] {
+  background: rgb(255 255 255 / 0.12);
+}
+.cf-postit-bar-gap {
+  height: 16px;
+  width: 1px;
+  margin: 0 4px;
+  background: currentColor;
+  opacity: 0.2;
 }
 
 .cf-postit-size {

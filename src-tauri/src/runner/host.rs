@@ -121,6 +121,7 @@ impl Host for AppHost {
             turn.effort,
             Some(false),
             None,
+            None,
             turn.full_access.then(|| crate::commands::chat_cmd::FULL_PERMISSIONS.to_string()),
             None,
             None,

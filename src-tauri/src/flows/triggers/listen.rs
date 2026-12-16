@@ -104,8 +104,12 @@ pub fn spawn(
             let started = Instant::now();
             let fire = {
                 let (app, flow_id, node_id, view) = (app.clone(), flow_id.clone(), node_id.clone(), view.clone());
-                Arc::new(move |message: Value| {
+                Arc::new(move |mut message: Value| {
                     super::note_problem(&view, None);
+                    // Every transport says when it heard the message (MQTT, Socket.IO and SSE did not).
+                    if let Some(fields) = message.as_object_mut() {
+                        fields.entry("at").or_insert_with(|| json!(chrono::Utc::now().to_rfc3339()));
+                    }
                     if let Err(error) = super::fire_event(&app, &flow_id, &node_id, vec![Item::new(message)]) {
                         super::note_problem(&view, Some(error));
                     }
@@ -189,7 +193,7 @@ async fn listen_ws(params: &Value, signed: &Signed, fire: Sink, opened: Opened, 
         };
         heard = Instant::now();
         match frame {
-            Some(Ok(Message::Text(text))) => fire(json!({"data": payload(text.as_str()), "at": chrono::Utc::now().to_rfc3339()})),
+            Some(Ok(Message::Text(text))) => fire(json!({"data": payload(text.as_str()), "binary": false, "at": chrono::Utc::now().to_rfc3339()})),
             Some(Ok(Message::Binary(bytes))) => {
                 use base64::Engine as _;
                 fire(json!({"data": base64::engine::general_purpose::STANDARD.encode(&bytes), "binary": true, "at": chrono::Utc::now().to_rfc3339()}));

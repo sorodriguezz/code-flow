@@ -48,3 +48,9 @@ export const clipboardHistoryRemove = (id: string) =>
   invoke<void>("clipboard_history_remove", { id });
 export const clipboardHistoryClear = () =>
   invoke<void>("clipboard_history_clear");
+/** How many loose (unpinned) copies are kept; pinned ones come on top. */
+export const clipboardHistoryLimit = () =>
+  invoke<number>("clipboard_history_limit");
+/** Sets it (3–100); lowering it takes out the oldest loose ones. Answers the number in force. */
+export const clipboardHistorySetLimit = (limit: number) =>
+  invoke<number>("clipboard_history_set_limit", { limit });

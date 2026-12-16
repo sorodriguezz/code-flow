@@ -259,7 +259,7 @@ const READ = new Set([
   "metrics", "usage", "history", "outline", "map", "tree", "catalog", "version", "about", "checks", "threads", "options", "detail",
   "details", "summary", "report", "rows", "projects", "repos", "items", "entries", "names", "exists", "overview", "topology", "events",
   "top", "pods", "resources", "last", "latest", "active", "authenticated", "user", "whoami", "disk", "used", "pending", "open_count", "schema", "tables", "columns", "runs", "jobs", "results", "findings", "issues", "vulnerabilities",
-  "audit", "analyze", "analysis", "scan", "lint", "plan", "dry",
+  "audit", "analyze", "analysis", "scan", "lint", "plan", "dry", "shapes",
 ]);
 
 /** The words that can only mean a change, whatever word comes first. */

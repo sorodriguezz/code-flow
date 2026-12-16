@@ -9,6 +9,8 @@ import { fieldClass } from "../common/recipes";
 import { AssistList, useFlowAssist } from "./assist";
 import { ConnectStatusLine, CredentialConnect, CredentialTestButton, type ConnectPlan, type ConnectStatus } from "./CredentialConnect";
 import { ChoicesButton, LookupButton, labelFor } from "./ConnectorLookup";
+import { FieldPick } from "./FieldPick";
+import { inputFieldChoices } from "../../lib/flows/inputFields";
 import { choiceSource } from "../../lib/flows/paramChoices";
 import { useVcsConnectionsStore } from "../../state/vcsConnectionsStore";
 import { OAUTH_CONSOLE, OAUTH_SCOPES } from "../../lib/flows/oauthScopes";
@@ -42,6 +44,7 @@ import {
   flowsPreviewExpression,
   type FlowConnector,
   type FlowConnectorCall,
+  type FlowChoice,
   type FlowLabel,
   type FlowParamSpec,
   type FlowPreview,
@@ -167,6 +170,14 @@ export function SmartInput({
   const write = (text: string) => onChange(expression || (!literal && text.includes("{{")) ? `=${text}` : text);
   /** The open suggestions, and the caret they were worked out for. */
   const [list, setList] = useState<{ completion: Completion; active: number; caret: number } | null>(null);
+  // A long text grows with what it holds, up to most of the window, like the code fields: three
+  // fixed rows hid a prompt behind its own scroll (user, 2026-12-16).
+  useLayoutEffect(() => {
+    const el = field.current;
+    if (!multiline || !el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(Math.round(window.innerHeight * 0.6), el.scrollHeight + 2)}px`;
+  }, [multiline, shown]);
   /** Where the caret goes once a change this field made is on screen — and whether to ask again there. */
   const caretAfter = useRef<{ at: number; again: boolean } | null>(null);
 
@@ -534,7 +545,18 @@ function AssignmentsEditor({ value, onChange }: { value: unknown; onChange: (nex
 }
 
 /** `literal`: the node reads these entries as written — a `{{ }}` typed there would be stored as an expression the node never evaluates (a sort key that matches nothing, silently). */
-function SortKeysEditor({ value, onChange, literal = false }: { value: unknown; onChange: (next: unknown) => void; literal?: boolean }) {
+function SortKeysEditor({
+  value,
+  onChange,
+  literal = false,
+  fields,
+}: {
+  value: unknown;
+  onChange: (next: unknown) => void;
+  literal?: boolean;
+  /** The input's fields, offered beside each key (`inputFields`). */
+  fields?: FlowChoice[] | null;
+}) {
   const t = useT();
   return (
     <Rows
@@ -547,6 +569,7 @@ function SortKeysEditor({ value, onChange, literal = false }: { value: unknown; 
           <div className="min-w-0 flex-1">
             <SmartInput value={str(row.field)} onChange={(field) => set({ ...row, field })} placeholder={t("flows.param.fieldName")} mono literal={literal} />
           </div>
+          <FieldPick choices={fields} onPick={(field) => set({ ...row, field })} />
           <div className="w-[120px] shrink-0">
             <Select
               value={row.order === "desc" ? "desc" : "asc"}
@@ -564,7 +587,18 @@ function SortKeysEditor({ value, onChange, literal = false }: { value: unknown; 
   );
 }
 
-function AggregationsEditor({ value, onChange, literal = false }: { value: unknown; onChange: (next: unknown) => void; literal?: boolean }) {
+function AggregationsEditor({
+  value,
+  onChange,
+  literal = false,
+  fields,
+}: {
+  value: unknown;
+  onChange: (next: unknown) => void;
+  literal?: boolean;
+  /** The input's fields, offered beside each aggregation's field (`inputFields`). */
+  fields?: FlowChoice[] | null;
+}) {
   const t = useT();
   return (
     <Rows
@@ -585,6 +619,7 @@ function AggregationsEditor({ value, onChange, literal = false }: { value: unkno
           <div className="min-w-0 flex-1">
             <SmartInput value={str(row.field)} onChange={(field) => set({ ...row, field })} placeholder={t("flows.param.fieldName")} mono literal={literal} />
           </div>
+          <FieldPick choices={fields} onPick={(field) => set({ ...row, field })} />
           <div className="w-[28%] shrink-0">
             <SmartInput value={str(row.as)} onChange={(as) => set({ ...row, as })} placeholder={t("flows.param.as")} mono literal={literal} />
           </div>
@@ -594,7 +629,20 @@ function AggregationsEditor({ value, onChange, literal = false }: { value: unkno
   );
 }
 
-function StringsEditor({ value, onChange, placeholder, literal = false }: { value: unknown; onChange: (next: unknown) => void; placeholder?: string; literal?: boolean }) {
+function StringsEditor({
+  value,
+  onChange,
+  placeholder,
+  literal = false,
+  fields,
+}: {
+  value: unknown;
+  onChange: (next: unknown) => void;
+  placeholder?: string;
+  literal?: boolean;
+  /** The input's fields, offered beside each entry — a list of field names (`inputFields`). */
+  fields?: FlowChoice[] | null;
+}) {
   const t = useT();
   const rows = Array.isArray(value) ? value.map(str) : [];
   return (
@@ -604,9 +652,12 @@ function StringsEditor({ value, onChange, placeholder, literal = false }: { valu
       blank={() => ""}
       addLabel={t("flows.param.addEntry")}
       render={(row, set) => (
-        <div className="min-w-0 flex-1">
-          <SmartInput value={row} onChange={set} placeholder={placeholder} mono literal={literal} />
-        </div>
+        <>
+          <div className="min-w-0 flex-1">
+            <SmartInput value={row} onChange={set} placeholder={placeholder} mono literal={literal} />
+          </div>
+          <FieldPick choices={fields} onPick={set} />
+        </>
       )}
     />
   );
@@ -1107,6 +1158,9 @@ function ParamField({
   const t = useT();
   const language = useLanguageStore((s) => s.language);
   const workspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
+  const assist = useFlowAssist();
+  // A field-name parameter offers the input's fields: what the inspector shows as this node's input.
+  const fieldChoices = spec.choices === "inputFields" ? inputFieldChoices(assist?.data.input ?? []) : null;
   const sayLabel = (text: FlowLabel) => (language === "es" ? text.es : text.en);
   const kind = spec.kind;
   // A literal field is read as written: a template may well open with `===`, and that `=` is text.
@@ -1121,8 +1175,13 @@ function ParamField({
         const input = (
           <SmartInput value={str(value)} onChange={onChange} multiline={kind.multiline} placeholder={kind.placeholder} ariaLabel={label} literal={!spec.expr} />
         );
-        const listed = spec.choices ? choiceSource(spec.choices, params, workspaceId, language) : null;
-        editor = listed ? (
+        const listed = spec.choices && !fieldChoices ? choiceSource(spec.choices, params, workspaceId, language) : null;
+        editor = fieldChoices ? (
+          <div className="flex items-start gap-1.5">
+            <div className="min-w-0 flex-1">{input}</div>
+            <FieldPick choices={fieldChoices} onPick={onChange} />
+          </div>
+        ) : listed ? (
           <div className="flex items-start gap-1.5">
             <div className="min-w-0 flex-1">{input}</div>
             <ChoicesButton cacheKey={listed.key} load={listed.load} blocked={listed.blocked ? t(listed.blocked) : null} onPick={(choice) => onChange(choice.value)} />
@@ -1200,13 +1259,13 @@ function ParamField({
         editor = <AssignmentsEditor value={value} onChange={onChange} />;
         break;
       case "sortKeys":
-        editor = <SortKeysEditor value={value} onChange={onChange} literal={!spec.expr} />;
+        editor = <SortKeysEditor value={value} onChange={onChange} literal={!spec.expr} fields={fieldChoices} />;
         break;
       case "aggregations":
-        editor = <AggregationsEditor value={value} onChange={onChange} literal={!spec.expr} />;
+        editor = <AggregationsEditor value={value} onChange={onChange} literal={!spec.expr} fields={fieldChoices} />;
         break;
       case "strings":
-        editor = <StringsEditor value={value} onChange={onChange} literal={!spec.expr} />;
+        editor = <StringsEditor value={value} onChange={onChange} literal={!spec.expr} fields={fieldChoices} />;
         break;
       case "folder":
         editor = <FolderField value={str(value)} onChange={onChange} />;
@@ -1328,7 +1387,7 @@ function ParamField({
         editor = <FakeFieldsEditor value={value} onChange={onChange} />;
         break;
       case "validationRules":
-        editor = <ValidationRulesEditor value={value} onChange={onChange} />;
+        editor = <ValidationRulesEditor value={value} onChange={onChange} fields={fieldChoices} />;
         break;
       case "subflowInputs":
         editor = <SubflowInputsEditor value={value} onChange={onChange} flowId={str(params.flow)} />;

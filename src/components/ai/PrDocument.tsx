@@ -744,6 +744,7 @@ export function PrDocument({
   const expanded = view.expanded ?? EMPTY_FLAGS;
   const picked = shown.find((f) => f.id === view.picked) ?? shown[0] ?? null;
   const [fixpackCopied, copyFixpack] = useCopy();
+  const [linkCopied, copyLink] = useCopy();
 
   const cardProps = (finding: AnalysisFinding, at: number) => {
     const mark = marks.get(finding.id) ?? null;
@@ -1012,6 +1013,15 @@ export function PrDocument({
                 className={iconButtonClass({ size: "sm" })}
               >
                 <RefreshCw size={15} className={refreshing ? "animate-spin" : undefined} />
+              </button>
+            </Tooltip>
+            <Tooltip label={linkCopied ? t("sidebar.prLinkCopied") : t("sidebar.prCopyLink")}>
+              <button
+                onClick={() => copyLink(pr.url)}
+                aria-label={t("sidebar.prCopyLink")}
+                className={iconButtonClass({ size: "sm" })}
+              >
+                {linkCopied ? <Check size={15} className="text-[var(--cf-success)]" /> : <Link2 size={15} />}
               </button>
             </Tooltip>
             <Tooltip label={t(VIEW_ON_KEYS[pr.provider])}>

@@ -115,6 +115,20 @@ pub(crate) fn failed_item(ctx: &NodeCtx, index: usize, error: &NodeError) -> Ite
 /// «send errors to their own output» they go there; with «continue» they travel with the rest, on
 /// `home`, each carrying its `error`. Either way the answers the other items got are kept — one item the
 /// model could not answer no longer takes the whole batch with it.
+/// An AI node's answer for input `index`: on its own, or — «Conservar la entrada» (`keepInput`) — written
+/// over that input item, so what came in reaches the next node beside the answer (the answer's keys win).
+pub(crate) fn answer_over_input(ctx: &NodeCtx, index: usize, answer: serde_json::Map<String, Value>) -> Value {
+    if !flag(&ctx.params, "keepInput") {
+        return Value::Object(answer);
+    }
+    let mut base = match ctx.items().get(index).map(|item| &item.json) {
+        Some(Value::Object(map)) => map.clone(),
+        _ => serde_json::Map::new(),
+    };
+    base.extend(answer);
+    Value::Object(base)
+}
+
 pub(crate) fn with_failures(ctx: &NodeCtx, mut ports: Ports, failed: Vec<Item>, home: usize) -> Ports {
     if failed.is_empty() {
         return ports;
@@ -632,6 +646,19 @@ pub async fn execute(ctx: &NodeCtx) -> Result<Ports, NodeError> {
 ///
 /// A manual trigger with a form gives its fields' defaults here — the run was started from somewhere
 /// that did not ask (`flows::form`); the form's own answers arrive as the trigger's items instead.
+/// `value` with its shape kept and its example values emptied: text `""`, numbers `0`, booleans
+/// `false`, lists `[]`.
+fn blanked(value: Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(map.into_iter().map(|(k, v)| (k, blanked(v))).collect()),
+        Value::Array(_) => json!([]),
+        Value::String(_) => json!(""),
+        Value::Number(_) => json!(0),
+        Value::Bool(_) => json!(false),
+        Value::Null => Value::Null,
+    }
+}
+
 fn trigger_output(type_id: &str, params: &Value) -> Result<Vec<Item>, String> {
     let now = chrono::Utc::now();
     let json = match type_id {
@@ -663,7 +690,18 @@ fn trigger_output(type_id: &str, params: &Value) -> Result<Vec<Item>, String> {
         "trigger.package" => json!({"registry": text(params, "registry"), "package": text(params, "packageName"), "version": "", "previous": "", "url": "", "manual": true}),
         "trigger.flowDone" => json!({"flow": {"id": "", "name": ""}, "execution": {"id": "", "status": "success", "error": "", "customData": {}}, "output": [], "manual": true}),
         "trigger.connector" => json!({"_change": "new", "manual": true}),
-        _ => json!({"manual": true}),
+        // The keys the trigger declares it hands on (`flows::outputs`), so a run started by hand
+        // reaches the next nodes with the fields they read — but blanked: the declared values are
+        // examples («/ruta/al/repo», «proj-1»), and a run by hand must never feed an invented path or
+        // id into a real action downstream. Empty, as the hand-written items above are.
+        other => {
+            let declared = crate::flows::outputs::of(other, params, &crate::flows::outputs::Out::open()).sample;
+            let mut item = declared.filter(Value::is_object).map(blanked).unwrap_or_else(|| json!({}));
+            if let Some(map) = item.as_object_mut() {
+                map.insert("manual".into(), json!(true));
+            }
+            item
+        }
     };
     Ok(vec![Item::new(json)])
 }

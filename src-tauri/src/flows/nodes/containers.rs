@@ -149,15 +149,24 @@ async fn container(ctx: &NodeCtx) -> Result<Ports, NodeError> {
                 let rows = cancellable(ctx, engine::list_containers(&target)).await?;
                 let state = text(&params, "ctrState");
                 let pattern = text(&params, "nameFilter");
+                let project = text(&params, "ctrProject");
                 for row in rows.iter().filter(|r| match state.as_str() {
                     "runningOnly" => r.state == "running",
                     "stoppedOnly" => r.state != "running",
                     _ => true,
                 }) {
-                    if glob_match(&pattern, &row.name) {
-                        out.push(item(engine::row_item(row), index));
+                    if glob_match(&pattern, &row.name) && in_project(row, &project) {
+                        let mut listed = engine::row_item(row);
+                        listed["healthy"] = json!(is_healthy(&row.state, &row.health));
+                        out.push(item(listed, index));
                     }
                 }
+            }
+            "ctrHealth" => {
+                let rows = cancellable(ctx, engine::list_containers(&target)).await?;
+                let pattern = text(&params, "nameFilter");
+                let project = text(&params, "ctrProject");
+                out.push(item(health_report(&rows, pattern.trim(), project.trim()), index));
             }
             "ctrStart" | "ctrStop" | "ctrRestart" | "ctrRemove" => {
                 let name = need_ref(&params, "container", "container's name")?;
@@ -209,6 +218,13 @@ async fn container(ctx: &NodeCtx) -> Result<Ports, NodeError> {
                 let doc = cancellable(ctx, engine::inspect(&target, "container", &name)).await?;
                 let doc: Value = serde_json::from_str(&doc).unwrap_or(Value::Null);
                 let mut summary = engine::summary_of_inspect(&doc);
+                // Where it stands, beside its configuration: what a check after it branches on.
+                let state = doc.pointer("/State/Status").and_then(Value::as_str).unwrap_or_default().to_string();
+                let health = doc.pointer("/State/Health/Status").and_then(Value::as_str).unwrap_or_default().to_string();
+                summary["container"] = json!(name);
+                summary["state"] = json!(state);
+                summary["running"] = doc.pointer("/State/Running").cloned().unwrap_or(json!(state == "running"));
+                summary["healthy"] = json!(is_healthy(&state, &health));
                 summary["inspect"] = doc;
                 out.push(item(summary, index));
             }
@@ -264,7 +280,7 @@ async fn container(ctx: &NodeCtx) -> Result<Ports, NodeError> {
                 };
                 out.push(item(result, index));
             }
-            "composeUp" | "composeDown" | "composeRestart" | "composePs" => {
+            "composeUp" | "composeDown" | "composeRestart" | "composePs" | "composeConfig" => {
                 let file = text(&params, "composeFile");
                 let project = text(&params, "composeProject");
                 if file.trim().is_empty() && project.trim().is_empty() {
@@ -276,11 +292,26 @@ async fn container(ctx: &NodeCtx) -> Result<Ports, NodeError> {
                 }
                 if !file.trim().is_empty() {
                     args.extend(["-f".into(), super::expand_path(&file).to_string_lossy().into_owned()]);
+                } else if op == "composeConfig" {
+                    // A project named alone: its files are the ones its containers were made from
+                    // (Compose's own labels) — `config` reads files, not what is running.
+                    let rows = cancellable(ctx, engine::list_containers(&target)).await?;
+                    let files = project_files(&rows, project.trim());
+                    if files.is_empty() {
+                        return Err(NodeError::failed(format!(
+                            "No container of the project «{}» says which compose file made it — choose the compose file",
+                            project.trim()
+                        )));
+                    }
+                    for path in files {
+                        args.extend(["-f".into(), path]);
+                    }
                 }
                 match op.as_str() {
                     "composeUp" => args.extend(["up".into(), "-d".into()]),
                     "composeDown" => args.push("down".into()),
                     "composeRestart" => args.push("restart".into()),
+                    "composeConfig" => args.push("config".into()),
                     _ => {
                         args.extend(["ps".into(), "-a".into(), "--format".into(), "json".into()]);
                     }
@@ -295,6 +326,8 @@ async fn container(ctx: &NodeCtx) -> Result<Ports, NodeError> {
                     for value in cli::json_values(&output.stdout) {
                         out.push(item(value, index));
                     }
+                } else if op == "composeConfig" {
+                    out.push(item(compose_config_item(&output.stdout).map_err(NodeError::Failed)?, index));
                 } else {
                     out.push(item(json!({"action": op, "output": format!("{}{}", output.stdout.trim(), output.stderr.trim())}), index));
                 }
@@ -303,6 +336,131 @@ async fn container(ctx: &NodeCtx) -> Result<Ports, NodeError> {
         }
     }
     Ok(vec![out])
+}
+
+/// Up, and not failing its health check — what a flow branches on after a container. One still
+/// running its first health check is not healthy yet.
+fn is_healthy(state: &str, health: &str) -> bool {
+    state == "running" && !matches!(health, "unhealthy" | "starting")
+}
+
+/// Whether `row` belongs to the Compose project named (any, when none is).
+fn in_project(row: &engine::ContainerRow, project: &str) -> bool {
+    project.trim().is_empty() || row.project.eq_ignore_ascii_case(project.trim())
+}
+
+/// The compose files a project's containers were made from (Compose's `config_files` label).
+fn project_files(rows: &[engine::ContainerRow], project: &str) -> Vec<String> {
+    let mut files: Vec<String> = Vec::new();
+    for row in rows.iter().filter(|row| row.project.eq_ignore_ascii_case(project)) {
+        for path in row.config_files.split(',').map(str::trim).filter(|path| !path.is_empty()) {
+            if !files.iter().any(|known| known == path) {
+                files.push(path.to_string());
+            }
+        }
+    }
+    files
+}
+
+/// `compose config`'s YAML as an item: the project, its services and images, the text and the object.
+fn compose_config_item(yaml: &str) -> Result<Value, String> {
+    let config = crate::harness::files::yaml_value(yaml, "the compose configuration").map_err(|e| e.to_string())?;
+    let services = config.get("services").and_then(Value::as_object);
+    let names: Vec<String> = services.map(|map| map.keys().cloned().collect()).unwrap_or_default();
+    let images: Vec<Value> = services.map(|map| map.values().filter_map(|service| service.get("image").cloned()).collect()).unwrap_or_default();
+    Ok(json!({
+        "project": config.get("name").cloned().unwrap_or(Value::Null),
+        "services": names,
+        "images": images,
+        "yaml": yaml.trim_end(),
+        "config": config,
+    }))
+}
+
+/// What is wrong with a container, if anything: its severity and why. A container that exited
+/// cleanly (a one-off job) is not a problem; one that exited with an error, restarts, died, is paused
+/// or fails its health check is.
+fn container_problem(row: &engine::ContainerRow) -> Option<(&'static str, String)> {
+    match row.state.as_str() {
+        "restarting" => Some(("critical", "Restarting".into())),
+        "dead" => Some(("critical", "Dead".into())),
+        "running" if row.health == "unhealthy" => Some(("critical", "Unhealthy".into())),
+        "exited" => match row.exit_code {
+            Some(code) if code != 0 => Some(("warning", format!("Exited ({code})"))),
+            _ => None,
+        },
+        "paused" => Some(("warning", "Paused".into())),
+        _ => None,
+    }
+}
+
+/// «Salud»: one item that says whether the containers named (by `pattern`, by Compose `project`, or
+/// all of them) are well — the counterpart of Kubernetes' `k8sHealth`. `status` is `ok`, `degraded`
+/// (something is wrong), `down` (those named exist but none is running) or `missing` (nothing matches).
+fn health_report(rows: &[engine::ContainerRow], pattern: &str, project: &str) -> Value {
+    let chosen: Vec<&engine::ContainerRow> = rows.iter().filter(|row| glob_match(pattern, &row.name) && in_project(row, project)).collect();
+    let scope = match (pattern.is_empty(), project.is_empty()) {
+        (true, true) => "all".to_string(),
+        (false, true) => pattern.to_string(),
+        (true, false) => project.to_string(),
+        (false, false) => format!("{project} · {pattern}"),
+    };
+    let problems: Vec<Value> = chosen
+        .iter()
+        .filter_map(|row| {
+            container_problem(row).map(|(severity, reason)| {
+                json!({
+                    "name": row.name, "state": row.state, "status": row.status, "health": row.health, "exitCode": row.exit_code,
+                    "severity": severity, "reason": reason, "image": row.image, "project": row.project, "service": row.service,
+                })
+            })
+        })
+        .collect();
+    let running = chosen.iter().filter(|row| row.state == "running").count();
+    let unhealthy = chosen.iter().filter(|row| row.health == "unhealthy").count();
+    let scoped = !pattern.is_empty() || !project.is_empty();
+    let status = if chosen.is_empty() {
+        "missing"
+    } else if scoped && running == 0 {
+        "down"
+    } else if !problems.is_empty() {
+        "degraded"
+    } else {
+        "ok"
+    };
+    let summary = match status {
+        "missing" => format!("Ningún contenedor coincide con «{scope}»."),
+        "down" => format!("Ninguno de los {} contenedor(es) de «{scope}» está corriendo.", chosen.len()),
+        "ok" => format!("{} contenedor(es) de «{scope}» sin problemas ({running} corriendo).", chosen.len()),
+        _ => {
+            let named: Vec<String> = problems
+                .iter()
+                .take(5)
+                .map(|p| format!("{} ({})", p["name"].as_str().unwrap_or_default(), p["reason"].as_str().unwrap_or_default().to_lowercase()))
+                .collect();
+            format!("{} problema(s) en {} contenedor(es): {}.", problems.len(), chosen.len(), named.join(", "))
+        }
+    };
+    json!({
+        "scope": scope,
+        "status": status,
+        "healthy": status == "ok",
+        "summary": summary,
+        "problemCount": problems.len(),
+        "problems": problems,
+        "containers": {"total": chosen.len(), "running": running, "unhealthy": unhealthy, "stopped": chosen.len() - running},
+    })
+}
+
+/// A row of `kubectl get` as an item: the row, plus `healthy` — what a flow branches on without
+/// knowing each kind's `tone`.
+fn row_item(row: kube::KubeRow) -> Value {
+    let healthy = row.tone == "ok" || row.tone == "idle";
+    let mut value = serde_json::to_value(row).unwrap_or(Value::Null);
+    if let Some(object) = value.as_object_mut() {
+        object.insert("healthy".into(), json!(healthy));
+    }
+    value
 }
 
 async fn kubernetes(ctx: &NodeCtx) -> Result<Ports, NodeError> {
@@ -330,8 +488,60 @@ async fn kubernetes(ctx: &NodeCtx) -> Result<Ports, NodeError> {
                     .filter(|(k, _)| !k.is_empty())
                     .collect();
                 rows.retain(|r| wanted.iter().all(|(k, v)| r.labels.get(k) == Some(v)));
+                if flag(&params, "onlyProblems") {
+                    rows.retain(|r| r.tone == "bad" || r.tone == "warn");
+                }
                 for row in rows {
-                    out.push(item(serde_json::to_value(row).unwrap_or(Value::Null), index));
+                    out.push(item(row_item(row), index));
+                }
+            }
+            "k8sHealth" => {
+                let report = cancellable(ctx, kube::health_of(&target)).await?;
+                out.push(item(report, index));
+            }
+            "k8sYaml" => {
+                if name.is_empty() {
+                    return Err(NodeError::failed("Choose the object whose YAML to read"));
+                }
+                let object = cancellable(ctx, kube::object(&target, &kind, &name)).await?;
+                let yaml = kube::to_yaml(&object);
+                let image = object
+                    .pointer("/spec/template/spec/containers/0/image")
+                    .or_else(|| object.pointer("/spec/containers/0/image"))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                out.push(item(json!({"kind": kind, "name": name, "yaml": yaml, "image": image, "object": object}), index));
+            }
+            "k8sEvents" => {
+                let mut rows = cancellable(ctx, kube::list(&target, "events")).await?;
+                if !name.is_empty() {
+                    let singular = kind.trim_end_matches('s');
+                    let wanted = format!("{singular}/{name}");
+                    rows.retain(|r| r.extra.get("object").and_then(Value::as_str).is_some_and(|o| o == wanted || o.ends_with(&format!("/{name}"))));
+                }
+                if flag(&params, "warningsOnly") {
+                    rows.retain(|r| r.extra.get("type").and_then(Value::as_str) == Some("Warning"));
+                }
+                for row in rows {
+                    out.push(item(
+                        json!({
+                            "type": row.extra.get("type").cloned().unwrap_or(Value::Null),
+                            "reason": row.status,
+                            "object": row.extra.get("object").cloned().unwrap_or(Value::Null),
+                            "message": row.extra.get("message").cloned().unwrap_or(Value::Null),
+                            "count": row.restarts,
+                            "at": row.created,
+                            "namespace": row.namespace,
+                        }),
+                        index,
+                    ));
+                }
+            }
+            "k8sTop" => {
+                let what = if text(&params, "topWhat") == "topNodes" { "nodes" } else { "pods" };
+                let said = cancellable(ctx, kube::top(&target, what)).await?;
+                for row in kube::parse_top(&said) {
+                    out.push(item(row, index));
                 }
             }
             "k8sDescribe" => {
@@ -402,6 +612,40 @@ async fn kubernetes(ctx: &NodeCtx) -> Result<Ports, NodeError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const PS: &str = r#"{"ID":"a1","Image":"api:1","Labels":"com.docker.compose.project=shop,com.docker.compose.service=api,com.docker.compose.project.config_files=/p/shop/compose.yaml","Names":"shop-api-1","State":"running","Status":"Up 2 hours (unhealthy)"}
+{"ID":"b2","Image":"postgres:16","Labels":"com.docker.compose.project=shop,com.docker.compose.service=db,com.docker.compose.project.config_files=/p/shop/compose.yaml","Names":"shop-db-1","State":"running","Status":"Up 2 hours (healthy)"}
+{"ID":"c3","Image":"migrate:1","Labels":"com.docker.compose.project=shop","Names":"shop-migrate-1","State":"exited","Status":"Exited (0) 2 hours ago"}
+{"ID":"d4","Image":"nginx","Labels":"","Names":"web","State":"exited","Status":"Exited (137) 5 minutes ago"}"#;
+
+    #[test]
+    fn the_health_report_names_what_is_wrong_and_ignores_a_clean_exit() {
+        let rows = engine::parse_containers(PS);
+        let shop = health_report(&rows, "", "shop");
+        assert_eq!(shop["status"], json!("degraded"));
+        assert_eq!(shop["healthy"], json!(false));
+        assert_eq!(shop["problemCount"], json!(1), "the migration that exited 0 is not a problem: {shop}");
+        assert_eq!(shop["problems"][0]["name"], json!("shop-api-1"));
+        assert_eq!(shop["problems"][0]["reason"], json!("Unhealthy"));
+        assert_eq!(shop["containers"], json!({"total": 3, "running": 2, "unhealthy": 1, "stopped": 1}));
+        let web = health_report(&rows, "web", "");
+        assert_eq!(web["status"], json!("down"), "named, and not running");
+        assert_eq!(web["problems"][0]["reason"], json!("Exited (137)"));
+        let db = health_report(&rows, "shop-db-*", "");
+        assert_eq!((db["status"].clone(), db["healthy"].clone()), (json!("ok"), json!(true)));
+        assert_eq!(health_report(&rows, "nada", "")["status"], json!("missing"));
+        assert_eq!(project_files(&rows, "shop"), ["/p/shop/compose.yaml"]);
+        assert!(is_healthy("running", "") && is_healthy("running", "healthy") && !is_healthy("running", "starting") && !is_healthy("exited", ""));
+    }
+
+    #[test]
+    fn compose_config_reads_as_an_object_with_its_services() {
+        let item = compose_config_item("name: shop\nservices:\n  api:\n    image: api:1\n  db:\n    image: postgres:16\n").unwrap();
+        assert_eq!(item["project"], json!("shop"));
+        assert_eq!(item["services"], json!(["api", "db"]));
+        assert_eq!(item["images"], json!(["api:1", "postgres:16"]));
+        assert_eq!(item["config"]["services"]["db"]["image"], json!("postgres:16"));
+    }
 
     #[tokio::test]
     async fn only_a_command_cut_short_is_cleaned_up_after() {

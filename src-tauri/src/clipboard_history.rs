@@ -1,14 +1,16 @@
-//! «Portapapeles»: the last ten things the user copied, anywhere on the computer.
+//! «Portapapeles»: the last things the user copied, anywhere on the computer.
 //!
-//! Decided with the user (2026-12-15): only the last ten — the eleventh pushes out the oldest that is
-//! not pinned, so nothing piles up — and no settings. What is fixed instead:
+//! Decided with the user (2026-12-15): only the last few — one more pushes out the oldest that is
+//! not pinned, so nothing piles up. How many is the one setting (2026-12-16): ten unless chosen,
+//! from 3 to 100, picked on the strip's «Últimos N» (`clipboard_history_set_limit`). What is fixed:
 //!
 //! - **A secret is never kept.** Text that reads as a token, key or password (`flows::nodes::redact`'s
 //!   `secret` detectors) is shown masked for a minute and never reaches the disk.
 //! - **What a password manager copies is skipped.** On macOS the pasteboard says so
 //!   (`org.nspasteboard.ConcealedType` / `TransientType`, the convention 1Password, Bitwarden and the
 //!   Llavero's own copies follow); on Windows, the formats the system's own history honours.
-//! - **A pinned item never leaves, but it takes one of the ten.** There are never more than ten.
+//! - **A pinned item never leaves, and it does not count.** The limit is for the loose ones: with a
+//!   limit of 5 and 6 pinned there are 11 (user, 2026-12-16).
 //! - **The chat can read it** (`clipboard_history_list`), secrets masked like everywhere else.
 //!
 //! The watch is the system's change counter (`secret_clipboard::change_stamp`): nothing is read until
@@ -24,8 +26,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter};
 
-/// How many are kept.
+/// How many loose (unpinned) ones are kept until the user picks another number.
 pub const KEEP: usize = 10;
+/// The range the user can pick from.
+pub const KEEP_MIN: usize = 3;
+pub const KEEP_MAX: usize = 100;
+/// The settings row that remembers the pick.
+const KEEP_KEY: &str = "clipboard.keep";
+/// The limit in force: `KEEP` until the stored pick is read at start.
+static LIMIT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(KEEP);
+
+fn limit() -> usize {
+    LIMIT.load(Ordering::Relaxed)
+}
 /// How long a secret stays on screen, masked.
 const SECRET_MS: i64 = 60_000;
 /// What a list shows of a long text; `clipboard_history_get` gives the whole.
@@ -171,11 +184,11 @@ pub enum Inserted {
     Moved,
     /// Added; with the one it pushed out, if any.
     Added(Option<Clip>),
-    /// The ten are all pinned: nothing has room.
-    NoRoom,
 }
 
-pub fn insert(items: &mut Vec<Clip>, clip: Clip) -> Inserted {
+/// Puts `clip` on top. Past `limit` loose ones the oldest loose one leaves; pinned ones never do,
+/// and never count.
+pub fn insert(items: &mut Vec<Clip>, clip: Clip, limit: usize) -> Inserted {
     if let Some(at) = items.iter().position(|old| same(old, &clip)) {
         let mut old = items.remove(at);
         old.at = clip.at;
@@ -184,14 +197,32 @@ pub fn insert(items: &mut Vec<Clip>, clip: Clip) -> Inserted {
         return Inserted::Moved;
     }
     let mut out = None;
-    if items.len() >= KEEP {
-        match items.iter().rposition(|c| !c.pinned) {
-            Some(oldest) => out = Some(items.remove(oldest)),
-            None => return Inserted::NoRoom,
+    if items.iter().filter(|c| !c.pinned).count() >= limit {
+        if let Some(oldest) = items.iter().rposition(|c| !c.pinned) {
+            out = Some(items.remove(oldest));
         }
     }
     items.insert(0, clip);
     Inserted::Added(out)
+}
+
+/// Takes out the loose ones past `limit`, oldest first, and gives them back. Pinned ones stay.
+pub fn trim(items: &mut Vec<Clip>, limit: usize) -> Vec<Clip> {
+    let mut loose = 0;
+    let mut gone = Vec::new();
+    items.retain(|c| {
+        if c.pinned {
+            return true;
+        }
+        loose += 1;
+        if loose <= limit {
+            true
+        } else {
+            gone.push(c.clone());
+            false
+        }
+    });
+    gone
 }
 
 /// Secrets whose minute is up, taken out. Whether any were.
@@ -220,7 +251,9 @@ fn load() {
     let Ok(text) = std::fs::read_to_string(dir().join("history.json")) else { return };
     let Ok(mut items) = serde_json::from_str::<Vec<Clip>>(&text) else { return };
     items.retain(|c| c.kind != "secret" && (c.image.is_none() || image_path(&c.id).exists()));
-    items.truncate(KEEP);
+    for gone in trim(&mut items, limit()) {
+        forget_files(&gone);
+    }
     *ITEMS.lock().unwrap_or_else(|e| e.into_inner()) = items;
 }
 
@@ -275,7 +308,7 @@ fn take(captured: Captured, source: Option<String>) -> bool {
             {
                 let mut items = ITEMS.lock().unwrap_or_else(|e| e.into_inner());
                 if items.iter().any(|c| same(c, &probe)) {
-                    let moved = insert(&mut items, probe);
+                    let moved = insert(&mut items, probe, limit());
                     save(&items);
                     return moved == Inserted::Moved;
                 }
@@ -288,14 +321,11 @@ fn take(captured: Captured, source: Option<String>) -> bool {
         }
     };
     let mut items = ITEMS.lock().unwrap_or_else(|e| e.into_inner());
-    let result = insert(&mut items, clip.clone());
-    match &result {
-        Inserted::Added(Some(out)) => forget_files(out),
-        Inserted::NoRoom => forget_files(&clip),
-        _ => {}
+    if let Inserted::Added(Some(out)) = insert(&mut items, clip, limit()) {
+        forget_files(&out);
     }
     save(&items);
-    result != Inserted::NoRoom
+    true
 }
 
 #[cfg(target_os = "macos")]
@@ -351,10 +381,22 @@ fn capture() -> (Captured, Option<String>) {
     }
 }
 
+/// The number the user picked, from the settings table.
+fn stored_limit(app: &AppHandle) -> Option<usize> {
+    use tauri::Manager as _;
+    let db = app.try_state::<crate::db::Db>()?;
+    let conn = db.0.lock().ok()?;
+    let text = crate::db::queries::get_setting(&conn, KEEP_KEY).ok().flatten()?;
+    text.trim().parse::<usize>().ok().map(|n| n.clamp(KEEP_MIN, KEEP_MAX))
+}
+
 /// Starts the watch, once, for the life of the app.
 pub fn start(app: AppHandle) {
     if STARTED.swap(true, Ordering::SeqCst) {
         return;
+    }
+    if let Some(picked) = stored_limit(&app) {
+        LIMIT.store(picked, Ordering::Relaxed);
     }
     load();
     let _ = std::thread::Builder::new().name("clipboard-history".into()).spawn(move || {
@@ -426,7 +468,7 @@ fn changed(app: &AppHandle, items: &[Clip]) {
     let _ = app.emit(CHANGED, ());
 }
 
-/// The last ten things the user copied on this computer, newest first: text, code, commands, links,
+/// The last things the user copied on this computer (how many: `clipboard_history_limit`), newest first: text, code, commands, links,
 /// JSON, file paths, colours and pictures (`kind`). A secret shows masked and leaves within a minute;
 /// what a password manager copies is never here. Use it when the user says "lo que copié", "lo último
 /// que copié", "pega lo del portapapeles". A long text comes cut (`truncated`): `clipboard_history_get`
@@ -444,7 +486,7 @@ pub fn clipboard_history_get(id: String) -> Result<String, String> {
     items.iter().find(|c| c.id == id).map(|c| c.text.clone()).ok_or_else(|| "That is no longer in the clipboard history".to_string())
 }
 
-/// Puts one of the ten back on the system clipboard, ready for ⌘V, and moves it to the top.
+/// Puts one of them back on the system clipboard, ready for ⌘V, and moves it to the top.
 #[tauri::command]
 pub fn clipboard_history_copy(app: AppHandle, id: String) -> Result<(), String> {
     let clip = {
@@ -480,7 +522,7 @@ fn write_image(_png: &[u8]) -> Result<(), String> {
     Err("Copying a picture back is only on macOS for now".into())
 }
 
-/// Pins one (it never leaves, but takes one of the ten) or lets it go.
+/// Pins one (it never leaves and does not count for the limit) or lets it go.
 #[tauri::command]
 pub fn clipboard_history_pin(app: AppHandle, id: String, pinned: bool) -> Result<(), String> {
     let mut items = ITEMS.lock().unwrap_or_else(|e| e.into_inner());
@@ -503,6 +545,32 @@ pub fn clipboard_history_remove(app: AppHandle, id: String) -> Result<(), String
     }
     changed(&app, &items);
     Ok(())
+}
+
+/// How many loose (unpinned) copies the history keeps; pinned ones come on top of that.
+#[tauri::command]
+pub fn clipboard_history_limit() -> usize {
+    limit()
+}
+
+/// Sets how many loose (unpinned) copies the history keeps, from 3 to 100 (10 unless changed).
+/// Lowering it takes out the oldest loose ones at once; pinned ones never leave and do not count.
+/// Use it when the user asks to keep more or fewer things in the clipboard history. Answers the
+/// number in force, after the 3–100 clamp.
+#[tauri::command]
+pub fn clipboard_history_set_limit(app: AppHandle, db: tauri::State<crate::db::Db>, limit: usize) -> Result<usize, String> {
+    let picked = limit.clamp(KEEP_MIN, KEEP_MAX);
+    {
+        let conn = db.0.lock().map_err(|e| e.to_string())?;
+        crate::db::queries::set_setting(&conn, KEEP_KEY, &picked.to_string()).map_err(|e| e.to_string())?;
+    }
+    LIMIT.store(picked, Ordering::Relaxed);
+    let mut items = ITEMS.lock().unwrap_or_else(|e| e.into_inner());
+    for gone in trim(&mut items, picked) {
+        forget_files(&gone);
+    }
+    changed(&app, &items);
+    Ok(picked)
 }
 
 /// Empties the history — all but what is pinned.
@@ -695,8 +763,8 @@ mod tests {
     fn the_eleventh_pushes_out_the_oldest_unpinned() {
         let mut items: Vec<Clip> = (0..10).map(|i| text(&format!("c{i}"), &format!("texto {i}"))).collect();
         items[9].pinned = true; // the oldest is pinned: the one before it goes
-        let result = insert(&mut items, text("new", "otra cosa"));
-        assert_eq!(items.len(), KEEP);
+        let result = insert(&mut items, text("new", "otra cosa"), 9);
+        assert_eq!(items.len(), 10, "nine loose and the pinned one");
         assert_eq!(items[0].id, "new");
         match result {
             Inserted::Added(Some(out)) => assert_eq!(out.id, "c8"),
@@ -709,16 +777,31 @@ mod tests {
     fn copying_the_same_again_moves_it_up() {
         let mut items = vec![text("a", "uno"), text("b", "dos")];
         items[1].pinned = true;
-        assert_eq!(insert(&mut items, text("x", "dos")), Inserted::Moved);
+        assert_eq!(insert(&mut items, text("x", "dos"), KEEP), Inserted::Moved);
         assert_eq!(items.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["b", "a"]);
         assert!(items[0].pinned);
     }
 
     #[test]
-    fn ten_pinned_leave_no_room() {
-        let mut items: Vec<Clip> = (0..10).map(|i| Clip { pinned: true, ..text(&format!("c{i}"), &format!("t{i}")) }).collect();
-        assert_eq!(insert(&mut items, text("new", "otra")), Inserted::NoRoom);
-        assert_eq!(items.len(), KEEP);
+    fn pinned_ones_do_not_count_for_the_limit() {
+        // A limit of 5 with 6 pinned: 11 in all, and a new copy still finds room.
+        let mut items: Vec<Clip> = (0..6).map(|i| Clip { pinned: true, ..text(&format!("p{i}"), &format!("fijo {i}")) }).collect();
+        items.extend((0..5).map(|i| text(&format!("c{i}"), &format!("suelto {i}"))));
+        match insert(&mut items, text("new", "otra"), 5) {
+            Inserted::Added(Some(out)) => assert_eq!(out.id, "c4"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(items.len(), 11);
+        assert_eq!(items.iter().filter(|c| c.pinned).count(), 6);
+    }
+
+    #[test]
+    fn lowering_the_limit_takes_out_the_oldest_loose_ones() {
+        let mut items: Vec<Clip> = (0..8).map(|i| text(&format!("c{i}"), &format!("t{i}"))).collect();
+        items[7].pinned = true;
+        let gone = trim(&mut items, 3);
+        assert_eq!(gone.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["c3", "c4", "c5", "c6"]);
+        assert_eq!(items.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["c0", "c1", "c2", "c7"]);
     }
 
     #[test]

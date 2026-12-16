@@ -113,7 +113,11 @@ async fn pull_request(ctx: &NodeCtx) -> Result<Ports, NodeError> {
     let mut out = Vec::new();
     for (index, params) in resolved.iter().enumerate() {
         let project = need_project(params)?;
-        let answer = match text(params, "operation").as_str() {
+        let operation = text(params, "operation");
+        if matches!(operation.as_str(), "comment" | "merge") && text(params, "prId").trim().is_empty() {
+            return Err(NodeError::failed("Say which pull request — its number (the \"prId\" or \"id\" a pull-request node gives)"));
+        }
+        let mut answer = match operation.as_str() {
             "comment" => call(ctx, "pr.comment", json!({"projectId": project, "prId": params.get("prId"), "body": text(params, "body")})).await?,
             "merge" => {
                 let method = text(params, "mergeMethod");
@@ -164,6 +168,12 @@ async fn pull_request(ctx: &NodeCtx) -> Result<Ports, NodeError> {
                 created
             }
         };
+        // The `prId` every pull-request node's item carries: the one opened, or the one merged.
+        if let Some(id) = answer.get("id").or_else(|| answer.pointer("/pr/id")).cloned() {
+            if let Value::Object(map) = &mut answer {
+                map.entry("prId").or_insert(id);
+            }
+        }
         out.push(wrap(ctx, index, answer));
     }
     Ok(vec![out])
@@ -401,6 +411,7 @@ async fn note(ctx: &NodeCtx) -> Result<Ports, NodeError> {
             }
             "noteReplace" => {
                 let note = call(ctx, "note.replace", json!({"noteId": chosen()?, "content": content})).await?;
+                let note = if flag(params, "noteTidy") { tidy_note(&note) } else { note };
                 let mut json = base(ctx, index);
                 set_path(&mut json, "note", note);
                 out.push(wrap(ctx, index, json));
@@ -418,18 +429,39 @@ async fn note(ctx: &NodeCtx) -> Result<Ports, NodeError> {
             let english = ctx.run.locale.starts_with("en");
             let title = text(params, "title");
             let title = if title.trim().is_empty() { if english { "Note from a flow" } else { "Nota de un flujo" }.to_string() } else { title };
-            call(
-                ctx,
-                "note.create",
-                json!({"title": title, "content": content, "tags": note_tags(&text(params, "tags")), "bookName": if english { "Flows" } else { "Flujos" }}),
-            )
-            .await?
+            // A book at the root of Notes, by name (made the first time) — the flows' own one unless named.
+            let book = text(params, "noteBook");
+            let book = if book.trim().is_empty() { if english { "Flows" } else { "Flujos" }.to_string() } else { book.trim().to_string() };
+            call(ctx, "note.create", json!({"title": title, "content": content, "tags": note_tags(&text(params, "tags")), "bookName": book})).await?
         };
+        let answer = if flag(params, "noteTidy") { tidy_note(&answer) } else { answer };
         let mut json = base(ctx, index);
         set_path(&mut json, "note", answer);
         out.push(wrap(ctx, index, json));
     }
     Ok(vec![out])
+}
+
+/// A written note as reading one gives it (`app_ops::note_json`, minus the body): camelCase, `tags` as a
+/// list — the stored row (`NoteMeta`) is snake_case with `tags` as JSON text, which an expression had
+/// to parse. Behind «noteTidy» (on for new nodes) so a saved flow's `$json.note.book_id` keeps working.
+fn tidy_note(meta: &Value) -> Value {
+    let get = |key: &str| meta.get(key).cloned().unwrap_or(Value::Null);
+    let tags = match meta.get("tags") {
+        Some(Value::String(stored)) => serde_json::from_str::<Value>(stored).unwrap_or_else(|_| json!([])),
+        Some(list @ Value::Array(_)) => list.clone(),
+        _ => json!([]),
+    };
+    json!({
+        "id": get("id"),
+        "title": get("title"),
+        "tags": tags,
+        "bookId": get("book_id"),
+        "excerpt": get("excerpt"),
+        "wordCount": get("word_count"),
+        "createdAt": get("created_at"),
+        "updatedAt": get("updated_at"),
+    })
 }
 
 /// Comma-separated tags as the notes table stores them: a JSON array, each one trimmed, without a
@@ -465,13 +497,25 @@ async fn reviewer(ctx: &NodeCtx) -> Result<Ports, NodeError> {
         }),
     )
     .await?;
-    if flag(&params, "failOnGate") {
-        let gate = answer.pointer("/summary/gate").or_else(|| answer.pointer("/summary/qualityGate")).and_then(Value::as_str).unwrap_or_default();
-        if matches!(gate.to_ascii_lowercase().as_str(), "error" | "failed" | "red") {
-            return Err(NodeError::failed("The Quality Gate failed"));
-        }
+    let mut answer = answer;
+    let gate = reviewer_gate(&answer);
+    if flag(&params, "failOnGate") && matches!(gate.as_deref().map(str::to_ascii_lowercase).as_deref(), Some("error" | "failed" | "red")) {
+        return Err(NodeError::failed("The Quality Gate failed"));
+    }
+    // What a flow branches on, at the top: how the run ended and the gate's word (`OK`, `ERROR`, `NONE`).
+    if let Value::Object(map) = &mut answer {
+        let status = map.get("summary").and_then(|s| s.get("status")).cloned().unwrap_or(Value::Null);
+        map.entry("status").or_insert(status);
+        map.entry("gate").or_insert(gate.map_or(Value::Null, Value::String));
     }
     Ok(vec![vec![Item::new(answer)]])
+}
+
+/// The Quality Gate's status of a Reviewer run: `summary.gate.status` (`OK` · `ERROR` · `NONE`). The
+/// gate is an object — reading it as a string, as this node once did, never saw a failed gate.
+fn reviewer_gate(answer: &Value) -> Option<String> {
+    let gate = answer.pointer("/summary/gate")?;
+    gate.get("status").and_then(Value::as_str).or_else(|| gate.as_str()).map(str::to_string)
 }
 
 // ------------------------------------------------------------------------------ open and terminal
@@ -680,7 +724,13 @@ async fn story(ctx: &NodeCtx) -> Result<Ports, NodeError> {
                 args["useContext"] = json!(flag(params, "useContext"));
                 call(ctx, "doc.generate", args).await?
             }
-            "docPublish" => call(ctx, "doc.publish", json!({"title": text(params, "docTitle"), "overwrite": flag(params, "overwrite")})).await?,
+            "docPublish" => {
+                let title = text(params, "docTitle");
+                if title.trim().is_empty() {
+                    return Err(NodeError::failed("Write the title of the document to publish, as it is in Specs › Wiki"));
+                }
+                call(ctx, "doc.publish", json!({"title": title.trim(), "overwrite": flag(params, "overwrite")})).await?
+            }
             _ => {
                 let story = text(params, "storyText");
                 if story.trim().is_empty() {
@@ -758,6 +808,21 @@ mod tests {
         assert_eq!(note_tags("Deploy, #code review ,deploy,, "), r#"["deploy","code-review"]"#);
         assert_eq!(note_tags(""), "[]");
     }
+
+    #[test]
+    fn a_tidy_note_reads_like_a_read_one() {
+        let meta = json!({"id": "n1", "workspace_id": "w", "book_id": "b1", "title": "T", "excerpt": "e", "tags": "[\"deploy\"]",
+                          "pinned": false, "word_count": 3, "sort_order": 0, "created_at": "c", "updated_at": "u", "scope": "workspace"});
+        let tidy = tidy_note(&meta);
+        assert_eq!(tidy, json!({"id": "n1", "title": "T", "tags": ["deploy"], "bookId": "b1", "excerpt": "e", "wordCount": 3, "createdAt": "c", "updatedAt": "u"}));
+        // The keys the flows' outputs declare for it.
+        let declared = crate::flows::outputs::of("app.note", &json!({"noteTidy": true}), &crate::flows::outputs::Out::open()).sample.unwrap();
+        let mut a: Vec<_> = declared["note"].as_object().unwrap().keys().cloned().collect();
+        let mut b: Vec<_> = tidy.as_object().unwrap().keys().cloned().collect();
+        a.sort();
+        b.sort();
+        assert_eq!(a, b);
+    }
 }
 
 /// The work items a pull request is linked to, from «1234, #1300» or a list — numbers only.
@@ -782,5 +847,14 @@ mod work_item_tests {
         assert_eq!(super::work_item_ids(&json!({ "workItems": [12, "13"] })), vec![12, 13]);
         assert_eq!(super::work_item_ids(&json!({ "workItems": 7 })), vec![7]);
         assert!(super::work_item_ids(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn the_reviewer_gate_is_read_from_its_status() {
+        use serde_json::json;
+        let failed = json!({"summary": {"status": "failed", "gate": {"status": "ERROR", "conditions": []}}});
+        assert_eq!(super::reviewer_gate(&failed).as_deref(), Some("ERROR"));
+        assert_eq!(super::reviewer_gate(&json!({"summary": null})), None);
+        assert_eq!(super::reviewer_gate(&json!({"summary": {"gate": "OK"}})).as_deref(), Some("OK"));
     }
 }

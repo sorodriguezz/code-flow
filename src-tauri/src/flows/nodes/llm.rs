@@ -475,12 +475,15 @@ async fn chat(ctx: &NodeCtx) -> Result<Ports, NodeError> {
         if !called.is_empty() {
             json.insert("toolCalls".into(), json!(called));
         }
+        // `engine` as every other AI node names who answered; `provider` kept for flows that read it.
+        json.insert("engine".into(), json!(provider));
         json.insert("provider".into(), json!(provider));
         json.insert("model".into(), json!(if answer.model.is_empty() { model } else { answer.model }));
         json.insert("usage".into(), json!({"inputTokens": answer.input_tokens, "outputTokens": answer.output_tokens}));
         json.insert("cut".into(), json!(answer.cut));
         json.insert("durationMs".into(), json!(started.elapsed().as_millis() as u64));
-        out.push(if ctx.items().is_empty() { Item::new(Value::Object(json)) } else { Item::paired(Value::Object(json), index) });
+        let json = super::answer_over_input(ctx, index, json);
+        out.push(if ctx.items().is_empty() { Item::new(json) } else { Item::paired(json, index) });
     }
     Ok(super::with_failures(ctx, vec![out], failed, 0))
 }

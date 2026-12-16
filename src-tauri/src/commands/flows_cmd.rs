@@ -62,10 +62,15 @@ pub fn flows_list_app_commands() -> Vec<serde_json::Value> {
 }
 
 /// What a field of this computer can name, for the lists no app keeps: the processes running
-/// (`processes`, by name) and the macOS Shortcuts (`shortcuts`). Anything else answers empty.
+/// (`processes`, by name), the macOS Shortcuts (`shortcuts`) and a workbook's sheets (`sheets`, of
+/// the file at `path`). Anything else answers empty.
 #[tauri::command]
-pub async fn flows_list_local_choices(source: String) -> Result<Vec<String>, String> {
+pub async fn flows_list_local_choices(source: String, path: Option<String>) -> Result<Vec<String>, String> {
     match source.as_str() {
+        "sheets" => {
+            let file = crate::flows::nodes::expand_path(path.as_deref().unwrap_or_default());
+            tauri::async_runtime::spawn_blocking(move || crate::flows::nodes::data::sheet_names(&file)).await.map_err(|e| e.to_string())
+        }
         "processes" => tauri::async_runtime::spawn_blocking(|| {
             use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
             let mut system = crate::sysload::new_system();
@@ -256,6 +261,18 @@ pub fn flows_node_catalog() -> Vec<CatalogEntry> {
         .collect()
 }
 
+/// What each node of a flow hands on before it has run (`flows::outputs`), by node id: a sample item
+/// (`null` when it depends on what the node calls) and whether its keys are all it gives. The
+/// inspector reads it for its suggestions and for «lo que llegará / lo que entregará».
+#[tauri::command]
+pub fn flows_output_shapes(spec: String) -> Result<HashMap<String, Value>, String> {
+    let parsed = spec::parse(&spec)?;
+    Ok(crate::flows::outputs::for_spec(&parsed)
+        .into_iter()
+        .map(|(id, out)| (id, serde_json::json!({"sample": out.sample, "closed": out.closed})))
+        .collect())
+}
+
 #[tauri::command]
 pub fn flows_load_tree(db: State<Db>, workspace_id: String) -> Result<FlowsTree, String> {
     let conn = db.0.lock().map_err(|e| e.to_string())?;
@@ -329,6 +346,8 @@ pub struct FlowBuilt {
     /// The whole document, as a save would write it.
     spec: String,
     summary: String,
+    /// Expressions that read what is not there (`flows::outputs::check_reads`), still so after a retry.
+    warnings: Vec<String>,
 }
 
 /// Writes or changes a flow from a description — see `flows::builder`. **Nothing is saved**: the
@@ -355,7 +374,7 @@ pub async fn flows_build_with_ai(
         Some(text) => Some(spec::parse(text)?),
         None => None,
     };
-    let (config, credentials, mcp_servers) = {
+    let (config, credentials, mcp_servers, pickables) = {
         let conn = db.0.lock().map_err(|e| e.to_string())?;
         let config = crate::commands::claude_cmd::load_ai_config_in(
             &conn,
@@ -373,7 +392,20 @@ pub async fn flows_build_with_ai(
             .filter(|server| crate::mcp_registry::live_candidate_named(&conn, &workspace_id, &server.name).is_some())
             .map(|server| server.name)
             .collect();
-        (config, credentials, mcp_servers)
+        // What the pickers can name, so «revisa el repo api» lands on that repository.
+        let mut pickables: Vec<(&'static str, String, String)> = Vec::new();
+        for project in crate::db::queries::list_projects(&conn, &workspace_id).unwrap_or_default() {
+            pickables.push(("project", project.id, project.name));
+        }
+        if let Ok(tree) = crate::db::datasource_queries::load_tree(&conn, &workspace_id) {
+            for connection in tree.connections {
+                pickables.push(("dbConnection", connection.id, format!("{} · {}", connection.name, connection.kind)));
+            }
+        }
+        for agent in crate::db::queries::list_workspace_agents(&conn, &workspace_id).unwrap_or_default() {
+            pickables.push(("agent", agent.id, if agent.role.trim().is_empty() { agent.name } else { format!("{} · {}", agent.name, agent.role) }));
+        }
+        (config, credentials, mcp_servers, pickables)
     };
     let request = builder::BuildRequest {
         prompt: &prompt,
@@ -383,27 +415,40 @@ pub async fn flows_build_with_ai(
         notes: &notes,
         credentials: &credentials,
         mcp_servers: &mcp_servers,
+        pickables: &pickables,
     };
     let data = builder::request_text(&request);
     let schema = builder::answer_schema().to_string();
     let built = |proposal: builder::Proposal| FlowBuilt {
         spec: serde_json::to_string(&proposal.spec).unwrap_or_default(),
         summary: proposal.summary,
+        warnings: proposal.warnings,
     };
     crate::ai_runs::scoped(app, run_id, async {
         let first = crate::ai::build_flow(&*config.engine, &config.binary, &config.model, builder::SYSTEM_PROMPT, builder::ASK, &data, &schema)
             .await?;
-        let problems = match builder::proposal(&first, &request) {
-            Ok(proposal) => return Ok(built(proposal)),
-            Err(problems) => problems,
+        // A flow that reads fields its nodes do not give is usable, but worth one more ask: the
+        // first answer stays the fallback if the second is worse.
+        let (problems, fallback) = match builder::proposal(&first, &request) {
+            Ok(proposal) if proposal.warnings.is_empty() => return Ok(built(proposal)),
+            Ok(proposal) => (proposal.warnings.clone(), Some(proposal)),
+            Err(problems) => (problems, None),
         };
         // Once more, with what was wrong read back; then what is still wrong is the answer.
         let again = format!("{data}\n{}", builder::retry_text(&first, &problems));
         let second = crate::ai::build_flow(&*config.engine, &config.binary, &config.model, builder::SYSTEM_PROMPT, builder::ASK, &again, &schema)
-            .await?;
-        builder::proposal(&second, &request)
-            .map(built)
-            .map_err(|problems| format!("The model's flow could not be used: {}", problems.join("; ")))
+            .await;
+        let second = match (second, fallback) {
+            (Ok(text), fallback) => (builder::proposal(&text, &request), fallback),
+            (Err(_), Some(fallback)) => return Ok(built(fallback)),
+            (Err(error), None) => return Err(error),
+        };
+        match second {
+            (Ok(proposal), Some(fallback)) if proposal.warnings.len() > fallback.warnings.len() => Ok(built(fallback)),
+            (Ok(proposal), _) => Ok(built(proposal)),
+            (Err(_), Some(fallback)) => Ok(built(fallback)),
+            (Err(problems), None) => Err(format!("The model's flow could not be used: {}", problems.join("; "))),
+        }
     })
     .await
 }

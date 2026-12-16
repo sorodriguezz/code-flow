@@ -29,6 +29,18 @@ pub async fn containers_list(runtime: String, context: Option<String>, namespace
     engine::list(&target, &what).await
 }
 
+/// How a Kubernetes namespace is doing (`""` or none = every one the context reaches): healthy or not,
+/// what is failing and why, the counts, and a sentence that says it — the «Resumen de salud» a flow
+/// node gives, for the chats and anything else that wants it in one call.
+#[tauri::command]
+pub async fn containers_kube_health(context: Option<String>, namespace: Option<String>) -> Result<Value, String> {
+    let target = kube::KubeTarget {
+        context: context.filter(|c| !c.trim().is_empty()),
+        namespace: namespace.filter(|n| !n.trim().is_empty()),
+    };
+    kube::health_of(&target).await
+}
+
 /// Follows an engine's events so the panel reads its lists when something happens instead of every
 /// few seconds (`containers::watch`). `false` for what has no stream to follow — `ctr`, Kubernetes.
 #[tauri::command]

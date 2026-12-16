@@ -379,7 +379,7 @@ pub(super) async fn compare(ctx: &NodeCtx) -> Result<Ports, NodeError> {
         }
         json.insert("answers".into(), json!(listed));
         json.insert("durationMs".into(), json!(started.elapsed().as_millis() as u64));
-        out.push(output_item(ctx, index, Value::Object(json)));
+        out.push(output_item(ctx, index, crate::flows::nodes::answer_over_input(ctx, index, json)));
     }
     Ok(vec![out])
 }
@@ -587,7 +587,7 @@ pub(super) async fn image(ctx: &NodeCtx) -> Result<Ports, NodeError> {
                 json.insert("revisedPrompt".into(), json!(revised));
             }
             json.insert("durationMs".into(), json!(started.elapsed().as_millis() as u64));
-            Ok::<Value, NodeError>(Value::Object(json))
+            Ok::<Value, NodeError>(crate::flows::nodes::answer_over_input(ctx, index, json))
         };
         let json = crate::or_next!(ctx, index, failed, work.await);
         out.push(output_item(ctx, index, json));
@@ -781,7 +781,7 @@ pub(super) async fn speech(ctx: &NodeCtx) -> Result<Ports, NodeError> {
             json.insert("engine".into(), json!(engine));
             json.insert("characters".into(), json!(said.chars().count()));
             json.insert("durationMs".into(), json!(started.elapsed().as_millis() as u64));
-            Ok::<Value, NodeError>(Value::Object(json))
+            Ok::<Value, NodeError>(crate::flows::nodes::answer_over_input(ctx, index, json))
         };
         let json = crate::or_next!(ctx, index, failed, work.await);
         out.push(output_item(ctx, index, json));

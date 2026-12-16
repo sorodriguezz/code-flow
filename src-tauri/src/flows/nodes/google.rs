@@ -228,7 +228,7 @@ async fn gmail(google: &Google<'_>, params: &Value) -> Result<Vec<Value>, NodeEr
         _ => {
             let raw = gmail_raw(params, &google.account).await?;
             let answer = google.json("Gmail send", Method::POST, &format!("{GMAIL}/messages/send"), &[], Some(&json!({"raw": raw}))).await?;
-            Ok(vec![json!({"sent": true, "id": answer["id"], "threadId": answer["threadId"], "labelIds": answer["labelIds"]})])
+            Ok(vec![json!({"sent": true, "id": answer["id"], "threadId": answer["threadId"], "labelIds": answer["labelIds"], "to": text(params, "to"), "subject": text(params, "subject")})])
         }
     }
 }

@@ -80,7 +80,7 @@ export const AI_SHORTCUTS = defineShortcuts([
     id: "chat.planModeComposer",
     group: "chat",
     scope: "chat.composer",
-    label: { es: "Modo plan (en el cuadro de texto)", en: "Plan mode (in the text box)" },
+    label: { es: "Cambiar de modo: Editar, Plan, Guía (en el cuadro de texto)", en: "Switch mode: Edit, Plan, Guide (in the text box)" },
     defaultChord: "Shift+Tab",
     allowInText: true,
   },

@@ -747,7 +747,7 @@ async fn agent(ctx: &NodeCtx) -> Result<Ports, NodeError> {
                 json.insert("repository".into(), json!(root));
             }
         }
-        out.push(output_item(ctx, index, Value::Object(json)));
+        out.push(output_item(ctx, index, super::answer_over_input(ctx, index, json)));
     }
     Ok(with_failures(ctx, vec![out], failed, 0))
 }
@@ -926,7 +926,7 @@ async fn local(ctx: &NodeCtx) -> Result<Ports, NodeError> {
         json.insert("usage".into(), json!({ "inputTokens": answer.prompt_tokens, "outputTokens": answer.completion_tokens }));
         json.insert("cut".into(), json!(answer.cut));
         json.insert("durationMs".into(), json!(started.elapsed().as_millis() as u64));
-        out.push(output_item(ctx, index, Value::Object(json)));
+        out.push(output_item(ctx, index, super::answer_over_input(ctx, index, json)));
     }
     Ok(with_failures(ctx, vec![out], failed, 0))
 }
@@ -1217,11 +1217,12 @@ async fn summarize(ctx: &NodeCtx) -> Result<Ports, NodeError> {
             return Err(NodeError::failed("The text to summarize is empty"));
         }
         let bullets = text(params, "summaryStyle") == "bullets";
+        // The form's options are brief / standard / detailed; `medium` and `long` are older spellings.
         let length = match (text(params, "summaryLength").as_str(), bullets) {
-            ("long", true) => "con todos los puntos que importen",
-            ("long", false) => "con el detalle necesario, en varios párrafos",
-            ("medium", true) => "en 4 a 7 puntos",
-            ("medium", false) => "en un párrafo de 4 a 6 frases",
+            ("detailed" | "long", true) => "con todos los puntos que importen",
+            ("detailed" | "long", false) => "con el detalle necesario, en varios párrafos",
+            ("standard" | "medium", true) => "en 4 a 7 puntos",
+            ("standard" | "medium", false) => "en un párrafo de 4 a 6 frases",
             (_, true) => "en 2 a 4 puntos",
             (_, false) => "en 1 a 3 frases",
         };
@@ -1370,7 +1371,7 @@ async fn review(ctx: &NodeCtx) -> Result<Ports, NodeError> {
         }
         if diff.trim().is_empty() {
             ctx.log(LogStream::Info, "Nothing to review: the diff is empty");
-            out.push(output_item(ctx, index, json!({ "review": "", "findings": [], "findingCount": 0, "empty": true })));
+            out.push(output_item(ctx, index, json!({ "review": "", "quality": null, "findings": [], "findingCount": 0, "empty": true })));
             continue;
         }
         let prompt = format!("{base_prompt}{}", extra(&text(params, "instructions")));
@@ -1387,6 +1388,8 @@ async fn review(ctx: &NodeCtx) -> Result<Ports, NodeError> {
         json.insert("quality".into(), review_quality(&reply.text).unwrap_or(Value::Null));
         json.insert("findingCount".into(), json!(findings.len()));
         json.insert("findings".into(), Value::Array(findings));
+        // Said on every item, not only on an empty diff's, so an If can branch on it.
+        json.insert("empty".into(), json!(false));
         if let Some(root) = root {
             json.insert("repository".into(), json!(root));
         }
@@ -1640,6 +1643,16 @@ async fn chat(ctx: &NodeCtx) -> Result<Ports, NodeError> {
             }
         });
         let answer = or_next!(ctx, index, failed, sent);
+        let answer = match answer {
+            Value::Object(mut map) => {
+                // `text`, as every AI node gives its answer; `reply` kept for flows that read it.
+                if let Some(reply) = map.get("reply").cloned() {
+                    map.insert("text".into(), reply);
+                }
+                super::answer_over_input(ctx, index, map)
+            }
+            other => other,
+        };
         out.push(output_item(ctx, index, answer));
     }
     Ok(with_failures(ctx, vec![out], failed, 0))

@@ -245,7 +245,7 @@ fn websocket<'a>(ctx: &'a NodeCtx, params: &'a Value) -> std::pin::Pin<Box<dyn s
                 Some(Ok(Message::Text(text))) => {
                     let text = text.to_string();
                     let done = !until.is_empty() && text.contains(until.as_str());
-                    received.push(json!({"data": payload_value(&text), "at": chrono::Utc::now().to_rfc3339()}));
+                    received.push(json!({"data": payload_value(&text), "binary": false, "at": chrono::Utc::now().to_rfc3339()}));
                     if done {
                         break;
                     }
@@ -760,7 +760,7 @@ pub(super) fn email<'a>(ctx: &'a NodeCtx, params: &'a Value) -> std::pin::Pin<Bo
         };
         let recipients: Vec<String> = to.iter().map(|m| m.email.to_string()).collect();
         ctx.log(LogStream::Info, &format!("Email sent to {}", recipients.join(", ")));
-        Ok(vec![json!({"sent": true, "to": recipients, "response": sent.message().collect::<Vec<_>>().join(" ")})])
+        Ok(vec![json!({"sent": true, "to": recipients, "subject": text(params, "subject"), "response": sent.message().collect::<Vec<_>>().join(" ")})])
     })
 }
 

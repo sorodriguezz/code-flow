@@ -1,4 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
+import { chatModeFlags, type ChatMode } from "../lib/chatMode";
 import { permissionsArg, type ChatPermissions } from "../lib/chatPermissions";
 import { parseChatSubagents, subagentsArg, type ChatSubagents } from "../lib/chatSubagents";
 import { parseTurnUsage } from "../lib/wsChatTurnNotes";
@@ -192,6 +193,9 @@ export interface ChatMessage {
   /** On a question asked in plan mode, and on its answer: the turn ran read-only and answered with a
    *  plan, which the panel offers to carry out. Live only. */
   plan?: boolean;
+  /** With `plan`: the turn was asked in guide mode and answered with a step-by-step for the person
+   *  (`lib/chatMode`). Live only. */
+  guide?: boolean;
   /** On an answer: the files the turn changed and the checkpoint taken before it — the per-turn
    *  review under the bubble. Read back from the row, so a reopened conversation keeps it. */
   changes?: TurnChanges;
@@ -691,6 +695,8 @@ interface ConversationPrefs {
   engine?: ChatEngine;
   effort?: string;
   plan?: boolean;
+  /** Guide mode, with `plan` — see `lib/chatMode`. */
+  guide?: boolean;
   /** Only «Completo» is stored: «Restringido» is the default and needs no entry. */
   permissions?: ChatPermissions;
   /** «Subagentes», when the conversation chose anything — see `lib/chatSubagents`. */
@@ -726,6 +732,7 @@ function parsePrefs(raw: string | null): Record<string, ConversationPrefs> {
       }
       if (typeof v.effort === "string" && v.effort) prefs.effort = v.effort;
       if (v.plan === true) prefs.plan = true;
+      if (v.plan === true && v.guide === true) prefs.guide = true;
       if (v.permissions === "full") prefs.permissions = "full";
       const subagents = parseChatSubagents(v.subagents);
       if (subagents) prefs.subagents = subagents;
@@ -748,6 +755,7 @@ export function loadConversationPrefs(): Promise<void> {
         const engineByConversation = { ...s.engineByConversation };
         const effortByConversation = { ...s.effortByConversation };
         const planByConversation = { ...s.planByConversation };
+        const guideByConversation = { ...s.guideByConversation };
         const permissionsByConversation = { ...s.permissionsByConversation };
         const subagentsByConversation = { ...s.subagentsByConversation };
         const reposByConversation = { ...s.reposByConversation };
@@ -758,8 +766,10 @@ export function loadConversationPrefs(): Promise<void> {
             engineByConversation[id] = prefs.engine;
           if (prefs.effort && !(id in effortByConversation))
             effortByConversation[id] = prefs.effort;
-          if (prefs.plan && !(id in planByConversation))
+          if (prefs.plan && !(id in planByConversation)) {
             planByConversation[id] = true;
+            if (prefs.guide && !(id in guideByConversation)) guideByConversation[id] = true;
+          }
           if (prefs.permissions && !(id in permissionsByConversation))
             permissionsByConversation[id] = prefs.permissions;
           if (prefs.subagents && !(id in subagentsByConversation))
@@ -769,6 +779,7 @@ export function loadConversationPrefs(): Promise<void> {
           engineByConversation,
           effortByConversation,
           planByConversation,
+          guideByConversation,
           permissionsByConversation,
           subagentsByConversation,
           reposByConversation,
@@ -815,6 +826,7 @@ async function writePrefs(): Promise<void> {
     if (s.effortByConversation[id])
       prefs.effort = s.effortByConversation[id];
     if (s.planByConversation[id]) prefs.plan = true;
+    if (s.planByConversation[id] && s.guideByConversation[id]) prefs.guide = true;
     if (s.permissionsByConversation[id] === "full") prefs.permissions = "full";
     const subagents = subagentsArg(s.subagentsByConversation[id]);
     if (subagents) prefs.subagents = subagents;
@@ -865,6 +877,10 @@ interface ChatState {
   /** Plan mode, per conversation: while on, each turn runs read-only and answers with a plan. */
   planByConversation: Record<string, boolean>;
   setPlan: (conversationId: string, on: boolean) => void;
+  /** Guide mode, per conversation, read only while `planByConversation` is on — see `lib/chatMode`. */
+  guideByConversation: Record<string, boolean>;
+  /** The mode chip: Editar, Plan or Guía, setting both flags at once. */
+  setMode: (conversationId: string, mode: ChatMode) => void;
   /** The permissions selector beside «Plan», per conversation — absent is «Restringido». See
    *  `lib/chatPermissions`. Rides every turn of that conversation that is not a plan turn. */
   permissionsByConversation: Record<string, ChatPermissions>;
@@ -1085,6 +1101,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   engineByConversation: {},
   effortByConversation: {},
   planByConversation: {},
+  guideByConversation: {},
   permissionsByConversation: {},
   subagentsByConversation: {},
   reposByConversation: {},
@@ -1185,6 +1202,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // Read when the turn goes out, not when it was typed: a queued question takes the mode the
     // composer is in by the time its turn comes.
     const plan = get().planByConversation[conversationId] ?? false;
+    const guide = plan && (get().guideByConversation[conversationId] ?? false);
     // The repository's own workspace, read once here and carried by everything this turn raises —
     // the status-bar row, and both notifications below. Deliberately not re-derived when the reply
     // lands: this store is built around an answer arriving while the user is looking somewhere
@@ -1223,6 +1241,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
               skill: skill?.name,
               attachments: files.length > 0 ? files : undefined,
               plan: plan || undefined,
+              guide: guide || undefined,
             },
           ],
           resetPending: false,
@@ -1274,6 +1293,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         permissionsArg(get().permissionsByConversation[conversationId], plan),
         subagentsArg(get().subagentsByConversation[conversationId]),
         reposArg(projectId, get().reposByConversation[conversationId]),
+        guide,
       ),
     )
       .then((reply) => {
@@ -1299,6 +1319,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
               ...(reply.account_id !== undefined ? { accountId: reply.account_id ?? null } : {}),
               trace: trace.length > 0 ? trace : undefined,
               plan: plan || undefined,
+              guide: guide || undefined,
               changes: parseTurnChanges(reply.checkpoint),
               usage: reply.usage ?? undefined,
               engineCompaction: parseEngineCompaction(reply.engine_compaction),
@@ -1953,6 +1974,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         s.effortByConversation;
       const { [conversationId]: _plan, ...planByConversation } =
         s.planByConversation;
+      const { [conversationId]: _guide, ...guideByConversation } = s.guideByConversation;
       const { [conversationId]: _permissions, ...permissionsByConversation } =
         s.permissionsByConversation;
       const { [conversationId]: _subagents, ...subagentsByConversation } =
@@ -1965,6 +1987,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         attachments,
         effortByConversation,
         planByConversation,
+        guideByConversation,
         permissionsByConversation,
         subagentsByConversation,
         reposByConversation,
@@ -1999,8 +2022,19 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   setPlan: (conversationId, on) => {
+    // The plan shortcut and «Ejecutar el plan» speak of plan mode alone: either way guide is off.
     set((s) => ({
       planByConversation: { ...s.planByConversation, [conversationId]: on },
+      guideByConversation: { ...s.guideByConversation, [conversationId]: false },
+    }));
+    persistPrefs();
+  },
+
+  setMode: (conversationId, mode) => {
+    const { plan, guide } = chatModeFlags(mode);
+    set((s) => ({
+      planByConversation: { ...s.planByConversation, [conversationId]: plan },
+      guideByConversation: { ...s.guideByConversation, [conversationId]: guide },
     }));
     persistPrefs();
   },

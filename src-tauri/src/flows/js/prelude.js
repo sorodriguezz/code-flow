@@ -640,7 +640,7 @@
       // "Now" is something to ask for (the Now operation, or a blank second date: the age of something).
       // A date that came out empty — a field the item did not have — is not "now".
       if (blankIsNow) return DateTime.now().setZone(zone || "system");
-      throw new Error("The date is empty");
+      throw new Error("The date is empty: check that the value reads a field this item has");
     }
     if (format) return DateTime.fromFormat(String(value), String(format), options);
     // A number: epoch seconds or millis — unless it is a calendar date written as digits (20240315).

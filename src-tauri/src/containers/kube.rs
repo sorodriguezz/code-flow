@@ -578,6 +578,43 @@ pub async fn text(target: &KubeTarget, kind: &str, name: &str, what: &str, revea
     Ok(out)
 }
 
+/// One object as JSON, tidied for reading: no `managedFields`, no last-applied copy of itself, and a
+/// Secret's values masked — what a flow node hands on (its YAML is [`to_yaml`] of this).
+pub async fn object(target: &KubeTarget, kind: &str, name: &str) -> Result<Value, String> {
+    check_kind(kind)?;
+    check_name(name)?;
+    let mut args = vec!["get".to_string(), kind.to_string(), name.to_string(), "-o".into(), "json".into(), "--request-timeout=15s".into()];
+    if !cluster_scoped(kind) {
+        args.extend(target.scope_args(false));
+    }
+    let out = target.run(args, None, READ_TIMEOUT).await?;
+    let mut doc: Value = serde_json::from_str(&out).map_err(|e| format!("kubectl get {kind}/{name}: {e}"))?;
+    tidy_object(kind, &mut doc);
+    Ok(doc)
+}
+
+/// What [`object`] strips and masks, on its own so it can be checked without a cluster.
+pub fn tidy_object(kind: &str, doc: &mut Value) {
+    if kind == "secrets" {
+        for field in ["data", "stringData"] {
+            if let Some(map) = doc.get_mut(field).and_then(Value::as_object_mut) {
+                for value in map.values_mut() {
+                    *value = json!("••••••");
+                }
+            }
+        }
+    }
+    if let Some(meta) = doc.get_mut("metadata").and_then(Value::as_object_mut) {
+        meta.remove("managedFields");
+        if let Some(annotations) = meta.get_mut("annotations").and_then(Value::as_object_mut) {
+            annotations.remove("kubectl.kubernetes.io/last-applied-configuration");
+            if annotations.is_empty() {
+                meta.remove("annotations");
+            }
+        }
+    }
+}
+
 /// JSON as block YAML — for the one view we rewrite before showing (a masked Secret).
 pub fn to_yaml(value: &Value) -> String {
     fn scalar(v: &Value) -> String {
@@ -781,6 +818,148 @@ pub async fn top(target: &KubeTarget, what: &str) -> Result<String, String> {
     })
 }
 
+/// `kubectl top`'s table as rows: one object per line, keyed by the header lowercased with its unit
+/// in brackets dropped (`CPU(cores)` → `cpu`, `MEMORY%` → `memory%`).
+pub fn parse_top(text_out: &str) -> Vec<Value> {
+    let mut lines = text_out.lines().filter(|line| !line.trim().is_empty());
+    let Some(header) = lines.next() else { return Vec::new() };
+    let keys: Vec<String> = header
+        .split_whitespace()
+        .map(|column| {
+            let lower = column.to_lowercase();
+            match lower.split_once('(') {
+                Some((key, _)) => key.to_string(),
+                None => lower,
+            }
+        })
+        .collect();
+    lines
+        .map(|line| {
+            let mut row = Map::new();
+            for (key, value) in keys.iter().zip(line.split_whitespace()) {
+                row.insert(key.clone(), json!(value));
+            }
+            Value::Object(row)
+        })
+        .collect()
+}
+
+/// How a namespace is doing, in one object a flow can branch on and a person can read: whether it is
+/// healthy, what is wrong (each problem with its object, status and why), the counts, and a line
+/// that says it in words. Read from the rows [`list`] gives — pods, workloads, services, events.
+pub fn health(namespace: &str, pods: &[KubeRow], workloads: &[KubeRow], services: &[KubeRow], events: &[KubeRow]) -> Value {
+    let mut problems: Vec<Value> = Vec::new();
+    for pod in pods {
+        let restarts = pod.restarts.unwrap_or(0);
+        let bad = pod.tone == "bad";
+        let stuck = pod.tone == "warn";
+        if bad || stuck || restarts >= 5 {
+            let reason = if bad || stuck { pod.status.clone() } else { format!("{restarts} reinicios") };
+            problems.push(json!({
+                "kind": "pod", "name": pod.name, "status": pod.status, "ready": pod.ready, "restarts": restarts,
+                "severity": if bad { "critical" } else { "warning" },
+                "reason": reason,
+                "owner": pod.extra.get("owner").cloned().unwrap_or(Value::Null),
+            }));
+        }
+    }
+    for workload in workloads {
+        if workload.tone == "bad" || workload.tone == "warn" {
+            let message = workload
+                .extra
+                .get("conditions")
+                .and_then(Value::as_array)
+                .and_then(|list| list.iter().find(|c| c.get("status").and_then(Value::as_str) == Some("False")))
+                .and_then(|c| c.get("message").and_then(Value::as_str))
+                .unwrap_or_default()
+                .to_string();
+            problems.push(json!({
+                "kind": workload.kind.trim_end_matches('s'), "name": workload.name, "status": workload.status, "ready": workload.ready,
+                "severity": if workload.tone == "bad" { "critical" } else { "warning" },
+                "reason": if message.is_empty() { format!("{} réplicas listas", workload.ready) } else { message },
+            }));
+        }
+    }
+    // A service whose selector matches no pod that is ready answers nobody.
+    for service in services {
+        let Some(selector) = service.extra.get("selector").and_then(Value::as_object).filter(|s| !s.is_empty()) else { continue };
+        let matching: Vec<&KubeRow> = pods
+            .iter()
+            .filter(|pod| selector.iter().all(|(k, v)| pod.labels.get(k).map(String::as_str) == v.as_str()))
+            .collect();
+        let ready = matching.iter().filter(|pod| pod.tone == "ok").count();
+        if ready == 0 {
+            problems.push(json!({
+                "kind": "service", "name": service.name, "status": "NoEndpoints", "ready": format!("0/{}", matching.len()),
+                "severity": "critical",
+                "reason": if matching.is_empty() { "ningún pod coincide con su selector".to_string() } else { "ninguno de sus pods está listo".to_string() },
+            }));
+        }
+    }
+    let warnings: Vec<Value> = events
+        .iter()
+        .filter(|event| event.extra.get("type").and_then(Value::as_str) == Some("Warning"))
+        .take(20)
+        .map(|event| {
+            json!({
+                "reason": event.status,
+                "object": event.extra.get("object").cloned().unwrap_or(Value::Null),
+                "message": event.extra.get("message").cloned().unwrap_or(Value::Null),
+                "count": event.restarts,
+                "at": event.created,
+            })
+        })
+        .collect();
+    let critical = problems.iter().filter(|p| p.get("severity").and_then(Value::as_str) == Some("critical")).count();
+    let pods_ready = pods.iter().filter(|pod| pod.tone == "ok" || pod.tone == "idle").count();
+    let workloads_ready = workloads.iter().filter(|w| w.tone == "ok" || w.tone == "idle").count();
+    let status = if critical > 0 { "critical" } else if problems.is_empty() { "healthy" } else { "degraded" };
+    let scope = if namespace.is_empty() { "el clúster".to_string() } else { format!("«{namespace}»") };
+    let summary = if problems.is_empty() {
+        format!("Todo sano en {scope}: {pods_ready}/{} pods y {workloads_ready}/{} cargas listas.", pods.len(), workloads.len())
+    } else {
+        let named: Vec<String> = problems
+            .iter()
+            .take(5)
+            .map(|p| format!("{} {} ({})", p["kind"].as_str().unwrap_or_default(), p["name"].as_str().unwrap_or_default(), p["reason"].as_str().unwrap_or_default()))
+            .collect();
+        let more = if problems.len() > 5 { format!(" y {} más", problems.len() - 5) } else { String::new() };
+        format!("{} problema(s) en {scope}: {}{more}.", problems.len(), named.join("; "))
+    };
+    json!({
+        "namespace": namespace,
+        "status": status,
+        "healthy": problems.is_empty(),
+        "summary": summary,
+        "problemCount": problems.len(),
+        "problems": problems,
+        "pods": {"total": pods.len(), "ready": pods_ready, "failing": pods.iter().filter(|p| p.tone == "bad").count()},
+        "workloads": {"total": workloads.len(), "ready": workloads_ready},
+        "services": services.len(),
+        "warnings": warnings,
+    })
+}
+
+/// [`health`] of a namespace (`None`: every one the context reaches), read off the cluster: pods are
+/// what a namespace is and must be read; workloads, services and events are read when they can be.
+pub async fn health_of(target: &KubeTarget) -> Result<Value, String> {
+    let (pods, deployments, statefulsets, daemonsets, services, events) = tokio::join!(
+        list(target, "pods"),
+        list(target, "deployments"),
+        list(target, "statefulsets"),
+        list(target, "daemonsets"),
+        list(target, "services"),
+        list(target, "events"),
+    );
+    let pods = pods?;
+    let workloads: Vec<KubeRow> = deployments.unwrap_or_default().into_iter().chain(statefulsets.unwrap_or_default()).chain(daemonsets.unwrap_or_default()).collect();
+    let mut report = health(target.namespace().unwrap_or_default(), &pods, &workloads, &services.unwrap_or_default(), &events.unwrap_or_default());
+    if let Some(object) = report.as_object_mut() {
+        object.insert("context".into(), json!(target.context.clone().unwrap_or_default()));
+    }
+    Ok(report)
+}
+
 /// Waits for a rollout to finish (or `timeout` to pass).
 pub async fn rollout_status(target: &KubeTarget, kind: &str, name: &str, timeout_sec: u64) -> Result<String, String> {
     check_name(name)?;
@@ -880,5 +1059,57 @@ mod tests {
         assert!(yaml.contains("data:\n  password: ••••••\n"));
         assert!(yaml.contains("- a: 1\n  b: \"x: y\"\n"), "{yaml}");
         assert!(yaml.contains("- plain\n"));
+    }
+
+    #[test]
+    fn top_reads_as_rows_keyed_by_column() {
+        let rows = parse_top("NAME          CPU(cores)   MEMORY(bytes)\napi-7d9f8     12m          88Mi\nweb-1         3m           20Mi\n");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0], json!({"name": "api-7d9f8", "cpu": "12m", "memory": "88Mi"}));
+        let nodes = parse_top("NAME   CPU(cores)   CPU%   MEMORY(bytes)   MEMORY%\nn1     250m         12%    1024Mi          40%\n");
+        assert_eq!(nodes[0]["cpu%"], json!("12%"));
+        assert!(parse_top("").is_empty());
+    }
+
+    #[test]
+    fn a_tidied_object_hides_secrets_and_bookkeeping() {
+        let mut doc = json!({"metadata": {"name": "db", "managedFields": [1], "annotations": {"kubectl.kubernetes.io/last-applied-configuration": "{}"}}, "data": {"password": "c2VjcmV0"}});
+        tidy_object("secrets", &mut doc);
+        assert_eq!(doc, json!({"metadata": {"name": "db"}, "data": {"password": "••••••"}}));
+        let mut config = json!({"data": {"mode": "prod"}});
+        tidy_object("configmaps", &mut config);
+        assert_eq!(config["data"]["mode"], json!("prod"), "only a Secret's values are masked");
+    }
+
+    #[test]
+    fn health_names_what_is_wrong_and_says_it_in_words() {
+        let row = |kind: &str, name: &str, status: &str, tone: &str, labels: &[(&str, &str)]| KubeRow {
+            kind: kind.into(),
+            name: name.into(),
+            namespace: "shop".into(),
+            status: status.into(),
+            tone: tone.into(),
+            ready: "1/1".into(),
+            restarts: Some(0),
+            created: String::new(),
+            extra: Map::new(),
+            labels: labels.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+        };
+        let pods = vec![row("pods", "api-1", "CrashLoopBackOff", "bad", &[("app", "api")]), row("pods", "web-1", "Running", "ok", &[("app", "web")])];
+        let workloads = vec![row("deployments", "api", "Progressing", "bad", &[])];
+        let mut api = row("services", "api", "ClusterIP", "ok", &[]);
+        api.extra.insert("selector".into(), json!({"app": "api"}));
+        let mut web = row("services", "web", "ClusterIP", "ok", &[]);
+        web.extra.insert("selector".into(), json!({"app": "web"}));
+        let report = health("shop", &pods, &workloads, &[api, web], &[]);
+        assert_eq!(report["status"], json!("critical"));
+        assert_eq!(report["healthy"], json!(false));
+        assert_eq!(report["problemCount"], json!(3), "{report}");
+        let kinds: Vec<&str> = report["problems"].as_array().unwrap().iter().map(|p| p["kind"].as_str().unwrap()).collect();
+        assert_eq!(kinds, ["pod", "deployment", "service"]);
+        assert!(report["summary"].as_str().unwrap().contains("api-1 (CrashLoopBackOff)"));
+        let calm = health("shop", &pods[1..], &[], &[], &[]);
+        assert_eq!(calm["status"], json!("healthy"));
+        assert!(calm["summary"].as_str().unwrap().starts_with("Todo sano"));
     }
 }

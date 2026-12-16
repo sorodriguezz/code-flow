@@ -4,7 +4,8 @@ import { ContractStrip } from "../quality/ContractStrip";
 import { useDialog } from "../../lib/useFocusTrap";
 import { WorkItemPicker } from "./WorkItemPicker";
 import type { WorkItem } from "../../types/domain";
-import { CloudUpload, GitPullRequest, Loader2, X } from "lucide-react";
+import { Cloud, CloudUpload, GitBranch, GitPullRequest, Loader2, X } from "lucide-react";
+import { prBranchChoices } from "../../lib/prBranches";
 import { AiSparkles } from "../common/AiGlyph";
 import { listBranches, generatePrDescription, gitPushBranch } from "../../lib/tauri/commands";
 import { ticketsApplyReference, ticketsPrReference, type TicketPrReference } from "../../lib/tauri/ticketCommands";
@@ -65,6 +66,13 @@ export function CreatePrModal({ project, initial, onClose, onCreated }: CreatePr
   const [publishing, setPublishing] = useState(false);
 
   const localBranches = useMemo(() => (branches ?? []).filter((b) => !b.is_remote), [branches]);
+  /** Both ends may be local or only on `origin`: a pull request names branches as the host knows
+   *  them, and the backend reads `origin/<name>` first when it diffs them. */
+  const choices = useMemo(() => prBranchChoices(branches ?? []), [branches]);
+  const branchOptions = useMemo(
+    () => choices.map((c) => ({ value: c.name, label: c.name, icon: c.local ? GitBranch : Cloud })),
+    [choices],
+  );
 
   /**
    * The source branch exists only here, so the host has nothing to open a pull request *from*.
@@ -78,7 +86,9 @@ export function CreatePrModal({ project, initial, onClose, onCreated }: CreatePr
     () => (source ? (localBranches.find((b) => b.name === source) ?? null) : null),
     [localBranches, source],
   );
-  const sourceIsLocalOnly = sourceInfo !== null && sourceInfo.upstream === null;
+  // A local branch with no upstream is still fine when `origin` already has one by that name.
+  const sourceIsLocalOnly =
+    sourceInfo !== null && sourceInfo.upstream === null && !choices.some((c) => c.name === source && c.remote);
 
   /** Re-reads the branch list so a publish is reflected without closing the form. */
   const reloadBranches = async () => {
@@ -92,17 +102,17 @@ export function CreatePrModal({ project, initial, onClose, onCreated }: CreatePr
       .then((list) => {
         if (cancelled) return;
         setBranches(list);
-        const local = list.filter((b) => !b.is_remote);
+        const all = prBranchChoices(list);
         if (initial) {
-          setSource(local.some((branch) => branch.name === initial.source) ? initial.source : "");
-          setTarget(local.some((branch) => branch.name === initial.target) ? initial.target : "");
+          setSource(all.some((branch) => branch.name === initial.source) ? initial.source : "");
+          setTarget(all.some((branch) => branch.name === initial.target) ? initial.target : "");
           return;
         }
-        const head = local.find((b) => b.is_head);
-        const src = head?.name ?? local[0]?.name ?? "";
+        const head = list.find((b) => b.is_head && !b.is_remote);
+        const src = head?.name ?? all[0]?.name ?? "";
         const tgt =
-          local.find((b) => PREFERRED_TARGETS.includes(b.name) && b.name !== src)?.name ??
-          local.find((b) => b.name !== src)?.name ??
+          all.find((b) => PREFERRED_TARGETS.includes(b.name) && b.name !== src)?.name ??
+          all.find((b) => b.name !== src)?.name ??
           "";
         setSource(src);
         setTarget(tgt);
@@ -274,7 +284,7 @@ export function CreatePrModal({ project, initial, onClose, onCreated }: CreatePr
           )}
         </div>
 
-        {branches !== null && localBranches.length < 2 ? (
+        {branches !== null && choices.length < 2 ? (
           <p className="py-4 text-center text-[12px] text-[var(--cf-text-muted)]">{t("createPr.needTwoBranches")}</p>
         ) : (
           <>
@@ -288,7 +298,7 @@ export function CreatePrModal({ project, initial, onClose, onCreated }: CreatePr
                   onChange={setSource}
                   disabled={busy || branches === null}
                   ariaLabel={t("createPr.source")}
-                  options={localBranches.map((b) => ({ value: b.name, label: b.name }))}
+                  options={branchOptions}
                 />
               </div>
               <span className="mt-5 text-[var(--cf-text-muted)]">→</span>
@@ -301,7 +311,7 @@ export function CreatePrModal({ project, initial, onClose, onCreated }: CreatePr
                   onChange={setTarget}
                   disabled={busy || branches === null}
                   ariaLabel={t("createPr.target")}
-                  options={localBranches.map((b) => ({ value: b.name, label: b.name }))}
+                  options={branchOptions}
                 />
               </div>
             </div>

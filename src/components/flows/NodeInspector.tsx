@@ -19,13 +19,16 @@ import {
   portLabels,
   portText,
   renameNode,
+  serializeSpec,
   setNodeParam,
   setNodeSettings,
   type FlowNodeSpec,
 } from "../../lib/flows/spec";
 import {
   flowsCliCommand,
+  flowsOutputShapes,
   flowsRunNodeData,
+  type FlowOutputShape,
   type FlowNodeData,
   type FlowNodeDescriptor,
   type FlowRunNodeRow,
@@ -118,6 +121,8 @@ function nodeTip(type: string, params: Record<string, unknown>, t: (key: Transla
   if (type === "logic.wait" && params.mode === "webhook") return t("flows.help.waitWebhook");
   if (type === "logic.loop") return t("flows.help.loop");
   if (type === "logic.approval") return t("flows.help.approval");
+  if ((type === "ai.agent" || type === "ai.api" || type === "ai.local") && (params.output ?? "text") === "text") return t("flows.help.aiText");
+  if (type === "code.k8s") return t("flows.help.k8s");
   if (type === "trigger.phone") return t("flows.help.phone");
   if (type === "ai.prReview") return t("flows.help.prReview");
   if (type === "trigger.manual") return t("flows.help.manualForm");
@@ -223,6 +228,30 @@ export default function NodeInspector({ nodeId, onClose }: { nodeId: string; onC
         ? parentData.ports
         : NO_PORTS;
 
+  // What every node hands on before it has run (`flows::outputs`): read again a moment after the flow
+  // changes, so a field set upstream (an AI node's answer fields) is offered here at once.
+  const draftSpec = useFlowsStore((s) => s.draft?.spec);
+  const [shapes, setShapes] = useState<Record<string, FlowOutputShape>>({});
+  useEffect(() => {
+    if (!draftSpec) return;
+    let alive = true;
+    const timer = window.setTimeout(() => {
+      void flowsOutputShapes(serializeSpec(draftSpec))
+        .then((found) => alive && setShapes(found))
+        .catch(() => {});
+    }, 250);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [draftSpec]);
+  const declaredInput = useMemo<unknown[] | null>(() => {
+    const link = parentLinks.find((c) => c.in === inPort) ?? parentLinks[0];
+    const sample = link ? shapes[link.from]?.sample : null;
+    return sample ? [sample] : null;
+  }, [parentLinks, inPort, shapes]);
+  const declaredOutput = shapes[nodeId]?.sample ?? null;
+
   // What the fields suggest. Another node's output is fetched the first time an expression names
   // it (`want`), from the newest run — or its pinned output — and forgotten when a new run starts.
   const flowNodes = useFlowsStore((s) => s.draft?.spec.nodes);
@@ -278,13 +307,17 @@ export default function NodeInspector({ nodeId, onClose }: { nodeId: string; onC
     others.sort((a, b) => (distance.get(a.id) ?? Infinity) - (distance.get(b.id) ?? Infinity));
     return {
       data: {
-        input: inputs.find((port) => port.length > 0) ?? NO_ITEMS,
-        nodes: others.map((n) => ({ name: n.name, output: nodeOutputs[n.name] })),
+        input: inputs.find((port) => port.length > 0) ?? declaredInput ?? NO_ITEMS,
+        // A node not run yet offers what it declares it gives.
+        nodes: others.map((n) => {
+          const declared = shapes[n.id]?.sample;
+          return { name: n.name, output: nodeOutputs[n.name] ?? (declared ? [declared] : undefined) };
+        }),
         vars: Object.fromEntries(variables.map((v) => [v.name, v.value])),
       },
       want,
     };
-  }, [inputs, nodeNames, connections, nodeId, nodeOutputs, variables, want]);
+  }, [inputs, nodeNames, connections, nodeId, nodeOutputs, variables, want, declaredInput, shapes]);
 
   // ⌘Enter (and ⇧⌘Enter) in here test this node — from any of its fields, the code ones included
   // (`CodeField` declares `flows.code`, which puts these keys ahead of Monaco's own).
@@ -436,6 +469,16 @@ export default function NodeInspector({ nodeId, onClose }: { nodeId: string; onC
             <PortTabs labels={inputLabels} counts={inputCounts} active={inPort} onChange={setInPort} />
             {inputs.some((port) => port.length > 0) ? (
               <ItemsView items={inputs[inPort] ?? []} total={inputCounts[inPort] ?? 0} mode={inMode} fieldDrag />
+            ) : declaredInput ? (
+              <div className="flex min-h-0 flex-1 flex-col">
+                <div className="flex items-center gap-2 px-3 pt-2 text-[11px] text-[var(--cf-text-muted)]">
+                  <span className="min-w-0 flex-1">{t("flows.inspector.willReceive")}</span>
+                  <Button size="sm" variant="ghost" onClick={() => void runUpTo()} disabled={running} title={t("flows.inspector.runPrevious")}>
+                    <Play size={12} />
+                  </Button>
+                </div>
+                <ItemsView items={declaredInput} total={1} mode="schema" fieldDrag />
+              </div>
             ) : (
               <Empty>
                 <span>{parentLinks.length === 0 ? t("flows.inspector.noParents") : t("flows.inspector.noInput")}</span>
@@ -541,6 +584,17 @@ export default function NodeInspector({ nodeId, onClose }: { nodeId: string; onC
               <PortTabs labels={outputLabels} counts={outputCounts} active={outPort} onChange={setOutPort} />
               {outputs.some((port) => port.length > 0) ? (
                 <ItemsView items={outputs[outPort] ?? []} total={outputCounts[outPort] ?? 0} mode={outMode} />
+              ) : !status && declaredOutput ? (
+                <div className="flex min-h-0 flex-1 flex-col">
+                  <div className="flex items-center gap-2 px-3 pt-2 text-[11px] text-[var(--cf-text-muted)]">
+                    <span className="min-w-0 flex-1">{t("flows.inspector.willGive")}</span>
+                    <Button size="sm" onClick={() => void testStep()} disabled={running || descriptor.milestone > RUNS_THROUGH}>
+                      <Play size={12} />
+                      {isTrigger ? t("flows.inspector.runTrigger") : t("flows.inspector.testStep")}
+                    </Button>
+                  </div>
+                  <ItemsView items={[declaredOutput]} total={1} mode="schema" />
+                </div>
               ) : (
                 <Empty>
                   {status === "running" ? (

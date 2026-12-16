@@ -7,8 +7,9 @@ import { Select } from "../common/Select";
 import { fieldClass } from "../common/recipes";
 import { Rows, asRows, str, type Row } from "./fieldRows";
 import { SmartInput } from "./ParamFields";
+import { FieldPick } from "./FieldPick";
 import { apiLoadTree } from "../../lib/tauri/apiCommands";
-import { flowsAiTransformCode, flowsGetFlow, flowsTableCreate, flowsTablesList, type FlowTable, type FlowTransformCode } from "../../lib/tauri/flowsCommands";
+import { flowsAiTransformCode, flowsGetFlow, flowsTableCreate, flowsTablesList, type FlowChoice, type FlowTable, type FlowTransformCode } from "../../lib/tauri/flowsCommands";
 import { serializeSpec } from "../../lib/flows/spec";
 import { useFlowsStore } from "../../state/flowsStore";
 import { promptAction } from "../../state/promptStore";
@@ -199,7 +200,16 @@ export const CHECKS = [
 
 const takesArgument = (check: string) => ["matches", "minLength", "maxLength", "minValue", "maxValue", "oneOf"].includes(check);
 
-export function ValidationRulesEditor({ value, onChange }: { value: unknown; onChange: (next: unknown) => void }) {
+export function ValidationRulesEditor({
+  value,
+  onChange,
+  fields,
+}: {
+  value: unknown;
+  onChange: (next: unknown) => void;
+  /** The input's fields, offered beside each rule's field (`inputFields`). */
+  fields?: FlowChoice[] | null;
+}) {
   const t = useT();
   const options = CHECKS.map((check) => ({ value: check, label: t(`flows.check.${check}` as TranslationKey) }));
   return (
@@ -217,6 +227,7 @@ export function ValidationRulesEditor({ value, onChange }: { value: unknown; onC
             aria-label={t("flows.param.fieldName")}
             onChange={(event) => set({ ...row, field: event.target.value })}
           />
+          <FieldPick choices={fields} onPick={(field) => set({ ...row, field })} />
           <div className="w-[150px] shrink-0">
             <Select value={str(row.check) || "required"} onChange={(check) => set({ ...row, check })} options={options} size="sm" />
           </div>

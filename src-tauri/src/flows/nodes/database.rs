@@ -151,7 +151,8 @@ async fn tables(ctx: &NodeCtx, session: &Session, target: &Target) -> Result<Por
     let mut found = Vec::new();
     if target.mongo() {
         for node in guarded(ctx, session, session.children(&at(DbNodeKind::Database))).await? {
-            found.push(json!({"name": node.name, "kind": "collection", "database": node.database}));
+            // The same keys as a table's, so a node after it reads one shape whatever the engine.
+            found.push(json!({"name": node.name, "kind": "collection", "schema": null, "database": node.database}));
         }
     } else {
         for (folder, kind) in [(DbNodeKind::TableFolder, "table"), (DbNodeKind::ViewFolder, "view")] {

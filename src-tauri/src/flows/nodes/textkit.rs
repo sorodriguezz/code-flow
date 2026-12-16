@@ -616,7 +616,11 @@ fn number_op(params: &Value) -> Result<Value, NodeError> {
             Value::String(text) if !is_exponent_form(text) => parse_number(text, &locale).or_else(|| to_number(&raw)),
             _ => to_number(&raw).or_else(|| parse_number(&to_text(&raw), &locale)),
         };
-        found.ok_or_else(|| NodeError::failed(format!("\"{}\" is not a number", to_text(&raw))))
+        found.ok_or_else(|| match to_text(&raw).trim() {
+            // An expression that read a field the item does not have: say where to look.
+            "" => NodeError::failed("The value is empty: check that it reads a field this item has"),
+            text => NodeError::failed(format!("\"{text}\" is not a number")),
+        })
     };
     Ok(match op.as_str() {
         "numParse" => crate::flows::value::number(read()?),

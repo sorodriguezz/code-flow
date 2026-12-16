@@ -1300,6 +1300,8 @@ pub async fn dispatch(
                     None,
                     // Nor plan mode: a phone's turn runs as the chat always has.
                     None,
+                    // Nor guide mode.
+                    None,
                     // Nor an editor: no open file, selection or unsaved buffer to tell about.
                     None,
                     // Nor the permissions selector: a phone's turn keeps every question (restricted).

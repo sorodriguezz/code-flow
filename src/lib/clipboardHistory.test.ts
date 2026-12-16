@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ago, firstLine, leaving } from "./clipboardHistory";
+import { ago, firstLine, leaving, leavingAt, ordered } from "./clipboardHistory";
 import type { ClipItem } from "./tauri/clipboardHistoryCommands";
 
 const clip = (id: string, extra: Partial<ClipItem> = {}): ClipItem => ({
@@ -24,12 +24,25 @@ describe("clipboardHistory", () => {
     expect(ago(0, 50 * 3_600_000)).toEqual({ key: "clip.ago.day", n: 2 });
   });
 
-  it("names the one the next copy pushes out: the oldest not pinned, once there are ten", () => {
+  it("names the one the next copy pushes out: the oldest loose one, once the loose ones fill the limit", () => {
     const nine = Array.from({ length: 9 }, (_, i) => clip(String(i)));
-    expect(leaving(nine)).toBeNull();
-    const ten = [...nine, clip("9", { pinned: true })];
-    expect(leaving(ten)?.id).toBe("8");
+    // Pinned ones do not count: nine loose and one pinned still leave room for a tenth.
+    expect(leaving([...nine, clip("p", { pinned: true })])).toBeNull();
+    const ten = [...nine, clip("9"), clip("p", { pinned: true })];
+    expect(leaving(ten)?.id).toBe("9");
+    expect(leaving(nine, 5)?.id).toBe("8");
     expect(leaving(ten.map((c) => ({ ...c, pinned: true })))).toBeNull();
+  });
+
+  it("shows the pinned first, each group in its own order", () => {
+    const items = [clip("a"), clip("b", { pinned: true }), clip("c"), clip("d", { pinned: true })];
+    expect(ordered(items).map((c) => c.id)).toEqual(["b", "d", "a", "c"]);
+  });
+
+  it("says which loose ones leave when the limit goes down", () => {
+    const items = [clip("a"), clip("p", { pinned: true }), clip("b"), clip("c"), clip("d")];
+    expect([...leavingAt(items, 2)]).toEqual(["c", "d"]);
+    expect(leavingAt(items, 10).size).toBe(0);
   });
 
   it("names an item by its first non-empty line, or a picture by its size", () => {

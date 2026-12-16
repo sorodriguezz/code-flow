@@ -2052,6 +2052,9 @@ export const sendChatMessage = (
   /** Other repositories of the workspace this turn may read and change too (project ids), picked
    *  in the chat's «repos» chip. Absent or empty: only the chat's own. */
   repos?: string[] | null,
+  /** Guide mode, sent with `plan`: the turn answers with a step-by-step for the person — see
+   *  `lib/chatMode`. */
+  guide?: boolean,
 ) =>
   invoke<ChatReply>("send_chat_message", {
     projectId,
@@ -2068,6 +2071,7 @@ export const sendChatMessage = (
     attachments: attachments && attachments.length > 0 ? attachments : null,
     effort: effort || null,
     plan: plan ?? null,
+    guide: guide || null,
     editor: editor ?? null,
     permissions: permissions ?? null,
     subagents: subagents ?? null,

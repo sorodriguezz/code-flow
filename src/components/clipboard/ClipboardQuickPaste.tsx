@@ -17,11 +17,12 @@ import {
   firstLine,
   KIND_COLOR,
   KIND_LABEL,
+  ordered,
 } from "../../lib/clipboardHistory";
 import { announce } from "./ClipboardTray";
 
 /**
- * Quick paste (⌃⌘V · Alt+Shift+V): the ten in a short list at the top of the window, typed into the field it
+ * Quick paste (⌃⌘V · Alt+Shift+V): what was copied, in the strip's order (pinned first), in a short list at the top of the window, typed into the field it
  * was opened from. ↑↓ and Enter, or ⌘1–⌘9 and ⌘0 straight to one; the filter narrows by text; Tab
  * opens the tray instead; Escape gives the focus back untouched.
  *
@@ -36,7 +37,9 @@ export function ClipboardQuickPaste() {
 
 function QuickList({ target }: { target: HTMLElement | null }) {
   const t = useT();
-  const items = useClipboardHistoryStore((s) => s.items);
+  const stored = useClipboardHistoryStore((s) => s.items);
+  // The strip's order, so ⌘1 is the same copy here and there — a pinned one keeps its key.
+  const items = useMemo(() => ordered(stored), [stored]);
   const [filter, setFilter] = useState("");
   const [cursor, setCursor] = useState(0);
   const input = useRef<HTMLInputElement>(null);
@@ -142,8 +145,7 @@ function QuickList({ target }: { target: HTMLElement | null }) {
                   }`}
                 >
                   <kbd className="w-8 shrink-0 font-mono text-[10px] text-[var(--cf-text-faint)]">
-                    {isMac() ? "⌘" : "Ctrl+"}
-                    {index === 9 ? 0 : index + 1}
+                    {index < 10 && `${isMac() ? "⌘" : "Ctrl+"}${index === 9 ? 0 : index + 1}`}
                   </kbd>
                   {item.image?.thumb ? (
                     <img

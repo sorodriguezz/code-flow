@@ -154,6 +154,15 @@ pub struct ParamSpec {
     /// an expression still works; the list is what is offered (`flows/choices.ts` draws it).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub choices: Option<&'static str>,
+    /// JSON text of what a node added now starts with, when that differs from `default` — the value
+    /// a flow saved before the parameter existed keeps running with. A better start for new nodes
+    /// without changing what old ones do (the editor's palette and the flow builder apply it).
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "fresh_json")]
+    pub fresh: Option<&'static str>,
+}
+
+fn fresh_json<S: Serializer>(text: &Option<&'static str>, serializer: S) -> Result<S::Ok, S::Error> {
+    text.and_then(|text| serde_json::from_str::<Value>(text).ok()).serialize(serializer)
 }
 
 fn as_json<S: Serializer>(text: &&'static str, serializer: S) -> Result<S::Ok, S::Error> {
@@ -161,7 +170,7 @@ fn as_json<S: Serializer>(text: &&'static str, serializer: S) -> Result<S::Ok, S
 }
 
 const fn p(name: &'static str, kind: Kind, default: &'static str) -> ParamSpec {
-    ParamSpec { name, kind, default, show_if: None, also_if: None, expr: true, choices: None }
+    ParamSpec { name, kind, default, show_if: None, also_if: None, expr: true, choices: None, fresh: None }
 }
 
 impl ParamSpec {
@@ -177,6 +186,12 @@ impl ParamSpec {
 
     const fn literal(mut self) -> Self {
         self.expr = false;
+        self
+    }
+
+    /// What a node added now starts with (see [`ParamSpec::fresh`]).
+    const fn fresh(mut self, value: &'static str) -> Self {
+        self.fresh = Some(value);
         self
     }
 
@@ -289,7 +304,7 @@ const SCRIPT: &[ParamSpec] = &[
 
 const HTTP: &[ParamSpec] = &[
     p("method", raw_select(&["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]), "\"GET\""),
-    p("url", text("https://api.example.com/items"), "\"\""),
+    p("url", text("https://api.example.com/items"), "\"\"").from("apiUrls"),
     p("credential", Kind::Credential { kinds: &["bearer", "basic", "header", "query", "oauth2"] }, "\"\"").literal(),
     p("query", Kind::KeyValue, "[]"),
     p("headers", Kind::KeyValue, "[]"),
@@ -298,7 +313,7 @@ const HTTP: &[ParamSpec] = &[
     p("bodyFile", file("{{ $json.file.path }}"), "\"\"").when("body", &["binaryBody"]),
     p("bodyForm", Kind::KeyValue, "[]").when("body", &["form"]),
     p("bodyText", long_text(""), "\"\"").when("body", &["text"]),
-    p("contentType", text("text/plain"), "\"text/plain\"").when("body", &["text"]),
+    p("contentType", text("text/plain"), "\"text/plain\"").when("body", &["text"]).from("mimeTypes"),
     p("response", select(&["auto", "json", "text"]), "\"auto\""),
     // A binary answer: kept as a file of the run (its reference in the item), or inline as base64.
     p("binaryAs", select(&["binaryFile", "binaryBase64"]), "\"binaryFile\"").literal(),
@@ -336,7 +351,7 @@ const STATE: &[ParamSpec] = &[
 
 const VARS: &[ParamSpec] = &[
     p("operation", select(&["get", "set", "delete"]), "\"get\"").literal(),
-    p("name", text("API_BASE"), "\"\""),
+    p("name", text("API_BASE"), "\"\"").from("flowVariables"),
     p("value", text(""), "\"\"").when("operation", &["set"]),
     p("target", text("value"), "\"value\"").when("operation", &["get"]),
 ];
@@ -364,8 +379,8 @@ const MERGE: &[ParamSpec] = &[
     // How many inputs it joins — its ports (`catalog::input_count`).
     p("inputCount", Kind::Number { min: Some(2.0), max: Some(10.0) }, "2").literal(),
     p("mode", select(&["append", "position", "field", "choose"]), "\"append\"").literal(),
-    p("field1", text("id"), "\"\"").when("mode", &["field"]),
-    p("field2", text("id"), "\"\"").when("mode", &["field"]),
+    p("field1", text("id"), "\"\"").from("inputFields").when("mode", &["field"]),
+    p("field2", text("id"), "\"\"").from("inputFields").when("mode", &["field"]),
     p("join", select(&["inner", "left", "outer"]), "\"inner\"").literal().when("mode", &["field"]),
     p("prefer", select(&["input1", "input2"]), "\"input2\"").literal().when("mode", &["position", "field"]),
     p("choose", select(&["input1", "input2", "input3", "input4", "input5", "input6", "input7", "input8", "input9", "input10"]), "\"input1\"")
@@ -404,7 +419,7 @@ const SET: &[ParamSpec] = &[
     p("json", Kind::Code { lang: "json" }, "\"{}\"").when("mode", &["json"]),
     p("renames", Kind::KeyValue, "[]").literal().when("mode", &["rename"]),
     p("include", select(&["all", "none", "selected", "except"]), "\"all\"").literal(),
-    p("fields", Kind::Strings, "[]").literal().when("include", &["selected", "except"]),
+    p("fields", Kind::Strings, "[]").from("inputFields").literal().when("include", &["selected", "except"]),
     p("dotNotation", Kind::Boolean, "true").literal(),
 ];
 
@@ -417,28 +432,28 @@ const FILTER: &[ParamSpec] = &[p(
 
 const SORT: &[ParamSpec] = &[
     p("mode", select(&["fields", "random", "reverse"]), "\"fields\"").literal(),
-    p("keys", Kind::SortKeys, r#"[{"field":"","order":"asc"}]"#).literal().when("mode", &["fields"]),
+    p("keys", Kind::SortKeys, r#"[{"field":"","order":"asc"}]"#).from("inputFields").literal().when("mode", &["fields"]),
     p("limit", COUNT, "0"),
 ];
 
 const SPLIT: &[ParamSpec] = &[
-    p("field", text("items"), "\"\"").literal(),
+    p("field", text("items"), "\"\"").from("inputFields").literal(),
     p("include", select(&["none", "all"]), "\"none\"").literal(),
     p("destination", text(""), "\"\"").literal(),
 ];
 
 const AGGREGATE: &[ParamSpec] = &[
     p("mode", select(&["summarize", "all", "fields", "chunks"]), "\"summarize\"").literal(),
-    p("groupBy", Kind::Strings, "[]").literal().when("mode", &["summarize"]),
-    p("aggregations", Kind::Aggregations, r#"[{"op":"count","field":"","as":"count"}]"#).literal().when("mode", &["summarize"]),
-    p("fields", Kind::Strings, "[]").literal().when("mode", &["fields"]),
+    p("groupBy", Kind::Strings, "[]").from("inputFields").literal().when("mode", &["summarize"]),
+    p("aggregations", Kind::Aggregations, r#"[{"op":"count","field":"","as":"count"}]"#).from("inputFields").literal().when("mode", &["summarize"]),
+    p("fields", Kind::Strings, "[]").from("inputFields").literal().when("mode", &["fields"]),
     p("destination", text("data"), "\"data\"").literal().when("mode", &["all", "chunks"]),
     p("groupSize", Kind::Number { min: Some(1.0), max: None }, "10").literal().when("mode", &["chunks"]),
 ];
 
 const DEDUPE: &[ParamSpec] = &[
     p("compare", select(&["all", "fields", "except"]), "\"all\"").literal(),
-    p("fields", Kind::Strings, "[]").literal().when("compare", &["fields", "except"]),
+    p("fields", Kind::Strings, "[]").from("inputFields").literal().when("compare", &["fields", "except"]),
     p("scope", select(&["run", "history"]), "\"run\"").literal(),
     p("historySize", COUNT, "10000").literal().when("scope", &["history"]),
 ];
@@ -544,10 +559,10 @@ const SCHEDULE: &[ParamSpec] = &[
     p(schedule_fields::MONTH_DAY, SCHEDULE_MONTH_DAY_KIND, schedule_fields::DEFAULT_MONTH_DAY).literal().when(schedule_fields::MODE, schedule_fields::MONTHLY_MODES),
     p(schedule_fields::CRON, SCHEDULE_CRON_KIND, schedule_fields::EMPTY_JSON).literal().when(schedule_fields::MODE, schedule_fields::CRON_MODES),
     p(schedule_fields::ONCE_AT, SCHEDULE_ONCE_KIND, schedule_fields::EMPTY_JSON).literal().when(schedule_fields::MODE, schedule_fields::ONCE_MODES),
-    p(schedule_fields::TIMEZONE, SCHEDULE_ZONE_KIND, schedule_fields::EMPTY_JSON).literal(),
+    p(schedule_fields::TIMEZONE, SCHEDULE_ZONE_KIND, schedule_fields::EMPTY_JSON).literal().from("timezones"),
     p(schedule_fields::CATCH_UP, Kind::Boolean, schedule_fields::TRUE_JSON).literal(),
     p(schedule_fields::SKIP_HOLIDAYS, Kind::Boolean, schedule_fields::FALSE_JSON).literal().when(schedule_fields::MODE, schedule_fields::REPEATING_MODES),
-    p(schedule_fields::HOLIDAY_COUNTRY, SCHEDULE_COUNTRY_KIND, schedule_fields::DEFAULT_COUNTRY).literal().when(schedule_fields::SKIP_HOLIDAYS, schedule_fields::ENABLED),
+    p(schedule_fields::HOLIDAY_COUNTRY, SCHEDULE_COUNTRY_KIND, schedule_fields::DEFAULT_COUNTRY).literal().from("holidayCountries").when(schedule_fields::SKIP_HOLIDAYS, schedule_fields::ENABLED),
 ];
 
 const WEBHOOK: &[ParamSpec] = &[
@@ -613,7 +628,7 @@ const GITHUB_TRIGGER: &[ParamSpec] = &[
 const EMAIL_TRIGGER: &[ParamSpec] = &[
     p("credential", Kind::Credential { kinds: &["imap"] }, "\"\"").literal(),
     p("mailbox", text("INBOX"), "\"INBOX\"").literal(),
-    p("imapCriteria", text("UNSEEN FROM \"facturas@example.com\""), "\"UNSEEN\"").literal(),
+    p("imapCriteria", text("UNSEEN FROM \"facturas@example.com\""), "\"UNSEEN\"").from("imapCriteria").literal(),
     p("markRead", Kind::Boolean, "false").literal(),
     p("attachmentsFolder", Kind::Folder, "\"\"").literal(),
     p("intervalSec", Kind::Number { min: Some(30.0), max: None }, "60").literal(),
@@ -647,7 +662,7 @@ const APP_EVENTS: &[&str] = &[
 ];
 const APP_EVENT: &[ParamSpec] = &[
     p("event", select(APP_EVENTS), "\"appStart\"").literal(),
-    p("service", text("api"), "\"\"").literal().when("event", &["serviceReady", "serviceFailed", "serviceStopped"]),
+    p("service", text("api"), "\"\"").from("serviceNames").literal().when("event", &["serviceReady", "serviceFailed", "serviceStopped"]),
     // Which repository's commits, pushes, switches, Revisor runs or analyses — empty is any.
     p("project", Kind::Project, "\"\"")
         .literal()
@@ -688,7 +703,7 @@ const SUBFLOW_TRIGGER: &[ParamSpec] = &[
 const RESPOND: &[ParamSpec] = &[
     p("status", Kind::Number { min: Some(100.0), max: Some(599.0) }, "200"),
     p("body", long_text("{{ $json }}"), "\"\""),
-    p("contentType", text("application/json"), "\"\""),
+    p("contentType", text("application/json"), "\"\"").from("mimeTypes"),
     p("headers", Kind::KeyValue, "[]"),
 ];
 
@@ -719,6 +734,9 @@ const ANSWER_SCHEMA: ParamSpec = p(
 )
 .literal();
 const AI_RUN_FOR: ParamSpec = p("runFor", select(&["each", "once"]), "\"each\"").literal();
+/// The answer written over the item the node got, so what came in (an incident's id, a customer)
+/// reaches the next node beside it. Off for flows saved before it; on for a node added now.
+const KEEP_INPUT: ParamSpec = p("keepInput", Kind::Boolean, "false").literal().fresh("true");
 const SUBJECT: ParamSpec = p("text", long_text("{{ $json.text }}"), "\"={{ $json.text }}\"");
 const INSTRUCTIONS: ParamSpec = p("instructions", long_text(""), "\"\"");
 
@@ -727,7 +745,8 @@ const AGENT: &[ParamSpec] = &[
     ENGINE.when("runAs", &["anyEngine"]),
     p("agent", Kind::Agent, "\"\"").literal().when("runAs", &["rosterAgent"]),
     p("prompt", long_text("Revisa los errores de hoy y dime cuáles son nuevos"), "\"\""),
-    p("data", long_text("{{ JSON.stringify($json, null, 2) }}"), "\"\""),
+    // A node added now hands the agent the item it got; one saved before keeps what it had.
+    p("data", long_text("{{ JSON.stringify($json, null, 2) }}"), "\"\"").fresh("\"={{ JSON.stringify($json, null, 2) }}\""),
     p("system", long_text(""), "\"\""),
     p("workIn", select(&["temp", "project", "path"]), "\"temp\"").literal(),
     p("project", Kind::Project, "\"\"").literal().when("workIn", &["project"]),
@@ -738,6 +757,7 @@ const AGENT: &[ParamSpec] = &[
     p("output", select(&["text", "json", "schema"]), "\"text\"").literal(),
     ANSWER_FIELDS.when("output", &["json"]),
     ANSWER_SCHEMA.when("output", &["schema"]),
+    KEEP_INPUT,
     p("session", select(&["new", "continue"]), "\"new\"").literal(),
     MEMORY_KEY.when("session", &["continue"]),
     p("effort", select(&["default", "low", "medium", "high", "max"]), "\"default\"").literal(),
@@ -755,6 +775,7 @@ const LOCAL: &[ParamSpec] = &[
     p("output", select(&["text", "json", "schema"]), "\"text\"").literal(),
     ANSWER_FIELDS.when("output", &["json"]),
     ANSWER_SCHEMA.when("output", &["schema"]),
+    KEEP_INPUT,
     p("temperature", Kind::Number { min: Some(0.0), max: Some(2.0) }, "0.2"),
     p("maxTokens", Kind::Number { min: Some(16.0), max: None }, "1024"),
     p("contextSize", COUNT, "0"),
@@ -813,7 +834,7 @@ const REVIEW: &[ParamSpec] = &[
 const PR_REVIEW: &[ParamSpec] = &[
     p("source", select(&["project", "link"]), "\"project\"").literal(),
     p("project", Kind::Project, "\"\"").literal().when("source", &["project"]),
-    p("prId", text("{{ $json.number }}"), "\"\"").when("source", &["project"]),
+    p("prId", text("{{ $json.number }}"), "\"\"").from("pullRequests").when("source", &["project"]),
     p("prUrl", text("https://github.com/org/repo/pull/12"), "\"\"").when("source", &["link"]),
     p("level", select(&["basico", "completo", "ultra"]), "\"completo\"").literal(),
     p("force", Kind::Boolean, "false").literal().when("source", &["project"]),
@@ -828,9 +849,9 @@ const PR_REVIEW: &[ParamSpec] = &[
 /// on the pull request's branch.
 const PR_FIX: &[ParamSpec] = &[
     p("project", Kind::Project, "\"\"").literal(),
-    p("prId", text("{{ $json.prId }}"), "\"\""),
+    p("prId", text("{{ $json.prId }}"), "\"\"").from("pullRequests"),
     p("fixSource", select(&["fixFindings", "fixThreads"]), "\"fixFindings\"").literal(),
-    p("ids", text("F-001, F-003"), "\"\""),
+    p("ids", text("F-001, F-003"), "\"\"").from("prFixTargets"),
     p("minSeverity", select(&["critical", "warning", "info"]), "\"warning\"").literal().when("fixSource", &["fixFindings"]),
     INSTRUCTIONS,
     p("switchBranch", Kind::Boolean, "true").literal(),
@@ -840,8 +861,8 @@ const PR_FIX: &[ParamSpec] = &[
 /// "Responder con IA" (`ai.prReply`): a reply drafted per comment thread.
 const PR_REPLY: &[ParamSpec] = &[
     p("project", Kind::Project, "\"\"").literal(),
-    p("prId", text("{{ $json.prId }}"), "\"\""),
-    p("ids", text("{{ $json.id }}"), "\"\""),
+    p("prId", text("{{ $json.prId }}"), "\"\"").from("pullRequests"),
+    p("ids", text("{{ $json.threadId }}"), "\"\"").from("prThreads"),
     p("replyNote", long_text("No aplica: es intencional, lo explica el ADR-12"), "\"\""),
     ENGINE,
 ];
@@ -851,11 +872,12 @@ const PR_REPLY: &[ParamSpec] = &[
 /// one; a new thread starts on the node's — or, automatic, on the Chat routing row's.
 const CHAT: &[ParamSpec] = &[
     p("conversation", select(&["byTitle", "newThread", "byId"]), "\"byTitle\"").literal(),
-    p("title", text("Informe diario"), "\"\"").when("conversation", &["byTitle", "newThread"]),
-    p("conversationId", text("{{ $json.conversationId }}"), "\"\"").when("conversation", &["byId"]),
+    p("title", text("Informe diario"), "\"\"").from("chatTitles").when("conversation", &["byTitle", "newThread"]),
+    p("conversationId", text("{{ $json.conversationId }}"), "\"\"").from("chatConversations").when("conversation", &["byId"]),
     p("message", long_text("Resume esto en tres puntos: {{ $json.text }}"), "\"\""),
     p("project", Kind::Project, "\"\"").literal().when("conversation", &["byTitle", "newThread"]),
     p("waitReply", Kind::Boolean, "true").literal(),
+    KEEP_INPUT,
     ENGINE,
 ];
 
@@ -926,7 +948,7 @@ const UNTIL: &[ParamSpec] = &[
 const CHANGES: &[ParamSpec] = &[
     p("key", text("{{ $json.id }}"), "\"\""),
     p("compare", select(&["wholeItem", "someFields"]), "\"wholeItem\"").literal(),
-    p("fields", Kind::Strings, "[]").literal().when("compare", &["someFields"]),
+    p("fields", Kind::Strings, "[]").from("inputFields").literal().when("compare", &["someFields"]),
     p("firstRun", select(&["emitAll", "emitNone"]), "\"emitAll\"").literal(),
     p("memory", COUNT, "10000").literal(),
 ];
@@ -1021,7 +1043,7 @@ const FILE_HOSTS: &[&str] = &["ssh", "sftp", "ftp", "ftps", "smb"];
 const STORAGE_HOSTS: &[&str] = &["s3", "azure", "azure_blob", "azure_files"];
 
 const GRAPHQL: &[ParamSpec] = &[
-    p("url", text("https://api.example.com/graphql"), "\"\""),
+    p("url", text("https://api.example.com/graphql"), "\"\"").from("apiGraphqlUrls"),
     HTTP_CREDENTIAL,
     HEADERS,
     p("operation", select(&["query", "introspect"]), "\"query\"").literal(),
@@ -1035,7 +1057,7 @@ const GRAPHQL: &[ParamSpec] = &[
 ];
 
 const WEBSOCKET: &[ParamSpec] = &[
-    p("url", text("wss://example.com/socket"), "\"\""),
+    p("url", text("wss://example.com/socket"), "\"\"").from("apiWsUrls"),
     HTTP_CREDENTIAL,
     HEADERS,
     p("subprotocols", Kind::Strings, "[]"),
@@ -1049,7 +1071,7 @@ const WEBSOCKET: &[ParamSpec] = &[
 ];
 
 const SOCKETIO: &[ParamSpec] = &[
-    p("url", text("https://example.com"), "\"\""),
+    p("url", text("https://example.com"), "\"\"").from("apiSocketioUrls"),
     p("socketPath", text("/socket.io"), "\"/socket.io\""),
     p("namespace", text("/"), "\"/\""),
     p("version", raw_select(&["v4", "v3"]), "\"v4\"").literal(),
@@ -1066,12 +1088,12 @@ const SOCKETIO: &[ParamSpec] = &[
 ];
 
 const GRPC: &[ParamSpec] = &[
-    p("endpoint", text("https://api.example.com:443"), "\"\""),
+    p("endpoint", text("https://api.example.com:443"), "\"\"").from("apiGrpcUrls"),
     p("source", select(&["reflection", "proto"]), "\"reflection\"").literal(),
     p("protoPath", file("~/protos/pedidos.proto"), "\"\"").when("source", &["proto"]),
     p("importPaths", Kind::Strings, "[]").when("source", &["proto"]),
-    p("service", text("pedidos.v1.Pedidos"), "\"\""),
-    p("method", text("Obtener"), "\"\""),
+    p("service", text("pedidos.v1.Pedidos"), "\"\"").from("grpcServices"),
+    p("method", text("Obtener"), "\"\"").from("grpcMethods"),
     p("message", Kind::Code { lang: "json" }, "\"{}\""),
     p("metadata", Kind::KeyValue, "[]"),
     p("credential", Kind::Credential { kinds: &["bearer", "header"] }, "\"\"").literal(),
@@ -1081,7 +1103,7 @@ const GRPC: &[ParamSpec] = &[
 ];
 
 const MQTT: &[ParamSpec] = &[
-    p("url", text("mqtt://broker.example.com:1883"), "\"\""),
+    p("url", text("mqtt://broker.example.com:1883"), "\"\"").from("apiMqttUrls"),
     p("credential", Kind::Credential { kinds: &["basic"] }, "\"\"").literal(),
     p("clientId", text(""), "\"\""),
     p("operation", select(&["publish", "subscribe"]), "\"publish\"").literal(),
@@ -1095,7 +1117,7 @@ const MQTT: &[ParamSpec] = &[
 ];
 
 const SSE: &[ParamSpec] = &[
-    p("url", text("https://example.com/events"), "\"\""),
+    p("url", text("https://example.com/events"), "\"\"").from("apiUrls"),
     HTTP_CREDENTIAL,
     HEADERS,
     p("eventName", text(""), "\"\""),
@@ -1135,7 +1157,7 @@ const TRANSFER_OPS: &[&str] = &["list", "download", "upload", "rename", "delete"
 const TRANSFER: &[ParamSpec] = &[
     p("host", Kind::RemoteHost { kinds: FILE_HOSTS }, "\"\"").literal(),
     p("operation", select(TRANSFER_OPS), "\"list\"").literal(),
-    p("remotePath", text("/srv/exportes"), "\"\""),
+    p("remotePath", text("/srv/exportes"), "\"\"").from("remoteEntries"),
     p("prefix", text(""), "\"\"").when("operation", &["list"]),
     p("localPath", file_to_write("~/Descargas/reporte.csv", &["download"]), "\"\"").when("operation", &["download", "upload"]),
     p("overwrite", Kind::Boolean, "false").when("operation", &["download"]),
@@ -1146,7 +1168,7 @@ const TRANSFER: &[ParamSpec] = &[
 const STORAGE: &[ParamSpec] = &[
     p("host", Kind::RemoteHost { kinds: STORAGE_HOSTS }, "\"\"").literal(),
     p("operation", select(TRANSFER_OPS), "\"list\"").literal(),
-    p("remotePath", text("mi-bucket/reportes"), "\"\""),
+    p("remotePath", text("mi-bucket/reportes"), "\"\"").from("remoteEntries"),
     p("prefix", text(""), "\"\"").when("operation", &["list"]),
     p("localPath", file_to_write("~/Descargas/reporte.csv", &["download"]), "\"\"").when("operation", &["download", "upload"]),
     p("overwrite", Kind::Boolean, "false").when("operation", &["download"]),
@@ -1235,7 +1257,7 @@ const SHEET: &[ParamSpec] = &[
     p("operation", select(&["read", "write"]), "\"read\"").literal(),
     p("path", file_to_write("~/Documentos/pedidos.xlsx", &["write"]), "\"\""),
     p("fileFormat", select(&["auto", "csv", "tsv", "xlsx"]), "\"auto\"").literal(),
-    p("sheet", text(""), "\"\""),
+    p("sheet", text(""), "\"\"").from("sheets"),
     p("header", Kind::Boolean, "true").literal(),
     p("delimiter", text(","), "\",\"").literal().when("fileFormat", &["auto", "csv"]),
     p("limit", COUNT, "0").when("operation", &["read"]),
@@ -1267,7 +1289,7 @@ const LIST: &[ParamSpec] = &[
 const MOVE: &[ParamSpec] = &[
     p("operation", select(&["move", "copy", "rename", "trash"]), "\"move\"").literal(),
     p("source", file("{{ $json.file.path }}"), "\"\""),
-    p("destPath", text("~/Documentos/procesados/"), "\"\"").when("operation", &["move", "copy"]),
+    p("destPath", Kind::Folder, "\"\"").when("operation", &["move", "copy"]),
     p("newName", text(""), "\"\"").when("operation", &["rename"]),
     p("overwrite", Kind::Boolean, "false").when("operation", &["move", "copy", "rename"]),
 ];
@@ -1306,12 +1328,12 @@ const GIT: &[ParamSpec] = &[
     p("tag", text("v1.0.0"), "\"\"").when("operation", &["createTag"]),
     p("base", text("main"), "\"\"").from("branches").when("operation", &["diff"]),
     p("maxCount", COUNT, "20").when("operation", &["log", "tags"]),
-    p("logRange", text("v1.2.0..HEAD"), "\"\"").when("operation", &["log"]),
+    p("logRange", text("v1.2.0..HEAD"), "\"\"").from("tagRanges").when("operation", &["log"]),
     p("cloneUrl", text("https://github.com/org/repo.git"), "\"\"").when("operation", &["clone"]),
     p("cloneInto", Kind::Folder, "\"\"").when("operation", &["clone"]),
     p("depth", COUNT, "0").when("operation", &["clone"]),
     p("ffOnly", Kind::Boolean, "false").when("operation", &["mergeBranch"]),
-    p("shas", text("{{ $json.sha }}"), "\"\"").when("operation", &["cherryPick", "revertCommit"]),
+    p("shas", text("{{ $json.sha }}"), "\"\"").from("commits").when("operation", &["cherryPick", "revertCommit"]),
     p("deleteRemote", Kind::Boolean, "false").when("operation", &["deleteBranch"]),
     p("forceDelete", Kind::Boolean, "false").when("operation", &["deleteBranch"]),
     p("mergedInto", text("main"), "\"\"").from("branches").when("operation", &["branches"]),
@@ -1328,7 +1350,7 @@ const PULL_REQUEST: &[ParamSpec] = &[
     p("draft", Kind::Boolean, "false").when("operation", &["create"]),
     // Azure DevOps work items the pull request is linked to: «1234, 1300» or an expression.
     p("workItems", text("{{ $json.workItemId }}"), "\"\"").when("operation", &["create"]),
-    p("prId", text("{{ $json.id }}"), "\"\"").when("operation", &["comment", "merge"]),
+    p("prId", text("{{ $json.prId }}"), "\"\"").from("pullRequests").when("operation", &["comment", "merge"]),
     p("body", long_text(""), "\"\"").when("operation", &["comment"]),
     p("mergeMethod", select(&["merge", "squash", "rebase"]), "\"merge\"").when("operation", &["merge"]),
     p("deleteSourceBranch", Kind::Boolean, "false").when("operation", &["merge"]),
@@ -1344,7 +1366,7 @@ const PIPELINE_RUN: &[ParamSpec] = &[
     p("ref", text(""), "\"\"").from("branches").when("operation", &["launch"]),
     p("inputs", Kind::KeyValue, "[]").when("operation", &["launch"]),
     p("variables", Kind::KeyValue, "[]").when("operation", &["launch"]),
-    p("runId", text("{{ $json.runId }}"), "\"\"").when("operation", &["status", "waitRun", "jobLogs", "artifacts"]),
+    p("runId", text("{{ $json.runId }}"), "\"\"").from("pipelineRuns").when("operation", &["status", "waitRun", "jobLogs", "artifacts"]),
     p("waitEnd", Kind::Boolean, "true").literal().when("operation", &["launch"]),
     p("timeoutMin", COUNT, "60").literal().when("operation", &["launch", "waitRun"]),
     p("failOnFailure", Kind::Boolean, "true").literal().when("operation", &["launch", "waitRun"]),
@@ -1358,25 +1380,29 @@ const NOTE: &[ParamSpec] = &[
     p("operation", select(&["create", "addToEnd", "noteRead", "noteSearch", "noteReplace"]), "\"create\"").literal(),
     p("title", text(""), "\"\"").when("operation", &["create"]),
     p("tags", text(""), "\"\"").from("noteTags").when("operation", &["create"]),
+    // A book at the root of Notes, by name — made the first time; empty is «Flujos» («Flows» in English).
+    p("noteBook", text("Flujos"), "\"\"").from("noteBooks").when("operation", &["create"]),
     p("note", Kind::Note, "\"\"").literal().when("operation", &["addToEnd", "noteRead", "noteReplace"]),
     p("noteQuery", text("despliegue"), "\"\"").when("operation", &["noteSearch"]),
     p("noteTagFilter", text("publicar"), "\"\"").from("noteTags").when("operation", &["noteSearch"]),
     p("maxResults", COUNT, "20").when("operation", &["noteSearch"]),
     p("content", long_text(""), "\"\"").when("operation", &["create", "addToEnd", "noteReplace"]),
+    // The note written back as reading gives it (tags as a list, camelCase) — saved flows keep the stored row.
+    p("noteTidy", Kind::Boolean, "false").literal().fresh("true").when("operation", &["create", "addToEnd", "noteReplace"]),
 ];
 
 const REVIEWER: &[ParamSpec] = &[
     p("project", Kind::Project, "\"\"").literal(),
-    p("prepare", text(""), "\"\"").literal(),
-    p("build", text(""), "\"\"").literal(),
-    p("test", text(""), "\"\"").literal(),
+    p("prepare", text(""), "\"\"").literal().from("reviewerPrepare"),
+    p("build", text(""), "\"\"").literal().from("reviewerBuild"),
+    p("test", text(""), "\"\"").literal().from("reviewerTest"),
     p("exclusions", text(""), "\"\"").literal(),
     p("failOnGate", Kind::Boolean, "false").literal(),
 ];
 
 const OPEN: &[ParamSpec] = &[
     p("openKind", select(&["url", "file", "folder", "view"]), "\"url\"").literal(),
-    p("openTarget", text("https://example.com"), "\"\""),
+    p("openTarget", text("https://example.com"), "\"\"").from("appViews"),
 ];
 
 const TERMINAL: &[ParamSpec] = &[
@@ -1400,7 +1426,7 @@ const VAULT: &[ParamSpec] = &[
     p("item", Kind::VaultItem, "\"\"").literal(),
     // A field as stored, or the item's current 2FA code (never its secret).
     p("vaultValue", select(&["vaultField", "vaultTotp"]), "\"vaultField\"").literal(),
-    p("itemField", text("password"), "\"password\"").literal().when("vaultValue", &["vaultField"]),
+    p("itemField", text("password"), "\"password\"").literal().from("vaultFields").when("vaultValue", &["vaultField"]),
     p("target", text("secret"), "\"secret\"").literal(),
 ];
 
@@ -1413,7 +1439,7 @@ const RATE_LIMIT: &[ParamSpec] = &[
 const CONVERT_OPS: &[&str] = &["toCsv", "fromCsv", "toXml", "fromXml", "toYaml", "fromYaml", "markdownToHtml", "toJsonText", "fromJsonText"];
 const CONVERT: &[ParamSpec] = &[
     p("operation", select(CONVERT_OPS), "\"toCsv\"").literal(),
-    p("inputField", text("data"), "\"\"").literal(),
+    p("inputField", text("data"), "\"\"").from("inputFields").literal(),
     p("target", text(""), "\"\"").literal(),
     p("delimiter", text(","), "\",\"").literal().when("operation", &["toCsv", "fromCsv"]),
     p("header", Kind::Boolean, "true").literal().when("operation", &["toCsv", "fromCsv"]),
@@ -1453,9 +1479,9 @@ const COMPRESS: &[ParamSpec] = &[
 ];
 
 const COMPARE: &[ParamSpec] = &[
-    p("keyA", text("id"), "\"id\"").literal(),
-    p("keyB", text(""), "\"\"").literal(),
-    p("fields", Kind::Strings, "[]").literal(),
+    p("keyA", text("id"), "\"id\"").from("inputFields").literal(),
+    p("keyB", text(""), "\"\"").from("inputFields").literal(),
+    p("fields", Kind::Strings, "[]").from("inputFields").literal(),
 ];
 
 const NOTEBOOK: &[ParamSpec] = &[
@@ -1487,6 +1513,7 @@ const API_CHAT: &[ParamSpec] = &[
     p("output", select(&["text", "json", "schema"]), "\"text\"").literal(),
     ANSWER_FIELDS.when("output", &["json"]),
     ANSWER_SCHEMA.when("output", &["schema"]),
+    KEEP_INPUT,
     p("temperature", Kind::Number { min: Some(0.0), max: Some(2.0) }, "0.2"),
     p("maxTokens", Kind::Number { min: Some(16.0), max: None }, "1024"),
     TOOL_FLOWS,
@@ -1549,13 +1576,13 @@ const PR_LIST: &[ParamSpec] = &[
     p("prOp", select(&["prList", "prGet"]), "\"prList\"").literal(),
     p("prState", select(&["openPrs", "closedPrs", "allPrs"]), "\"openPrs\"").literal().when("prOp", &["prList"]),
     p("maxResults", COUNT, "20").when("prOp", &["prList"]),
-    p("prId", text("{{ $json.id }}"), "\"\"").when("prOp", &["prGet"]),
+    p("prId", text("{{ $json.prId }}"), "\"\"").from("pullRequests").when("prOp", &["prGet"]),
 ];
 
 /// Deciding on a pull request (`nodes::prs`) — by hand, or by the gate of its last review.
 const PR_DECIDE: &[ParamSpec] = &[
     p("project", Kind::Project, "\"\"").literal(),
-    p("prId", text("{{ $json.id }}"), "\"\""),
+    p("prId", text("{{ $json.prId }}"), "\"\"").from("pullRequests"),
     p("prDecision", select(&["byReview", "approvePr", "requestChanges", "closePr"]), "\"byReview\"").literal(),
     p("decisionNote", long_text(""), "\"\""),
     p("postSummary", Kind::Boolean, "true").literal(),
@@ -1564,9 +1591,9 @@ const PR_DECIDE: &[ParamSpec] = &[
 /// A pull request's comment threads (`nodes::prs`): read, or answered and closed.
 const PR_COMMENTS: &[ParamSpec] = &[
     p("project", Kind::Project, "\"\"").literal(),
-    p("prId", text("{{ $json.id }}"), "\"\""),
+    p("prId", text("{{ $json.prId }}"), "\"\"").from("pullRequests"),
     p("threadOp", select(&["listThreads", "resolveThread"]), "\"listThreads\"").literal(),
-    p("threadIds", text("{{ $json.id }}"), "\"\"").when("threadOp", &["resolveThread"]),
+    p("threadIds", text("{{ $json.threadId }}"), "\"\"").from("prThreads").when("threadOp", &["resolveThread"]),
     p("reply", long_text("{{ $json.draft }}"), "\"\"").when("threadOp", &["resolveThread"]),
     p("wontFix", Kind::Boolean, "false").when("threadOp", &["resolveThread"]),
 ];
@@ -1576,11 +1603,11 @@ const PR_COMMENTS: &[ParamSpec] = &[
 const PR_MEMORY: &[ParamSpec] = &[
     p("project", Kind::Project, "\"\"").literal(),
     p("memoryOp", select(&["memoryFindings", "memoryMark", "memoryRuns", "memoryRules"]), "\"memoryFindings\"").literal(),
-    p("prId", text("{{ $json.id }}"), "\"\"").when("memoryOp", &["memoryFindings", "memoryMark", "memoryRuns"]),
+    p("prId", text("{{ $json.prId }}"), "\"\"").from("pullRequests").when("memoryOp", &["memoryFindings", "memoryMark", "memoryRuns"]),
     p("findingState", select(&["activeFindings", "resolvedFindings", "discardedFindings", "allFindings"]), "\"activeFindings\"")
         .literal()
         .when("memoryOp", &["memoryFindings"]),
-    p("findingIds", text("{{ $json.id }}"), "\"\"").when("memoryOp", &["memoryMark"]),
+    p("findingIds", text("{{ $json.id }}"), "\"\"").from("prFindings").when("memoryOp", &["memoryMark"]),
     p("markAs", select(&["falsePositive", "ignored", "unmark"]), "\"falsePositive\"").literal().when("memoryOp", &["memoryMark"]),
     p("reason", text("Es intencional"), "\"\"").when("markAs", &["falsePositive", "ignored"]),
     p("wholeRepo", Kind::Boolean, "false").literal().when("markAs", &["falsePositive"]),
@@ -1597,11 +1624,11 @@ const QUEUE: &[ParamSpec] = &[
     p("credential", Kind::Credential { kinds: &["basic", "aws"] }, "\"\"").literal(),
     p("amqpUrl", text("amqp://rabbit.example.com:5672/%2f"), "\"\"").literal().when("broker", &["rabbitmq"]),
     p("exchange", text(""), "\"\"").when("broker", &["rabbitmq"]).and_when("queueOp", &["queuePublish"]),
-    p("routingKey", text("pedidos"), "\"\"").when("broker", &["rabbitmq"]).and_when("queueOp", &["queuePublish"]),
+    p("routingKey", text("pedidos"), "\"\"").when("broker", &["rabbitmq"]).and_when("queueOp", &["queuePublish"]).from("messagingQueues"),
     p("persistent", Kind::Boolean, "true").when("broker", &["rabbitmq"]).and_when("queueOp", &["queuePublish"]),
-    p("queueName", text("pedidos"), "\"\"").when("broker", &["rabbitmq"]).and_when("queueOp", &["queueReceive"]),
-    p("brokers", text("kafka.example.com:9092"), "\"\"").literal().when("broker", &["kafka"]),
-    p("topic", text("pedidos"), "\"\"").literal().when("broker", &["kafka"]),
+    p("queueName", text("pedidos"), "\"\"").when("broker", &["rabbitmq"]).and_when("queueOp", &["queueReceive"]).from("messagingQueues"),
+    p("brokers", text("kafka.example.com:9092"), "\"\"").literal().when("broker", &["kafka"]).from("messagingBrokers"),
+    p("topic", text("pedidos"), "\"\"").literal().when("broker", &["kafka"]).from("messagingTopics"),
     p("partition", COUNT, "0").literal().when("broker", &["kafka"]),
     p("tls", Kind::Boolean, "false").literal().when("broker", &["kafka"]),
     p("saslMechanism", select(&["plain", "scramSha256", "scramSha512"]), "\"plain\"").literal().when("broker", &["kafka"]),
@@ -1624,7 +1651,7 @@ const IMAP: &[ParamSpec] = &[
     p("credential", Kind::Credential { kinds: &["imap"] }, "\"\"").literal(),
     p("imapOp", select(&["imapRead", "imapMarkRead", "imapMove"]), "\"imapRead\"").literal(),
     p("mailbox", text("INBOX"), "\"INBOX\""),
-    p("imapCriteria", text("UNSEEN FROM \"facturas@example.com\""), "\"UNSEEN\"").when("imapOp", &["imapRead"]),
+    p("imapCriteria", text("UNSEEN FROM \"facturas@example.com\""), "\"UNSEEN\"").when("imapOp", &["imapRead"]).from("imapCriteria"),
     p("maxResults", COUNT, "10").when("imapOp", &["imapRead"]),
     p("markRead", Kind::Boolean, "false").when("imapOp", &["imapRead"]),
     p("attachmentsFolder", Kind::Folder, "\"\"").when("imapOp", &["imapRead"]),
@@ -1703,11 +1730,11 @@ const MICROSOFT: &[ParamSpec] = &[
     p("html", Kind::Boolean, "false").when("outlookOp", &["outlookSend"]),
     p("attachments", Kind::Strings, "[]").when("outlookOp", &["outlookSend"]),
     p("outlookQuery", text("from:facturas@example.com"), "\"\"").when("outlookOp", &["outlookSearch"]),
-    p("outlookFolder", text("inbox"), "\"\"").when("outlookOp", &["outlookSearch"]),
+    p("outlookFolder", text("inbox"), "\"\"").when("outlookOp", &["outlookSearch"]).from("outlookFolders"),
     p("unreadOnly", Kind::Boolean, "false").when("outlookOp", &["outlookSearch"]),
     p("maxResults", COUNT, "10").when("outlookOp", &["outlookSearch"]),
     p("messageId", text("{{ $json.id }}"), "\"\"").when("outlookOp", &["outlookGet", "outlookReply", "outlookForward", "outlookMarkRead", "outlookMove"]),
-    p("targetMailbox", text("archive"), "\"\"").when("outlookOp", &["outlookMove"]),
+    p("targetMailbox", text("archive"), "\"\"").when("outlookOp", &["outlookMove"]).from("outlookFolders"),
     p("attachmentsFolder", Kind::Folder, "\"\"").when("outlookOp", &["outlookSearch", "outlookGet"]),
     p("calendarOp", select(&["calendarList", "calendarCreate"]), "\"calendarList\"").literal().when("service", &["calendar"]),
     p("calendarId", text(""), "\"\"").when("service", &["calendar"]),
@@ -1772,9 +1799,9 @@ const TRANSCRIBE: &[ParamSpec] = &[
     p("transcribeEngine", select(&["openaiApi", "compatible", "gemini", "whisperLocal", "codeflowWhisper"]), "\"openaiApi\"").literal(),
     p("baseUrl", text("https://api.groq.com/openai/v1"), "\"\"").literal().when("transcribeEngine", &["compatible"]),
     p("credential", Kind::Credential { kinds: &["bearer"] }, "\"\"").literal().when("transcribeEngine", &["openaiApi", "compatible", "gemini"]),
-    p("transcribeModel", text("whisper-1"), "\"\"").literal().when("transcribeEngine", &["openaiApi", "compatible", "gemini"]),
-    p("whisperModel", text("base"), "\"\"").literal().when("transcribeEngine", &["whisperLocal", "codeflowWhisper"]),
-    p("audioLanguage", text("es"), "\"\""),
+    p("transcribeModel", text("whisper-1"), "\"\"").literal().from("transcribeModels").when("transcribeEngine", &["openaiApi", "compatible", "gemini"]),
+    p("whisperModel", text("base"), "\"\"").literal().from("whisperModels").when("transcribeEngine", &["whisperLocal", "codeflowWhisper"]),
+    p("audioLanguage", text("es"), "\"\"").from("audioLanguages"),
     p("audioPrompt", long_text("CodeFlow, Supabase, Vercel"), "\"\""),
     p("timestamps", Kind::Boolean, "false").literal(),
     p("target", text("transcript"), "\"transcript\"").literal(),
@@ -1783,7 +1810,7 @@ const TRANSCRIBE: &[ParamSpec] = &[
 /// «Ocultar datos sensibles» (`nodes::redact`): emails, phones, RUTs, cards, IBANs, IPs and secrets
 /// found in the items' text, replaced before they reach a model, a log or a message.
 const REDACT: &[ParamSpec] = &[
-    p("redactFields", Kind::Strings, "[]"),
+    p("redactFields", Kind::Strings, "[]").from("inputFields"),
     p(
         "detect",
         Kind::MultiSelect { options: &["piiEmail", "piiPhone", "piiRut", "piiCard", "piiIban", "piiIp", "piiSecret"] },
@@ -1989,12 +2016,16 @@ const CONTAINER: &[ParamSpec] = &[
             "composeDown",
             "composeRestart",
             "composePs",
+            "ctrHealth",
+            "composeConfig",
         ]),
         "\"ctrList\"",
     )
     .literal(),
     p("ctrState", select(&["allStates", "runningOnly", "stoppedOnly"]), "\"allStates\"").when("containerOp", &["ctrList"]),
-    p("nameFilter", text("api-*"), "\"\"").from("containers").when("containerOp", &["ctrList"]),
+    p("nameFilter", text("api-*"), "\"\"").from("containers").when("containerOp", &["ctrList", "ctrHealth"]),
+    // Only the containers of one Compose project (its `com.docker.compose.project` label).
+    p("ctrProject", text("api"), "\"\"").from("composeProjects").when("containerOp", &["ctrList", "ctrHealth"]),
     p("container", text("{{ $json.name }}"), "\"\"").from("containers")
         .when("containerOp", &["ctrStart", "ctrStop", "ctrRestart", "ctrRemove", "ctrLogs", "ctrExec", "ctrInspect", "ctrStats"]),
     p("lines", COUNT, "200").when("containerOp", &["ctrLogs"]),
@@ -2009,28 +2040,49 @@ const CONTAINER: &[ParamSpec] = &[
     p("args", Kind::Strings, "[]").when("containerOp", &["ctrRun"]),
     p("detach", Kind::Boolean, "true").when("containerOp", &["ctrRun"]),
     p("remove", Kind::Boolean, "false").when("containerOp", &["ctrRun"]),
-    p("composeFile", file("~/proyectos/api/compose.yaml"), "\"\"").when("containerOp", &["composeUp", "composeDown", "composeRestart", "composePs"]),
-    p("composeProject", text("api"), "\"\"").from("composeProjects").when("containerOp", &["composeUp", "composeDown", "composeRestart", "composePs"]),
+    p("composeFile", file("~/proyectos/api/compose.yaml"), "\"\"").when("containerOp", &["composeUp", "composeDown", "composeRestart", "composePs", "composeConfig"]),
+    p("composeProject", text("api"), "\"\"").from("composeProjects").when("containerOp", &["composeUp", "composeDown", "composeRestart", "composePs", "composeConfig"]),
     FAIL_ON_EXIT.when("containerOp", &["ctrExec"]),
     p("runFor", select(&["each", "once"]), "\"each\"").literal(),
 ];
 
 /// «Kubernetes», through `kubectl` — the user's kubeconfig, a context named or the current one.
+/// The names are picked from what the cluster has (`kubeObjects`, `kubeContainers`, `kubeLabels`).
 const K8S: &[ParamSpec] = &[
     KUBE_CONTEXT,
     p("namespace", text("default"), "\"\"").from("kubeNamespaces"),
     p(
         "k8sOp",
-        select(&["k8sGet", "k8sDescribe", "k8sLogs", "k8sExec", "k8sScale", "k8sRestart", "k8sRolloutStatus", "k8sDelete", "k8sApply"]),
+        select(&[
+            "k8sHealth",
+            "k8sGet",
+            "k8sDescribe",
+            "k8sYaml",
+            "k8sLogs",
+            "k8sEvents",
+            "k8sTop",
+            "k8sExec",
+            "k8sScale",
+            "k8sRestart",
+            "k8sRolloutStatus",
+            "k8sDelete",
+            "k8sApply",
+        ]),
         "\"k8sGet\"",
     )
     .literal(),
-    p("k8sKind", raw_select(KUBE_KINDS), "\"pods\"").when("k8sOp", &["k8sGet", "k8sDescribe", "k8sScale", "k8sRestart", "k8sRolloutStatus", "k8sDelete"]),
-    p("k8sName", text("api"), "\"\"").when("k8sOp", &["k8sGet", "k8sDescribe", "k8sLogs", "k8sExec", "k8sScale", "k8sRestart", "k8sRolloutStatus", "k8sDelete"]),
-    p("labelSelector", text("app=api"), "\"\"").when("k8sOp", &["k8sGet"]),
-    p("container", text("api"), "\"\"").when("k8sOp", &["k8sLogs", "k8sExec"]),
+    p("k8sKind", raw_select(KUBE_KINDS), "\"pods\"")
+        .when("k8sOp", &["k8sGet", "k8sDescribe", "k8sYaml", "k8sEvents", "k8sScale", "k8sRestart", "k8sRolloutStatus", "k8sDelete"]),
+    p("k8sName", text("api"), "\"\"")
+        .from("kubeObjects")
+        .when("k8sOp", &["k8sGet", "k8sDescribe", "k8sYaml", "k8sLogs", "k8sEvents", "k8sExec", "k8sScale", "k8sRestart", "k8sRolloutStatus", "k8sDelete"]),
+    p("labelSelector", text("app=api"), "\"\"").from("kubeLabels").when("k8sOp", &["k8sGet"]),
+    p("onlyProblems", Kind::Boolean, "false").when("k8sOp", &["k8sGet"]),
+    p("container", text("api"), "\"\"").from("kubeContainers").when("k8sOp", &["k8sLogs", "k8sExec"]),
     p("lines", COUNT, "200").when("k8sOp", &["k8sLogs"]),
     p("previous", Kind::Boolean, "false").when("k8sOp", &["k8sLogs"]),
+    p("warningsOnly", Kind::Boolean, "true").when("k8sOp", &["k8sEvents"]),
+    p("topWhat", select(&["topPods", "topNodes"]), "\"topPods\"").when("k8sOp", &["k8sTop"]),
     p("command", Kind::Code { lang: "shell" }, "\"\"").when("k8sOp", &["k8sExec"]),
     p("replicas", COUNT, "2").when("k8sOp", &["k8sScale"]),
     p("timeoutSec", COUNT, "300").literal().when("k8sOp", &["k8sRolloutStatus"]),
@@ -2065,7 +2117,7 @@ const K8S_TRIGGER: &[ParamSpec] = &[
         r#"["podCrashLoop","podFailed","podRestarted"]"#,
     )
     .literal(),
-    p("labelSelector", text("app=api"), "\"\"").literal(),
+    p("labelSelector", text("app=api"), "\"\"").from("kubeLabels").literal(),
     p("intervalSec", Kind::Number { min: Some(10.0), max: None }, "30").literal(),
 ];
 
@@ -2078,7 +2130,7 @@ const LOG_LINE: &[ParamSpec] = &[
     p("container", text("api"), "\"\"").from("containers").literal().when("logSource", &["logContainer", "logPod"]),
     KUBE_CONTEXT.when("logSource", &["logPod"]),
     p("namespace", text("default"), "\"\"").from("kubeNamespaces").literal().when("logSource", &["logPod"]),
-    p("k8sName", text("api-7d9f8"), "\"\"").literal().when("logSource", &["logPod"]),
+    p("k8sName", text("api-7d9f8"), "\"\"").from("kubeObjects").literal().when("logSource", &["logPod"]),
     p("pattern", text("ERROR|Exception"), "\"\"").literal(),
     p("regex", Kind::Boolean, "true").literal(),
     p("contextLines", COUNT, "0").literal(),
@@ -2140,7 +2192,7 @@ const CLIPBOARD_TRIGGER: &[ParamSpec] = &[
 const MICROSOFT_TRIGGER: &[ParamSpec] = &[
     p("credential", Kind::Credential { kinds: &["oauth2"] }, "\"\"").literal(),
     p("msEvent", select(&["outlookNew", "onedriveNew", "excelNewRow", "msCalendarSoon"]), "\"outlookNew\"").literal(),
-    p("outlookFolder", text("inbox"), "\"inbox\"").literal().when("msEvent", &["outlookNew"]),
+    p("outlookFolder", text("inbox"), "\"inbox\"").from("outlookFolders").literal().when("msEvent", &["outlookNew"]),
     p("outlookQuery", text("factura"), "\"\"").literal().when("msEvent", &["outlookNew"]),
     p("unreadOnly", Kind::Boolean, "true").literal().when("msEvent", &["outlookNew"]),
     p("onedriveFolder", text("Documentos/Entrada"), "\"\"").literal().when("msEvent", &["onedriveNew"]),
@@ -2223,6 +2275,7 @@ const AI_AGENTS: &[ParamSpec] = &[
     p("output", select(&["text", "json", "schema"]), "\"text\"").literal(),
     ANSWER_FIELDS.when("output", &["json"]),
     ANSWER_SCHEMA.when("output", &["schema"]),
+    KEEP_INPUT,
 ];
 
 /// «Orquestador»: a lead that hands work to agents and flows for a few rounds, then answers.
@@ -2263,6 +2316,7 @@ const AI_COMPARE: &[ParamSpec] = &[
     p("judge", select(&["noJudge", "judgeByEngine"]), "\"noJudge\"").literal(),
     p("judgeEngine", Kind::Engine, "{}").literal().when("judge", &["judgeByEngine"]),
     p("judgeCriteria", long_text("La respuesta más precisa y accionable"), "\"\"").when("judge", &["judgeByEngine"]),
+    KEEP_INPUT,
     AI_RUN_FOR,
 ];
 
@@ -2271,11 +2325,12 @@ const AI_IMAGE: &[ParamSpec] = &[
     p("imageProvider", select(&["openaiApi", "gemini", "compatible"]), "\"openaiApi\"").literal(),
     p("baseUrl", text("https://api.example.com/v1"), "\"\"").literal().when("imageProvider", &["compatible"]),
     p("credential", Kind::Credential { kinds: &["bearer"] }, "\"\"").literal(),
-    p("imageModel", text("gpt-image-1"), "\"\"").literal(),
+    p("imageModel", text("gpt-image-1"), "\"\"").literal().from("imageModels"),
     p("imagePrompt", long_text("Un faro al atardecer, estilo acuarela"), "\"\""),
     p("imageSize", raw_select(&["1024x1024", "1536x1024", "1024x1536", "auto"]), "\"1024x1024\"").literal(),
     p("imageCount", Kind::Number { min: Some(1.0), max: Some(4.0) }, "1").literal(),
     p("savePath", file_to_write("~/Imágenes/generada.png", &["*"]), "\"\""),
+    KEEP_INPUT,
     AI_RUN_FOR,
 ];
 
@@ -2284,10 +2339,11 @@ const AI_SPEECH: &[ParamSpec] = &[
     p("speechEngine", select(&["openaiApi", "elevenlabs", "systemVoice", "localVoice"]), "\"systemVoice\"").literal(),
     p("credential", Kind::Credential { kinds: &["bearer"] }, "\"\"").literal().when("speechEngine", &["openaiApi", "elevenlabs"]),
     p("speechText", long_text("{{ $json.text }}"), "\"={{ $json.text }}\""),
-    p("voice", text("alloy"), "\"\""),
-    p("speechModel", text("gpt-4o-mini-tts"), "\"\"").literal().when("speechEngine", &["openaiApi", "elevenlabs"]),
+    p("voice", text("alloy"), "\"\"").from("speechVoices"),
+    p("speechModel", text("gpt-4o-mini-tts"), "\"\"").literal().from("speechModels").when("speechEngine", &["openaiApi", "elevenlabs"]),
     p("savePath", file_to_write("~/Música/aviso.mp3", &["*"]), "\"\""),
     p("speakNow", Kind::Boolean, "false").literal(),
+    KEEP_INPUT,
     AI_RUN_FOR,
 ];
 
@@ -2299,7 +2355,7 @@ const WEB_SEARCH: &[ParamSpec] = &[
     p("searchQuery", text("{{ $json.question }}"), "\"\""),
     p("maxResults", COUNT, "5"),
     p("searchFreshness", select(&["anyTime", "pastDay", "pastWeek", "pastMonth"]), "\"anyTime\"").literal(),
-    p("searchLanguage", text("es"), "\"\"").literal(),
+    p("searchLanguage", text("es"), "\"\"").literal().from("searchLanguages"),
     p("fetchPages", COUNT, "0").literal(),
     EACH,
 ];
@@ -2339,8 +2395,8 @@ const SOAP: &[ParamSpec] = &[
 /// «AWS»: any AWS API, signed with Signature Version 4.
 const AWS: &[ParamSpec] = &[
     p("credential", Kind::Credential { kinds: &["aws"] }, "\"\"").literal(),
-    p("awsService", text("lambda"), "\"\""),
-    p("awsRegion", text("us-east-1"), "\"us-east-1\""),
+    p("awsService", text("lambda"), "\"\"").from("awsServices"),
+    p("awsRegion", text("us-east-1"), "\"us-east-1\"").from("awsRegions"),
     p("method", raw_select(&["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]), "\"POST\""),
     p("awsPath", text("/2015-03-31/functions/mi-funcion/invocations"), "\"/\""),
     p("query", Kind::KeyValue, "[]"),
@@ -2366,7 +2422,7 @@ const VERSION: &[ParamSpec] = &[
     p("repoPath", Kind::Folder, "\"\"").literal().when("versionOp", &["versionRead", "versionBump", "versionSet"]),
     p("versionFiles", Kind::Strings, "[]").literal().when("versionOp", &["versionRead", "versionBump", "versionSet"]),
     p("bumpPart", select(&["patch", "minor", "major", "prepatch", "preminor", "premajor", "prerelease"]), "\"patch\"").when("versionOp", &["versionBump"]),
-    p("preid", text("beta"), "\"beta\"").when("versionOp", &["versionBump"]),
+    p("preid", text("beta"), "\"beta\"").from("preids").when("versionOp", &["versionBump"]),
     p("newVersion", text("2.1.0"), "\"\"").when("versionOp", &["versionSet"]),
     p("versionA", text("{{ $json.version }}"), "\"\"").when("versionOp", &["versionCompare"]),
     p("versionB", text("2.0.0"), "\"\"").when("versionOp", &["versionCompare"]),
@@ -2393,8 +2449,8 @@ const CODE_SEARCH: &[ParamSpec] = &[
 const CODEMAP: &[ParamSpec] = &[
     p("project", Kind::Project, "\"\"").literal(),
     p("codemapOp", select(&["mapSymbol", "mapUsages", "mapOutline", "mapProject"]), "\"mapSymbol\"").literal(),
-    p("symbolName", text("applyDiscount"), "\"\"").when("codemapOp", &["mapSymbol", "mapUsages"]),
-    p("outlinePath", text("src/app.ts"), "\"\"").when("codemapOp", &["mapOutline"]),
+    p("symbolName", text("applyDiscount"), "\"\"").from("codeSymbols").when("codemapOp", &["mapSymbol", "mapUsages"]),
+    p("outlinePath", text("src/app.ts"), "\"\"").from("repoFiles").when("codemapOp", &["mapOutline"]),
 ];
 
 /// «Buscar en el conocimiento»: the app's knowledge index over a project.
@@ -2581,7 +2637,7 @@ const ASSERT: &[ParamSpec] = &[
 
 /// «Validar datos».
 const VALIDATE: &[ParamSpec] = &[
-    p("validationRules", Kind::ValidationRules, r#"[{"field":"email","check":"isEmail","arg":""}]"#).literal(),
+    p("validationRules", Kind::ValidationRules, r#"[{"field":"email","check":"isEmail","arg":""}]"#).from("inputFields").literal(),
     p("normalize", Kind::MultiSelect { options: &["normTrim", "normLowerEmail", "normRut", "normPhone"] }, r#"["normTrim"]"#).literal(),
     p("phoneCountry", text("56"), "\"56\"").literal(),
     p("errorsField", text("_errors"), "\"_errors\"").literal(),
@@ -2598,13 +2654,13 @@ const LIMIT: &[ParamSpec] = &[
 const NUMBER_TOOL: &[ParamSpec] = &[
     p("numberOp", select(&["numFormat", "numParse", "numRound", "numBytes", "numConvert", "numRandom", "numPercent"]), "\"numFormat\"").literal(),
     p("value", text("{{ $json.total }}"), "\"\"").when("numberOp", &["numFormat", "numParse", "numRound", "numBytes", "numConvert", "numPercent"]),
-    p("numLocale", text("es-CL"), "\"es-CL\"").when("numberOp", &["numFormat", "numParse"]),
+    p("numLocale", text("es-CL"), "\"es-CL\"").from("numberLocales").when("numberOp", &["numFormat", "numParse"]),
     p("numStyle", select(&["styleDecimal", "styleCurrency", "stylePercent"]), "\"styleDecimal\"").when("numberOp", &["numFormat"]),
     p("currency", text("CLP"), "\"CLP\"").from("currencies").when("numStyle", &["styleCurrency"]),
     p("decimals", Kind::Number { min: Some(0.0), max: Some(10.0) }, "0").when("numberOp", &["numFormat", "numRound", "numBytes", "numConvert", "numPercent"]),
     p("roundMode", select(&["roundHalf", "roundUp", "roundDown"]), "\"roundHalf\"").when("numberOp", &["numRound"]),
-    p("fromUnit", text("km"), "\"\"").when("numberOp", &["numConvert"]),
-    p("toUnit", text("mi"), "\"\"").when("numberOp", &["numConvert"]),
+    p("fromUnit", text("km"), "\"\"").from("units").when("numberOp", &["numConvert"]),
+    p("toUnit", text("mi"), "\"\"").from("units").when("numberOp", &["numConvert"]),
     p("minValue", NUMBER, "1").when("numberOp", &["numRandom"]),
     p("maxValue", NUMBER, "100").when("numberOp", &["numRandom"]),
     p("integerOnly", Kind::Boolean, "true").when("numberOp", &["numRandom"]),
@@ -2632,7 +2688,7 @@ const API_COLLECTION: &[ParamSpec] = &[
 /// «Diagrama».
 const DIAGRAM: &[ParamSpec] = &[
     p("diagramOp", select(&["diagramSave", "diagramRead"]), "\"diagramSave\"").literal(),
-    p("title", text("Arquitectura"), "\"\""),
+    p("title", text("Arquitectura"), "\"\"").from("diagrams"),
     p("diagramFormat", select(&["fmtDbml", "fmtDrawio", "fmtExcalidraw"]), "\"fmtDbml\"").literal().when("diagramOp", &["diagramSave"]),
     p("content", long_text("Table usuarios {\n  id int [pk]\n}"), "\"\"").when("diagramOp", &["diagramSave"]),
 ];
@@ -2645,7 +2701,7 @@ const STORY: &[ParamSpec] = &[
         .when("storyOp", &["storyReview"]),
     p("workItemKind", select(&["kindStory", "kindBug"]), "\"kindStory\"").literal().when("storyOp", &["storyReview"]),
     p("storyText", long_text("Como cliente quiero pagar con transferencia…"), "\"\"").when("storyOp", &["storyReview"]),
-    p("docTitle", text("Arquitectura del API"), "\"\"").when("storyOp", &["docGenerate", "docPublish"]),
+    p("docTitle", text("Arquitectura del API"), "\"\"").from("docPages").when("storyOp", &["docGenerate", "docPublish"]),
     p("docScope", select(&["scopeRepo", "scopeWorkspace"]), "\"scopeRepo\"").literal().when("storyOp", &["docGenerate"]),
     p("project", Kind::Project, "\"\"").literal().when("storyOp", &["storyReview", "docGenerate"]),
     p("instructions", long_text(""), "\"\"").when("storyOp", &["docGenerate"]),
@@ -2880,6 +2936,15 @@ pub fn for_type(type_id: &str) -> &'static [ParamSpec] {
 /// A node's parameters with every missing one filled in from its default. Keys the node holds that
 /// the type no longer declares are kept: a parameter removed in a later version should not erase
 /// what somebody typed into it.
+/// What a node added now starts with: the parameters whose [`ParamSpec::fresh`] value differs from
+/// their default — the rest are left to the defaults, as an empty `params` always was.
+pub fn fresh_values(type_id: &str) -> Map<String, Value> {
+    for_type(type_id)
+        .iter()
+        .filter_map(|spec| Some((spec.name.to_string(), serde_json::from_str::<Value>(spec.fresh?).ok()?)))
+        .collect()
+}
+
 pub fn with_defaults(type_id: &str, params: &Value) -> Value {
     let mut out = match params {
         Value::Object(map) => map.clone(),

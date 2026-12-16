@@ -768,14 +768,14 @@ pub fn system(app: &AppHandle, flow_id: &str, node_id: &str, params: &Value, vie
                 "networkChange" => {
                     let current = local_address();
                     if current != network {
-                        fire(&app, &flow_id, &node_id, &view, json!({"event": "networkChange", "online": current.is_some(), "address": current, "previous": network}));
+                        fire(&app, &flow_id, &node_id, &view, json!({"event": "networkChange", "online": current.is_some(), "address": current, "previous": network, "at": stamp}));
                         network = current;
                     }
                 }
                 _ => {
                     let current = crate::power::status();
                     if let (Some(before), Some(now)) = (&power, &current) {
-                        let item = json!({"event": event, "percent": now.percent, "pluggedIn": now.plugged_in, "charging": now.charging, "minutesLeft": now.minutes_left});
+                        let item = json!({"event": event, "percent": now.percent, "pluggedIn": now.plugged_in, "charging": now.charging, "minutesLeft": now.minutes_left, "at": stamp});
                         match event.as_str() {
                             "powerPlugged" if now.plugged_in && !before.plugged_in => fire(&app, &flow_id, &node_id, &view, item),
                             "powerUnplugged" if !now.plugged_in && before.plugged_in => fire(&app, &flow_id, &node_id, &view, item),

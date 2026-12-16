@@ -317,6 +317,19 @@ fn memory_findings(host: &AppHost, args: &Value) -> Result<Value, String> {
         .filter(|f| keeps(&state, f))
         .map(|f| {
             let mut item = serde_json::to_value(&f).unwrap_or(Value::Null);
+            // The stored finding's fields, also under the names «Analizar PR» gives its findings —
+            // so `$json.title` or `$json.file` reads the same after either node.
+            for (alias, value) in [
+                ("title", json!(f.subtitulo)),
+                ("type", json!(f.tipo)),
+                ("category", json!(f.categoria)),
+                ("file", json!(f.archivo)),
+                ("lines", json!(f.lineas)),
+                ("confidence", json!(f.confianza)),
+                ("state", json!(f.estado)),
+            ] {
+                item[alias] = value;
+            }
             item["runId"] = json!(run.id);
             item["prId"] = json!(run.pr_id);
             item["iteration"] = json!(run.iter);

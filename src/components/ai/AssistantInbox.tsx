@@ -88,7 +88,8 @@ import { EMPTY_MARKS, splitByMarks, type ChatMarks } from "../../lib/chatMarks";
 import { useChatMarksStore } from "../../state/chatMarksStore";
 import { useChatPinsStore } from "../../state/chatPinsStore";
 
-type Filter = "all" | "chat" | "artifacts" | "pr" | "analysis" | "crew";
+// `archived` is not a kind: it is the archived chats, which every other tab leaves out.
+type Filter = "all" | "chat" | "artifacts" | "pr" | "analysis" | "crew" | "archived";
 
 /** «Equipos»: the workspace's teams and agents, to chat with and to call from here. Its own chunk —
  *  it brings the avatars and the crew's kit, which a panel showing the history never needs. The
@@ -278,37 +279,45 @@ export function AssistantInbox({ workspaceId }: { workspaceId: string }) {
   const matches = useMemo(() => new Map(entries.map((entry) => [entryKey(entry), activitySearchMatch(
     entry, query, search.key === searchKey ? search.hits : [],
   )])), [entries, query, search, searchKey]);
-  const recent = useMemo(() => {
-    return entries.filter((entry) => {
-      if (entryIsRunning(entry)) return false;
-      if (filter !== "all" && kindOf(entry) !== filter) return false;
-      return matches.get(entryKey(entry)) !== null;
-    });
-  }, [entries, filter, matches]);
-  // Pinned chats lead the list and archived ones leave it (`lib/chatMarks`). A search reaches the
-  // archived too — archiving is «not now», not «gone» — and so does «Ver archivados».
   const marks = useChatMarksStore((s) => s.byWorkspace[workspaceId] ?? EMPTY_MARKS);
   useEffect(() => {
     if (workspaceId) void useChatMarksStore.getState().ensureLoaded(workspaceId);
   }, [workspaceId]);
-  const [showArchived, setShowArchived] = useState(false);
-  const withArchived = showArchived || !!query.trim();
+  const recent = useMemo(() => {
+    return entries.filter((entry) => {
+      if (entryIsRunning(entry)) return false;
+      if (filter === "archived") {
+        const id = markIdOf(entry);
+        if (!id || !(id in marks.archived)) return false;
+      } else if (filter !== "all" && kindOf(entry) !== filter) return false;
+      return matches.get(entryKey(entry)) !== null;
+    });
+  }, [entries, filter, matches, marks]);
+  // Pinned chats lead the list and archived ones leave it (`lib/chatMarks`) for a tab of their own,
+  // «Archivados» (user, 2026-12-16: a «Ver archivados» at the foot of a long history was hard to
+  // find, and opened them in among the rest). A search reaches the archived too — archiving is
+  // «not now», not «gone».
+  const withArchived = filter === "archived" || !!query.trim();
   const split = useMemo(() => splitByMarks(recent, markIdOf, marks, withArchived), [recent, marks, withArchived]);
 
   // A workspace with artifacts and no activity left still has something under «Artefactos».
   const artifactCount = useChatArtifactsStore((s) => (workspaceId ? (s.byWorkspace[workspaceId]?.length ?? 0) : 0));
   /** How many rows each kind holds, of what the search leaves — the numbers on the filter tabs. */
   const kindCounts = useMemo(() => {
-    const out: Record<Filter, number> = { all: 0, chat: 0, pr: 0, analysis: 0, artifacts: artifactCount, crew: 0 };
+    const out: Record<Filter, number> = { all: 0, chat: 0, pr: 0, analysis: 0, artifacts: artifactCount, crew: 0, archived: 0 };
     for (const entry of entries) {
       if (entryIsRunning(entry) || matches.get(entryKey(entry)) === null) continue;
-      // The tabs count what the list shows: an archived chat only while the archived are listed.
+      // The tabs count what the list shows: an archived chat only while a search reaches them, and
+      // always under «Archivados».
       const id = markIdOf(entry);
-      if (!withArchived && id && id in marks.archived) continue;
+      if (id && id in marks.archived) {
+        out.archived += 1;
+        if (!query.trim()) continue;
+      }
       out[kindOf(entry)] += 1;
     }
     return out;
-  }, [entries, matches, artifactCount, marks, withArchived]);
+  }, [entries, matches, artifactCount, marks, query]);
 
   useEffect(() => {
     if (workspaceId) void useChatArtifactsStore.getState().loadWorkspace(workspaceId);
@@ -444,6 +453,9 @@ export function AssistantInbox({ workspaceId }: { workspaceId: string }) {
                 // The workspace's artifacts (`chat_refs::artifacts`), a list of their own rather
                 // than a fold above Recent (user, 2026-11-09).
                 ["artifacts", t("artifact.title")],
+                // Last, and only while there is something archived (or it is the tab on screen,
+                // so un-archiving the last one does not pull the tab from under the pointer).
+                ...(kindCounts.archived > 0 || shownFilter === "archived" ? ([["archived", t("assistant.filterArchived")]] as const) : []),
               ] as const
             ).map(([value, label]) => (
               <button
@@ -485,19 +497,6 @@ export function AssistantInbox({ workspaceId }: { workspaceId: string }) {
               <RecentList heading={t("chat.pinnedGroup")} entries={split.pinned} showRepo={showRepo} projectName={projectName} snippets={query.trim() ? matches : undefined} findQuery={query.trim() || undefined} workspaceId={workspaceId} marks={marks} />
             )}
             <RecentList entries={split.rest} showRepo={showRepo} projectName={projectName} snippets={query.trim() ? matches : undefined} findQuery={query.trim() || undefined} workspaceId={workspaceId} marks={marks} />
-            {split.archived > 0 && !query.trim() && (
-              <p className="flex justify-center py-2">
-                <button
-                  type="button"
-                  onClick={() => setShowArchived((on) => !on)}
-                  aria-expanded={showArchived}
-                  className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[12px] text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)]"
-                >
-                  <Archive size={12} />
-                  {showArchived ? t("assistant.hideArchived") : t("assistant.showArchived", { n: split.archived })}
-                </button>
-              </p>
-            )}
             {recent.length === 0 && !searching && !searchError && (
               // Nothing asked of the assistant yet is not a search that found nothing.
               <p className="px-1 py-3 text-center text-[12px] text-[var(--cf-text-faint)]">{noHistory && !query.trim() ? t("assistant.inboxEmpty") : t("ai.noMatches")}</p>

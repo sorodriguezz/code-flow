@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { ListChecks } from "lucide-react";
 import { ChatModelPicker } from "./ChatModelPicker";
 import { TurnAbilities } from "./TurnAbilities";
 import { AnswerLengthPicker } from "../chat/AnswerLengthPicker";
@@ -9,8 +8,8 @@ import { PermissionsPicker } from "../chat/PermissionsPicker";
 import { SubagentsPicker } from "../chat/SubagentsPicker";
 import type { ChatPermissions } from "../../lib/chatPermissions";
 import type { ChatSubagents } from "../../lib/chatSubagents";
-import { useT } from "../../state/languageStore";
-import { COMPOSER_CHIP_LABEL, COMPOSER_ICON, composerTrigger } from "../chat/composerChip";
+import { ChatModeChip } from "../chat/ChatModeChip";
+import { chatModeOf, type ChatMode } from "../../lib/chatMode";
 
 /**
  * The row under a panel chat's box: how the turn will run — the engine, its reasoning, the answer's
@@ -31,7 +30,8 @@ export function ComposerControls({
   effortSupported,
   onEffort,
   planMode,
-  onPlan,
+  guideMode,
+  onMode,
   permissions,
   onPermissions,
   subagents,
@@ -52,7 +52,9 @@ export function ComposerControls({
   effortSupported: boolean;
   onEffort: (level: string) => void;
   planMode: boolean;
-  onPlan: (on: boolean) => void;
+  /** Guide mode, read with `planMode` — see `lib/chatMode`. */
+  guideMode: boolean;
+  onMode: (mode: ChatMode) => void;
   permissions: ChatPermissions;
   onPermissions: (next: ChatPermissions) => void;
   subagents: ChatSubagents | undefined;
@@ -61,7 +63,6 @@ export function ComposerControls({
   /** Chips only one of the chats has (the workspace chat's `/caveman` level), after the answer length. */
   extra?: ReactNode;
 }) {
-  const t = useT();
   return (
     <div className="@container mt-1 flex min-w-0 items-center gap-1 px-1">
       {/* What runs the turn: the engine — which gives way first, truncating its model name — what it
@@ -80,18 +81,9 @@ export function ComposerControls({
       <div className="flex shrink-0 items-center gap-0.5 border-l border-[var(--cf-border)] pl-1">
         <AnswerLengthPicker compact />
         {extra}
-        {/* Plan mode: read-only turns that answer with a plan, then «Ejecutar el plan». */}
-        <button
-          type="button"
-          onClick={() => onPlan(!planMode)}
-          aria-pressed={planMode}
-          aria-label={t("assistant.planMode")}
-          title={t("assistant.planModeHint")}
-          className={composerTrigger(planMode)}
-        >
-          <ListChecks {...COMPOSER_ICON} />
-          <span className={COMPOSER_CHIP_LABEL}>{t("assistant.planMode")}</span>
-        </button>
+        {/* Editar, Plan or Guía: a click moves to the next (`lib/chatMode`). Plan and Guía are
+            read-only turns, which is what greys out the permissions beside it. */}
+        <ChatModeChip mode={chatModeOf(planMode, guideMode)} onMode={onMode} />
         {/* Restringido (destructive things ask) or Completo (nothing asks) — `lib/chatPermissions`. */}
         <PermissionsPicker value={permissions} planMode={planMode} onPick={onPermissions} />
         {/* The engine's sub-agents for this conversation, where it lets them be chosen. */}

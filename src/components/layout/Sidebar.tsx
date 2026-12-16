@@ -23,6 +23,7 @@ import {
   GitPullRequest,
   Globe,
   Loader2,
+  Link2,
   Lock,
   LockOpen,
   Pencil,
@@ -66,6 +67,7 @@ import {
   revealInFileManager,
   autoLinkProject,
   openRepoInBrowser,
+  openExternalUrl,
 } from "../../lib/tauri/commands";
 import { useExternalEditorStore } from "../../state/externalEditorStore";
 import { loadGithubConnections } from "../../lib/githubConnections";
@@ -124,6 +126,7 @@ import { StashDiffModal } from "./StashDiffModal";
 import { pushErrorToast, pushSuccessToast } from "../../state/toastStore";
 import { confirmAction } from "../../state/confirmStore";
 import { useT } from "../../state/languageStore";
+import { VIEW_ON_KEYS } from "../../lib/providerLabels";
 import { useShortcutHint } from "../../lib/useShortcutHint";
 import { riseDelay } from "../../lib/rise";
 import { PAGE, pageDelay, useIncremental } from "../../lib/useIncremental";
@@ -1690,10 +1693,27 @@ function PullRequestsSection({ project }: { project: Project }) {
                         key={pr.id}
                         onClick={() => openPr(pr)}
                         onContextMenu={(event) => {
-                          // A pull request has no menu of its own; active flows may offer one
-                          // («Menú contextual» triggers on a PR).
+                          // Its own entries first (open, copy the link, open on the host), then
+                          // whatever active flows add («Menú contextual» triggers on a PR).
                           ensureFlowContextEntries();
-                          const items = flowMenuItems("pr", null, () => ({
+                          const own: MenuItem[] = [
+                            { label: t("sidebar.prOpen"), icon: Eye, onClick: () => openPr(pr) },
+                            {
+                              label: t("sidebar.prCopyLink"),
+                              icon: Link2,
+                              onClick: () =>
+                                void navigator.clipboard
+                                  .writeText(pr.url)
+                                  .then(() => pushSuccessToast(t("sidebar.prLinkCopied")))
+                                  .catch((e: unknown) => pushErrorToast(String(e))),
+                            },
+                            {
+                              label: t(VIEW_ON_KEYS[pr.provider]),
+                              icon: ArrowUpRight,
+                              onClick: () => void openExternalUrl(pr.url).catch((e: unknown) => pushErrorToast(String(e))),
+                            },
+                          ];
+                          const flowItems = flowMenuItems("pr", null, () => ({
                             id: pr.id,
                             title: pr.title,
                             status: pr.status,
@@ -1705,9 +1725,9 @@ function PullRequestsSection({ project }: { project: Project }) {
                             projectId: project.id,
                             repoPath: project.local_path,
                           }), false);
-                          if (items.length === 0) return;
+                          if (flowItems[0]) flowItems[0] = { ...flowItems[0], separated: true };
                           event.preventDefault();
-                          setPrMenu({ x: event.clientX, y: event.clientY, items });
+                          setPrMenu({ x: event.clientX, y: event.clientY, items: [...own, ...flowItems] });
                         }}
                         style={pageDelay(at)}
                         className={`cf-rise flex w-full items-center gap-1.5 truncate rounded-md px-1.5 py-0.5 text-left text-[12px] ${

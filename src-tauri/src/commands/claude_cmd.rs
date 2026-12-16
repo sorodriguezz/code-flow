@@ -1600,6 +1600,9 @@ pub async fn send_chat_message(
     // The composer's plan mode: this turn is read-only and answers with a plan — see
     // `ai::PLAN_MODE_NOTE`.
     plan: Option<bool>,
+    // The composer's guide mode: read-only like plan mode (`plan` is sent with it, and is taken as
+    // set either way), but answered as a walkthrough for the person — see `ai::GUIDE_MODE_NOTE`.
+    guide: Option<bool>,
     // The editor's state when the question was sent: open file, selection, unsaved buffers,
     // diagnostics — see `crate::context`.
     editor: Option<crate::context::EditorContext>,
@@ -1615,7 +1618,8 @@ pub async fn send_chat_message(
     // alone, as every turn ran before.
     repos: Option<Vec<String>>,
 ) -> Result<ChatReply, String> {
-    let plan = plan.unwrap_or(false);
+    let guide = guide.unwrap_or(false);
+    let plan = plan.unwrap_or(false) || guide;
     let full_access = !plan && permissions.as_deref() == Some(super::chat_cmd::FULL_PERMISSIONS);
     let editor = editor.unwrap_or_default();
     let mut context_sources: Vec<crate::context::ContextSource> = Vec::new();
@@ -2141,7 +2145,7 @@ pub async fn send_chat_message(
             context_sources.push(source);
         }
         if plan {
-            compiler.add(Piece::new("plan", Origin::UserInstruction, Tier::Mandatory, ai::PLAN_MODE_NOTE).permission(crate::context::compiler::Permission::Any));
+            compiler.add(Piece::new("plan", Origin::UserInstruction, Tier::Mandatory, if guide { ai::GUIDE_MODE_NOTE } else { ai::PLAN_MODE_NOTE }).permission(crate::context::compiler::Permission::Any));
         }
         if !scope_lines.is_empty() {
             compiler.add(Piece::new("scope_repos", Origin::Workspace, Tier::Essential, scope_note(&project.name, &scope_lines)).said(Scope::Workspace));

@@ -126,6 +126,19 @@ function installCompletion(): void {
   }
 }
 
+/** Fewer lines than this and the field still shows a box worth writing in. */
+const FIT_MIN = 96;
+/** The most a field grows to, in pixels: two thirds of the window, never under the old fixed 220. */
+function fitMax(): number {
+  return Math.max(220, Math.round((typeof window === "undefined" ? 900 : window.innerHeight) * 0.66));
+}
+/** The height for code of `content` pixels: its own, between `FIT_MIN` and `fitMax()`. */
+export function fitHeight(content: number | null): number {
+  if (content === null) return 220;
+  // The border's two pixels, so the last line is not cut by them.
+  return Math.min(fitMax(), Math.max(FIT_MIN, Math.ceil(content) + 2));
+}
+
 /** Monaco's own drop caret — on the editor at runtime, not in its typings. */
 type DropIndicator = { showDropIndicatorAt?: (position: monaco.IPosition) => void; removeDropIndicator?: () => void };
 
@@ -135,7 +148,7 @@ export default function CodeField({
   value,
   onChange,
   assist = null,
-  height = 220,
+  height,
 }: {
   /** Unique per node and parameter: it names the model, and so its undo stack. */
   bufferKey: string;
@@ -144,6 +157,7 @@ export default function CodeField({
   onChange: (next: string) => void;
   /** How the field is read, for suggestions and dropped fields; `null` for neither. */
   assist?: AssistField | null;
+  /** A fixed height. Left out, the field grows with its code (see `fitHeight`). */
   height?: number;
 }) {
   const monacoTheme = useThemeStore((s) => s.monacoTheme);
@@ -213,9 +227,17 @@ export default function CodeField({
     };
   }, [drag, dialect, expressions]);
 
+  // The code's own height, as Monaco lays it out (wrapped lines included): the field takes that,
+  // between a few lines and most of the window, so a short script leaves no empty box under it and a
+  // long one scrolls inside rather than pushing the panel past the screen (user, 2026-12-16).
+  const [content, setContent] = useState<number | null>(null);
   const onMount: OnMount = (editor) => {
     editorRef.current = editor;
+    const measure = () => setContent(editor.getContentHeight());
+    editor.onDidContentSizeChange(measure);
+    measure();
   };
+  const shownHeight = height ?? fitHeight(content);
 
   return (
     // `flows.code`: the flow's keys (⌘S saves the flow, ⌘Enter tests the node) rank above the code
@@ -224,7 +246,7 @@ export default function CodeField({
       ref={box}
       data-shortcut-scope="flows.code"
       className={`cf-flow-code overflow-hidden rounded-md border border-[var(--cf-field-border)] ${over ? "cf-flow-drop" : ""}`}
-      style={{ height }}
+      style={{ height: shownHeight }}
     >
       <Editor
         height="100%"

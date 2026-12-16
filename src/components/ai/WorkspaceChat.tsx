@@ -1,7 +1,9 @@
 import { Fragment, Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
+import { ChatModeBadge } from "../chat/ChatModeChip";
+import { chatModeOf, nextChatMode } from "../../lib/chatMode";
 import { flattenSteers } from "../../lib/chatSteer";
 import { answerableIndex, replyAfter } from "../../lib/chatQuestions";
-import { AlertCircle, Download, Eraser, History, Link2, ListChecks, Loader2, Play, RotateCcw, Search, Trash2, UsersRound } from "lucide-react";
+import { AlertCircle, Download, Eraser, History, Link2, Loader2, Play, RotateCcw, Search, Trash2, UsersRound } from "lucide-react";
 import { AiRunLog } from "./AiRunLog";
 import { ComposerControls } from "./ComposerControls";
 import { PanelComposer, type ComposerOps } from "./PanelComposer";
@@ -235,9 +237,9 @@ export function WorkspaceChat({
   };
 
   /** «Ejecutar el plan»: plan mode off, and the go-ahead as the next question. */
-  const runPlan = () => {
+  const runPlan = (guide?: boolean) => {
     useWorkspaceChatStore.getState().setPlan(conversationId, false);
-    useWorkspaceChatStore.getState().submit(conversationId, t("assistant.runPlanMessage"), { files: [] });
+    useWorkspaceChatStore.getState().submit(conversationId, t(guide ? "assistant.mode.runGuideMessage" : "assistant.runPlanMessage"), { files: [] });
     useAiPanelStore.getState().markChatStarted(tabKey);
     toBottom();
   };
@@ -522,15 +524,7 @@ export function WorkspaceChat({
             <span className="truncate">{focusChain.title}</span>
           </span>
         )}
-        {session.plan && (
-          <span
-            className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[color-mix(in_oklab,var(--cf-accent)_13%,transparent)] px-1.5 py-[3px] text-[10.5px] font-semibold text-[var(--cf-accent)] @[36rem]:py-px"
-            title={t("assistant.planModeHint")}
-          >
-            <ListChecks size={9} className="shrink-0" />
-            <span className="sr-only @[36rem]:not-sr-only">{t("assistant.planModeBadge")}</span>
-          </span>
-        )}
+        <ChatModeBadge mode={chatModeOf(session.plan, session.guide)} />
         <span className="ml-auto" />
         <ChatArtifactsMenu workspaceId={workspaceId} conversationId={conversationId} />
         <SharedChatMenu workspaceId={workspaceId} chatId={conversationId} title={session.title} persisted={session.persisted && session.messages.length > 0} />
@@ -659,11 +653,11 @@ export function WorkspaceChat({
                   !session.sending && (
                     <button
                       type="button"
-                      onClick={runPlan}
+                      onClick={() => runPlan(message.guide)}
                       className="flex items-center gap-1.5 rounded-lg border border-[var(--cf-border)] px-2 py-1 text-[12px] text-[var(--cf-text)] hover:border-[var(--cf-accent)] hover:text-[var(--cf-accent)]"
                     >
                       <Play size={11} />
-                      {t("assistant.runPlan")}
+                      {t(message.guide ? "assistant.mode.runGuide" : "assistant.runPlan")}
                     </button>
                   )}
               </Fragment>
@@ -706,6 +700,7 @@ export function WorkspaceChat({
           sending={session.sending}
           cancelling={cancelling}
           planMode={session.plan}
+          guideMode={session.guide === true}
           persisted={session.persisted}
           messages={session.messages}
           askLabel={t("assistant.wsChatPlaceholder", { workspace: workspaceName })}
@@ -718,7 +713,10 @@ export function WorkspaceChat({
           queueKey={queueKey}
           ops={composerOps}
           mcpHeld={mcpHeld}
-          onTogglePlan={() => useWorkspaceChatStore.getState().setPlan(conversationId, !(useWorkspaceChatStore.getState().byConversation[conversationId]?.plan ?? false))}
+          onTogglePlan={() => {
+            const live = useWorkspaceChatStore.getState().byConversation[conversationId];
+            useWorkspaceChatStore.getState().setMode(conversationId, nextChatMode(chatModeOf(live?.plan, live?.guide)));
+          }}
           onSent={() => {
             useAiPanelStore.getState().markChatStarted(tabKey);
             toBottom();
@@ -736,7 +734,8 @@ export function WorkspaceChat({
           effortSupported={effortSupported}
           onEffort={(level) => void useWorkspaceChatStore.getState().setEffort(conversationId, level)}
           planMode={session.plan}
-          onPlan={(on) => useWorkspaceChatStore.getState().setPlan(conversationId, on)}
+          guideMode={session.guide === true}
+          onMode={(mode) => useWorkspaceChatStore.getState().setMode(conversationId, mode)}
           permissions={session.permissions}
           onPermissions={(next) => useWorkspaceChatStore.getState().setPermissions(conversationId, next)}
           subagents={session.subagents}

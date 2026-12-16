@@ -513,8 +513,11 @@ export function SearchEverywhere({
 
   // Portalled for the reason spelled out on `FilePalette`: the editor sits in an isolated stacking
   // context, and only from `document.body` does the veil cover the app's chrome.
+  // Centred in the window both ways: pinned near the top it sat over the editor's tabs and left the
+  // lower half empty on a tall screen (user, 2026-12-16). Its height is fixed, so typing does not
+  // move it.
   return createPortal(
-    <div className="cf-se-veil fixed inset-0 z-50 flex items-start justify-center bg-black/35 pt-[9vh]" onMouseDown={onClose}>
+    <div className="cf-se-veil fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4" onMouseDown={onClose}>
       <div
         ref={boxRef}
         role="dialog"

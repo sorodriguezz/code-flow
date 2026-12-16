@@ -1,4 +1,5 @@
 import { DEFAULT_CHAT_PERMISSIONS, permissionsArg, type ChatPermissions } from "../lib/chatPermissions";
+import { chatModeFlags, type ChatMode } from "../lib/chatMode";
 import { parseEngineCompaction, type EngineCompaction } from "../lib/engineCompaction";
 import { hasChoice, parseChatSubagents, subagentsArg, type ChatSubagents } from "../lib/chatSubagents";
 import { create } from "zustand";
@@ -153,6 +154,8 @@ export interface WsChatSession {
   /** Plan mode: each turn runs read-only and answers with a plan. Kept in memory, like the
    *  repository chat's. */
   plan: boolean;
+  /** Guide mode, read only while `plan` is on — see `lib/chatMode`. */
+  guide?: boolean;
   /** The permissions selector beside «Plan» — see `lib/chatPermissions`. Kept in memory with
    *  plan mode, and «Restringido» on every session that starts. */
   permissions: ChatPermissions;
@@ -228,6 +231,8 @@ interface WsChatState {
   applyCaveman: (conversationId: string, argument: string) => Promise<boolean>;
   setCaveman: (conversationId: string, level: string) => Promise<void>;
   setPlan: (conversationId: string, on: boolean) => void;
+  /** The mode chip: Editar, Plan or Guía, setting both flags at once. */
+  setMode: (conversationId: string, mode: ChatMode) => void;
   setPermissions: (conversationId: string, permissions: ChatPermissions) => void;
   setSubagents: (conversationId: string, subagents: ChatSubagents) => void;
   /** Starts a blank chat on what `parentId` runs on — engine, account, reasoning level, plan mode,
@@ -328,6 +333,8 @@ export interface WsChatMessage extends ChatBubbleMessage {
   turn: number;
   /** On a question asked in plan mode, and on its answer — the panel offers to carry it out. Live only. */
   plan?: boolean;
+  /** With `plan`: asked in guide mode, answered with a step-by-step for the person. Live only. */
+  guide?: boolean;
   /** On an answer: what the turn changed, one entry per repository — the per-turn review. */
   changes?: WsTurnChanges[];
   /** On an answer: what the engine read to answer, drawn under it. Restored from the row on reload. */
@@ -661,6 +668,7 @@ const WS_PREFS_KEY = "ws_chat_prefs";
 const WS_MAX_PREFS = 200;
 interface WsPrefs {
   plan?: true;
+  guide?: true;
   permissions?: "full";
   scope?: string[];
   subagents?: ChatSubagents;
@@ -681,6 +689,7 @@ function parseWsPrefs(raw: string | null): Record<string, WsPrefs> {
       const v = value as Record<string, unknown>;
       const prefs: WsPrefs = {};
       if (v.plan === true) prefs.plan = true;
+      if (v.plan === true && v.guide === true) prefs.guide = true;
       if (v.permissions === "full") prefs.permissions = "full";
       if (Array.isArray(v.scope) && v.scope.every((x) => typeof x === "string") && v.scope.length > 0) prefs.scope = v.scope as string[];
       const subagents = parseChatSubagents(v.subagents);
@@ -717,6 +726,7 @@ function applyWsPrefs(conversationId: string): void {
         [conversationId]: {
           ...session,
           plan: session.plan || prefs.plan === true,
+          guide: session.plan ? session.guide : prefs.guide === true,
           permissions: prefs.permissions === "full" ? "full" : session.permissions,
           subagents: prefs.subagents ?? session.subagents,
         },
@@ -733,6 +743,7 @@ function rememberWsPrefs(conversationId: string): void {
   const session = s.byConversation[conversationId];
   const prefs: WsPrefs = {};
   if (session?.plan) prefs.plan = true;
+  if (session?.plan && session.guide) prefs.guide = true;
   if (session?.permissions === "full") prefs.permissions = "full";
   const subagents = subagentsArg(session?.subagents);
   if (subagents) prefs.subagents = subagents;
@@ -1003,12 +1014,14 @@ export const useWorkspaceChatStore = create<WsChatState>((set, get) => {
                       ...message,
                       ...(changes ? { changes } : mine?.changes ? { changes: mine.changes } : {}),
                       ...(mine?.plan ? { plan: true } : {}),
+                      ...(mine?.guide ? { guide: true } : {}),
                       ...(!message.attachments && mine?.attachments ? { attachments: mine.attachments } : {}),
                       ...(!message.skill && mine?.skill ? { skill: mine.skill } : {}),
                     };
                   })
                 : (live?.messages ?? []),
               plan: live?.plan ?? false,
+              guide: live?.guide,
               permissions: live?.permissions ?? DEFAULT_CHAT_PERMISSIONS,
               subagents: live?.subagents,
               loaded: true,
@@ -1101,7 +1114,13 @@ export const useWorkspaceChatStore = create<WsChatState>((set, get) => {
     },
 
     setPlan: (conversationId, on) => {
-      patch(conversationId, (s) => ({ ...s, plan: on }));
+      // The plan shortcut and «Ejecutar el plan» speak of plan mode alone: either way guide is off.
+      patch(conversationId, (s) => ({ ...s, plan: on, guide: false }));
+      rememberWsPrefs(conversationId);
+    },
+    setMode: (conversationId, mode) => {
+      const { plan, guide } = chatModeFlags(mode);
+      patch(conversationId, (s) => ({ ...s, plan, guide }));
       rememberWsPrefs(conversationId);
     },
     inherit: (conversationId, workspaceId, parentId) => {
@@ -1119,6 +1138,7 @@ export const useWorkspaceChatStore = create<WsChatState>((set, get) => {
               accountId: parent.accountId,
               effort: parent.effort,
               plan: parent.plan,
+              guide: parent.guide,
               permissions: parent.permissions,
               subagents: parent.subagents,
             },
@@ -1459,6 +1479,7 @@ export const useWorkspaceChatStore = create<WsChatState>((set, get) => {
       // Read when the turn goes out, as the repository chat does: a queued question takes the mode
       // the composer is in by the time its turn comes.
       const plan = session.plan;
+      const guide = plan && session.guide === true;
       // The repositories this question is limited to, read when the turn goes out.
       const scope = get().scopeFor(conversationId);
       // What the Editor shows, when it is what is on screen — read as the question leaves.
@@ -1493,6 +1514,7 @@ export const useWorkspaceChatStore = create<WsChatState>((set, get) => {
             attachments: files.length > 0 ? files : undefined,
             skill: skill?.name,
             plan: plan || undefined,
+            guide: guide || undefined,
           },
         ],
       }));
@@ -1548,6 +1570,7 @@ export const useWorkspaceChatStore = create<WsChatState>((set, get) => {
               permissionsArg(get().byConversation[conversationId]?.permissions, plan),
               editorState,
               subagentsArg(get().byConversation[conversationId]?.subagents),
+              guide,
             );
           } catch (e) {
             if (!String(e).includes(WRITER_BUSY_MARKER)) throw e;
@@ -1581,6 +1604,7 @@ export const useWorkspaceChatStore = create<WsChatState>((set, get) => {
             isCancelled: false,
             trace: trace.length > 0 ? trace : undefined,
             plan: plan || undefined,
+            guide: guide || undefined,
             changes: parseWsTurnChanges(reply.checkpoints),
             context:
               reply.context && reply.context.length > 0

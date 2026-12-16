@@ -55,6 +55,17 @@ fn wrap(ctx: &NodeCtx, index: usize, json: Value) -> Item {
     }
 }
 
+/// A pull request as the host gives it (`id`), with the `prId` every other pull-request node's
+/// item carries — so the next node reads `$json.prId` whichever node came before.
+pub fn with_pr_id(mut pr: Value) -> Value {
+    if let Value::Object(map) = &mut pr {
+        if let Some(id) = map.get("id").cloned() {
+            map.entry("prId").or_insert(id);
+        }
+    }
+    pr
+}
+
 fn each(answer: Value) -> Vec<Value> {
     match answer {
         Value::Array(list) => list,
@@ -82,6 +93,9 @@ pub fn thread_item(thread: &Value, pr_id: &Value) -> Value {
     let last = comments.last().cloned().unwrap_or(Value::Null);
     json!({
         "id": thread["id"],
+        // The same id under the name «Responder con IA» gives it, so closing a thread reads
+        // `$json.threadId` whichever of the two came before.
+        "threadId": thread["id"],
         "prId": pr_id,
         "file": file,
         "startLine": start,
@@ -106,13 +120,13 @@ async fn list(ctx: &NodeCtx) -> Result<Ports, NodeError> {
         });
         let prs = each(call(ctx, "pr.list", args).await?);
         ctx.log(LogStream::Info, &format!("{} pull request(s)", prs.len()));
-        return Ok(vec![prs.into_iter().map(Item::new).collect()]);
+        return Ok(vec![prs.into_iter().map(|pr| Item::new(with_pr_id(pr))).collect()]);
     }
     let resolved = ctx.resolve_each().await?;
     let mut out = Vec::new();
     for (index, params) in resolved.iter().enumerate() {
         let answer = call(ctx, "pr.get", json!({"projectId": project(params)?, "prId": pr_id(params)?})).await?;
-        out.push(wrap(ctx, index, answer));
+        out.push(wrap(ctx, index, with_pr_id(answer)));
     }
     Ok(vec![out])
 }
@@ -224,6 +238,8 @@ mod tests {
         let item = thread_item(&thread, &json!(7));
         assert_eq!(item["location"], "src/app.ts:12-14");
         assert_eq!((item["author"].as_str(), item["lastAuthor"].as_str(), item["replies"].as_u64()), (Some("Ana"), Some("Bruno"), Some(1)));
+        assert_eq!(item["threadId"], item["id"]);
+        assert_eq!(with_pr_id(json!({"id": 12, "title": "x"}))["prId"], 12);
         let general = thread_item(&json!({"id": 1, "file_path": null, "start_line": null, "end_line": null, "comments": []}), &json!(7));
         assert_eq!((general["location"].clone(), general["replies"].as_u64()), (Value::Null, Some(0)));
     }

@@ -92,6 +92,8 @@ export interface PanelComposerProps {
   sending: boolean;
   cancelling: boolean;
   planMode: boolean;
+  /** Guide mode, read with `planMode` — see `lib/chatMode`. */
+  guideMode?: boolean;
   /** The conversation has a row on disk — before that, MCP switches are held by `mcpHeld`. */
   persisted: boolean;
   messages: readonly { role: string; content: string }[];
@@ -509,7 +511,7 @@ export function PanelComposer(props: PanelComposerProps) {
     }
   };
 
-  // ⇧Tab in the box switches plan mode (as in Claude Code), unless a menu is open — there Tab picks.
+  // ⇧Tab in the box moves to the next mode — Editar, Plan, Guía (as plan mode in Claude Code), unless a menu is open — there Tab picks.
   // ⌘U attaches, like the «+» menu's «Adjuntar».
   useShortcutHandlers(
     {
@@ -685,7 +687,7 @@ export function PanelComposer(props: PanelComposerProps) {
             onKeyDown={onKeyDown}
             // The text box's own keys — ⇧Tab is plan mode (`chat.planModeComposer`).
             data-shortcut-scope="chat.composer"
-            placeholder={sending ? t("chat.queuePlaceholder") : planMode ? t("assistant.planPlaceholder") : askLabel}
+            placeholder={sending ? t("chat.queuePlaceholder") : planMode ? t(props.guideMode ? "assistant.mode.guidePlaceholder" : "assistant.planPlaceholder") : askLabel}
             aria-label={askLabel}
             className={`relative max-h-[180px] w-full resize-none bg-transparent px-1.5 py-1 text-[13px] leading-relaxed outline-none placeholder:text-[var(--cf-text-muted)] ${
               hasMarkers(draft, staged.length) ? "text-transparent caret-[var(--cf-text)]" : ""

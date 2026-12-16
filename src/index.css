@@ -45,6 +45,8 @@
   /* The 700 shades, not the 500s: these are read as *text* all over the app ("+12", "Conectado",
      "Guardado"), and the 500s sat at ~3.2:1 on white. */
   --cf-success: #15803d;
+  /* The chat's guide mode (`lib/chatMode`): its own tone beside success (edit) and the accent (plan). */
+  --cf-guide: #be185d;
   --cf-danger: #dc2626;
   --cf-warning: #b45309;
   /* The violet the schema canvas draws an enum and a `unique` column in. Its own token because it
@@ -246,6 +248,7 @@
   --cf-accent-soft: color-mix(in oklab, var(--cf-accent) 15%, var(--cf-surface));
   --cf-field: var(--cf-sunken);
   --cf-success: #4ade80;
+  --cf-guide: #f472b6;
   --cf-danger: #f87171;
   --cf-warning: #fbbf24;
   --cf-violet: #c084fc;
@@ -318,6 +321,7 @@
     --cf-accent-soft: color-mix(in oklab, var(--cf-accent) 15%, var(--cf-surface));
     --cf-field: var(--cf-sunken);
     --cf-success: #4ade80;
+    --cf-guide: #f472b6;
     --cf-danger: #f87171;
     --cf-warning: #fbbf24;
     --cf-violet: #c084fc;

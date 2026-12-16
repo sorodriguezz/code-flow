@@ -118,6 +118,16 @@ export function FlowAiPanel({ flowId, diff, onClose }: { flowId: string; diff: F
         {proposal && (
           <div className="flex flex-col gap-1 rounded-md border border-[var(--cf-border)] bg-[var(--cf-field)] px-2 py-1.5">
             {proposal.summary && <p className="text-[12px] leading-snug text-[var(--cf-text)]">{proposal.summary}</p>}
+            {!!proposal.warnings?.length && (
+              <div className="flex flex-col gap-0.5 text-[11px] leading-snug text-[var(--cf-warning)]">
+                <span>{t("flows.builder.warnings")}</span>
+                {proposal.warnings.slice(0, 4).map((warning) => (
+                  <span key={warning} className="font-mono text-[10.5px] text-[var(--cf-text-muted)]">
+                    {warning}
+                  </span>
+                ))}
+              </div>
+            )}
             {diff && (
               <span className="flex gap-2.5 text-[11px] tabular-nums" aria-label={t("flows.builder.changes")}>
                 <span className="text-[var(--cf-success)]" title={t("flows.builder.added")}>

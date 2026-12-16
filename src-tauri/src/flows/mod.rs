@@ -27,6 +27,7 @@ pub mod mcp;
 pub mod n8n;
 pub mod nodes;
 pub mod oauth;
+pub mod outputs;
 pub mod params;
 pub mod pr_ops;
 pub mod repo;

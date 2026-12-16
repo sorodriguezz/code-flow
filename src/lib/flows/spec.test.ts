@@ -11,6 +11,7 @@ import {
   connectionProblem,
   copyFragment,
   emptySpec,
+  freshParams,
   hasErrorOutput,
   moveElements,
   noteColor,
@@ -61,6 +62,15 @@ function build(...types: [string, string][]): FlowSpec {
 }
 
 const idOf = (spec: FlowSpec, name: string) => spec.nodes.find((n) => n.name === name)!.id;
+
+describe("fresh params", () => {
+  it("takes only what a new node starts with differently, each a copy", () => {
+    const value = { nested: true };
+    const fresh = freshParams([{ name: "keepInput", fresh: true }, { name: "prompt" }, { name: "data", fresh: value }]);
+    expect(fresh).toEqual({ keepInput: true, data: { nested: true } });
+    expect(fresh.data).not.toBe(value);
+  });
+});
 
 describe("the flow document", () => {
   it("reads what Rust writes and keeps fields it does not know", () => {

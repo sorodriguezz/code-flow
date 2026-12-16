@@ -16,6 +16,60 @@ Cómo usarlo:
   y el workflow deja un aviso.
 -->
 
+## 3.0.21
+
+### ✨ Nuevo
+
+- **Cada nodo dice qué entrega antes de ejecutarlo, en todos los tipos de nodo.** Al abrir un nodo, la entrada muestra «Lo que llegará» y la salida muestra «Lo que entregará», con un ejemplo de sus campos. Puedes arrastrar esos campos a un parámetro y aparecen en las sugerencias al escribir `{{ $json. }}` o `$('Nodo')`, aunque el flujo nunca se haya ejecutado.
+- **Kubernetes: resumen de salud, YAML, eventos y CPU y memoria.**
+  - «Resumen de salud» responde en un solo ítem si el namespace está sano, qué falla y por qué (pods caídos, despliegues sin réplicas listas, servicios sin pods), y trae una frase lista para enviar en un aviso.
+  - «Ver el YAML» entrega el manifiesto como texto y también como datos, con los valores de los Secrets ocultos.
+  - «Eventos recientes» y «CPU y memoria» completan el diagnóstico.
+  - «Solo lo que está fallando» filtra el listado.
+  - Cada fila trae «healthy» para decidir con un «Si».
+- **Kubernetes con listas en vez de texto libre.** El nombre del objeto, el contenedor y las etiquetas se eligen de lo que tiene el clúster, filtrados por el contexto, el namespace y el tipo elegidos.
+
+- **Listas y sugerencias en los campos de todos los nodos, no solo texto libre.**
+  - Los campos que leen la entrada (ordenar, filtrar, agrupar, renombrar…) ofrecen los campos que llegan del nodo anterior.
+  - Git y PRs: pull requests, hilos de comentarios, ejecuciones de pipelines, commits, rangos de tags, archivos y símbolos del repositorio.
+  - Red: direcciones guardadas en el cliente de API según el protocolo, servicios y métodos gRPC, brokers, topics y colas de Mensajería, carpetas del servidor remoto, servicios y regiones de AWS, tipos de contenido e idiomas de búsqueda.
+  - IA: modelos de imagen, voz y transcripción, voces, idiomas, chats y temas de memoria.
+  - Disparadores: carpetas de Outlook, criterios de IMAP, zonas horarias, países para feriados, servicios, etiquetas y objetos de Kubernetes.
+  - Datos y app: hojas del libro elegido, variables del flujo, campos de un elemento de la bóveda, vistas de la app, diagramas, documentos de la Wiki y libros de Notas.
+- **Contenedores: salud y configuración de Compose.** «Salud» dice qué contenedores no están sanos y «Ver la configuración» entrega el Compose resuelto de un proyecto.
+- **Notas desde un flujo en el libro que elijas.** Crear una nota acepta un libro de la raíz (lo crea la primera vez) y entrega la nota con la misma forma que «Leer».
+- **Modo Guía en el chat.** El botón «Plan» del chat de repositorio y del de workspace ahora es «Modo»: cada clic pasa de Editar (verde, por defecto) a Plan (índigo) y a Guía (rosa), y al pasar el mouse dice qué hace cada uno. En Guía la IA revisa todo sin cambiar nada y responde con un paso a paso para que lo hagas tú: qué archivo abrir o crear, qué pegar y dónde, qué comando correr y cómo comprobar que funcionó. Al final, «Hacerlo por mí» pasa a Editar y lo aplica. ⇧Tab en el cuadro de texto y ⌘⌥⇧P recorren los tres modos.
+
+### 🚀 Mejorado
+
+- **El nodo de IA ya no se come los datos que le llegan.**
+  - «Conservar los campos de entrada» deja la respuesta junto a lo que venía, como el id de un incidente o un correo, para que el nodo siguiente tenga las dos cosas.
+  - Un nodo de IA nuevo viene con esa opción marcada y le pasa al agente el ítem que recibe.
+  - Los flujos que ya tenías siguen funcionando igual.
+  - La misma opción llega a comparar modelos, equipos de agentes, chat, imagen y voz.
+- **Crear con IA conecta bien los nodos.**
+  - El asistente sabe qué entrega cada nodo y lee solo campos que existen. Por ejemplo, usa `{{ $json.data.severidad }}` de un agente que responde en JSON, y la salud del clúster con «Resumen de salud».
+  - Puede elegir el repositorio, la conexión de base de datos o el agente que nombras.
+  - Si una expresión lee un campo o un nodo que no existe, lo corrige solo. Si aún queda algo, la propuesta lo muestra para que lo revises.
+- **Los campos de código de los nodos se ajustan a lo que escribes.** Un script corto ya no deja un cuadro vacío debajo y uno largo crece hasta dos tercios de la ventana antes de desplazarse por dentro. Los textos largos, como los prompts, también crecen con su contenido.
+- **El portapapeles guarda las copias que tú elijas.** Haz clic en «Últimos 10» para guardar 5, 10, 20, 50 u otro número entre 3 y 100. Al bajarlo se marcan en rojo las copias que saldrían y se pide confirmar. Lo fijado va primero, no cuenta para el número y conserva su tecla de pegado rápido.
+- **«Buscar en todo» se abre al centro de la ventana**, no pegado arriba.
+- **Pósits con formato.** Mientras escribes aparece abajo una barra con negrita, cursiva, tachado, título, lista, lista numerada, tarea y código. También funcionan los atajos (⌘B, ⌘I, ⌘⇧X, ⌘E) y escribir «- », «1. », «[] » o «# » al inicio de una línea. Las tareas se marcan con un clic y se tachan solas. Lo que ya habías escrito se ve igual, y tus líneas que empiezan con «- » pasan a verse como lista.
+- **Los chats archivados tienen su propia pestaña.** Salen de la lista del asistente y quedan en «Archivados», junto a Chats, Equipos y Artefactos, con cuántos hay. La búsqueda los sigue encontrando.
+- **PR entre ramas locales y remotas.** En «Crear PR», el origen y el destino ofrecen también las ramas que solo existen en el remoto, marcadas con una nube. Así puedes abrir un PR de una rama local a una remota, o de remota a remota, sin descargarlas antes. Una rama local que ya existe en el remoto con el mismo nombre ya no pide publicarse.
+- **Copiar el enlace de un PR.** Clic derecho sobre un PR de la barra lateral: Abrir, Copiar enlace y Ver en el servicio (GitHub, Azure DevOps, GitLab o Bitbucket). La cabecera del PR también tiene un botón para copiar su enlace.
+- **El panel de cambios del Editor tiene atajo:** ⌥⌘⇧D (Ctrl+Alt+Shift+D en Windows), y el aviso del botón lo muestra como el del Esquema.
+- **El chat entiende los nodos de Flujos.** Puede consultar qué toma y qué entrega cada tipo de nodo antes de editar un flujo. Al leer un flujo ve qué entrega cada nodo y qué expresiones apuntan a campos que no llegan. También puede pedir el resumen de salud de un namespace de Kubernetes directamente.
+
+### 🐛 Corregido
+
+- La lista de Servicios y la de terminales ya no muestran una barra de scroll junto a las filas; siguen desplazándose con la rueda o el trackpad.
+- «Fallar si la puerta no pasa» del Revisor nunca hacía fallar el flujo.
+- «Resumir» no respetaba la extensión elegida.
+- Publicar un documento sin título ahora dice qué falta en vez de buscar un documento vacío.
+- Los correos enviados por SMTP y Gmail devuelven el asunto y el destinatario, y los mensajes de WebSocket siempre traen los mismos campos.
+- Mensajes de error más claros en varios nodos de datos y lógica.
+
 ## 3.0.20
 
 ### ✨ Nuevo

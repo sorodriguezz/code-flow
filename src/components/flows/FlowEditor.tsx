@@ -54,6 +54,7 @@ import {
   connectionKey,
   connectionProblem,
   copyFragment,
+  freshParams,
   hasErrorOutput,
   inputCount,
   moveElements,
@@ -774,7 +775,7 @@ function Editor() {
     const anchorId = selectedNodes().length === 1 ? selectedNodes()[0] : null;
     const anchor = anchorId ? doc.nodes.find((n) => n.id === anchorId) : undefined;
     const at: [number, number] = palette?.at ?? (anchor ? [anchor.pos[0] + 200, anchor.pos[1]] : viewportCenter());
-    const added = addNode(doc, typeId, entry.name, at, entry.preset);
+    const added = addNode(doc, typeId, entry.name, at, { ...freshParams(entry.descriptor.params ?? []), ...entry.preset });
     let next = added.spec;
     if (!palette?.at && anchor) {
       const wired = connect(next, catalogMap, { from: anchor.id, out: 0, to: added.id, in: 0 });
@@ -801,7 +802,10 @@ function Editor() {
     if (!doc || !canvasAt(x, y)) return;
     const point = screenToFlowPosition({ x, y });
     const snap = (n: number) => Math.round(n / 10) * 10;
-    const added = addNode(doc, entry.descriptor.typeId, entry.name, [snap(point.x - 32), snap(point.y - 32)], entry.preset);
+    const added = addNode(doc, entry.descriptor.typeId, entry.name, [snap(point.x - 32), snap(point.y - 32)], {
+      ...freshParams(entry.descriptor.params ?? []),
+      ...entry.preset,
+    });
     edit(added.spec);
     select([added.id]);
   };

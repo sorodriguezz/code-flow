@@ -171,6 +171,14 @@ export function addNode(
   return { spec: { ...spec, nodes: [...spec.nodes, node] }, id };
 }
 
+/** What a node added now starts with: the parameters whose `fresh` value differs from their default
+ *  (`ParamSpec::fresh`) — a better start for new nodes that leaves flows saved before as they ran. */
+export function freshParams(specs: { name: string; fresh?: unknown }[]): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const spec of specs) if (spec.fresh !== undefined) out[spec.name] = structuredClone(spec.fresh);
+  return out;
+}
+
 export function addNote(spec: FlowSpec, pos: [number, number], text = ""): { spec: FlowSpec; id: string } {
   const id = newId("s", allIds(spec));
   const note: StickyNoteSpec = { id, pos: [Math.round(pos[0]), Math.round(pos[1])], size: [240, 120], text };

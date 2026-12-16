@@ -15,6 +15,7 @@ import {
   usePostitsStore,
   type Postit,
 } from "../../state/postitsStore";
+import { PostitEditor } from "./PostitEditor";
 import "./postits.css";
 
 /**
@@ -245,7 +246,7 @@ const PostitCard = memo(function PostitCard({
   const note = usePostitsStore((s) => s.notes.find((n) => n.id === id));
   const wantsFocus = usePostitsStore((s) => s.focusId === id);
   const boxRef = useRef<HTMLDivElement>(null);
-  const textRef = useRef<HTMLTextAreaElement>(null);
+  const textRef = useRef<HTMLDivElement | null>(null);
   const gesture = useRef<Gesture | null>(null);
   const frame = useRef(0);
 
@@ -374,16 +375,7 @@ const PostitCard = memo(function PostitCard({
             <Trash2 size={14} aria-hidden />
           </button>
         </div>
-        <textarea
-          ref={textRef}
-          data-no-initial-focus
-          className="cf-postit-text"
-          value={note.text}
-          placeholder={t("postits.placeholder")}
-          aria-label={t("postits.title")}
-          spellCheck={false}
-          onChange={(event) => usePostitsStore.getState().update(id, { text: event.target.value })}
-        />
+        <PostitEditor id={id} text={note.text} editorRef={textRef} onChange={(text) => usePostitsStore.getState().update(id, { text })} />
       </div>
       <span
         aria-hidden

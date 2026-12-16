@@ -158,7 +158,12 @@ pub fn spawn(app: &AppHandle, flow_id: &str, node: &FlowNode, params: &Value, vi
             match found {
                 Ok(items) => {
                     note_problem(&view, None);
-                    for item in items {
+                    for mut item in items {
+                        // The repository's id beside its name: what the repository and pull request
+                        // nodes (and «Acción de CodeFlow») take to act on the same repository.
+                        if let Some(fields) = item.as_object_mut() {
+                            fields.entry("projectId").or_insert_with(|| json!(project_id));
+                        }
                         if let Err(error) = super::fire_event(&app, &flow_id, &node_id, vec![Item::new(item)]) {
                             note_problem(&view, Some(error));
                         }
@@ -381,6 +386,7 @@ pub fn spawn_services(app: &AppHandle, flow_id: &str, node_id: &str, params: &Va
                         "status": serde_json::to_value(state.status).unwrap_or(Value::Null),
                         "ports": state.ports,
                         "error": state.error,
+                        "at": chrono::Utc::now().to_rfc3339(),
                     });
                     if let Err(error) = super::fire_event(&app, &flow_id, &node_id, vec![Item::new(item)]) {
                         note_problem(&view, Some(error));

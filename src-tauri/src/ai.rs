@@ -1359,6 +1359,22 @@ pub const PLAN_MODE_NOTE: &str = "\n\n---\nModo plan (lo activó el usuario): en
      qué archivos cambiarías, qué cambio harías en cada uno y en qué orden, y los riesgos o dudas que veas. \
      El usuario lo revisará y te pedirá que lo ejecutes.";
 
+/// The guide mode of both chats: read-only like plan mode — every gate that `plan` closes closes
+/// for it too — but the answer is a walkthrough for the person to do by hand: which file to open
+/// or create, what to paste and where, what to run, and how to check it worked. Takes the place of
+/// [`PLAN_MODE_NOTE`] on such a turn. Appended, never stored.
+pub const GUIDE_MODE_NOTE: &str = "\n\n---\nModo guía (lo activó el usuario): el usuario quiere hacerlo con sus propias manos. \
+     En este turno NO modifiques ningún archivo ni ejecutes nada que cambie algo — ni en el repositorio ni fuera (git \
+     commit/push, kubectl apply, escrituras en bases de datos, requests que no sean GET). Sí puedes, y debes, investigar \
+     todo lo necesario sin pedirle al usuario que ejecute nada: lee el código, corre comandos de lectura (en un sandbox \
+     que no deja escribir), mira configuración y consulta con las herramientas de CodeFlow. Luego responde con un paso a \
+     paso completo y numerado para que el usuario haga exactamente lo que tú harías: en cada paso di qué archivo abrir o \
+     crear (ruta exacta), dónde va el cambio (debajo de qué línea o dentro de qué función, con su número de línea si lo \
+     sabes) y el código listo para copiar y pegar en un bloque con su lenguaje; si hay que reemplazar algo, muestra qué \
+     sale y qué entra. Los comandos van en su propio bloque, con la carpeta donde se corren. No te saltes pasos ni \
+     digas «y así con el resto»: si son varios archivos, uno por paso. Termina con un paso para verificar que funcionó \
+     (qué abrir o correr y qué se debería ver). Sé directo: nada de explicar teoría que no se pidió.";
+
 /// What a turn is told when other agents are working in the same checkout right now. Appended to
 /// the engine's message and never stored, so the transcript keeps the user's own words — the same
 /// channel the attachments note and the caveman rules use. `None` when the turn is alone.

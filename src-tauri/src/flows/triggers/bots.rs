@@ -87,10 +87,12 @@ impl Filter {
     }
 }
 
-/// One message, in the shape all three platforms share.
+/// One message, in the shape all three platforms share. `kind` is `message` unless the platform
+/// says otherwise (a button, a slash command, a mention), so a flow can always branch on it.
 fn message(platform: &str, chat: &str, user: &str, user_name: &str, text: &str, id: &str, raw: Value) -> Value {
     json!({
         "platform": platform,
+        "kind": "message",
         "chat": chat,
         "user": user,
         "userName": user_name,

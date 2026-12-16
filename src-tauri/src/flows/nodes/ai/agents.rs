@@ -332,7 +332,7 @@ pub(super) async fn parallel(ctx: &NodeCtx) -> Result<Ports, NodeError> {
             Err(error) => return Err(error),
         };
         json.insert("durationMs".into(), json!(started.elapsed().as_millis() as u64));
-        out.push(output_item(ctx, index, Value::Object(json)));
+        out.push(output_item(ctx, index, crate::flows::nodes::answer_over_input(ctx, index, json)));
     }
     Ok(with_failures(ctx, vec![out], failed, 0))
 }
@@ -538,7 +538,13 @@ async fn per_item(ctx: &NodeCtx, schema: Option<&Value>, limit: usize) -> Result
     let mut failed: Vec<Item> = Vec::new();
     for (index, answer) in answers {
         match &answer.outcome {
-            Ok(_) => out.push(output_item(ctx, index, row_of(&answer))),
+            Ok(_) => {
+                let row = match row_of(&answer) {
+                    Value::Object(row) => crate::flows::nodes::answer_over_input(ctx, index, row),
+                    other => other,
+                };
+                out.push(output_item(ctx, index, row));
+            }
             Err(error) if *error != NodeError::Cancelled && carry_on(ctx) => failed.push(failed_item(ctx, index, error)),
             Err(error) => return Err(error.clone()),
         }

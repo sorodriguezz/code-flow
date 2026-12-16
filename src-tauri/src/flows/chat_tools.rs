@@ -16,15 +16,16 @@ use tauri::Emitter;
 use crate::db::flow_queries::{self, FlowMeta};
 use crate::flows::{spec, triggers};
 
-const TOOLS: [&str; 3] = ["flow_list", "flow_read", "flow_update"];
+const TOOLS: [&str; 4] = ["flow_list", "flow_read", "flow_update", "flow_node_help"];
 
 pub fn is_tool(name: &str) -> bool {
     TOOLS.contains(&name)
 }
 
 /// One line for the map server's instructions: short and early (Claude Code cuts at 4096).
-pub const INSTRUCTIONS: &str = " The workspace's CodeFlow flows (automations) are yours to read and fix: flow_list, flow_read, and \
-flow_update to change a node's parameters, rename or disable it, or save the whole document — the open editor shows it at once.";
+pub const INSTRUCTIONS: &str = " The workspace's CodeFlow flows (automations) are yours to read and fix: flow_list, flow_read, \
+flow_update (a node's params, name, disabled, or the whole document; the open editor shows it), and flow_node_help (what a node \
+type takes and gives).";
 
 pub fn schemas(acts: bool) -> Vec<Value> {
     let flow = json!({"type": "string", "description": "The flow's id or name"});
@@ -39,6 +40,18 @@ pub fn schemas(acts: bool) -> Vec<Value> {
             "name": "flow_read",
             "description": "Read a CodeFlow flow: its nodes (id, type, name, params, disabled), connections, settings and version. Read it before flow_update.",
             "inputSchema": {"type": "object", "properties": {"flow": flow}, "required": ["flow"]},
+            "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
+        }),
+        json!({
+            "name": "flow_node_help",
+            "description": "What CodeFlow flow node types take and give: each type's parameters (kind, options, default, when shown) and the item it hands on (GIVES), so a parameter is set right and a later node reads fields that exist. Give `types` (e.g. [\"code.k8s\", \"ai.agent\"]), or `query` to find types by id (\"k8s\", \"ai.\", \"slack\").",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "types": {"type": "array", "items": {"type": "string"}},
+                    "query": {"type": "string"},
+                },
+            },
             "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false},
         }),
     ];
@@ -121,11 +134,26 @@ pub async fn call(caller: &Caller, name: &str, args: &Value) -> Result<String, S
                 let meta = find(conn, &workspace, which)?;
                 let row = flow_queries::get_flow(conn, &meta.id).map_err(|e| e.to_string())?.ok_or("the flow is gone")?;
                 let document: Value = serde_json::from_str(&row.spec).unwrap_or(Value::String(row.spec.clone()));
-                Ok(serde_json::to_string_pretty(&json!({
+                // What each node hands on, and what its expressions read that is not there.
+                let (gives, problems) = match spec::parse(&row.spec) {
+                    Ok(parsed) => {
+                        let gives: Map<String, Value> = crate::flows::outputs::for_spec(&parsed)
+                            .into_iter()
+                            .filter_map(|(id, out)| Some((id, out.sample?)))
+                            .collect();
+                        (Value::Object(gives), crate::flows::outputs::check_reads(&parsed))
+                    }
+                    Err(_) => (json!({}), Vec::new()),
+                };
+                let mut answer = json!({
                     "id": meta.id, "name": meta.name, "version": meta.version, "active": meta.active, "trusted": meta.trusted,
                     "spec": document,
-                }))
-                .unwrap_or_default())
+                    "gives": gives,
+                });
+                if !problems.is_empty() {
+                    answer["readProblems"] = json!(problems);
+                }
+                Ok(serde_json::to_string_pretty(&answer).unwrap_or_default())
             })
         }
         "flow_update" => {
@@ -144,7 +172,25 @@ pub async fn call(caller: &Caller, name: &str, args: &Value) -> Result<String, S
                 (None, Some(changes)) if !changes.is_empty() => apply_changes(&current, changes)?,
                 _ => return Err("Give `changes` (a node and what to change in it) or `spec` (the whole document)".into()),
             };
-            let parsed = spec::parse(&next)?;
+            let mut parsed = spec::parse(&next)?;
+            // A node this change adds starts as one added in the editor would.
+            let before: Vec<String> = spec::parse(&current).map(|old| old.nodes.into_iter().map(|n| n.id).collect()).unwrap_or_default();
+            let mut next = next;
+            let mut freshened = false;
+            for node in parsed.nodes.iter_mut().filter(|n| !before.contains(&n.id)) {
+                if let Value::Object(params) = &mut node.params {
+                    for (key, value) in crate::flows::params::fresh_values(&node.type_id) {
+                        if !params.contains_key(&key) {
+                            params.insert(key, value);
+                            freshened = true;
+                        }
+                    }
+                }
+            }
+            if freshened {
+                next = serde_json::to_string(&parsed).map_err(|e| e.to_string())?;
+            }
+            let read_problems = crate::flows::outputs::check_reads(&parsed);
             let derived = spec::derive(&parsed);
             let saved = with_conn(|conn| {
                 flow_queries::save_spec(conn, &meta.id, &next, &derived, version, false).map_err(|e| e.to_string())
@@ -179,6 +225,34 @@ pub async fn call(caller: &Caller, name: &str, args: &Value) -> Result<String, S
             if let Some(error) = disarmed {
                 out.push_str(&format!(" Its triggers could not be armed with the new document, so it was paused: {error}"));
             }
+            if !read_problems.is_empty() {
+                out.push_str(&format!(" Check these reads (flow_node_help says what each node gives): {}", read_problems.join("; ")));
+            }
+            Ok(out)
+        }
+        "flow_node_help" => {
+            let wanted: Vec<String> = args
+                .get("types")
+                .and_then(Value::as_array)
+                .map(|list| list.iter().filter_map(Value::as_str).map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect())
+                .unwrap_or_default();
+            let query = text("query").unwrap_or_default().to_lowercase();
+            let chosen: Vec<&crate::flows::catalog::NodeDescriptor> = crate::flows::catalog::CATALOG
+                .iter()
+                .filter(|d| if wanted.is_empty() { !query.is_empty() && d.type_id.to_lowercase().contains(&query) } else { wanted.iter().any(|w| w == d.type_id) })
+                .collect();
+            if chosen.is_empty() {
+                let ids: Vec<&str> = crate::flows::catalog::CATALOG.iter().map(|d| d.type_id).collect();
+                return Ok(format!("No node type matched. The types are: {}", ids.join(", ")));
+            }
+            let mut out = String::new();
+            for descriptor in chosen.iter().take(12) {
+                out.push_str(&crate::flows::builder::node_brief(descriptor, None));
+            }
+            if chosen.len() > 12 {
+                out.push_str(&format!("…and {} more: narrow the query.\n", chosen.len() - 12));
+            }
+            out.push_str("Values: a fixed value, or an expression \"={{ $json.field }}\" ($json = the item from the node wired in; $('Node name').item.json for an earlier one).");
             Ok(out)
         }
         _ => Err(format!("unknown tool {name}")),
@@ -278,10 +352,10 @@ mod tests {
     #[test]
     fn the_tools_name_flows_and_only_an_acting_turn_may_change_one() {
         let names = |acts| schemas(acts).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-        assert_eq!(names(false), vec!["flow_list", "flow_read"]);
-        assert_eq!(names(true), vec!["flow_list", "flow_read", "flow_update"]);
+        assert_eq!(names(false), vec!["flow_list", "flow_read", "flow_node_help"]);
+        assert_eq!(names(true), vec!["flow_list", "flow_read", "flow_node_help", "flow_update"]);
         assert!(INSTRUCTIONS.len() < 300, "{}", INSTRUCTIONS.len());
         assert!(schemas(false).iter().all(|t| t["annotations"]["readOnlyHint"] == true));
-        assert_eq!(schemas(true)[2]["annotations"]["readOnlyHint"], false);
+        assert_eq!(schemas(true)[3]["annotations"]["readOnlyHint"], false);
     }
 }

@@ -21,6 +21,8 @@ export type EditorCommand =
   | "debug"
   // The Outline panel in the right-hand dock.
   | "outline"
+  // The Changes panel, the Outline's neighbour in that dock.
+  | "changes"
   | "bookmarkToggle"
   | "splitRight"
   | "splitDown"
@@ -72,6 +74,7 @@ const REVEALS_EDITOR = new Set<EditorCommand>([
   "bookmarks",
   "debug",
   "outline",
+  "changes",
   // Creating a file is a way of going to the editor in exactly the way opening a panel is. Rename
   // and delete are not: they act on the explorer's focused row, and firing them from the graph
   // would be a destructive action aimed at a row nobody is looking at.

@@ -1523,6 +1523,9 @@ pub async fn chat_send(
     // The workspace chat's plan mode: this turn is read-only and answers with a plan — see
     // `ai::PLAN_MODE_NOTE`.
     plan: Option<bool>,
+    // The composer's guide mode: read-only like plan mode (`plan` is sent with it, and is taken as
+    // set either way), but answered as a walkthrough for the person — see `ai::GUIDE_MODE_NOTE`.
+    guide: Option<bool>,
     // The workspace chat's scope: the project ids of the repositories this turn may reach. `None` or
     // empty is all of them, as before; an id that is not a repository of the conversation's own
     // workspace refuses the turn. Ignored by every other conversation.
@@ -1538,7 +1541,8 @@ pub async fn chat_send(
     // unchosen is Settings' — see `subagent_gate::TurnChoice`.
     subagents: Option<crate::subagent_gate::TurnChoice>,
 ) -> Result<ChatReply, String> {
-    let plan = plan.unwrap_or(false);
+    let guide = guide.unwrap_or(false);
+    let plan = plan.unwrap_or(false) || guide;
     let full_access = !plan && permissions.as_deref() == Some(FULL_PERMISSIONS);
     let conversation = {
         let conn = db.0.lock().map_err(|e| e.to_string())?;
@@ -2391,7 +2395,7 @@ pub async fn chat_send(
         }
     }
     if plan {
-        compiler.add(Piece::new("plan", Origin::UserInstruction, Tier::Mandatory, ai::PLAN_MODE_NOTE).permission(Permission::Any));
+        compiler.add(Piece::new("plan", Origin::UserInstruction, Tier::Mandatory, if guide { ai::GUIDE_MODE_NOTE } else { ai::PLAN_MODE_NOTE }).permission(Permission::Any));
     }
     let hdp_path = editor.as_ref().and_then(|editor| editor.context.active_path.as_deref());
     let local_hdp = config.provider == crate::local_agent::PROVIDER_ID;

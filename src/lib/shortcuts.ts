@@ -730,6 +730,15 @@ const CORE_SHORTCUTS = defineShortcuts([
     defaultChord: "Mod+Alt+Shift+O",
     run: () => useEditorCommandStore.getState().send("outline"),
   },
+  {
+    // The Changes panel, the Outline's neighbour in the dock, in the same ⌥⌘⇧ shape: D for diff,
+    // since ⌥⌘⇧C is the editor's and ⌃⇧G (VS Code's) starts the git sequences here.
+    id: "editor.changes",
+    group: "editor", scope: "global",
+    labelKey: "editor.toggleChanges",
+    defaultChord: "Mod+Alt+Shift+D",
+    run: () => useEditorCommandStore.getState().send("changes"),
+  },
   /**
    * The debugger's own keys, the ones every IDE shares (user request, 2026-11-18: «algo más completo
    * de debug»): F5 continues, ⇧F5 stops, F10 / F11 / ⇧F11 step over, into and out. Each does nothing

@@ -102,6 +102,8 @@ export interface FlowParamSpec {
   expr: boolean;
   /** Where a text field's list comes from (`lib/flows/paramChoices.ts`). */
   choices?: string;
+  /** What a node added now starts with, when that differs from `default` (`ParamSpec::fresh`). */
+  fresh?: unknown;
 }
 
 /** `flow_queries::FlowMeta` — every column but `spec`. */
@@ -259,7 +261,8 @@ export interface FlowAppCommand {
 
 export const flowsAppCommands = () => invoke<FlowAppCommand[]>("flows_list_app_commands");
 /** The processes running, or the macOS Shortcuts — the lists no app keeps. */
-export const flowsLocalChoices = (source: "processes" | "shortcuts") => invoke<string[]>("flows_list_local_choices", { source });
+export const flowsLocalChoices = (source: "processes" | "shortcuts" | "sheets", path?: string) =>
+  invoke<string[]>("flows_list_local_choices", { source, path: path ?? null });
 
 /** What a connector field can be, asked of the service with the node's credential and fields. */
 export const flowsConnectorOptions = (connector: string, operation: string, field: string, credential: string | null, fields: Record<string, unknown>) =>
@@ -323,7 +326,19 @@ export const flowsSaveFlow = (id: string, spec: string, expectedVersion: number 
 export interface FlowBuilt {
   spec: string;
   summary: string;
+  /** Expressions that read a field or a node the flow does not have (`flows::outputs::check_reads`). */
+  warnings: string[];
 }
+
+/** `flows::outputs::Out`: what a node hands on before it has run — a sample item (`null` when it
+ *  depends on what the node calls) and whether its keys are all it gives. */
+export interface FlowOutputShape {
+  sample: Record<string, unknown> | null;
+  closed: boolean;
+}
+
+/** Every node's output shape, by node id (`flows_output_shapes`). */
+export const flowsOutputShapes = (spec: string) => invoke<Record<string, FlowOutputShape>>("flows_output_shapes", { spec });
 
 /** The AI builder (`flows::builder`): nothing is saved, the answer is a proposal to show. */
 export const flowsBuildWithAi = (args: {

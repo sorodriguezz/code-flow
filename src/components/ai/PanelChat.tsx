@@ -1,7 +1,9 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
+import { ChatModeBadge } from "../chat/ChatModeChip";
+import { chatModeOf, nextChatMode } from "../../lib/chatMode";
 import { flattenSteers } from "../../lib/chatSteer";
 import { answerableIndex, replyAfter } from "../../lib/chatQuestions";
-import { Clock, Download, Eraser, FilePen, FolderX, ListChecks, Play, Search, Users, UsersRound } from "lucide-react";
+import { Clock, Download, Eraser, FilePen, FolderX, Play, Search, Users, UsersRound } from "lucide-react";
 import type { TurnChangePart } from "./TurnReview";
 import { useTextMenu } from "../common/TextMenu";
 import { workspaceChatSnapshot, type ChatAttachment, type WorkspaceChatSnapshot } from "../../lib/tauri/chatCommands";
@@ -230,6 +232,12 @@ export function PanelChat({
   const boxRef = useRef<HTMLTextAreaElement>(null);
   /** Plan mode: each turn runs read-only and answers with a plan (see `ai::PLAN_MODE_NOTE`). */
   const planMode = useChatStore((s) => s.planByConversation[conversationId] ?? false);
+  const guideMode = useChatStore((s) => s.guideByConversation[conversationId] ?? false);
+  /** The mode chip and ⇧Tab: Editar → Plan → Guía → Editar, read from the store at the moment. */
+  const cycleMode = () => {
+    const s = useChatStore.getState();
+    s.setMode(conversationId, nextChatMode(chatModeOf(s.planByConversation[conversationId], s.guideByConversation[conversationId])));
+  };
 
   // ── The other repositories of the workspace this chat was given («repos» chip) ─────────────
   const siblings = useWorkspaceStore((s) => (workspaceId ? s.projectsByWorkspace[workspaceId] : undefined)) ?? NO_PROJECTS;
@@ -302,9 +310,9 @@ export function PanelChat({
 
   /** «Ejecutar el plan»: plan mode off, and the go-ahead as the next question — the engine resumes
    *  its own session, so the plan it wrote is what it carries out. */
-  const runPlan = () => {
+  const runPlan = (guide?: boolean) => {
     useChatStore.getState().setPlan(conversationId, false);
-    useChatStore.getState().submit(projectId, conversationId, t("assistant.runPlanMessage"), { files: [] });
+    useChatStore.getState().submit(projectId, conversationId, t(guide ? "assistant.mode.runGuideMessage" : "assistant.runPlanMessage"), { files: [] });
     useAiPanelStore.getState().markChatStarted(tabKey);
     toBottom();
   };
@@ -608,13 +616,7 @@ export function PanelChat({
           <span className="min-w-0 truncate">{repoName}</span>
         )}
         {planMode ? (
-          <span
-            className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[color-mix(in_oklab,var(--cf-accent)_13%,transparent)] px-1.5 py-[3px] text-[10.5px] font-semibold text-[var(--cf-accent)] @[36rem]:py-px"
-            title={t("assistant.planModeHint")}
-          >
-            <ListChecks size={9} className="shrink-0" />
-            <span className="sr-only @[36rem]:not-sr-only">{t("assistant.planModeBadge")}</span>
-          </span>
+          <ChatModeBadge mode={chatModeOf(planMode, guideMode)} />
         ) : (
           <span
             className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[color-mix(in_oklab,var(--cf-warning)_13%,transparent)] px-1.5 py-[3px] text-[10.5px] font-semibold text-[var(--cf-warning)] @[36rem]:py-px"
@@ -762,11 +764,11 @@ export function PanelChat({
                   !session.sending && (
                     <button
                       type="button"
-                      onClick={runPlan}
+                      onClick={() => runPlan(message.guide)}
                       className="flex items-center gap-1.5 rounded-lg border border-[var(--cf-border)] px-2 py-1 text-[12px] text-[var(--cf-text)] hover:border-[var(--cf-accent)] hover:text-[var(--cf-accent)]"
                     >
                       <Play size={11} />
-                      {t("assistant.runPlan")}
+                      {t(message.guide ? "assistant.mode.runGuide" : "assistant.runPlan")}
                     </button>
                   )}
                 {queued && i === lastUser && (
@@ -863,6 +865,7 @@ export function PanelChat({
               sending={session.sending}
               cancelling={cancelling}
               planMode={planMode}
+              guideMode={guideMode}
               persisted={session.persisted}
               messages={session.messages}
               askLabel={t("assistant.askPlaceholder", { repo: repoName })}
@@ -878,7 +881,7 @@ export function PanelChat({
                 useAiPanelStore.getState().markChatStarted(tabKey);
                 toBottom();
               }}
-              onTogglePlan={() => useChatStore.getState().setPlan(conversationId, !(useChatStore.getState().planByConversation[conversationId] ?? false))}
+              onTogglePlan={cycleMode}
               onOpenTerminal={
                 project ? () => void openTerminal(project.local_path).catch((error: unknown) => pushErrorToast(String(error))) : undefined
               }
@@ -895,7 +898,8 @@ export function PanelChat({
               effortSupported={effortSupported}
               onEffort={(level) => useChatStore.getState().setEffort(conversationId, level)}
               planMode={planMode}
-              onPlan={(on) => useChatStore.getState().setPlan(conversationId, on)}
+              guideMode={guideMode}
+              onMode={(mode) => useChatStore.getState().setMode(conversationId, mode)}
               permissions={permissions}
               onPermissions={(next) => useChatStore.getState().setPermissions(conversationId, next)}
               subagents={subagents}

@@ -96,7 +96,7 @@ export interface FlowAiRun {
   status: "running" | "ready";
   /** What was asked, so the panel shows it again over its answer. */
   prompt: string;
-  proposal: { spec: FlowSpec; summary: string } | null;
+  proposal: { spec: FlowSpec; summary: string; warnings?: string[] } | null;
 }
 
 interface FlowsState {
@@ -382,7 +382,7 @@ export const useFlowsStore = create<FlowsState>((set, get) => {
           notes,
           runId,
         });
-        settle({ spec: parseSpec(built.spec), summary: built.summary });
+        settle({ spec: parseSpec(built.spec), summary: built.summary, warnings: built.warnings ?? [] });
         notify({
           source: "flows",
           titleKey: "notifications.flowBuilt",

@@ -4,7 +4,7 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { ChevronDown, Pin, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronUp, Pin, Trash2 } from "lucide-react";
 import { iconButtonClass } from "../common/Button";
 import { useT } from "../../state/languageStore";
 import { useClipboardHistoryStore } from "../../state/clipboardHistoryStore";
@@ -21,9 +21,14 @@ import {
   deliver,
   firstLine,
   KIND_COLOR,
+  KEEP_MAX,
+  KEEP_MIN,
+  KEEP_PRESETS,
   KIND_LABEL,
   leaving,
+  leavingAt,
   MONO_KINDS,
+  ordered,
 } from "../../lib/clipboardHistory";
 
 /** How far the pointer travels before a press on a card is a drag rather than a click. */
@@ -44,13 +49,14 @@ function useNow(fast: boolean): number {
 }
 
 /**
- * «Portapapeles»: the last ten things copied, in a strip above the status bar. A flex child of the
+ * «Portapapeles»: the last things copied, in a strip above the status bar. A flex child of the
  * window's column, not a layer, so it pushes the work up instead of covering the composer or the
  * editor's last lines.
  *
  * Click a card to put it back on the clipboard; drag it onto a chat or a terminal to attach a picture
- * or a file, or onto any field, the editor or a terminal to type a text there (`deliver`). No
- * settings: ten, the eleventh pushes out the oldest that is not pinned.
+ * or a file, or onto any field, the editor or a terminal to type a text there (`deliver`). One
+ * setting, on the header's «Últimos N»: how many loose copies stay (3–100); one more pushes out the
+ * oldest loose one. Pinned ones never leave, do not count, and come first so they keep their key.
  */
 export function ClipboardTray() {
   const open = useClipboardHistoryStore((s) => s.trayOpen);
@@ -62,9 +68,16 @@ function Tray() {
   const t = useT();
   const hint = useShortcutHint();
   const items = useClipboardHistoryStore((s) => s.items);
+  const limit = useClipboardHistoryStore((s) => s.limit);
   const now = useNow(items.some((item) => item.kind === "secret"));
   const pinned = items.filter((item) => item.pinned).length;
-  const next = leaving(items);
+  const loose = items.length - pinned;
+  const next = leaving(items, limit);
+  const shown = ordered(items);
+  const [menuOpen, setMenuOpen] = useState(false);
+  /** A lower number picked and not yet confirmed: the cards that would leave are marked. */
+  const [pending, setPending] = useState<number | null>(null);
+  const out = pending === null ? new Set<string>() : leavingAt(items, pending);
   const [drag, setDrag] = useState<{
     item: ClipItem;
     x: number;
@@ -84,29 +97,86 @@ function Tray() {
         <span className="font-medium text-[var(--cf-text)]">
           {t("clip.title")}
         </span>
-        <span className="text-[var(--cf-text-faint)]">
-          · {t("clip.lastTen")}
-        </span>
-        <span
-          className="flex items-center gap-0.5"
-          aria-label={t("clip.slots", { n: items.length })}
-          title={t("clip.slots", { n: items.length })}
-        >
-          {Array.from({ length: 10 }, (_, i) => (
-            <span
-              key={i}
-              className="h-1.5 w-2.5 rounded-sm"
-              style={{
-                background:
-                  i < pinned
-                    ? "var(--cf-accent)"
-                    : i < items.length
-                      ? "var(--cf-text-muted)"
-                      : "var(--cf-border)",
+        <span className="relative">
+          <button
+            type="button"
+            aria-expanded={menuOpen}
+            aria-haspopup="dialog"
+            title={t("clip.keepChange")}
+            onClick={() => {
+              setMenuOpen((on) => !on);
+              setPending(null);
+            }}
+            className={`flex h-5 items-center gap-1 rounded border px-1.5 text-[11px] ${
+              menuOpen
+                ? "border-[var(--cf-accent-line)] bg-[var(--cf-accent-soft)] text-[var(--cf-text)]"
+                : "border-transparent text-[var(--cf-text-faint)] hover:border-[var(--cf-border)] hover:text-[var(--cf-text-muted)]"
+            }`}
+          >
+            · {t("clip.lastN", { n: limit })}
+            <ChevronUp size={10} />
+          </button>
+          {menuOpen && (
+            <KeepMenu
+              limit={limit}
+              pending={pending}
+              leavingCount={out.size}
+              pinned={pinned}
+              onPick={(n) => {
+                if (leavingAt(items, n).size > 0) setPending(n);
+                else {
+                  setPending(null);
+                  void useClipboardHistoryStore.getState().setLimit(n).catch(fail);
+                }
+              }}
+              onApply={() => {
+                if (pending === null) return;
+                const n = pending;
+                setPending(null);
+                void useClipboardHistoryStore.getState().setLimit(n).catch(fail);
+              }}
+              onCancel={() => setPending(null)}
+              onClose={() => {
+                setMenuOpen(false);
+                setPending(null);
               }}
             />
-          ))}
+          )}
         </span>
+        {/* The loose copies against the limit — pinned ones are extra and said apart. Up to 20 as
+            slots (thinner past 12), a bar past that, where dots would only be noise. */}
+        {limit <= 20 ? (
+          <span
+            className="flex items-center gap-0.5"
+            aria-label={t("clip.slots", { n: loose, max: limit })}
+            title={t("clip.slots", { n: loose, max: limit })}
+          >
+            {Array.from({ length: limit }, (_, i) => (
+              <span
+                key={i}
+                className={`h-1.5 rounded-sm ${limit > 12 ? "w-1.5" : "w-2.5"}`}
+                style={{ background: i < loose ? "var(--cf-text-muted)" : "var(--cf-border)" }}
+              />
+            ))}
+          </span>
+        ) : (
+          <span className="flex items-center gap-1.5" title={t("clip.slots", { n: loose, max: limit })}>
+            <span className="flex h-1.5 w-24 overflow-hidden rounded-sm bg-[var(--cf-border)]">
+              <span className="bg-[var(--cf-text-muted)]" style={{ width: `${Math.min(100, (loose / limit) * 100)}%` }} />
+            </span>
+            <span className="font-mono text-[10px] tabular-nums text-[var(--cf-text-faint)]">
+              {loose}/{limit}
+            </span>
+          </span>
+        )}
+        {pinned > 0 && (
+          <span className="shrink-0 text-[var(--cf-accent)]">
+            {t(pinned === 1 ? "clip.pinnedExtraOne" : "clip.pinnedExtra", { n: pinned })}
+          </span>
+        )}
+        {!next && loose < limit && loose > 0 && (
+          <span className="shrink-0 text-[var(--cf-text-faint)]">{t("clip.room", { n: limit - loose })}</span>
+        )}
         {next && (
           <span className="min-w-0 truncate text-[var(--cf-text-faint)]">
             {t("clip.nextOut")}{" "}
@@ -145,11 +215,14 @@ function Tray() {
         </p>
       ) : (
         <ol className="flex gap-1.5 overflow-x-auto px-3 pb-2">
-          {items.map((item, index) => (
+          {shown.map((item, index) => (
             <Card
               key={item.id}
               item={item}
               index={index}
+              // A little air between the pinned ones and the rest.
+              afterPinned={pinned > 0 && index === pinned}
+              leavingSoon={out.has(item.id)}
               now={now}
               dragging={drag?.item.id === item.id}
               onDrag={(x, y) => setDrag(x < 0 ? null : { item, x, y })}
@@ -170,6 +243,130 @@ function Tray() {
   );
 }
 
+/**
+ * «Guardar las últimas»: the one setting, opened from the header's «Últimos N». The presets, or any
+ * number from 3 to 100 applied on Enter or on leaving the field (so typing 50 does not pass through
+ * 5). Raising it applies at once; lowering it marks what would leave and asks first (user, 2026-12-16).
+ */
+function KeepMenu({
+  limit,
+  pending,
+  leavingCount,
+  pinned,
+  onPick,
+  onApply,
+  onCancel,
+  onClose,
+}: {
+  limit: number;
+  pending: number | null;
+  leavingCount: number;
+  pinned: number;
+  onPick: (n: number) => void;
+  onApply: () => void;
+  onCancel: () => void;
+  onClose: () => void;
+}) {
+  const t = useT();
+  const box = useRef<HTMLDivElement>(null);
+  const current = pending ?? limit;
+  /** What is typed in «Otro número»; `null` shows the number in force. */
+  const [typed, setTyped] = useState<string | null>(null);
+  useEffect(() => {
+    const away = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (box.current?.contains(target)) return;
+      // The header's own button toggles it.
+      if ((target as Element).closest?.("[aria-haspopup='dialog']")) return;
+      onClose();
+    };
+    const key = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("pointerdown", away, true);
+    window.addEventListener("keydown", key);
+    return () => {
+      window.removeEventListener("pointerdown", away, true);
+      window.removeEventListener("keydown", key);
+    };
+  }, [onClose]);
+  const commit = () => {
+    const text = typed;
+    setTyped(null);
+    if (text === null || text.trim() === "") return;
+    const n = Number(text);
+    if (!Number.isFinite(n)) return;
+    onPick(Math.max(KEEP_MIN, Math.min(KEEP_MAX, Math.round(n))));
+  };
+  return (
+    <div
+      ref={box}
+      role="dialog"
+      aria-label={t("clip.keepTitle")}
+      className="absolute bottom-full left-0 z-[60] mb-1.5 flex w-[320px] flex-col gap-2.5 rounded-lg border border-[var(--cf-border)] bg-[var(--cf-surface-raised)] p-3 text-[12px] shadow-[var(--cf-shadow-lift)]"
+    >
+      <span className="font-semibold text-[var(--cf-text)]">{t("clip.keepTitle")}</span>
+      <div className="grid grid-cols-4 gap-1.5">
+        {KEEP_PRESETS.map((n) => (
+          <button
+            key={n}
+            type="button"
+            aria-pressed={current === n}
+            onClick={() => {
+              setTyped(null);
+              onPick(n);
+            }}
+            className={`h-8 rounded-md border font-mono text-[12px] ${
+              current === n
+                ? "border-[var(--cf-accent)] bg-[var(--cf-accent-soft)] text-[var(--cf-text)]"
+                : "border-[var(--cf-border)] text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)]"
+            }`}
+          >
+            {n}
+          </button>
+        ))}
+      </div>
+      <label className="flex items-center gap-2 text-[var(--cf-text-muted)]">
+        {t("clip.keepOther")}
+        <input
+          type="number"
+          min={KEEP_MIN}
+          max={KEEP_MAX}
+          value={typed ?? String(current)}
+          onChange={(event) => setTyped(event.target.value)}
+          onBlur={commit}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              commit();
+            }
+          }}
+          className="h-7 w-16 rounded border border-[var(--cf-field-border)] bg-[var(--cf-field-bg,transparent)] px-2 font-mono text-[12px] text-[var(--cf-text)]"
+        />
+        <span className="text-[11px] text-[var(--cf-text-faint)]">{t("clip.keepRange", { min: KEEP_MIN, max: KEEP_MAX })}</span>
+      </label>
+      {pending !== null && (
+        <div className="flex flex-col gap-2 rounded-md border border-[color-mix(in_oklab,var(--cf-danger)_40%,transparent)] bg-[color-mix(in_oklab,var(--cf-danger)_8%,transparent)] p-2">
+          <span className="text-[var(--cf-danger)]">
+            {t(leavingCount === 1 ? "clip.keepLoweringOne" : "clip.keepLowering", { n: pending, count: leavingCount })}
+          </span>
+          <div className="flex justify-end gap-1.5">
+            <button type="button" onClick={onCancel} className="h-7 rounded-md border border-[var(--cf-border)] px-2.5 text-[var(--cf-text)] hover:bg-[var(--cf-hover)]">
+              {t("common.cancel")}
+            </button>
+            <button type="button" onClick={onApply} className="h-7 rounded-md bg-[var(--cf-danger)] px-2.5 font-semibold text-white">
+              {t("clip.keepApply", { n: pending })}
+            </button>
+          </div>
+        </div>
+      )}
+      <span className="text-[11px] leading-snug text-[var(--cf-text-faint)]">
+        {t(pinned > 0 ? "clip.keepHintPinned" : "clip.keepHint")}
+      </span>
+    </div>
+  );
+}
+
 /** What a delivery says, when it says anything: typed text speaks for itself. */
 export function announce(
   result: Awaited<ReturnType<typeof deliver>>,
@@ -183,12 +380,18 @@ export function announce(
 function Card({
   item,
   index,
+  afterPinned,
+  leavingSoon,
   now,
   dragging,
   onDrag,
 }: {
   item: ClipItem;
+  /** Its place in the strip: the first ten carry their quick-paste key (1…9, 0). */
   index: number;
+  afterPinned: boolean;
+  /** Marked to leave if the lower limit being picked is confirmed. */
+  leavingSoon: boolean;
   now: number;
   dragging: boolean;
   /** The pointer while dragging; `(-1, -1)` when the drag ends. */
@@ -276,18 +479,22 @@ function Card({
       }}
       title={`${item.image ? `${item.image.width}×${item.image.height}` : t("clip.chars", { n: item.chars })} · ${secret ? t("clip.secretHint") : t("clip.cardHint")}`}
       className={`group flex w-[168px] shrink-0 cursor-grab select-none flex-col rounded-md border bg-[var(--cf-surface-raised)] transition-colors active:cursor-grabbing ${
-        item.pinned
-          ? "border-[var(--cf-accent-line)]"
-          : "border-[var(--cf-border)] hover:border-[var(--cf-border-strong)]"
-      } ${dragging ? "opacity-50" : ""}`}
+        leavingSoon
+          ? "border-dashed border-[var(--cf-danger)] opacity-60"
+          : item.pinned
+            ? "border-[var(--cf-accent-line)]"
+            : "border-[var(--cf-border)] hover:border-[var(--cf-border-strong)]"
+      } ${afterPinned ? "ml-2" : ""} ${dragging ? "opacity-50" : ""}`}
     >
       {/* One row on top, two lines of preview under it, nothing else: the strip stays about as tall
           as the status bar is wide (user, 2026-12-15). The size and the count of characters live in
           the tooltip; pin and remove show on hover where the age is. */}
       <div className="flex h-5 items-center gap-1.5 px-2 pt-1 text-[10px]">
-        <span className="font-mono text-[var(--cf-text-faint)]">
-          {index === 9 ? 0 : index + 1}
-        </span>
+        {index < 10 && (
+          <span className="font-mono text-[var(--cf-text-faint)]">
+            {index === 9 ? 0 : index + 1}
+          </span>
+        )}
         <span className="font-medium" style={{ color: KIND_COLOR[item.kind] }}>
           {t(KIND_LABEL[item.kind])}
         </span>

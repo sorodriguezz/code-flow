@@ -868,13 +868,30 @@ fn check_workbook_within(path: &std::path::Path, max_parts: usize, part_cap: u64
     Ok(())
 }
 
+/// The sheets of a workbook, in order — what the «Hoja» field offers. A CSV or a file that cannot be
+/// read has none.
+pub fn sheet_names(path: &std::path::Path) -> Vec<String> {
+    let workbook = matches!(
+        path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).as_deref(),
+        Some("xlsx" | "xlsm" | "xls" | "ods")
+    );
+    if !workbook || check_workbook(path).is_err() {
+        return Vec::new();
+    }
+    calamine::open_workbook_auto(path).map(|book| book.sheet_names()).unwrap_or_default()
+}
+
 fn read_xlsx(path: &std::path::Path, sheet: &str, header: bool) -> Result<Vec<Value>, String> {
     check_workbook(path)?;
     let mut workbook = calamine::open_workbook_auto(path).map_err(|e| format!("Could not open {}: {e}", path.display()))?;
+    let names = workbook.sheet_names();
     let name = if sheet.trim().is_empty() {
-        workbook.sheet_names().first().cloned().ok_or_else(|| "The workbook has no sheets".to_string())?
-    } else {
+        names.first().cloned().ok_or_else(|| "The workbook has no sheets".to_string())?
+    } else if names.iter().any(|known| known == sheet.trim()) {
         sheet.trim().to_string()
+    } else {
+        // Said with what it has: a sheet renamed or misspelt is fixed by picking one of these.
+        return Err(format!("{} has no sheet «{}» — its sheets: {}", path.display(), sheet.trim(), names.join(", ")));
     };
     let range = workbook.worksheet_range(&name).map_err(|e| format!("Could not read the sheet “{name}”: {e}"))?;
     let mut rows = range.rows();
