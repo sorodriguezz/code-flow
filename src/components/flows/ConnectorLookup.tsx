@@ -54,26 +54,47 @@ export function LookupButton({
   blocked: string | null;
   onPick: (choice: FlowChoice) => void;
 }) {
-  const t = useT();
-  const button = useRef<HTMLButtonElement>(null);
-  const [open, setOpen] = useState(false);
-  const [state, setState] = useState<{ loading: true } | { error: string } | { choices: FlowChoice[] } | null>(null);
   const fixed = useMemo(
     () => Object.fromEntries(Object.entries(fields).filter(([, value]) => typeof value !== "string" || !value.startsWith("="))),
     [fields],
   );
   const key = listKey(connector, operation, field, credential, needs.map((name) => String(fixed[name] ?? "")));
+  return <ChoicesButton cacheKey={key} load={() => flowsConnectorOptions(connector, operation, field, credential || null, fixed)} blocked={blocked} onPick={onPick} />;
+}
 
-  const load = (force: boolean) => {
-    const known = lists.get(key);
+/**
+ * The list button of any free-text field whose values the app already knows — a repository's
+ * branches, the engine's containers, a service's projects. Asked when opened and kept for the
+ * session under `cacheKey`; the field stays free text, so a value not in the list (or an
+ * expression) is still written by hand.
+ */
+export function ChoicesButton({
+  cacheKey,
+  load,
+  blocked = null,
+  onPick,
+}: {
+  cacheKey: string;
+  load: () => Promise<FlowChoice[]>;
+  /** Why it cannot list yet (a field it needs is empty); `null` when it can. */
+  blocked?: string | null;
+  onPick: (choice: FlowChoice) => void;
+}) {
+  const t = useT();
+  const button = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const [state, setState] = useState<{ loading: true } | { error: string } | { choices: FlowChoice[] } | null>(null);
+
+  const fetchList = (force: boolean) => {
+    const known = lists.get(cacheKey);
     if (known && !force) {
       setState({ choices: known });
       return;
     }
     setState({ loading: true });
-    void flowsConnectorOptions(connector, operation, field, credential || null, fixed).then(
+    void load().then(
       (choices) => {
-        lists.set(key, choices);
+        lists.set(cacheKey, choices);
         setState({ choices });
       },
       (error: unknown) => setState({ error: String(error) }),
@@ -96,7 +117,7 @@ export function LookupButton({
             return;
           }
           setOpen(true);
-          load(false);
+          fetchList(false);
         }}
       >
         <ChevronsUpDown size={14} />
@@ -105,7 +126,7 @@ export function LookupButton({
         <ChoicePopover
           anchor={button.current}
           state={state}
-          onRetry={() => load(true)}
+          onRetry={() => fetchList(true)}
           onClose={() => setOpen(false)}
           onPick={(choice) => {
             setOpen(false);

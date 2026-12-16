@@ -42,6 +42,8 @@ pub struct BuildRequest<'a> {
     pub notes: &'a HashMap<String, String>,
     /// The workspace's credentials: `(id, name, kind)`.
     pub credentials: &'a [(String, String, String)],
+    /// The workspace's MCP servers CodeFlow can start, by name — what «Herramienta MCP» calls.
+    pub mcp_servers: &'a [String],
 }
 
 /// A flow the model wrote, checked, with what it says it did.
@@ -122,7 +124,8 @@ number.round(2); $jmespath($json, \"orders[?total > `100`].id\").\n\
 - Pickers of other CodeFlow things (repositories, database connections, hosts, notes, agents, services, \
 flows) take an id the user picks: leave them \"\".\n\
 - Prefer the dedicated node over code: net.http for an API, net.connector for a service listed in CONNECTORS, \
-logic.if to branch, transform.set to shape fields.\n\n\
+net.mcp for a tool of one of the MCP SERVERS (Dynatrace, Grafana…), app.call for something CodeFlow itself does \
+(see CODEFLOW COMMANDS), logic.if to branch, transform.set to shape fields.\n\n\
 THE SUMMARY\n\
 - One or two sentences in the user's language: what the flow does, or what you changed and why.";
 
@@ -157,6 +160,10 @@ fn kind_text(spec: &ParamSpec) -> String {
         Kind::OutputFields => "[{name, type: string|number|integer|boolean|array|object, description, required}]".into(),
         Kind::Categories => "[{name, description}]".into(),
         Kind::Connector => "{connector, operation, fields: {name: value}} — see CONNECTORS".into(),
+        Kind::AppCall => "{command, args: {name: value}} — any command of CodeFlow's own catalogue (the app_commands tool lists \
+                          them with their arguments): boards, Azure Storage queues and tables, brokers, Helm, telemetry, notes…"
+            .into(),
+        Kind::McpCall => "{server, tool, args: {name: value}} — a tool of one of the MCP SERVERS listed, called with no model".into(),
         Kind::ExtractRules => "[{name, selector: CSS, attribute: \"\"=text|\"html\"|an attribute name, all: bool}]".into(),
         Kind::ApiModel { purpose } => format!("model id of the provider ({purpose})"),
         Kind::FormFields => "[{name, label, type: text|longText|number|boolean|select|date, required, default, options: \"a, b\"}] \
@@ -268,6 +275,15 @@ pub fn request_text(request: &BuildRequest) -> String {
     for (id, name, kind) in request.credentials {
         out.push_str(&format!("- {id} — {name} — {kind}\n"));
     }
+    out.push_str("\nMCP SERVERS (net.mcp's `mcpCall.server`; the user picks the tool if you do not know its name)\n");
+    if request.mcp_servers.is_empty() {
+        out.push_str("(none)\n");
+    }
+    for name in request.mcp_servers {
+        out.push_str(&format!("- {name}\n"));
+    }
+    out.push_str("\nCODEFLOW COMMANDS THAT FIT THE REQUEST (app.call's `appCall.command`; [risk] after the arguments)\n");
+    out.push_str(&crate::app_gateway::brief_for(request.prompt, 20));
     let language = if request.language == "es" { "Spanish" } else { "English" };
     out.push_str(&format!("\nFLOW NAME: {}\nLANGUAGE FOR NAMES AND THE SUMMARY: {language}\n", request.flow_name));
     match request.current.filter(|spec| !spec.nodes.is_empty()) {
@@ -442,7 +458,7 @@ mod tests {
     use super::*;
 
     fn request<'a>(current: Option<&'a FlowSpec>, notes: &'a HashMap<String, String>, credentials: &'a [(String, String, String)]) -> BuildRequest<'a> {
-        BuildRequest { prompt: "avisa por Slack cuando llegue un pedido", current, flow_name: "Pedidos", language: "es", notes, credentials }
+        BuildRequest { prompt: "avisa por Slack cuando llegue un pedido", current, flow_name: "Pedidos", language: "es", notes, credentials, mcp_servers: &[] }
     }
 
     #[test]
@@ -596,6 +612,7 @@ mod live {
             language: "es",
             notes: &notes,
             credentials: &credentials,
+            mcp_servers: &[],
         })
         .await;
         eprintln!("{}\n{}", written.summary, serde_json::to_string_pretty(&written.spec).unwrap());
@@ -613,6 +630,7 @@ mod live {
             language: "es",
             notes: &notes,
             credentials: &credentials,
+            mcp_servers: &[],
         })
         .await;
         eprintln!("{}", changed.summary);

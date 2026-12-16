@@ -55,6 +55,36 @@ pub fn flows_connectors() -> &'static [crate::flows::connectors::Connector] {
     crate::flows::connectors::all()
 }
 
+/// The app's commands a flow's «Acción de CodeFlow» may call — its picker and form.
+#[tauri::command]
+pub fn flows_list_app_commands() -> Vec<serde_json::Value> {
+    crate::app_gateway::flow_commands()
+}
+
+/// What a field of this computer can name, for the lists no app keeps: the processes running
+/// (`processes`, by name) and the macOS Shortcuts (`shortcuts`). Anything else answers empty.
+#[tauri::command]
+pub async fn flows_list_local_choices(source: String) -> Result<Vec<String>, String> {
+    match source.as_str() {
+        "processes" => tauri::async_runtime::spawn_blocking(|| {
+            use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
+            let mut system = crate::sysload::new_system();
+            system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+            let mut names: Vec<String> = system.processes().values().map(|p| p.name().to_string_lossy().into_owned()).filter(|n| !n.is_empty()).collect();
+            names.sort_by_key(|n| n.to_lowercase());
+            names.dedup();
+            names
+        })
+        .await
+        .map_err(|e| e.to_string()),
+        "shortcuts" if cfg!(target_os = "macos") => {
+            let output = tokio::process::Command::new("shortcuts").arg("list").output().await.map_err(|e| e.to_string())?;
+            Ok(String::from_utf8_lossy(&output.stdout).lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect())
+        }
+        _ => Ok(Vec::new()),
+    }
+}
+
 /// A flow credential the way a call outside a run signs with it — an OAuth 2 one as a fresh bearer
 /// token, the bundle itself never leaving the keychain.
 async fn signing_credential(db: &Db, id: &str) -> Result<crate::flows::engine::Credential, String> {
@@ -90,11 +120,117 @@ pub async fn flows_connector_options(
         .find(|candidate| candidate.name == field)
         .and_then(|candidate| candidate.lookup.as_ref())
         .ok_or("That field has no list to pick from")?;
+    let mut fields = fields;
     let signing = match credential.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
         Some(id) => Some(signing_credential(&db, id).await?),
+        // Azure DevOps lists with the app's own sign-in when no credential is picked, as it runs.
+        None if connector == "azuredevops" => {
+            let conn = db.0.lock().map_err(|e| e.to_string())?;
+            let organization = fields.get("organization").and_then(Value::as_str).unwrap_or_default().to_string();
+            let (org, pat) = crate::commands::ado_cmd::integration_pat(&conn, &organization)?;
+            fields.insert("organization".into(), Value::String(org));
+            Some(crate::flows::engine::Credential { kind: "basic".into(), meta: serde_json::json!({ "user": "" }), secret: pat })
+        }
         None => None,
     };
     crate::flows::nodes::connector::lookup(definition, lookup, fields, signing.as_ref()).await
+}
+
+/// One operation of a connector (Slack, Teams, Trello, Jira, Azure DevOps…), called outside a flow:
+/// what the chat and the scripts use to read or act on a service with the credential a flow would.
+/// `credential` is a credential's name (or id) from the vault; left out, the only one of the
+/// workspace whose name names the service is used, and Azure DevOps falls back to the Integraciones
+/// PAT. A read operation is a read; any other is the user's yes (`app_gateway::risk_of_call`).
+/// Answers the items the operation returned: its first page, or every page up to `maxItems`.
+#[tauri::command]
+pub async fn flows_connector_call(
+    db: State<'_, Db>,
+    workspace_id: String,
+    connector: String,
+    operation: String,
+    fields: Option<serde_json::Map<String, Value>>,
+    credential: Option<String>,
+    max_items: Option<u32>,
+) -> Result<Vec<Value>, String> {
+    let definition = crate::flows::connectors::find(&connector).ok_or_else(|| format!("“{connector}” is not a service this build knows — flows_connectors lists them"))?;
+    if definition.operation(&operation).is_none() {
+        let known: Vec<&str> = definition.operations.iter().map(|op| op.id.as_str()).collect();
+        return Err(format!("{} has no operation “{operation}”. It has: {}", definition.name, known.join(", ")));
+    }
+    let mut fields = fields.unwrap_or_default();
+    let wanted = credential.as_deref().map(str::trim).filter(|c| !c.is_empty()).map(str::to_string);
+    let signing = if definition.auth == "none" {
+        None
+    } else {
+        let chosen = {
+            let conn = db.0.lock().map_err(|e| e.to_string())?;
+            let kinds: &[&str] = match definition.auth.as_str() {
+                "bearer" => &["bearer", "oauth2"],
+                "basic" | "query" | "body" => &["basic"],
+                "url" => &["webhook"],
+                _ => &["bearer"],
+            };
+            let all = flow_run_queries::list_credentials(&conn, &workspace_id).map_err(|e| e.to_string())?;
+            let fitting: Vec<_> = all.into_iter().filter(|c| kinds.contains(&c.kind.as_str()) || c.kind == "header" || c.kind == "query").collect();
+            match &wanted {
+                Some(name) => Some(
+                    fitting
+                        .iter()
+                        .find(|c| c.id == *name || c.name.eq_ignore_ascii_case(name))
+                        .map(|c| Ok(c.id.clone()))
+                        .ok_or_else(|| format!("No credential named “{name}” fits {}", definition.name))?,
+                ),
+                None => {
+                    let service = [definition.id.to_lowercase(), definition.name.to_lowercase()];
+                    let named: Vec<_> = fitting.iter().filter(|c| service.iter().any(|s| c.name.to_lowercase().contains(s.as_str()))).collect();
+                    match named.as_slice() {
+                        [only] => Some(Ok(only.id.clone())),
+                        [] if connector == "azuredevops" => {
+                            let organization = fields.get("organization").and_then(Value::as_str).unwrap_or_default().to_string();
+                            let (org, pat) = crate::commands::ado_cmd::integration_pat(&conn, &organization)?;
+                            fields.insert("organization".into(), Value::String(org));
+                            Some(Err(pat))
+                        }
+                        [] if definition.auth_optional => None,
+                        [] => {
+                            let names: Vec<&str> = fitting.iter().map(|c| c.name.as_str()).collect();
+                            return Err(if names.is_empty() {
+                                format!("There is no credential for {} — add one in Flujos › Credenciales", definition.name)
+                            } else {
+                                format!("Say which credential signs {}: {}", definition.name, names.join(", "))
+                            });
+                        }
+                        several => {
+                            let names: Vec<&str> = several.iter().map(|c| c.name.as_str()).collect();
+                            return Err(format!("Several credentials could sign {}: {} — pass `credential`", definition.name, names.join(", ")));
+                        }
+                    }
+                }
+            }
+        };
+        // `Err` is the Integraciones PAT itself (Azure DevOps with no credential of its own).
+        match chosen {
+            Some(Ok(id)) => Some(signing_credential(&db, &id).await?),
+            Some(Err(pat)) => Some(crate::flows::engine::Credential { kind: "basic".into(), meta: json!({ "user": "" }), secret: pat }),
+            None => None,
+        }
+    };
+    finish_connector_call(&connector, &operation, fields, signing, max_items).await
+}
+
+async fn finish_connector_call(
+    connector: &str,
+    operation: &str,
+    fields: serde_json::Map<String, Value>,
+    credential: Option<crate::flows::engine::Credential>,
+    max_items: Option<u32>,
+) -> Result<Vec<Value>, String> {
+    let mut call = json!({ "connector": connector, "operation": operation, "fields": fields });
+    if let Some(items) = max_items.filter(|n| *n > 0) {
+        call["allPages"] = Value::Bool(true);
+        call["maxItems"] = json!(items);
+    }
+    crate::flows::nodes::connector::call_outside(&call, credential).await
 }
 
 /// Who a credential signs in as for a connector — its `test` lookup's first answer ("Ana · ana@…").
@@ -219,7 +355,7 @@ pub async fn flows_build_with_ai(
         Some(text) => Some(spec::parse(text)?),
         None => None,
     };
-    let (config, credentials) = {
+    let (config, credentials, mcp_servers) = {
         let conn = db.0.lock().map_err(|e| e.to_string())?;
         let config = crate::commands::claude_cmd::load_ai_config_in(
             &conn,
@@ -231,7 +367,13 @@ pub async fn flows_build_with_ai(
             .into_iter()
             .map(|credential| (credential.id, credential.name, credential.kind))
             .collect();
-        (config, credentials)
+        let mcp_servers: Vec<String> = crate::mcp_registry::list(&conn, &workspace_id)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|server| crate::mcp_registry::live_candidate_named(&conn, &workspace_id, &server.name).is_some())
+            .map(|server| server.name)
+            .collect();
+        (config, credentials, mcp_servers)
     };
     let request = builder::BuildRequest {
         prompt: &prompt,
@@ -240,6 +382,7 @@ pub async fn flows_build_with_ai(
         language: &language,
         notes: &notes,
         credentials: &credentials,
+        mcp_servers: &mcp_servers,
     };
     let data = builder::request_text(&request);
     let schema = builder::answer_schema().to_string();

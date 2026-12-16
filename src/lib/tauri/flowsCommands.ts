@@ -58,6 +58,8 @@ export type FlowParamKind =
   | { type: "extractRules" }
   | { type: "categories" }
   | { type: "mcpServers" }
+  | { type: "appCall" }
+  | { type: "mcpCall" }
   | { type: "localModel" }
   | { type: "file"; placeholder: string; save: string[] }
   | { type: "apiModel"; purpose: "chat" | "embed" }
@@ -98,6 +100,8 @@ export interface FlowParamSpec {
   alsoIf?: { param: string; values: string[] };
   /** Whether the field can switch to an expression. */
   expr: boolean;
+  /** Where a text field's list comes from (`lib/flows/paramChoices.ts`). */
+  choices?: string;
 }
 
 /** `flow_queries::FlowMeta` — every column but `spec`. */
@@ -175,6 +179,8 @@ export interface FlowConnectorField {
   /** Its value can be picked from what the service lists (`flowsConnectorOptions`) — once the
    *  fields it `needs` are filled. */
   lookup?: { needs?: string[] };
+  /** What it usually is — offered as a list when nothing asks the service. */
+  options?: string[];
 }
 
 /** One thing a field can be (`connectors::Choice`): what it takes, what a person reads, and the
@@ -241,6 +247,19 @@ export interface FlowConnectorCall {
 }
 
 export const flowsConnectors = () => invoke<FlowConnector[]>("flows_connectors");
+
+/** One of the app's commands «Acción de CodeFlow» may call (`app_gateway::flow_commands`). */
+export interface FlowAppCommand {
+  name: string;
+  area: string;
+  risk: "read" | "write" | "destructive";
+  doc: string;
+  args: { name: string; type: string; optional: boolean }[];
+}
+
+export const flowsAppCommands = () => invoke<FlowAppCommand[]>("flows_list_app_commands");
+/** The processes running, or the macOS Shortcuts — the lists no app keeps. */
+export const flowsLocalChoices = (source: "processes" | "shortcuts") => invoke<string[]>("flows_list_local_choices", { source });
 
 /** What a connector field can be, asked of the service with the node's credential and fields. */
 export const flowsConnectorOptions = (connector: string, operation: string, field: string, credential: string | null, fields: Record<string, unknown>) =>

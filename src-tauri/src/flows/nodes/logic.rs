@@ -341,6 +341,12 @@ async fn approval(ctx: &NodeCtx) -> Result<Ports, NodeError> {
     Ok(decided_ports("logic.approval", &ctx.inputs, &answer))
 }
 
+/// A yes before a node goes on — «Pedir aprobación» on the doors (`doors`): the same question
+/// «Aprobación» parks, in CodeFlow and on the phone. Answers the decision.
+pub(super) async fn park_approval(ctx: &NodeCtx, message: String) -> Result<String, NodeError> {
+    Ok(park(ctx, "approval", message, None, false).await?.decision)
+}
+
 async fn wait(ctx: &NodeCtx) -> Result<Ports, NodeError> {
     let params = ctx.resolve_once().await?;
     if text(&params, "mode") == "waitForm" {

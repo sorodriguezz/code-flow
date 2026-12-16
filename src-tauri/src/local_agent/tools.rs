@@ -1154,6 +1154,7 @@ impl Toolbox {
             with_call: false,
             on_screen: if name == crate::app_gateway::LIST_TOOL { crate::codi::ui::main_view(app).await } else { None },
             limits: crate::app_gateway::WriteLimits::default(),
+            person: false,
         };
         if name == crate::app_gateway::LIST_TOOL {
             let query = args.get("query").and_then(Value::as_str).unwrap_or("areas").to_string();

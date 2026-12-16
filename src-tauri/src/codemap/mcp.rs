@@ -1918,6 +1918,7 @@ async fn app_tool(access: &Access, name: &str, args: &Value) -> Option<Result<St
             // Asked only when listing: the one call whose answer the view changes.
             on_screen: if name == crate::app_gateway::LIST_TOOL { crate::codi::ui::main_view(app).await } else { None },
             limits: crate::app_gateway::WriteLimits { writable: access.confined_to.clone(), excluded: access.excluded_roots.clone() },
+            person: false,
         };
         return Some(if name == crate::app_gateway::LIST_TOOL {
             Ok(crate::app_gateway::list(&scope, args))

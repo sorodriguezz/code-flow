@@ -156,6 +156,7 @@ async fn pull_request(ctx: &NodeCtx) -> Result<Ports, NodeError> {
                         "source": source,
                         "target": target,
                         "draft": flag(params, "draft"),
+                        "workItems": work_item_ids(params),
                     }),
                 )
                 .await?;
@@ -756,5 +757,30 @@ mod tests {
     fn tags_are_stored_the_way_the_notes_app_writes_them() {
         assert_eq!(note_tags("Deploy, #code review ,deploy,, "), r#"["deploy","code-review"]"#);
         assert_eq!(note_tags(""), "[]");
+    }
+}
+
+/// The work items a pull request is linked to, from «1234, #1300» or a list — numbers only.
+fn work_item_ids(params: &Value) -> Vec<i64> {
+    let raw = match params.get("workItems") {
+        Some(Value::Array(items)) => items.iter().map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())).collect::<Vec<_>>().join(","),
+        Some(Value::Number(n)) => n.to_string(),
+        Some(Value::String(text)) => text.clone(),
+        _ => String::new(),
+    };
+    raw.split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+        .filter_map(|part| part.trim().trim_start_matches('#').parse::<i64>().ok())
+        .collect()
+}
+
+#[cfg(test)]
+mod work_item_tests {
+    #[test]
+    fn work_items_are_read_from_text_or_a_list() {
+        use serde_json::json;
+        assert_eq!(super::work_item_ids(&json!({ "workItems": "1234, #1300;x" })), vec![1234, 1300]);
+        assert_eq!(super::work_item_ids(&json!({ "workItems": [12, "13"] })), vec![12, 13]);
+        assert_eq!(super::work_item_ids(&json!({ "workItems": 7 })), vec![7]);
+        assert!(super::work_item_ids(&json!({})).is_empty());
     }
 }

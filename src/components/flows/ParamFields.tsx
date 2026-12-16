@@ -8,7 +8,9 @@ import { iconButtonClass } from "../common/Button";
 import { fieldClass } from "../common/recipes";
 import { AssistList, useFlowAssist } from "./assist";
 import { ConnectStatusLine, CredentialConnect, CredentialTestButton, type ConnectPlan, type ConnectStatus } from "./CredentialConnect";
-import { LookupButton, labelFor } from "./ConnectorLookup";
+import { ChoicesButton, LookupButton, labelFor } from "./ConnectorLookup";
+import { choiceSource } from "../../lib/flows/paramChoices";
+import { useVcsConnectionsStore } from "../../state/vcsConnectionsStore";
 import { OAUTH_CONSOLE, OAUTH_SCOPES } from "../../lib/flows/oauthScopes";
 import { autoClose, complete, dropText, expressionAt, type AssistDialect, type AssistField, type Completion } from "../../lib/flows/exprAssist";
 import { releasedOver, useFlowFieldDragStore } from "../../state/flowFieldDragStore";
@@ -31,6 +33,7 @@ import {
 import { DbConnectionPicker, NotePicker, RemoteHostPicker, VaultItemPicker, ApiEnvironmentPicker, ApiRequestPicker } from "./AppFields";
 import { ApiCollectionPicker, FakeFieldsEditor, FlowTablePicker, SqlParamsEditor, SubflowInputsEditor, TransformCodeButton, ValidationRulesEditor } from "./MoreFields";
 import { DbFiltersEditor, DbTableField } from "./DbFields";
+import { AppCallField, McpCallField } from "./DoorFields";
 import { visible } from "../../lib/flows/paramVisibility";
 import { serializeSpec } from "../../lib/flows/spec";
 import {
@@ -320,7 +323,7 @@ export function SmartInput({
 }
 
 /** The `fx` switch beside a field that may be an expression. */
-function ExpressionToggle({ value, onChange }: { value: unknown; onChange: (next: unknown) => void }) {
+export function ExpressionToggle({ value, onChange }: { value: unknown; onChange: (next: unknown) => void }) {
   const t = useT();
   const on = isExpression(value);
   return (
@@ -998,6 +1001,19 @@ function ConnectorField({
                   onPick={(choice) => onChange({ ...call, fields: { ...call.fields, ...(choice.fills ?? {}), [field.name]: choice.value } })}
                 />
               )}
+              {!field.lookup && connector && (field.options?.length || (connector.id === "azuredevops" && field.name === "organization")) && (
+                // What the field usually is (a priority, a link type), or — Azure DevOps' organization —
+                // the ones connected in Integraciones.
+                <ChoicesButton
+                  cacheKey={`static\u0001${connector.id}\u0001${field.name}`}
+                  load={async () => {
+                    if (field.options?.length) return field.options.map((value) => ({ value, label: value }));
+                    await useVcsConnectionsStore.getState().refresh();
+                    return useVcsConnectionsStore.getState().ado.map((org) => ({ value: org, label: org }));
+                  }}
+                  onPick={(choice) => setField(field.name, choice.value)}
+                />
+              )}
             </div>
           </div>
         );
@@ -1090,6 +1106,7 @@ function ParamField({
 }) {
   const t = useT();
   const language = useLanguageStore((s) => s.language);
+  const workspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
   const sayLabel = (text: FlowLabel) => (language === "es" ? text.es : text.en);
   const kind = spec.kind;
   // A literal field is read as written: a template may well open with `===`, and that `=` is text.
@@ -1100,11 +1117,21 @@ function ParamField({
     editor = <SmartInput value={value} onChange={onChange} multiline={kind.type === "text" && kind.multiline} ariaLabel={label} />;
   } else {
     switch (kind.type) {
-      case "text":
-        editor = (
+      case "text": {
+        const input = (
           <SmartInput value={str(value)} onChange={onChange} multiline={kind.multiline} placeholder={kind.placeholder} ariaLabel={label} literal={!spec.expr} />
         );
+        const listed = spec.choices ? choiceSource(spec.choices, params, workspaceId, language) : null;
+        editor = listed ? (
+          <div className="flex items-start gap-1.5">
+            <div className="min-w-0 flex-1">{input}</div>
+            <ChoicesButton cacheKey={listed.key} load={listed.load} blocked={listed.blocked ? t(listed.blocked) : null} onPick={(choice) => onChange(choice.value)} />
+          </div>
+        ) : (
+          input
+        );
         break;
+      }
       case "code": {
         const text = str(value);
         const dialect = codeDialect(typeId, spec);
@@ -1308,6 +1335,12 @@ function ParamField({
         break;
       case "sqlParams":
         editor = <SqlParamsEditor value={value} onChange={onChange} />;
+        break;
+      case "appCall":
+        editor = <AppCallField value={value} onChange={onChange} />;
+        break;
+      case "mcpCall":
+        editor = <McpCallField value={value} onChange={onChange} />;
         break;
       case "connector":
         editor = (

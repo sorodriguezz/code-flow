@@ -68,7 +68,7 @@ const EXECUTES = /^(?:reviewer_run|codi_run_command|chat_shell_run|scaffold_run|
  *  session or a file on a remote host, a request sent, a webhook opened to the internet. Named, not
  *  read off the name — `git_push` reads as an ordinary write (2026-11-18), and so did its variants
  *  (`git_push_branch`, `api_send_http_tracked`) until 2026-11-24. */
-const OUTWARD = /^(?:git_push(?:_branch|_tag|_all_tags)?|publish_push|deps_update_apply|write_terminal|remote_open_session|remote_write_text|remote_upload_file|api_send_http(?:_tracked)?|api_mqtt_publish|reviewer_apply_rules|flows_tunnel_set|api_contract_compare_url|messaging_publish|story_cases_report_defect)$/;
+const OUTWARD = /^(?:git_push(?:_branch|_tag|_all_tags)?|publish_push|deps_update_apply|write_terminal|remote_open_session|remote_write_text|remote_upload_file|api_send_http(?:_tracked)?|api_mqtt_publish|reviewer_apply_rules|flows_tunnel_set|api_contract_compare_url|messaging_publish|story_cases_report_defect|flows_connector_call)$/;
 
 /** Reads that take what they read: a queue's message is gone for everybody else once received
  *  (2026-11-24). */
@@ -188,7 +188,7 @@ const OPENED = new Map([
       scan_staged_secrets repo_env_service_files notes_read_vault team_call_state team_call_voices team_call_pool
       design_extract_tokens design_read_token_files`.split(/\s+/).map((name) => [name, "read"]),
   ...`repo_env_add_key docs_check_apply_fix story_cases_locate design_amend_proposal datafiles_install_cancel
-      meetings_reveal_recordings`.split(/\s+/).map((name) => [name, "write"]),
+      meetings_reveal_recordings clipboard_history_copy clipboard_history_pin`.split(/\s+/).map((name) => [name, "write"]),
 ]);
 
 /** Opens the microphone, or sends a recording off the computer: a person is asked first, every

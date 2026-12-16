@@ -69,6 +69,9 @@ pub struct ProbeTool {
     /// What it takes, from its `inputSchema` — the required ones first — so a direct call
     /// (`/mcp server tool key=value`) can be written without reading the server's docs.
     pub params: Vec<ToolParam>,
+    /// What the server says the tool does (`annotations`): `read` (readOnlyHint), `destructive`
+    /// (destructiveHint) or `write` — a tool that says nothing is taken as one that changes things.
+    pub risk: String,
 }
 
 /// One argument of a tool.
@@ -80,6 +83,9 @@ pub struct ToolParam {
     pub kind: String,
     pub required: bool,
     pub description: String,
+    /// The values it accepts, when its schema lists them (`enum`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
 }
 
 /// A tool to run once the handshake is done — a direct call instead of a listing.
@@ -303,6 +309,7 @@ fn page_of(result: &Value) -> (Vec<ProbeTool>, Option<String>) {
                             .take(200)
                             .collect(),
                         params: params_of(tool.get("inputSchema")),
+                        risk: risk_of(tool.get("annotations")).to_string(),
                     })
                 })
                 .collect()
@@ -328,12 +335,30 @@ fn params_of(schema: Option<&Value>) -> Vec<ToolParam> {
                     kind: prop.get("type").and_then(Value::as_str).unwrap_or_default().to_string(),
                     required: required.contains(&name.as_str()),
                     description: prop.get("description").and_then(Value::as_str).unwrap_or_default().lines().next().unwrap_or_default().chars().take(120).collect(),
+                    options: prop
+                        .get("enum")
+                        .and_then(Value::as_array)
+                        .map(|values| values.iter().map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())).collect())
+                        .unwrap_or_default(),
                 })
                 .collect()
         })
         .unwrap_or_default();
     params.sort_by_key(|p| !p.required);
     params
+}
+
+/// A tool's risk from its `annotations`: the spec's hints, read the safe way round — no hint is a
+/// tool that may change things, and `destructiveHint` only counts on a tool that is not read-only.
+fn risk_of(annotations: Option<&Value>) -> &'static str {
+    let hint = |name: &str| annotations.and_then(|a| a.get(name)).and_then(Value::as_bool);
+    if hint("readOnlyHint") == Some(true) {
+        "read"
+    } else if hint("destructiveHint") == Some(true) {
+        "destructive"
+    } else {
+        "write"
+    }
 }
 
 /// Whether a server said it has tools at all. One without the capability is a working server with
@@ -873,7 +898,7 @@ sleep 30
             "properties": {"limit": {"type": "number"}, "query": {"type": "string", "description": "What to find.\nMore."}},
             "required": ["query"]
         })));
-        assert_eq!(params[0], ToolParam { name: "query".into(), kind: "string".into(), required: true, description: "What to find.".into() });
+        assert_eq!(params[0], ToolParam { name: "query".into(), kind: "string".into(), required: true, description: "What to find.".into(), options: vec![] });
         assert_eq!((params[1].name.as_str(), params[1].required), ("limit", false));
         assert!(params_of(None).is_empty());
     }

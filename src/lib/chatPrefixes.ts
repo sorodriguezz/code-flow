@@ -245,6 +245,31 @@ export function outputDocument(run: { command: string; repo: string; code: numbe
   return `$ ${run.command}\n# en ${run.repo} · ${ended} · ${formatMillis(run.millis)}\n\n${run.output.trimEnd() || "(sin salida)"}\n`;
 }
 
+/** Whether an attachment is a command's output (`outputFileName`) — drawn as a run, not a file. */
+export function isOutputFile(name: string): boolean {
+  return /^(salida|objetivo)-[a-z0-9-]*\.txt$/.test(name);
+}
+
+export interface ParsedRun {
+  command: string;
+  repo: string;
+  /** `ok` (code 0), `failed` (another code), `stopped`, `signal`. */
+  status: "ok" | "failed" | "stopped" | "signal";
+  code: number | null;
+  time: string;
+  output: string;
+}
+
+/** [`outputDocument`] read back — `null` for a file that is not one. */
+export function parseOutputDocument(text: string): ParsedRun | null {
+  const match = text.match(/^\$ (.*)\n# en (.*) · (detenido|terminó por una señal|código (-?\d+)) · (.*)\n\n([\s\S]*)$/);
+  if (!match) return null;
+  const [, command, repo, ended, code, time, body] = match;
+  const status = ended === "detenido" ? "stopped" : code === undefined ? "signal" : code === "0" ? "ok" : "failed";
+  const output = body.trimEnd();
+  return { command, repo, status, code: code === undefined ? null : Number(code), time, output: output === "(sin salida)" ? "" : output };
+}
+
 // ── /run, /test ──────────────────────────────────────────────────────────────────────────────
 
 export interface RepoScript {

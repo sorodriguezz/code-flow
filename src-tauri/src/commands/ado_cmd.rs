@@ -355,6 +355,24 @@ fn link_if_unlinked(
     Ok(AutoLinkResult::Linked { project })
 }
 
+/// The app's own Azure DevOps sign-in (Integraciones) for a flow's «Conector» left without a
+/// credential: the organization written, or the only one connected — one PAT for everything, as the
+/// user expects (2026-12-15). Answers `(organization, pat)`.
+pub(crate) fn integration_pat(conn: &rusqlite::Connection, organization: &str) -> Result<(String, String), String> {
+    let wanted = organization.trim();
+    let org = if wanted.is_empty() {
+        let orgs = ado_connected_orgs_in(conn)?;
+        match orgs.as_slice() {
+            [one] => one.clone(),
+            [] => return Err("Azure DevOps is not connected in Settings › Integraciones — connect it, or pick a credential".into()),
+            _ => return Err(format!("Write the organization: several are connected ({})", orgs.join(", "))),
+        }
+    } else {
+        wanted.to_string()
+    };
+    Ok((org.clone(), pat_for_org(&org)?))
+}
+
 pub(crate) fn pat_for_org(org: &str) -> Result<String, String> {
     secrets::ado_pat(org)?
         .ok_or_else(|| format!("No Azure DevOps token saved for organization \"{org}\" — connect it in Settings first"))

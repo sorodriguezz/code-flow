@@ -55,6 +55,8 @@ export interface McpToolParam {
   kind: string;
   required: boolean;
   description: string;
+  /** The values it accepts, when its schema lists them. */
+  options?: string[];
 }
 
 /** One tool a probed server listed. */
@@ -62,6 +64,8 @@ export interface McpProbeTool {
   name: string;
   description: string;
   params: McpToolParam[];
+  /** From the tool's annotations: `read`, `write` (no hint) or `destructive`. */
+  risk: "read" | "write" | "destructive";
 }
 
 /** What a direct call (`/mcp server tool …`) returned. */

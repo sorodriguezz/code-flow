@@ -4,13 +4,14 @@
   "group": "appsProjects",
   "baseUrl": "https://dev.azure.com/{{organization}}",
   "auth": "basic",
-  "authHint": { "es": "Un token de acceso personal (PAT) como contraseña en una credencial Usuario y contraseña; el usuario puede ir vacío", "en": "A personal access token (PAT) as the password of a User and password credential; the user may be left empty" },
+  "authHint": { "es": "Sin credencial usa el PAT de Ajustes › Integraciones. Si quieres otro, crea una credencial Usuario y contraseña con el PAT como contraseña (el usuario puede ir vacío).", "en": "With no credential it uses the PAT from Settings › Integrations. For another one, make a User and password credential with the PAT as the password (the user may be empty)." },
   "tokenUrl": "https://learn.microsoft.com/azure/devops/organizations/accounts/use-personal-access-tokens-to-authenticate",
-  "userLabel": {"es": "Usuario (cualquiera)", "en": "User (any)"},
-  "secretLabel": {"es": "Token de acceso personal (PAT)", "en": "Personal access token (PAT)"},
-  "test": {"path": "/_apis/projects", "query": {"api-version": "7.1", "$top": "1"}, "result": "value", "label": "{{name}}"},
-  "siteField": { "name": "organization", "label": { "es": "Organización (dev.azure.com/…)", "en": "Organization (dev.azure.com/…)" }, "placeholder": "acme", "required": true, "encode": true },
+  "userLabel": { "es": "Usuario (cualquiera)", "en": "User (any)" },
+  "secretLabel": { "es": "Token de acceso personal (PAT)", "en": "Personal access token (PAT)" },
+  "test": { "path": "/_apis/projects", "query": { "api-version": "7.1", "$top": "1" }, "result": "value", "label": "{{name}}" },
+  "siteField": { "name": "organization", "label": { "es": "Organización (vacío = la de Integraciones)", "en": "Organization (empty = the one in Integrations)" }, "placeholder": "acme", "required": false, "encode": true},
   "errorField": "message",
+  "authOptional": true,
   "operations": [
     {
       "id": "createWorkItem",
@@ -20,19 +21,103 @@
       "query": { "api-version": "7.1" },
       "headers": { "Content-Type": "application/json-patch+json" },
       "fields": [
-        { "name": "project", "label": { "es": "Proyecto", "en": "Project" }, "placeholder": "Web", "required": true, "encode": true, "lookup": {"path": "/_apis/projects", "query": {"api-version": "7.1"}, "result": "value", "value": "name", "label": "{{name}}"} },
-        { "name": "type", "label": { "es": "Tipo", "en": "Type" }, "placeholder": "Task", "required": true, "encode": true },
-        { "name": "title", "label": { "es": "Título", "en": "Title" }, "required": true },
-        { "name": "description", "label": { "es": "Descripción (HTML)", "en": "Description (HTML)" }, "multiline": true },
-        { "name": "assignedTo", "label": { "es": "Asignado a (correo)", "en": "Assigned to (email)" } },
-        { "name": "tags", "label": { "es": "Etiquetas, separadas por punto y coma", "en": "Tags, semicolon separated" }, "placeholder": "bug; flujos" }
+        { "name": "project", "label": { "es": "Proyecto", "en": "Project" }, "placeholder": "Web", "required": true, "encode": true, "lookup": { "path": "/_apis/projects", "query": { "api-version": "7.1" }, "result": "value", "value": "name", "label": "{{name}}" }},
+        { "name": "type", "label": { "es": "Tipo", "en": "Type" }, "placeholder": "Task", "required": true, "encode": true, "lookup": { "path": "/{{project}}/_apis/wit/workitemtypes", "query": { "api-version": "7.1" }, "result": "value", "value": "name", "label": "{{name}}", "needs": ["project"]}},
+        { "name": "title", "label": { "es": "Título", "en": "Title" }, "required": true},
+        { "name": "description", "label": { "es": "Descripción (HTML)", "en": "Description (HTML)" }, "multiline": true},
+        { "name": "assignedTo", "label": { "es": "Asignado a (correo)", "en": "Assigned to (email)" }, "lookup": { "url": "https://vssps.dev.azure.com/{{organization}}/_apis/graph/users", "query": { "api-version": "7.1-preview.1" }, "result": "value", "value": "mailAddress", "label": "{{displayName}} · {{mailAddress}}" } },
+        { "name": "tags", "label": { "es": "Etiquetas, separadas por punto y coma", "en": "Tags, semicolon separated" }, "placeholder": "bug; flujos" },
+        { "name": "priority", "label": { "es": "Prioridad (1-4)", "en": "Priority (1-4)" }, "placeholder": "2", "options": ["1", "2", "3", "4"] },
+        { "name": "severity", "label": { "es": "Severidad", "en": "Severity" }, "placeholder": "2 - High", "options": ["1 - Critical", "2 - High", "3 - Medium", "4 - Low"] },
+        { "name": "areaPath", "label": { "es": "Área", "en": "Area path" }, "placeholder": "Web\\\\Backend" },
+        { "name": "iterationPath", "label": { "es": "Iteración", "en": "Iteration path" }, "placeholder": "Web\\\\Sprint 12", "lookup": { "path": "/{{project}}/_apis/work/teamsettings/iterations", "query": { "api-version": "7.1" }, "result": "value", "value": "path", "label": "{{name}}", "needs": ["project"] } },
+        { "name": "parentId", "label": { "es": "Padre (id)", "en": "Parent (id)" }, "placeholder": "1200" }
       ],
       "body": [
         { "op": "add", "path": "/fields/System.Title", "value": "{{title}}" },
         { "$when": "description", "op": "add", "path": "/fields/System.Description", "value": "{{description}}" },
         { "$when": "assignedTo", "op": "add", "path": "/fields/System.AssignedTo", "value": "{{assignedTo}}" },
-        { "$when": "tags", "op": "add", "path": "/fields/System.Tags", "value": "{{tags}}" }
+        { "$when": "tags", "op": "add", "path": "/fields/System.Tags", "value": "{{tags}}" },
+        { "$when": "priority", "op": "add", "path": "/fields/Microsoft.VSTS.Common.Priority", "value": "{{priority}}" },
+        { "$when": "severity", "op": "add", "path": "/fields/Microsoft.VSTS.Common.Severity", "value": "{{severity}}" },
+        { "$when": "areaPath", "op": "add", "path": "/fields/System.AreaPath", "value": "{{areaPath}}" },
+        { "$when": "iterationPath", "op": "add", "path": "/fields/System.IterationPath", "value": "{{iterationPath}}" },
+        { "$when": "parentId", "op": "add", "path": "/relations/-", "value": { "rel": "System.LinkTypes.Hierarchy-Reverse", "url": "https://dev.azure.com/{{organization}}/_apis/wit/workItems/{{parentId}}" }}
       ]
+    },
+    {
+      "id": "getWorkItem",
+      "name": { "es": "Leer un work item", "en": "Get a work item" },
+      "method": "GET",
+      "path": "/{{project}}/_apis/wit/workitems/{{id}}",
+      "query": { "api-version": "7.1", "$expand": "relations" },
+      "fields": [
+        { "name": "project", "label": { "es": "Proyecto", "en": "Project" }, "placeholder": "Web", "required": true, "encode": true, "lookup": { "path": "/_apis/projects", "query": { "api-version": "7.1" }, "result": "value", "value": "name", "label": "{{name}}" }},
+        { "name": "id", "label": { "es": "Work item (id)", "en": "Work item (id)" }, "placeholder": "1234", "required": true}
+      ]
+    },
+    {
+      "id": "updateWorkItem",
+      "name": { "es": "Actualizar campos de un work item", "en": "Update a work item's fields" },
+      "method": "PATCH",
+      "path": "/{{project}}/_apis/wit/workitems/{{id}}",
+      "query": { "api-version": "7.1" },
+      "headers": { "Content-Type": "application/json-patch+json" },
+      "fields": [
+        { "name": "project", "label": { "es": "Proyecto", "en": "Project" }, "placeholder": "Web", "required": true, "encode": true, "lookup": { "path": "/_apis/projects", "query": { "api-version": "7.1" }, "result": "value", "value": "name", "label": "{{name}}" }},
+        { "name": "id", "label": { "es": "Work item (id)", "en": "Work item (id)" }, "placeholder": "1234", "required": true},
+        { "name": "title", "label": { "es": "Título", "en": "Title" }},
+        { "name": "state", "label": { "es": "Estado", "en": "State" }, "placeholder": "Active", "options": ["New", "Active", "Resolved", "Closed", "Removed", "To Do", "Doing", "Done", "Committed", "Approved"] },
+        { "name": "priority", "label": { "es": "Prioridad (1-4)", "en": "Priority (1-4)" }, "placeholder": "1", "options": ["1", "2", "3", "4"] },
+        { "name": "severity", "label": { "es": "Severidad", "en": "Severity" }, "placeholder": "1 - Critical", "options": ["1 - Critical", "2 - High", "3 - Medium", "4 - Low"] },
+        { "name": "assignedTo", "label": { "es": "Asignado a (correo)", "en": "Assigned to (email)" }, "lookup": { "url": "https://vssps.dev.azure.com/{{organization}}/_apis/graph/users", "query": { "api-version": "7.1-preview.1" }, "result": "value", "value": "mailAddress", "label": "{{displayName}} · {{mailAddress}}" } },
+        { "name": "tags", "label": { "es": "Etiquetas (reemplaza)", "en": "Tags (replaces)" }},
+        { "name": "areaPath", "label": { "es": "Área", "en": "Area path" }},
+        { "name": "iterationPath", "label": { "es": "Iteración", "en": "Iteration path" }, "lookup": { "path": "/{{project}}/_apis/work/teamsettings/iterations", "query": { "api-version": "7.1" }, "result": "value", "value": "path", "label": "{{name}}", "needs": ["project"] } },
+        { "name": "description", "label": { "es": "Descripción (HTML)", "en": "Description (HTML)" }, "multiline": true},
+        { "name": "comment", "label": { "es": "Comentario", "en": "Comment" }, "multiline": true}
+      ],
+      "body": [
+        { "$when": "title", "op": "add", "path": "/fields/System.Title", "value": "{{title}}" },
+        { "$when": "state", "op": "add", "path": "/fields/System.State", "value": "{{state}}" },
+        { "$when": "priority", "op": "add", "path": "/fields/Microsoft.VSTS.Common.Priority", "value": "{{priority}}" },
+        { "$when": "severity", "op": "add", "path": "/fields/Microsoft.VSTS.Common.Severity", "value": "{{severity}}" },
+        { "$when": "assignedTo", "op": "add", "path": "/fields/System.AssignedTo", "value": "{{assignedTo}}" },
+        { "$when": "tags", "op": "add", "path": "/fields/System.Tags", "value": "{{tags}}" },
+        { "$when": "areaPath", "op": "add", "path": "/fields/System.AreaPath", "value": "{{areaPath}}" },
+        { "$when": "iterationPath", "op": "add", "path": "/fields/System.IterationPath", "value": "{{iterationPath}}" },
+        { "$when": "description", "op": "add", "path": "/fields/System.Description", "value": "{{description}}" },
+        { "$when": "comment", "op": "add", "path": "/fields/System.History", "value": "{{comment}}" }
+      ]
+    },
+    {
+      "id": "linkWorkItems",
+      "name": { "es": "Relacionar dos work items", "en": "Link two work items" },
+      "method": "PATCH",
+      "path": "/{{project}}/_apis/wit/workitems/{{id}}",
+      "query": { "api-version": "7.1" },
+      "headers": { "Content-Type": "application/json-patch+json" },
+      "fields": [
+        { "name": "project", "label": { "es": "Proyecto", "en": "Project" }, "placeholder": "Web", "required": true, "encode": true, "lookup": { "path": "/_apis/projects", "query": { "api-version": "7.1" }, "result": "value", "value": "name", "label": "{{name}}" }},
+        { "name": "id", "label": { "es": "Work item (id)", "en": "Work item (id)" }, "placeholder": "1234", "required": true},
+        { "name": "targetId", "label": { "es": "Con el work item (id)", "en": "With work item (id)" }, "placeholder": "1300", "required": true},
+        { "name": "linkType", "label": { "es": "Tipo (Related, Hierarchy-Reverse = padre, Hierarchy-Forward = hijo, Duplicate-Forward…)", "en": "Type (Related, Hierarchy-Reverse = parent, Hierarchy-Forward = child, Duplicate-Forward…)" }, "placeholder": "Related", "options": ["Related", "Hierarchy-Reverse", "Hierarchy-Forward", "Duplicate-Forward", "Duplicate-Reverse", "Dependency-Forward", "Dependency-Reverse"] },
+        { "name": "comment", "label": { "es": "Comentario", "en": "Comment" }}
+      ],
+      "body": [
+        { "op": "add", "path": "/relations/-", "value": { "rel": "System.LinkTypes.{{linkType}}", "url": "https://dev.azure.com/{{organization}}/_apis/wit/workItems/{{targetId}}", "attributes": { "comment": "{{comment}}" }}}
+      ]
+    },
+    {
+      "id": "listWorkItemTypes",
+      "name": { "es": "Listar tipos de work item", "en": "List work item types" },
+      "method": "GET",
+      "path": "/{{project}}/_apis/wit/workitemtypes",
+      "query": { "api-version": "7.1" },
+      "fields": [
+        { "name": "project", "label": { "es": "Proyecto", "en": "Project" }, "placeholder": "Web", "required": true, "encode": true, "lookup": { "path": "/_apis/projects", "query": { "api-version": "7.1" }, "result": "value", "value": "name", "label": "{{name}}" }}
+      ],
+      "result": "value"
     },
     {
       "id": "updateState",
@@ -42,10 +127,10 @@
       "query": { "api-version": "7.1" },
       "headers": { "Content-Type": "application/json-patch+json" },
       "fields": [
-        { "name": "project", "label": { "es": "Proyecto", "en": "Project" }, "placeholder": "Web", "required": true, "encode": true, "lookup": {"path": "/_apis/projects", "query": {"api-version": "7.1"}, "result": "value", "value": "name", "label": "{{name}}"} },
-        { "name": "id", "label": { "es": "Work item (id)", "en": "Work item (id)" }, "placeholder": "1234", "required": true },
-        { "name": "state", "label": { "es": "Estado", "en": "State" }, "placeholder": "Done", "required": true },
-        { "name": "comment", "label": { "es": "Comentario", "en": "Comment" }, "multiline": true }
+        { "name": "project", "label": { "es": "Proyecto", "en": "Project" }, "placeholder": "Web", "required": true, "encode": true, "lookup": { "path": "/_apis/projects", "query": { "api-version": "7.1" }, "result": "value", "value": "name", "label": "{{name}}" }},
+        { "name": "id", "label": { "es": "Work item (id)", "en": "Work item (id)" }, "placeholder": "1234", "required": true},
+        { "name": "state", "label": { "es": "Estado", "en": "State" }, "placeholder": "Done", "required": true, "options": ["New", "Active", "Resolved", "Closed", "Removed", "To Do", "Doing", "Done", "Committed", "Approved"] },
+        { "name": "comment", "label": { "es": "Comentario", "en": "Comment" }, "multiline": true}
       ],
       "body": [
         { "op": "add", "path": "/fields/System.State", "value": "{{state}}" },
@@ -60,11 +145,13 @@
       "query": { "api-version": "7.1" },
       "headers": { "Content-Type": "application/json-patch+json" },
       "fields": [
-        { "name": "project", "label": { "es": "Proyecto", "en": "Project" }, "placeholder": "Web", "required": true, "encode": true, "lookup": {"path": "/_apis/projects", "query": {"api-version": "7.1"}, "result": "value", "value": "name", "label": "{{name}}"} },
-        { "name": "id", "label": { "es": "Work item (id)", "en": "Work item (id)" }, "placeholder": "1234", "required": true },
-        { "name": "comment", "label": { "es": "Comentario", "en": "Comment" }, "multiline": true, "required": true }
+        { "name": "project", "label": { "es": "Proyecto", "en": "Project" }, "placeholder": "Web", "required": true, "encode": true, "lookup": { "path": "/_apis/projects", "query": { "api-version": "7.1" }, "result": "value", "value": "name", "label": "{{name}}" }},
+        { "name": "id", "label": { "es": "Work item (id)", "en": "Work item (id)" }, "placeholder": "1234", "required": true},
+        { "name": "comment", "label": { "es": "Comentario", "en": "Comment" }, "multiline": true, "required": true}
       ],
-      "body": [{ "op": "add", "path": "/fields/System.History", "value": "{{comment}}" }]
+      "body": [
+        { "op": "add", "path": "/fields/System.History", "value": "{{comment}}" }
+      ]
     },
     {
       "id": "queryWiql",
@@ -73,8 +160,8 @@
       "path": "/{{project}}/_apis/wit/wiql",
       "query": { "api-version": "7.1", "$top": "{{top}}" },
       "fields": [
-        { "name": "project", "label": { "es": "Proyecto", "en": "Project" }, "placeholder": "Web", "required": true, "encode": true, "lookup": {"path": "/_apis/projects", "query": {"api-version": "7.1"}, "result": "value", "value": "name", "label": "{{name}}"} },
-        { "name": "wiql", "label": { "es": "Consulta WIQL", "en": "WIQL query" }, "placeholder": "SELECT [System.Id] FROM WorkItems WHERE [System.State] = 'Active'", "multiline": true, "required": true },
+        { "name": "project", "label": { "es": "Proyecto", "en": "Project" }, "placeholder": "Web", "required": true, "encode": true, "lookup": { "path": "/_apis/projects", "query": { "api-version": "7.1" }, "result": "value", "value": "name", "label": "{{name}}" }},
+        { "name": "wiql", "label": { "es": "Consulta WIQL", "en": "WIQL query" }, "placeholder": "SELECT [System.Id] FROM WorkItems WHERE [System.State] = 'Active'", "multiline": true, "required": true},
         { "name": "top", "label": { "es": "Cuántos", "en": "How many" }, "placeholder": "50" }
       ],
       "body": { "query": "{{wiql}}" },
@@ -87,12 +174,12 @@
       "path": "/{{project}}/_apis/git/repositories/{{repository}}/pullRequests/{{pullRequestId}}/threads",
       "query": { "api-version": "7.1" },
       "fields": [
-        { "name": "project", "label": { "es": "Proyecto", "en": "Project" }, "placeholder": "Web", "required": true, "encode": true, "lookup": {"path": "/_apis/projects", "query": {"api-version": "7.1"}, "result": "value", "value": "name", "label": "{{name}}"} },
-        { "name": "repository", "label": { "es": "Repositorio", "en": "Repository" }, "placeholder": "web-app", "required": true, "encode": true, "lookup": {"path": "/{{project}}/_apis/git/repositories", "query": {"api-version": "7.1"}, "result": "value", "value": "name", "label": "{{name}}", "needs": ["project"]} },
-        { "name": "pullRequestId", "label": { "es": "Pull request (id)", "en": "Pull request (id)" }, "placeholder": "87", "required": true },
-        { "name": "comment", "label": { "es": "Comentario", "en": "Comment" }, "multiline": true, "required": true }
+        { "name": "project", "label": { "es": "Proyecto", "en": "Project" }, "placeholder": "Web", "required": true, "encode": true, "lookup": { "path": "/_apis/projects", "query": { "api-version": "7.1" }, "result": "value", "value": "name", "label": "{{name}}" }},
+        { "name": "repository", "label": { "es": "Repositorio", "en": "Repository" }, "placeholder": "web-app", "required": true, "encode": true, "lookup": { "path": "/{{project}}/_apis/git/repositories", "query": { "api-version": "7.1" }, "result": "value", "value": "name", "label": "{{name}}", "needs": ["project"]}},
+        { "name": "pullRequestId", "label": { "es": "Pull request (id)", "en": "Pull request (id)" }, "placeholder": "87", "required": true},
+        { "name": "comment", "label": { "es": "Comentario", "en": "Comment" }, "multiline": true, "required": true}
       ],
-      "body": { "comments": [{ "parentCommentId": 0, "content": "{{comment}}", "commentType": 1 }], "status": 1 }
+      "body": { "comments": [{ "parentCommentId": 0, "content": "{{comment}}", "commentType": 1}], "status": 1}
     },
     {
       "id": "runPipeline",
@@ -101,12 +188,12 @@
       "path": "/{{project}}/_apis/pipelines/{{pipelineId}}/runs",
       "query": { "api-version": "7.1" },
       "fields": [
-        { "name": "project", "label": { "es": "Proyecto", "en": "Project" }, "placeholder": "Web", "required": true, "encode": true, "lookup": {"path": "/_apis/projects", "query": {"api-version": "7.1"}, "result": "value", "value": "name", "label": "{{name}}"} },
-        { "name": "pipelineId", "label": { "es": "Pipeline", "en": "Pipeline" }, "placeholder": "12", "required": true, "lookup": {"path": "/{{project}}/_apis/pipelines", "query": {"api-version": "7.1"}, "result": "value", "value": "id", "label": "{{name}}", "needs": ["project"]} },
+        { "name": "project", "label": { "es": "Proyecto", "en": "Project" }, "placeholder": "Web", "required": true, "encode": true, "lookup": { "path": "/_apis/projects", "query": { "api-version": "7.1" }, "result": "value", "value": "name", "label": "{{name}}" }},
+        { "name": "pipelineId", "label": { "es": "Pipeline", "en": "Pipeline" }, "placeholder": "12", "required": true, "lookup": { "path": "/{{project}}/_apis/pipelines", "query": { "api-version": "7.1" }, "result": "value", "value": "id", "label": "{{name}}", "needs": ["project"]}},
         { "name": "branch", "label": { "es": "Rama (vacío = la de siempre)", "en": "Branch (empty = the default)" }, "placeholder": "main" },
-        { "name": "parameters", "label": { "es": "Parámetros (JSON)", "en": "Parameters (JSON)" }, "placeholder": "{\"env\": \"prod\"}", "json": true }
+        { "name": "parameters", "label": { "es": "Parámetros (JSON)", "en": "Parameters (JSON)" }, "placeholder": "{\"env\": \"prod\" }", "json": true}
       ],
-      "body": { "resources": { "$when": "branch", "repositories": { "self": { "refName": "refs/heads/{{branch}}" } } }, "templateParameters": "{{parameters}}" }
+      "body": { "resources": { "$when": "branch", "repositories": { "self": { "refName": "refs/heads/{{branch}}" }}}, "templateParameters": "{{parameters}}" }
     }
   ]
 }

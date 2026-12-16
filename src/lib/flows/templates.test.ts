@@ -4,7 +4,7 @@ import { FLOW_TEMPLATES } from "./templates";
 
 // The node types the Rust catalogue declares, read from its source — the templates must only use those.
 const catalog = readFileSync(new URL("../../../src-tauri/src/flows/catalog.rs", import.meta.url), "utf8");
-const known = new Set([...catalog.matchAll(/(?:node|branching|terminal)\(\s*"([a-z]+\.[a-zA-Z]+)"/g)].map((m) => m[1]));
+const known = new Set([...catalog.matchAll(/(?:node|branching|terminal)\(\s*"([a-z]+\.[a-zA-Z0-9]+)"/g)].map((m) => m[1]));
 known.add("logic.loop");
 known.add("logic.merge");
 

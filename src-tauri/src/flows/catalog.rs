@@ -232,6 +232,7 @@ pub const CATALOG: &[NodeDescriptor] = &[
     node("app.reviewer", App, "shield-check", 4).shown_in(Git).group("gitCi"),
     // Network — the API client's transports, and the web.
     node("net.http", Net, "globe", 1).group("netApis"),
+    node("net.mcp", Net, "puzzle", 12).group("netApis"),
     node("net.graphql", Net, "braces", 4).group("netApis"),
     node("net.grpc", Net, "network", 4).group("netApis"),
     node("net.respond", Net, "arrow-right", 2).group("netApis"),
@@ -346,6 +347,7 @@ pub const CATALOG: &[NodeDescriptor] = &[
     node("app.terminal", App, "monitor", 4),
     node("app.terminalOutput", App, "logs", 12),
     node("app.ui", App, "mouse-pointer-click", 12),
+    node("app.call", App, "square-terminal", 12),
     node("app.clipboard", App, "clipboard-list", 4),
     node("app.vault", App, "key-round", 4),
     node("app.apiRequest", App, "send", 7),
@@ -484,7 +486,8 @@ mod tests {
         assert_eq!(count(Ai), 21);
         assert_eq!(count(Code), 12);
         assert_eq!(count(Git), 17);
-        assert_eq!(count(Net), 15);
+        // + «Herramienta MCP» (2026-12-15).
+        assert_eq!(count(Net), 16);
         assert_eq!(count(Messaging), 4);
         assert_eq!(count(Apps), 3);
         assert_eq!(count(Data), 10);
@@ -492,8 +495,9 @@ mod tests {
         assert_eq!(count(Logic), 13);
         assert_eq!(count(Transform), 20);
         // + «Resumen de trabajo» (2026-10-23).
-        assert_eq!(count(App), 19);
-        assert_eq!(CATALOG.len(), 183);
+        // + «Acción de CodeFlow» (2026-12-15).
+        assert_eq!(count(App), 20);
+        assert_eq!(CATALOG.len(), 185);
     }
 
     #[test]

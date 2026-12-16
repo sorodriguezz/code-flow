@@ -31,6 +31,78 @@ function flow(nodes: FlowNodeSpec[], connections: FlowConnection[]): FlowSpec {
 
 const n = (t: Translate, key: string) => t(`flows.tpl.node.${key}` as TranslationKey);
 
+
+/** Dynatrace problems and Kubernetes events as one kind of signal, each with the key that makes the
+ *  same failure the same incident whatever the hour, the pod or the numbers: the entity (the workload,
+ *  never the pod) and the kind of failure. Closed problems are left out. */
+const NORMALIZE_SIGNALS = `const out = [];
+const pick = (o, ...keys) => {
+  for (const key of keys) {
+    const v = key.split(".").reduce((a, part) => (a == null ? a : a[part]), o);
+    if (v !== undefined && v !== null && v !== "") return v;
+  }
+  return "";
+};
+const workload = (name) => String(name).replace(/-[a-z0-9]{8,10}-[a-z0-9]{5}$/, "").replace(/-[a-z0-9]{5}$/, "");
+for (const item of $input.all()) {
+  const j = item.json;
+  if (j.event && j.kind) {
+    const service = workload(j.name);
+    const kind = j.reason || j.event;
+    out.push({ json: { source: "kubernetes", service, entity: (j.namespace || "") + "/" + service, category: kind, title: service + ": " + kind, evidence: j } });
+    continue;
+  }
+  let list = j.result !== undefined ? j.result : j;
+  if (!Array.isArray(list)) list = list.problems || list.records || list.items || [list];
+  for (const p of list) {
+    if (String(pick(p, "status")).toUpperCase() === "CLOSED") continue;
+    const service = String(pick(p, "rootCauseEntity.name", "affectedEntities.0.name", "impactedEntities.0.name", "entityName") || "desconocido");
+    out.push({ json: {
+      source: "dynatrace",
+      service,
+      entity: service,
+      category: String(pick(p, "eventCategory", "severityLevel", "category") || "PROBLEM"),
+      title: String(pick(p, "title", "displayName", "name") || service),
+      problemId: pick(p, "problemId", "displayId"),
+      evidence: p,
+    } });
+  }
+}
+for (const o of out) {
+  const raw = (o.json.entity + "|" + o.json.category).toLowerCase();
+  let h = 0;
+  for (const c of raw) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  o.json.key = "inc-" + h.toString(36);
+}
+return out;`;
+
+/** Impact × urgency → priority, and what each priority promises. The policy is yours: edit it here. */
+const PRIORITY_MATRIX = `const MATRIX = {
+  alto: { alta: "P1", media: "P2", baja: "P3" },
+  medio: { alta: "P2", media: "P3", baja: "P3" },
+  bajo: { alta: "P3", media: "P4", baja: "P4" },
+};
+const POLICY = {
+  P1: { priority: 1, severity: "1 - Critical", respond: "15 min", fix: "4 h" },
+  P2: { priority: 2, severity: "2 - High", respond: "1 h", fix: "1 día" },
+  P3: { priority: 3, severity: "3 - Medium", respond: "4 h", fix: "3 días" },
+  P4: { priority: 4, severity: "4 - Low", respond: "1 día", fix: "2 semanas" },
+};
+return $input.all().map((item) => {
+  const d = item.json.data || {};
+  const code = (MATRIX[d.impact] || MATRIX.medio)[d.urgency] || "P3";
+  return { json: { ...item.json, priorityCode: code, ...POLICY[code] } };
+});`;
+
+const CLASSIFY_FIELDS = [
+  { name: "category", type: "string", description: "caida | error_aplicacion | sobrecarga | latencia | dependencia_externa | infraestructura | configuracion", required: true },
+  { name: "impact", type: "string", description: "alto (usuarios sin servicio) | medio (degradado) | bajo (sin impacto visible)", required: true },
+  { name: "urgency", type: "string", description: "alta (empeora o es continuo) | media | baja", required: true },
+  { name: "codeFixable", type: "boolean", description: "true solo si la causa probable está en el código del servicio y no en la infraestructura, una dependencia externa o la capacidad", required: true },
+  { name: "title", type: "string", description: "Título corto del problema, sin el nombre del pod", required: true },
+  { name: "description", type: "string", description: "Qué se detectó, desde cuándo, a quién afecta y la causa probable con su evidencia", required: true },
+];
+
 export const FLOW_TEMPLATES: FlowTemplate[] = [
   {
     id: "webhookNotify",
@@ -312,5 +384,140 @@ export const FLOW_TEMPLATES: FlowTemplate[] = [
         ],
         [wire("pushed", "ntfy")],
       ),
+  },
+  {
+    // Watches Dynatrace (any MCP) and the cluster; one incident per failure, however often it is seen.
+    id: "incidentMonitor",
+    icon: "net.mcp",
+    build: (t) => {
+      const prio = n(t, "incPriority");
+      return flow(
+        [
+          node("every", "trigger.schedule", n(t, "incEvery5"), 0, 0, { mode: "interval", every: 5, unit: "minutes" }),
+          node("k8s", "trigger.k8s", n(t, "incCluster"), 0, 180, {
+            k8sEvents: ["podCrashLoop", "podFailed", "podRestarted", "deployDegraded", "nodeNotReady"],
+            intervalSec: 60,
+          }),
+          node("problems", "net.mcp", n(t, "incProblems"), 260, 0, { mcpCall: { server: "dynatrace", tool: "list_problems", args: {} }, runFor: "once" }),
+          node("signals", "code.js", n(t, "incSignals"), 520, 90, { mode: "all", code: NORMALIZE_SIGNALS }),
+          node("register", "data.table", n(t, "incRegister"), 780, 90, {
+            tableName: "incidentes",
+            tableOp: "tableInsertNew",
+            rowKey: "={{ $json.key }}",
+            rowData:
+              "={{ { key: $json.key, service: $json.service, title: $json.title, category: $json.category, source: $json.source, problemId: $json.problemId || '', evidence: JSON.stringify($json.evidence).slice(0, 4000), firstSeen: $now.toISO(), lastSeen: $now.toISO(), count: 1 } }}",
+          }),
+          node("isNew", "logic.if", n(t, "incIsNew"), 1040, 90, {
+            conditions: { combinator: "and", ignoreCase: false, conditions: [{ left: "={{ $json._created }}", op: "isTrue", right: "" }] },
+          }),
+          node("seen", "data.table", n(t, "incSeen"), 1300, 240, {
+            tableName: "incidentes",
+            tableOp: "tableUpdate",
+            rowKey: "={{ $json.key }}",
+            rowData: "={{ { count: ($json.count || 1) + 1, lastSeen: $now.toISO() } }}",
+          }),
+          node("classify", "ai.extract", n(t, "incClassify"), 1300, 0, {
+            text: "={{ JSON.stringify($json) }}",
+            schemaFields: CLASSIFY_FIELDS,
+            instructions: n(t, "incClassifyHow"),
+            target: "data",
+          }),
+          node("priority", "code.js", prio, 1560, 0, { mode: "all", code: PRIORITY_MATRIX }),
+          node("story", "net.connector", n(t, "incStory"), 1820, 0, {
+            call: {
+              connector: "azuredevops",
+              operation: "createWorkItem",
+              fields: {
+                organization: "",
+                project: "",
+                type: "Bug",
+                title: "={{ '[' + $json.priorityCode + '] ' + $json.service + ': ' + ($json.data.title || $json.title) }}",
+                description:
+                  "={{ '<p>' + $json.data.description + '</p><ul><li><b>Categoría:</b> ' + $json.data.category + '</li><li><b>Prioridad:</b> ' + $json.priorityCode + ' · responder en ' + $json.respond + ' · arreglo estimado ' + $json.fix + '</li><li><b>Fuente:</b> ' + $json.source + ' ' + ($json.problemId || '') + '</li><li><b>Reparable con código:</b> ' + ($json.data.codeFixable ? 'sí' : 'no') + '</li></ul><pre>' + String($json.evidence || '').slice(0, 3000) + '</pre>' }}",
+                priority: "={{ $json.priority }}",
+                severity: "={{ $json.severity }}",
+                tags: "={{ 'codeflow; incidente; cf-' + $json.key + '; ' + $json.data.category }}",
+              },
+            },
+            credential: "",
+          }),
+          node("save", "data.table", n(t, "incSave"), 2080, 0, {
+            tableName: "incidentes",
+            tableOp: "tableUpdate",
+            rowKey: "={{ $('" + prio + "').item.json.key }}",
+            rowData: "={{ { workItemId: $json.id, priority: $('" + prio + "').item.json.priorityCode, codeFixable: $('" + prio + "').item.json.data.codeFixable } }}",
+          }),
+          node("fixable", "logic.if", n(t, "incFixable"), 2340, 0, {
+            conditions: { combinator: "and", ignoreCase: false, conditions: [{ left: "={{ $json.codeFixable }}", op: "isTrue", right: "" }] },
+          }),
+          node("repair", "logic.subflow", n(t, "incRepair"), 2600, -60, { flow: "", mode: "fire", subflowInput: "sendItems" }),
+          node("notify", "app.notify", n(t, "incNotify"), 2600, 120, {
+            title: "={{ 'Incidente ' + $json.priority + ': ' + $json.service }}",
+            body: "={{ 'Historia #' + $json.workItemId + ' · ' + $json.title }}",
+            perItem: true,
+          }),
+        ],
+        [
+          wire("every", "problems"),
+          wire("problems", "signals"),
+          wire("k8s", "signals"),
+          wire("signals", "register"),
+          wire("register", "isNew"),
+          wire("isNew", "classify", 0),
+          wire("isNew", "seen", 1),
+          wire("classify", "priority"),
+          wire("priority", "story"),
+          wire("story", "save"),
+          wire("save", "fixable"),
+          wire("fixable", "repair", 0),
+          wire("save", "notify"),
+        ],
+      );
+    },
+  },
+  {
+    // Called by «Monitor de incidentes» for one that code can fix: the team works in a worktree and
+    // the PR is linked to the story. It stops at the PR: merging is a person's call.
+    id: "incidentRepair",
+    icon: "ai.team",
+    build: (t) => {
+      const start = n(t, "incStart");
+      const repo = n(t, "incRepo");
+      return flow(
+        [
+          node("start", "trigger.subflow", start, 0, 0, { fields: [] }),
+          node("repo", "data.table", repo, 260, 0, { tableName: "servicios", tableOp: "tableGet", rowKey: "={{ $json.service }}", onMissing: "emit" }),
+          node("known", "logic.if", n(t, "incKnown"), 520, 0, {
+            conditions: { combinator: "and", ignoreCase: false, conditions: [{ left: "={{ $json.project }}", op: "notEmpty", right: "" }] },
+          }),
+          node("team", "ai.team", n(t, "incTeam"), 780, -80, {
+            team: "",
+            project: "={{ $json.project }}",
+            targetBranch: "={{ 'hotfix/' + $('" + start + "').item.json.key }}",
+            title: "={{ 'Hotfix ' + $('" + start + "').item.json.service }}",
+            prompt: "={{ " + JSON.stringify(n(t, "incTeamPrompt")) + " + '\\n\\n' + $('" + start + "').item.json.title + '\\n\\nEvidencia:\\n' + String($('" + start + "').item.json.evidence || '').slice(0, 4000) }}",
+            waitEnd: true,
+            decideIn: "inFlow",
+            timeoutHours: 4,
+          }),
+          node("pr", "files.pr", n(t, "incPr"), 1040, -80, {
+            project: "={{ $('" + repo + "').item.json.project }}",
+            operation: "create",
+            title: "={{ '[Hotfix] ' + $('" + start + "').item.json.title }}",
+            description: "={{ 'Incidente ' + $('" + start + "').item.json.key + ' · historia #' + $('" + start + "').item.json.workItemId + '\\n\\n' + ($json.summary || $json.text || '') }}",
+            sourceBranch: "={{ 'hotfix/' + $('" + start + "').item.json.key }}",
+            targetBranch: "={{ $('" + repo + "').item.json.branch || 'main' }}",
+            draft: false,
+            workItems: "={{ $('" + start + "').item.json.workItemId }}",
+          }),
+          node("noRepo", "app.notify", n(t, "incNoRepo"), 780, 120, {
+            title: n(t, "incNoRepo"),
+            body: "={{ $('" + start + "').item.json.service + ': agrégalo a la tabla «servicios» (clave = servicio, columnas project y branch)' }}",
+          }),
+          node("done", "app.notify", n(t, "incPrReady"), 1300, -80, { title: n(t, "incPrReady"), body: "={{ $json.url || $json.title || '' }}" }),
+        ],
+        [wire("start", "repo"), wire("repo", "known"), wire("known", "team", 0), wire("known", "noRepo", 1), wire("team", "pr"), wire("pr", "done")],
+      );
+    },
   },
 ];

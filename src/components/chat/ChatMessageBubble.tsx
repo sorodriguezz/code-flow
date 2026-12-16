@@ -50,6 +50,8 @@ import { pushErrorToast, useToastStore } from "../../state/toastStore";
 import { activeScheme, useThemeStore } from "../../state/themeStore";
 import { ImageChipHover } from "./ImageChipHover";
 import { AttachmentNumber } from "./AttachmentBar";
+import { CommandRunCard } from "./CommandRunCard";
+import { isOutputFile } from "../../lib/chatPrefixes";
 import { Tooltip } from "../common/Tooltip";
 import { markersIn } from "../../lib/attachmentMarkers";
 import { TurnChangesCard, type TurnChangePart } from "../ai/TurnReview";
@@ -1530,6 +1532,19 @@ function SentFileChips({ files, text }: { files: readonly { name: string; path: 
   const inText = markersIn(text);
   const unmarked = files.map((file, index) => ({ file, n: index + 1 })).filter(({ n }) => !inText.has(n));
   if (unmarked.length === 0) return null;
+  // A command's output (`!pnpm test`) reads as its run: what ran, how it ended, what it printed.
+  const runs = unmarked.filter(({ file }) => isOutputFile(file.name));
+  const rest = unmarked.filter(({ file }) => !isOutputFile(file.name));
+  if (runs.length > 0) {
+    return (
+      <span className="mb-1.5 flex flex-col gap-1.5 whitespace-normal">
+        {runs.map(({ file }) => (
+          <CommandRunCard key={file.path} name={file.name} path={file.path} />
+        ))}
+        {rest.length > 0 && <SentFileChips files={rest.map(({ file }) => file)} text="" />}
+      </span>
+    );
+  }
   const chip = "flex min-w-0 max-w-full items-center gap-1 rounded border border-[var(--cf-border)] bg-[var(--cf-surface)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--cf-text-muted)]";
   // The number only when some file is in the text: then it says which ones these are.
   const numbered = unmarked.length < files.length;

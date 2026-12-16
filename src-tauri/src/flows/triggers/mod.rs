@@ -26,7 +26,7 @@ mod github;
 mod inbox;
 mod infra;
 mod listen;
-mod more;
+pub(crate) mod more;
 mod poll;
 mod queue;
 mod watch;

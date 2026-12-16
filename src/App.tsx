@@ -32,6 +32,8 @@ import { RequirementsModal } from "./components/layout/RequirementsModal";
 import { DataDirsNotice } from "./components/layout/DataDirsNotice";
 import { useDataDirsStore } from "./state/dataDirsStore";
 import { UpdateAlert } from "./components/layout/UpdateAlert";
+import { ClipboardTray } from "./components/clipboard/ClipboardTray";
+import { ClipboardQuickPaste } from "./components/clipboard/ClipboardQuickPaste";
 import { EmptyState } from "./components/common/EmptyState";
 import { ToastContainer } from "./components/common/Toast";
 import { DictationOverlay } from "./components/dictation/DictationOverlay";
@@ -1502,6 +1504,9 @@ export default function App() {
       {/* `shrink-0`: the bar is a fixed 24px strip and must never be squeezed by a tall dock above
           it. As a plain flex item it had `flex-shrink: 1`, so with the column overflowing it was
           the bar that gave way — which is the other half of the last line ending up underneath it. */}
+      {/* «Portapapeles»: a row of the column, so opening it pushes the work up rather than covering
+          the composer or the editor's last lines. */}
+      <ClipboardTray />
       <div className="relative shrink-0">
         <UpdateAlert />
         <ShellStatusBar />
@@ -1542,6 +1547,8 @@ export default function App() {
       {/* Draws nothing until the repository or the workspace changes at the full motion level. */}
       <SwitchMotion column={columnRef} sheet={sheetRef} showsRepo={repoViewShown} />
       <ShortcutSequenceOverlay />
+      {/* Quick paste (⌃⌘V · Alt+Shift+V): draws nothing until opened. */}
+      <ClipboardQuickPaste />
       {/* «Pósits»: the sticky-note board over the whole window — this window only, never a
           satellite's. See `state/postitsStore`. */}
       {postitsShown && (

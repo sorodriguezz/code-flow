@@ -198,6 +198,7 @@ mod tsserver;
 mod tray;
 mod native_notice;
 mod postits;
+mod clipboard_history;
 /// The update check that needs no webview: the tray's "Check for updates…" and the boot watchdog.
 mod updates;
 mod watcher;
@@ -775,6 +776,8 @@ pub fn run() {
             autostart::on_launch(app.handle(), std::env::args().any(|arg| arg == AUTOSTARTED_FLAG));
             // «Evitar que el equipo se suspenda», from the stored choice. See `keep_awake`.
             keep_awake::start(app.handle());
+            // «Portapapeles»: the last ten things copied, watched by the system's change counter.
+            clipboard_history::start(app.handle().clone());
             // «Reuniones»: meetings a crash or a quit cut short, the audio retention, the call detector.
             commands::meetings_cmd::start(app.handle());
             // The main window, built here from its own entry in `tauri.conf.json` (which says
@@ -1294,6 +1297,12 @@ sharded_invoke_handler! {
         native_notice::attention_badge,
         native_notice::attention_request,
         postits::postits_save,
+        clipboard_history::clipboard_history_list,
+        clipboard_history::clipboard_history_get,
+        clipboard_history::clipboard_history_copy,
+        clipboard_history::clipboard_history_pin,
+        clipboard_history::clipboard_history_remove,
+        clipboard_history::clipboard_history_clear,
         postits::postits_load,
         agentcli::agentcli_focus,
         windows::open_satellite,
@@ -2590,7 +2599,10 @@ sharded_invoke_handler! {
         // ---- Diagrams (workspace-scoped, like Notes above it) ----
         commands::flows_cmd::flows_node_catalog,
         commands::flows_cmd::flows_connectors,
+        commands::flows_cmd::flows_list_app_commands,
         commands::flows_cmd::flows_connector_options,
+        commands::flows_cmd::flows_connector_call,
+        commands::flows_cmd::flows_list_local_choices,
         commands::flows_cmd::flows_connector_test,
         commands::flows_cmd::flows_build_with_ai,
         commands::flows_cmd::flows_shares,

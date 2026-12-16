@@ -271,6 +271,24 @@ async fn outlook(graph: &Graph<'_>, params: &Value) -> Result<Vec<Value>, NodeEr
             graph.json("Outlook mark read", Method::PATCH, &url, &[("$select", "id".into())], Some(&json!({"isRead": true})), None).await?;
             Ok(vec![json!({"id": id, "unread": false})])
         }
+        // Answered in the thread, to the sender (or everyone); forwarded to new people — with a
+        // comment above the original, as Outlook itself does.
+        "outlookReply" | "outlookForward" => {
+            let id = required(params, "messageId", "the message id")?;
+            let forward = text(params, "outlookOp") == "outlookForward";
+            let verb = if forward { "forward" } else if flag(params, "replyAll") { "replyAll" } else { "reply" };
+            let mut body = json!({ "comment": text(params, "body") });
+            if forward {
+                let to = recipients(&text(params, "to"))?;
+                if to.is_empty() {
+                    return Err(NodeError::failed("Write who the email is forwarded to"));
+                }
+                body["toRecipients"] = json!(to);
+            }
+            let url = format!("{GRAPH}/me/messages/{}/{verb}", urlencode(&id));
+            graph.json(if forward { "Outlook forward" } else { "Outlook reply" }, Method::POST, &url, &[], Some(&body), None).await?;
+            Ok(vec![json!({ "id": id, "sent": verb })])
+        }
         "outlookMove" => {
             let id = required(params, "messageId", "the message id")?;
             let folder = required(params, "targetMailbox", "the folder to move it to (archive, or a folder's id)")?;

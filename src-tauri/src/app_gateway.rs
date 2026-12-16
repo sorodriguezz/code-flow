@@ -167,6 +167,10 @@ pub struct Scope<'a> {
     /// Where the run's own file tools may write (`codemap::mcp::Access`) — the same promise for the
     /// app's commands ([`write_refusal`]).
     pub limits: WriteLimits,
+    /// A flow's own node calls, configured by a person (`flows::nodes::doors`): no model chose the
+    /// command, so the switches that open a connection, host, broker or telemetry source *to models*
+    /// do not hold it. Everything else does — blocked commands, the workspace, the repositories.
+    pub person: bool,
 }
 
 /// Where a run that acts may change files, as its file tools are held to it (`codemap::mcp`):
@@ -224,6 +228,91 @@ fn nearness(focused: &[&str], area: &str) -> usize {
 fn signature(command: &Command) -> String {
     let args: Vec<String> = command.args.iter().map(|a| format!("{}{}: {}", a.name, if a.optional { "?" } else { "" }, a.ty)).collect();
     format!("{}({}) [{}] → {}", command.name, args.join(", "), command.risk, command.returns)
+}
+
+/// The commands a flow's «Acción de CodeFlow» node may call, for its picker: every one but the
+/// blocked and the ones that stream to the window. Name, area, risk, arguments and the doc's first
+/// sentence — what the node draws its form from.
+pub fn flow_commands() -> Vec<Value> {
+    CATALOG
+        .iter()
+        .filter(|c| c.risk != "blocked" && c.risk != "unsupported")
+        .map(|c| {
+            json!({
+                "name": c.name,
+                "area": c.area,
+                "risk": c.risk,
+                "doc": c.doc,
+                "args": c.args.iter().map(|a| json!({ "name": a.name, "type": a.ty, "optional": a.optional })).collect::<Vec<_>>(),
+            })
+        })
+        .collect()
+}
+
+/// The risk of one call before it is made — what a flow node needs to know to ask first.
+pub fn risk_of(name: &str, args: &Value) -> Option<String> {
+    let command = CATALOG.iter().find(|c| c.name == name.trim())?;
+    let empty = serde_json::Map::new();
+    Some(risk_of_call(command, args.as_object().unwrap_or(&empty)))
+}
+
+/// Spanish words a request is written in, as the catalogue (English) says them — enough for the
+/// flow builder's pick ([`brief_for`]) to find `remote_queue_put` in «manda a la cola».
+const SYNONYMS: &[(&str, &str)] = &[
+    ("cola", "queue"), ("colas", "queue"), ("tabla", "table"), ("tablas", "table"), ("correo", "mail"), ("mensaje", "message"),
+    ("mensajes", "message"), ("nota", "note"), ("notas", "note"), ("historia", "story"), ("historias", "story"), ("tablero", "board"),
+    ("contenedor", "container"), ("contenedores", "container"), ("reunion", "meeting"), ("reunión", "meeting"), ("rama", "branch"),
+    ("registro", "log"), ("registros", "log"), ("métrica", "metric"), ("metrica", "metric"), ("métricas", "metric"), ("alerta", "alert"),
+    ("base", "db"), ("datos", "db"), ("consulta", "query"), ("archivo", "file"), ("archivos", "file"), ("diagrama", "diagram"),
+    ("pizarra", "diagram"), ("servicio", "service"), ("servicios", "service"), ("prueba", "test"), ("pruebas", "test"),
+    ("despliegue", "deploy"), ("blob", "blob"), ("bucket", "bucket"), ("agente", "agent"), ("agentes", "agent"), ("equipo", "team"),
+    ("llavero", "keyvault"), ("secreto", "secret"), ("especificación", "spec"), ("especificaciones", "spec"), ("arquitectura", "architecture"),
+    ("remoto", "remote"), ("servidor", "host"), ("traza", "trace"), ("trazas", "trace"), ("vulnerabilidad", "vulnerab"), ("dependencias", "deps"),
+];
+
+/// The commands that fit a request best, for the flow builder to choose from at design time — a
+/// few lines instead of the catalogue (~1,900 commands, tens of thousands of tokens): each word of
+/// the request (and its English word, [`SYNONYMS`]) scores where it appears, the name and area above
+/// the doc. Then the areas, so the model knows what else there is. Never the blocked ones.
+pub fn brief_for(request: &str, limit: usize) -> String {
+    let lowered = request.to_lowercase();
+    let mut words: Vec<String> = lowered
+        .split(|c: char| !c.is_alphanumeric() && c != 'á' && c != 'é' && c != 'í' && c != 'ó' && c != 'ú' && c != 'ñ')
+        .filter(|w| w.chars().count() >= 4)
+        .map(str::to_string)
+        .collect();
+    let english: Vec<String> = words.iter().filter_map(|w| SYNONYMS.iter().find(|(es, _)| es == w).map(|(_, en)| en.to_string())).collect();
+    words.extend(english);
+    words.sort();
+    words.dedup();
+    let mut scored: Vec<(usize, &Command)> = CATALOG
+        .iter()
+        .filter(|c| callable(c))
+        .map(|c| {
+            let name = c.name.replace('_', " ");
+            let doc = c.doc.to_lowercase();
+            let score = words
+                .iter()
+                .map(|w| {
+                    let stem = w.trim_end_matches('s');
+                    if name.contains(stem) || c.area.contains(stem) { 2 } else if doc.contains(stem) { 1 } else { 0 }
+                })
+                .sum::<usize>();
+            (score, c)
+        })
+        .filter(|(score, _)| *score >= 2)
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut out = String::new();
+    for (_, command) in scored.iter().take(limit) {
+        out.push_str(&format!("- {} — {}\n", signature(command), command.doc.chars().take(140).collect::<String>()));
+    }
+    let mut areas: Vec<&str> = CATALOG.iter().filter(|c| callable(c)).map(|c| c.area.as_str()).collect();
+    areas.dedup();
+    areas.sort();
+    areas.dedup();
+    out.push_str(&format!("(other areas: {})\n", areas.join(", ")));
+    out
 }
 
 fn callable(command: &Command) -> bool {
@@ -752,7 +841,9 @@ pub(crate) fn admit(scope: &Scope, name: &str, raw_args: Option<&Value>) -> Resu
             if scope.workspace_id.as_deref().is_some_and(|ws| ws != host.workspace_id) {
                 return Err(format!("Not called: remote host {} is not one of this workspace's.", host.id));
             }
-            remote_gate(remote_access(&host.spec), name, &risk).map_err(|why| format!("Not called: {why}."))?;
+            if !scope.person {
+                remote_gate(remote_access(&host.spec), name, &risk).map_err(|why| format!("Not called: {why}."))?;
+            }
         }
         // The switch is the person's: a host a model saves keeps the one it had, and one it creates
         // is born closed, as a database connection is — the person opens it.
@@ -793,7 +884,7 @@ pub(crate) fn admit(scope: &Scope, name: &str, raw_args: Option<&Value>) -> Resu
     if command.area == "db" {
         if let Some(id) = call_args.get("connectionId").and_then(Value::as_str) {
             let spec = crate::ai_usage::with_conn(|conn| crate::db::datasource_queries::get_connection(conn, id).ok().flatten().map(|row| row.spec)).flatten();
-            if let Some(spec) = spec {
+            if let Some(spec) = spec.filter(|_| !scope.person) {
                 db_gate(crate::agentcli::AiAccess::of_spec(&spec), risk == "destructive").map_err(|why| format!("Not called: {why}."))?;
             }
         }
@@ -802,14 +893,26 @@ pub(crate) fn admit(scope: &Scope, name: &str, raw_args: Option<&Value>) -> Resu
         if let Some(id) = call_args.get("connectionId").and_then(Value::as_str) {
             let row = crate::ai_usage::with_conn(|conn| crate::messaging::store::get(conn, id).ok().flatten()).flatten();
             let Some(row) = row else { return Err(format!("Not called: there is no broker connection {id} — messaging_list_connections lists them.")) };
-            messaging_gate(&row, scope.workspace_id.as_deref(), risk != "read").map_err(|why| format!("Not called: {why}."))?;
+            if scope.person {
+                if scope.workspace_id.as_deref().is_some_and(|ws| ws != row.workspace_id) {
+                    return Err(format!("Not called: connectionId {id} is a broker connection of another workspace."));
+                }
+            } else {
+                messaging_gate(&row, scope.workspace_id.as_deref(), risk != "read").map_err(|why| format!("Not called: {why}."))?;
+            }
         }
     }
     if command.area == "observe" {
         if let Some(id) = call_args.get("sourceId").and_then(Value::as_str) {
             let row = crate::ai_usage::with_conn(|conn| crate::observe::store::get(conn, id).ok().flatten()).flatten();
             let Some(row) = row else { return Err(format!("Not called: there is no telemetry source {id} — observe_list_sources lists them.")) };
-            observe_gate(&row, scope.workspace_id.as_deref()).map_err(|why| format!("Not called: {why}."))?;
+            if scope.person {
+                if scope.workspace_id.as_deref().is_some_and(|ws| ws != row.workspace_id) {
+                    return Err(format!("Not called: sourceId {id} is a telemetry source of another workspace."));
+                }
+            } else {
+                observe_gate(&row, scope.workspace_id.as_deref()).map_err(|why| format!("Not called: {why}."))?;
+            }
         }
     }
     let findings_for = (name == "quality_list_findings").then(|| (scope.workspace_id.clone(), scope.cloud()));
@@ -853,6 +956,14 @@ fn risk_of_call(command: &Command, args: &serde_json::Map<String, Value>) -> Str
     // asked (user, 2026-12-07), and asking is answered by the approval, not by the model's reading.
     if GIT_PUBLISHING.contains(&command.name.as_str()) {
         return "destructive".into();
+    }
+    // A service's operation: one that only reads is a read; a post, an update, a message sent is
+    // the user's yes, like any request that leaves the computer (`api_send_http`).
+    if command.name == "flows_connector_call" {
+        let connector = args.get("connector").and_then(Value::as_str).unwrap_or_default();
+        let operation = args.get("operation").and_then(Value::as_str).unwrap_or_default();
+        let reads = crate::flows::connectors::find(connector).and_then(|c| c.operation(operation)).is_some_and(crate::flows::triggers::more::reads);
+        return if reads { "read".into() } else { "destructive".into() };
     }
     match command.name.as_str() {
         "team_save" if full(args.get("team").and_then(|team| team.get("policy"))) => return "destructive".into(),
@@ -1290,7 +1401,7 @@ mod tests {
     fn the_catalogue_loads_and_hides_what_cannot_be_called() {
         assert!(CATALOG.len() > 1000, "{}", CATALOG.len());
         assert!(CATALOG.iter().any(|c| c.name == "get_ado_pat" && c.risk == "blocked"));
-        let scope = Scope { root: "/tmp/r", session: "s", acts: false, workspace_id: Some("w".into()), project: None, scripts: false, with_call: true, on_screen: None, limits: WriteLimits::default() };
+        let scope = Scope { root: "/tmp/r", session: "s", acts: false, workspace_id: Some("w".into()), project: None, scripts: false, with_call: true, on_screen: None, limits: WriteLimits::default(), person: false };
         let listed = list(&scope, &json!({"query": "ado pat"}));
         assert!(!listed.contains("get_ado_pat("), "{listed}");
         assert!(listed.contains("Plan mode"), "{listed}");
@@ -1298,7 +1409,7 @@ mod tests {
 
     #[test]
     fn the_app_in_view_comes_first() {
-        let scope = |view: Option<&str>| Scope { root: "/tmp/r", session: "s", acts: true, workspace_id: Some("w".into()), project: None, scripts: false, with_call: true, on_screen: view.map(str::to_string), limits: WriteLimits::default() };
+        let scope = |view: Option<&str>| Scope { root: "/tmp/r", session: "s", acts: true, workspace_id: Some("w".into()), project: None, scripts: false, with_call: true, on_screen: view.map(str::to_string), limits: WriteLimits::default(), person: false };
         let first = |listed: &str| listed.lines().find(|l| l.starts_with("- ")).unwrap_or_default().to_string();
         let area_of = |line: &str| {
             let name = line.trim_start_matches("- ").split('(').next().unwrap_or_default().to_string();
@@ -1332,7 +1443,7 @@ mod tests {
 
     #[test]
     fn a_call_stays_in_the_workspace() {
-        let scope = Scope { root: "/Users/me/repo", session: "s", acts: true, workspace_id: Some("w1".into()), project: None, scripts: false, with_call: true, on_screen: None, limits: WriteLimits::default() };
+        let scope = Scope { root: "/Users/me/repo", session: "s", acts: true, workspace_id: Some("w1".into()), project: None, scripts: false, with_call: true, on_screen: None, limits: WriteLimits::default(), person: false };
         let roots = vec!["/Users/me/repo".to_string()];
         let args = |v: Value| v.as_object().unwrap().clone();
         assert!(outside(&scope, "git", &args(json!({"workspaceId": "w2"})), &roots).is_some());
@@ -1352,7 +1463,7 @@ mod tests {
 
     #[test]
     fn a_path_that_climbs_or_links_out_of_the_workspace_is_outside() {
-        let scope = Scope { root: "/Users/me/repo", session: "s", acts: true, workspace_id: None, project: None, scripts: false, with_call: true, on_screen: None, limits: WriteLimits::default() };
+        let scope = Scope { root: "/Users/me/repo", session: "s", acts: true, workspace_id: None, project: None, scripts: false, with_call: true, on_screen: None, limits: WriteLimits::default(), person: false };
         let roots = vec!["/Users/me/repo".to_string()];
         let args = |v: Value| v.as_object().unwrap().clone();
         assert!(outside(&scope, "git", &args(json!({"path": "/Users/me/repo/../../../etc/passwd"})), &roots).is_some());
@@ -1368,7 +1479,7 @@ mod tests {
         {
             std::os::unix::fs::symlink("/etc", repo.join("out")).unwrap();
             let repo_text = repo.to_string_lossy().to_string();
-            let scope = Scope { root: &repo_text, session: "s", acts: true, workspace_id: None, project: None, scripts: false, with_call: true, on_screen: None, limits: WriteLimits::default() };
+            let scope = Scope { root: &repo_text, session: "s", acts: true, workspace_id: None, project: None, scripts: false, with_call: true, on_screen: None, limits: WriteLimits::default(), person: false };
             let roots = vec![repo_text.clone()];
             let inside = repo.join("new-file.txt").to_string_lossy().to_string();
             let linked = repo.join("out").join("hosts").to_string_lossy().to_string();
@@ -1386,6 +1497,10 @@ mod tests {
         assert_eq!(risk_of_call(command("team_save"), &args(json!({"team": {"policy": {"permissions": "full"}}}))), "destructive");
         assert_eq!(risk_of_call(command("team_start"), &args(json!({"teamId": "t", "goal": "g"}))), "write", "the team's own policy is the user's choice already");
         assert_eq!(risk_of_call(command("team_start"), &args(json!({"teamId": "t", "policy": {"permissions": "full"}}))), "destructive");
+        // A service's operation: reading a chat is a read, posting into it is the user's yes.
+        assert_eq!(risk_of_call(command("flows_connector_call"), &args(json!({"connector": "teamsgraph", "operation": "listChatMessages"}))), "read");
+        assert_eq!(risk_of_call(command("flows_connector_call"), &args(json!({"connector": "slack", "operation": "postMessage"}))), "destructive");
+        assert_eq!(risk_of_call(command("flows_connector_call"), &args(json!({"connector": "nope", "operation": "x"}))), "destructive");
     }
 
     #[test]
@@ -1443,7 +1558,7 @@ mod tests {
 
     #[test]
     fn a_flow_a_model_saves_never_keeps_trust() {
-        let acts = Scope { root: "/tmp/r", session: "s", acts: true, workspace_id: Some("w".into()), project: None, scripts: true, with_call: true, on_screen: None, limits: WriteLimits::default() };
+        let acts = Scope { root: "/tmp/r", session: "s", acts: true, workspace_id: Some("w".into()), project: None, scripts: true, with_call: true, on_screen: None, limits: WriteLimits::default(), person: false };
         let admitted = admit(&acts, "flows_save_flow", Some(&json!({"id": "f1", "spec": "{}", "keepTrust": true}))).expect("admitted");
         assert_eq!(admitted.args.get("keepTrust"), Some(&json!(false)));
     }
@@ -1465,7 +1580,7 @@ mod tests {
 
     #[test]
     fn plan_mode_admits_reads_and_refuses_the_rest_before_anything_runs() {
-        let plan = Scope { root: "/tmp/r", session: "s", acts: false, workspace_id: Some("w".into()), project: None, scripts: true, with_call: true, on_screen: None, limits: WriteLimits::default() };
+        let plan = Scope { root: "/tmp/r", session: "s", acts: false, workspace_id: Some("w".into()), project: None, scripts: true, with_call: true, on_screen: None, limits: WriteLimits::default(), person: false };
         let read = CATALOG.iter().find(|c| c.risk == "read" && c.args.iter().all(|a| a.optional)).expect("a read command without arguments");
         assert!(admit(&plan, &read.name, None).is_ok());
         let write = CATALOG.iter().find(|c| c.risk == "write").expect("a write command");
@@ -1487,7 +1602,7 @@ mod tests {
         assert_eq!(Size::of(LARGE_ANSWER + 1), Size::Large);
         assert_eq!(Size::of(MAX_ANSWER + 1), Size::Cut);
         // A run without scripts is never pointed at one.
-        let off = Scope { root: "/tmp/r", session: "hint-off", acts: true, workspace_id: None, project: None, scripts: false, with_call: true, on_screen: None, limits: WriteLimits::default() };
+        let off = Scope { root: "/tmp/r", session: "hint-off", acts: true, workspace_id: None, project: None, scripts: false, with_call: true, on_screen: None, limits: WriteLimits::default(), person: false };
         assert!((0..5).all(|_| script_hint(&off, Size::Cut).is_none()));
     }
 

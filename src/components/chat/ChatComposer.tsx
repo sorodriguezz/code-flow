@@ -361,9 +361,7 @@ export function ChatComposer({
 
   /** Files dragged onto the box attach like the button's picks: any file, since the button has no
    *  filter either. An image on an engine that cannot see one is kept and said, as on paste. */
-  const dropOver = useImageDrop(
-    composerRef,
-    (paths) => {
+  const attachDropped = (paths: string[]) => {
       if (!onAttachPath) {
         setImageNotice(t("chat.attachNotHere"));
         return;
@@ -377,9 +375,23 @@ export function ChatComposer({
         await markers.attachAll(paths.map((path) => () => onAttachPath(path)));
         boxRef.current?.focus();
       })().catch((error: unknown) => pushErrorToast(String(error)));
-    },
-    () => true,
-  );
+  };
+  const dropOver = useImageDrop(composerRef, attachDropped, () => true);
+  // A file let go over the box from inside the app — the explorer's rows, the clipboard tray's
+  // pictures and paths — arrives as an event with absolute paths (pointer-driven drags: Tauri takes
+  // the HTML5 one). Attached like a file from the desktop.
+  const attachDroppedRef = useRef(attachDropped);
+  attachDroppedRef.current = attachDropped;
+  useEffect(() => {
+    const host = composerRef.current;
+    if (!host) return;
+    const onInAppDrop = (event: Event) => {
+      const paths = (event as CustomEvent<string[]>).detail;
+      if (Array.isArray(paths) && paths.length > 0) attachDroppedRef.current(paths);
+    };
+    host.addEventListener("cf-explorer-drop", onInAppDrop);
+    return () => host.removeEventListener("cf-explorer-drop", onInAppDrop);
+  }, []);
 
   const stopping = sending && cancelling;
 
@@ -457,6 +469,7 @@ export function ChatComposer({
 
         <div
           ref={composerRef}
+          data-cf-chat-drop
           data-tour="chat-composer"
           className={`flex flex-col gap-1.5 rounded-2xl border bg-[var(--cf-surface-raised)] p-2 shadow-[var(--cf-shadow)] focus-within:border-[color-mix(in_oklab,var(--cf-accent)_45%,var(--cf-border))] ${
             dropOver ? "border-[var(--cf-accent)]" : "border-[var(--cf-border)]"

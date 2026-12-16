@@ -175,7 +175,7 @@ mod tests {
     use crate::app_gateway::{admit, Scope};
 
     fn scope(acts: bool) -> Scope<'static> {
-        Scope { root: "/Users/me/repo", session: "s", acts, workspace_id: None, project: None, scripts: false, with_call: true, on_screen: None, limits: Default::default() }
+        Scope { root: "/Users/me/repo", session: "s", acts, workspace_id: None, project: None, scripts: false, with_call: true, on_screen: None, limits: Default::default(), person: false }
     }
 
     fn sources(path: &str) -> serde_json::Value {

@@ -650,13 +650,16 @@ export function PanelComposer(props: PanelComposerProps) {
             </span>
             <span className="shrink-0">{t("chat.shell.in")}</span>
             {(props.repos ?? NO_REPOS).length > 1 ? (
-              <Select
-                size="sm"
-                value={prefixes.repo?.id ?? ""}
-                onChange={prefixes.chooseRepo}
-                options={(props.repos ?? NO_REPOS).map((r) => ({ value: r.id, label: r.name }))}
-                ariaLabel={t("chat.shell.repo")}
-              />
+              // Sized to the names, not the row: the hint on the right has to fit beside it.
+              <div className="w-[180px] min-w-0 shrink">
+                <Select
+                  size="sm"
+                  value={prefixes.repo?.id ?? ""}
+                  onChange={prefixes.chooseRepo}
+                  options={(props.repos ?? NO_REPOS).map((r) => ({ value: r.id, label: r.name }))}
+                  ariaLabel={t("chat.shell.repo")}
+                />
+              </div>
             ) : (
               <span className="truncate font-medium text-[var(--cf-text)]">{prefixes.repo?.name ?? t("chat.runCodeNoRepo")}</span>
             )}

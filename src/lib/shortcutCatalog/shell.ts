@@ -1,6 +1,7 @@
 import { defineShortcuts } from "../shortcutTypes";
 import { useTerminalStore } from "../../state/terminalStore";
 import { usePostitsStore } from "../../state/postitsStore";
+import { useClipboardHistoryStore } from "../../state/clipboardHistoryStore";
 import { answerWaitingNotice, dismissAllNotices, openLastNotice } from "../noticeCommands";
 import { togglePresentation } from "../noticePresentation";
 
@@ -22,6 +23,17 @@ export const SHELL_SHORTCUTS = defineShortcuts([
     label: { es: "Mostrar u ocultar los pósits", en: "Show or hide the sticky notes" },
     defaultChord: "Mod+Alt+P",
     run: () => usePostitsStore.getState().toggle(),
+  },
+  {
+    // «Portapapeles»: the last ten copies, typed into the field that has the focus. Three keys, not
+    // four (user, 2026-12-15). ⌃⌘V on macOS: free, and V for paste. Alt+Shift+V on Windows, where
+    // Ctrl+Alt+V is Codi's (⌥⌘V) and Ctrl+Shift+V is the terminal's paste.
+    id: "clipboard.quickPaste",
+    group: "panels",
+    scope: "global",
+    label: { es: "Pegado rápido (últimos 10 copiados)", en: "Quick paste (last 10 copies)" },
+    defaultChord: { mac: "Mod+Ctrl+V", win: "Alt+Shift+V" },
+    run: () => useClipboardHistoryStore.getState().openQuick(),
   },
   {
     // Over the pósits only (the overlay declares the scope and handles it): there ⌘N is the one

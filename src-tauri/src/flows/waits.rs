@@ -393,6 +393,17 @@ fn pick_up(app: &AppHandle, wait: &FlowWaitRow, answer: WaitAnswer) -> Result<()
         finish_parked(app, &run.id, "error", "Nobody decided before the time limit — the team run stays waiting in Agents")?;
         return Ok(());
     }
+    // A door («Acción de CodeFlow», «Herramienta MCP») asked before running its call: approved, it runs
+    // again and does not ask twice; anything else and its call never ran — the run fails.
+    let door = matches!(node.type_id.as_str(), "app.call" | "net.mcp");
+    if door && answer.decision != "approved" {
+        finish_parked(app, &run.id, "error", "Nobody approved the call — it was not run")?;
+        return Ok(());
+    }
+    if door {
+        super::nodes::doors::approved_after_restart(&run.id, &node.id);
+    }
+    let follows_a_team = follows_a_team || door;
     let inputs: Ports = read_gz(&wait_dir(&run.id).join(format!("{}.json.gz", node.id)))?;
     let decided = super::nodes::decided_ports(&node.type_id, &inputs, &answer);
 

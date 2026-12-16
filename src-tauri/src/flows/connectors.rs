@@ -63,6 +63,10 @@ pub struct Field {
     /// The request that lists what it can be, offered by name in the form.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lookup: Option<Lookup>,
+    /// What it usually is, offered as a list when nothing asks the service (a priority, a link
+    /// type). The field stays free text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
 }
 
 /// A request that lists what a field can be, or — a connector's `test` — says who a credential is.

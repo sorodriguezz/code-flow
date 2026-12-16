@@ -109,3 +109,19 @@ describe("scripts and tests", () => {
     expect(outputFileName("ñ")).toBe("salida-n.txt");
   });
 });
+
+describe("parseOutputDocument", () => {
+  it("reads back what outputDocument wrote", async () => {
+    const { outputDocument, parseOutputDocument, isOutputFile } = await import("./chatPrefixes");
+    const ok = parseOutputDocument(outputDocument({ command: "pnpm i", repo: "Agendamiento", code: 0, millis: 131, stopped: false, output: "Already up to date\n" }));
+    expect(ok).toEqual({ command: "pnpm i", repo: "Agendamiento", status: "ok", code: 0, time: "131 ms", output: "Already up to date" });
+    const failed = parseOutputDocument(outputDocument({ command: "pnpm test", repo: "api", code: 1, millis: 4200, stopped: false, output: "" }));
+    expect(failed?.status).toBe("failed");
+    expect(failed?.output).toBe("");
+    expect(parseOutputDocument(outputDocument({ command: "x", repo: "r", code: null, millis: 5, stopped: true, output: "a" }))?.status).toBe("stopped");
+    expect(parseOutputDocument("hola")).toBeNull();
+    expect(isOutputFile("salida-pnpm-i.txt")).toBe(true);
+    expect(isOutputFile("objetivo-pnpm-test.txt")).toBe(true);
+    expect(isOutputFile("notas.txt")).toBe(false);
+  });
+});

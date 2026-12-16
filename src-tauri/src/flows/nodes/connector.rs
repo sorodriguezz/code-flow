@@ -121,9 +121,22 @@ fn hidden(error: NodeError, forms: &[String]) -> NodeError {
 async fn call(ctx: &NodeCtx, params: &Value) -> Result<Vec<Value>, NodeError> {
     let call = params.get("call").cloned().unwrap_or(Value::Null);
     let (connector, operation) = chosen(&call)?;
-    let values: Map<String, Value> = call.get("fields").and_then(Value::as_object).cloned().unwrap_or_default();
+    let mut values: Map<String, Value> = call.get("fields").and_then(Value::as_object).cloned().unwrap_or_default();
     let id = text(params, "credential");
-    let credential = if connector.auth == "none" || (connector.auth_optional && id.trim().is_empty()) {
+    // Azure DevOps with no credential picked signs with the app's own (Integraciones).
+    let integration = if connector.id == "azuredevops" && id.trim().is_empty() {
+        let organization = values.get("organization").and_then(Value::as_str).unwrap_or_default().to_string();
+        let found = ctx.run.host.app_call("ado.integration", serde_json::json!({ "organization": organization }), ctx.cancel.clone()).await.map_err(NodeError::Failed)?;
+        let pat = found.get("pat").and_then(Value::as_str).unwrap_or_default().to_string();
+        ctx.run.host.secret_used(&pat);
+        values.insert("organization".into(), found.get("organization").cloned().unwrap_or(Value::Null));
+        Some(Credential { kind: "basic".into(), meta: serde_json::json!({ "user": "" }), secret: pat })
+    } else {
+        None
+    };
+    let credential = if integration.is_some() {
+        integration
+    } else if connector.auth == "none" || (connector.auth_optional && id.trim().is_empty()) {
         None
     } else {
         if id.trim().is_empty() {
@@ -727,6 +740,7 @@ fn lookup_operation(connector: &Connector, lookup: &Lookup) -> Operation {
                 encode: false,
                 default: String::new(),
                 lookup: None,
+                options: Vec::new(),
             });
             field.required = true;
             field.lookup = None;

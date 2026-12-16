@@ -2,6 +2,8 @@ import { FileText, ImageIcon, X } from "lucide-react";
 import type { ChatAttachment } from "../../lib/tauri/chatCommands";
 import { useT } from "../../state/languageStore";
 import { ImageChipHover } from "./ImageChipHover";
+import { CommandRunCard } from "./CommandRunCard";
+import { isOutputFile } from "../../lib/chatPrefixes";
 
 /** Human-readable size. Bytes below a kilobyte are shown as bytes, because "0.0 KB" reads as a
  *  failure and an empty file is worth noticing. */
@@ -49,53 +51,81 @@ export function AttachmentBar({
 }) {
   const t = useT();
   if (files.length === 0) return null;
+  // A command's output (`!pnpm test`) is shown as its run, full width, before the other chips.
+  const runs = files.filter((file) => isOutputFile(file.name));
+  const others = files.filter((file) => !isOutputFile(file.name));
 
   return (
-    <div className="flex flex-wrap gap-1.5 px-1 pb-1.5">
-      {files.map((file, index) => {
-        const blind = file.isImage && !canSeeImages;
-        const className = `group flex max-w-[240px] items-center gap-1.5 rounded-md border px-2 py-1 text-[12px] ${
-          blind
-            ? "border-[var(--cf-warning)]/40 bg-[color-mix(in_oklab,var(--cf-warning)_8%,transparent)]"
-            : "border-[var(--cf-border)] bg-[var(--cf-surface-2)]"
-        }`;
-        const content = (
-          <>
-            {numbered && <AttachmentNumber n={index + 1} />}
-            {file.isImage ? (
-              <ImageIcon size={12} className="shrink-0 text-[var(--cf-text-muted)]" />
+    <div className="flex flex-col gap-1.5 px-1 pb-1.5">
+      {runs.map((file) => (
+        <CommandRunCard
+          key={file.id}
+          name={file.name}
+          path={file.path}
+          onRemove={() => onRemove(file.id)}
+        />
+      ))}
+      {others.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {others.map((file) => {
+            const index = files.indexOf(file);
+            const blind = file.isImage && !canSeeImages;
+            const className = `group flex max-w-[240px] items-center gap-1.5 rounded-md border px-2 py-1 text-[12px] ${
+              blind
+                ? "border-[var(--cf-warning)]/40 bg-[color-mix(in_oklab,var(--cf-warning)_8%,transparent)]"
+                : "border-[var(--cf-border)] bg-[var(--cf-surface-2)]"
+            }`;
+            const content = (
+              <>
+                {numbered && <AttachmentNumber n={index + 1} />}
+                {file.isImage ? (
+                  <ImageIcon
+                    size={12}
+                    className="shrink-0 text-[var(--cf-text-muted)]"
+                  />
+                ) : (
+                  <FileText
+                    size={12}
+                    className="shrink-0 text-[var(--cf-text-muted)]"
+                  />
+                )}
+                <span className="truncate">{file.name}</span>
+                <span className="shrink-0 text-[10.5px] text-[var(--cf-text-muted)]">
+                  {size(file.bytes)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onRemove(file.id)}
+                  aria-label={t("chat.attachRemove")}
+                  className="shrink-0 rounded text-[var(--cf-text-muted)] hover:text-[var(--cf-danger)]"
+                >
+                  <X size={11} />
+                </button>
+              </>
+            );
+            // An image shows itself and where it was copied on hover; any other file, its path.
+            return file.isImage ? (
+              <ImageChipHover
+                key={file.id}
+                path={file.path}
+                name={file.name}
+                note={
+                  blind
+                    ? t("chat.attachImageBlind", { provider: providerLabel })
+                    : undefined
+                }
+                className={className}
+              >
+                {content}
+              </ImageChipHover>
             ) : (
-              <FileText size={12} className="shrink-0 text-[var(--cf-text-muted)]" />
-            )}
-            <span className="truncate">{file.name}</span>
-            <span className="shrink-0 text-[10.5px] text-[var(--cf-text-muted)]">{size(file.bytes)}</span>
-            <button
-              type="button"
-              onClick={() => onRemove(file.id)}
-              aria-label={t("chat.attachRemove")}
-              className="shrink-0 rounded text-[var(--cf-text-muted)] hover:text-[var(--cf-danger)]"
-            >
-              <X size={11} />
-            </button>
-          </>
-        );
-        // An image shows itself and where it was copied on hover; any other file, its path.
-        return file.isImage ? (
-          <ImageChipHover
-            key={file.id}
-            path={file.path}
-            name={file.name}
-            note={blind ? t("chat.attachImageBlind", { provider: providerLabel }) : undefined}
-            className={className}
-          >
-            {content}
-          </ImageChipHover>
-        ) : (
-          <span key={file.id} title={file.path} className={className}>
-            {content}
-          </span>
-        );
-      })}
+              <span key={file.id} title={file.path} className={className}>
+                {content}
+              </span>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

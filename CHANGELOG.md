@@ -16,6 +16,53 @@ Cómo usarlo:
   y el workflow deja un aviso.
 -->
 
+## 3.0.20
+
+### ✨ Nuevo
+
+- **Nodo «Acción de CodeFlow».** Un flujo puede ejecutar cualquier acción de la app: consultar una base de datos, leer una cola o un blob de Azure Storage, crear una nota, abrir un equipo de agentes y casi dos mil más. Se busca por nombre en español o en inglés, cada resultado dice si lee, escribe o borra, y sus campos se llenan como los de cualquier nodo, con expresiones.
+- **Nodo «Herramienta MCP».** Ejecuta una herramienta de cualquier servidor MCP del workspace, como Dynatrace, Grafana o el que tengas. Eliges el servidor y la herramienta de una lista, y sus campos aparecen solos, con menús cuando la herramienta los define. Cada herramienta dice si solo lee, escribe o borra; la que no lo declara se trata como una que escribe.
+- **Aprobar desde el teléfono, si quieres.** Los dos nodos nuevos corren sin supervisión por defecto. Con «Pedir aprobación» marcado, antes de algo que escribe o borra el flujo espera un sí en CodeFlow o en el teléfono. Si se reinicia la app mientras espera, la decisión se respeta igual.
+- **Plantillas «Monitor de incidentes» y «Reparar incidente».** La primera revisa cada 5 minutos los problemas de tu observabilidad (por MCP) y el estado del clúster de Kubernetes. Registra cada incidente una sola vez, así no se repite la misma historia. Clasifica el incidente por tipo, severidad y tiempo de respuesta, estima cuánto toma arreglarlo y crea el Bug en Azure DevOps. Si el arreglo es de código, la segunda plantilla busca el repositorio del servicio, deja que un equipo de agentes lo corrija en su propia rama y abre el PR vinculado al work item, sin mergear.
+- **Azure DevOps en flujos y en el chat: leer, actualizar y relacionar work items.** Al crear uno ahora también se eligen prioridad, severidad, área, iteración y padre, y el tipo sale de los que tiene tu proyecto.
+- **Outlook: responder y reenviar correos** desde un flujo, incluido «Responder a todos».
+- **Teams: leer tus chats y sus mensajes** desde un flujo o desde el chat.
+- **Tablas: «Crear si no existe»** inserta una fila solo la primera vez y dice si era nueva, para evitar duplicados. «Si no existe: seguir» deja pasar la búsqueda aunque no encuentre la fila.
+- **Los PR creados por un flujo vinculan work items** («1234, #1300»).
+- **El chat del repositorio y del workspace usa los conectores de los flujos.** Puede leer o actuar en Slack, Teams, Trello, Jira, Azure DevOps y los demás servicios, con la credencial que ya tienes guardada. Leer no pide nada. Publicar, crear o cambiar algo pide tu aprobación.
+- **El resultado de un `!` se ve como una tarjeta.** Muestra el comando, si terminó bien o falló (con su código), cuánto tardó y en qué repositorio, más las últimas líneas de la salida, con «Ver todo» y «Copiar». Se ve igual en la caja antes de enviar y en el mensaje ya enviado.
+- **Portapapeles.** Guarda lo último que copiaste, en cualquier app: textos, código, enlaces, rutas, colores e imágenes. Solo los últimos 10: con la copia 11 sale la más antigua que no esté fijada, así no se junta basura. No tiene ajustes. Se abre desde el botón junto a Pósits, en una franja baja sobre la barra de estado que empuja el contenido sin taparlo.
+  - Un clic en una tarjeta la vuelve a copiar. Arrastrarla al chat o a una terminal adjunta la imagen o el archivo; arrastrarla al editor, a una nota o a cualquier campo escribe el texto ahí.
+  - **Pegado rápido con ⌃⌘V** (Alt+Shift+V en Windows): una lista corta que escribe lo elegido donde estabas. Se navega con flechas y Enter, o con ⌘1–⌘9 y ⌘0. Se puede filtrar, y Tab abre la franja.
+  - Las contraseñas y claves no se guardan: se muestran enmascaradas y desaparecen al minuto. Lo que copias desde un gestor de contraseñas se ignora.
+  - El chat puede leer los 10 si se lo pides, con los secretos enmascarados.
+
+### 🚀 Mejorado
+
+- **Pósits: el fondo detrás de las notas es más oscuro**, para que se lean mejor sobre cualquier pantalla.
+- **La app Chat recibe archivos arrastrados desde el explorador**, igual que el chat del repositorio.
+- **Los campos de los nodos ofrecen la lista de lo que ya tienes, en vez de pedirte escribirlo.** Junto al campo hay un botón con la lista, que se puede buscar. Sale de lo que la app ya conoce:
+  - las ramas y remotos del repositorio elegido, y los pipelines del proyecto;
+  - los contenedores, imágenes, redes y proyectos de Compose del motor que está corriendo;
+  - los contextos y namespaces de Kubernetes;
+  - las bases y esquemas de la conexión elegida, y sus tablas;
+  - las etiquetas de tus notas, las terminales abiertas y las acciones de la app;
+  - los kernels del notebook, los procesos en marcha y los Atajos de macOS;
+  - las zonas horarias, los países con feriados y las monedas.
+
+  Se puede seguir escribiendo a mano o usar una expresión.
+- **«Acción de CodeFlow» también lista lo de cada argumento:** repositorios, conexiones, hosts remotos, notas, flujos, servicios, equipos, agentes y ramas.
+- **Azure DevOps lista lo que antes se escribía:** organizaciones conectadas, personas para «Asignado a», iteraciones del proyecto, y valores de prioridad, severidad, estado y tipo de relación.
+- **El asistente que diseña flujos conoce tus servidores MCP y las acciones de la app.** Elige la herramienta adecuada en vez de armar peticiones HTTP a mano.
+- **Azure DevOps usa el PAT de Integraciones.** Los nodos, sus listas y el chat lo usan sin pedir otra credencial. Si tienes varias organizaciones conectadas, eliges una.
+- **Salir con flujos activos.** El aviso ahora ofrece «Dejar en la bandeja», que mantiene los flujos corriendo con la ventana cerrada. Si CodeFlow no abre al iniciar sesión, la misma opción lo activa para que los flujos sigan después de reiniciar el equipo.
+- **El selector de repositorio del modo terminal ocupa menos espacio** en la caja del chat del workspace.
+- **Importar notas:** la opción se llama ahora «Nota compartida (.cfnote)».
+
+### ⚠️ Importante
+
+- **«Acción de CodeFlow» usa tus conexiones aunque estén cerradas para la IA.** Los interruptores «Acceso de la IA» de bases de datos, hosts remotos, colas y telemetría limitan a los modelos, pero el nodo lo configuraste tú y no lo elige ningún modelo. Lo bloqueado en toda la app sigue bloqueado, y el nodo nunca sale de tu workspace ni de sus repositorios.
+
 ## 3.0.19
 
 ### ✨ Nuevo

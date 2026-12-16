@@ -35,6 +35,12 @@ pub fn copy(text: &str, clear_after: Duration) -> Result<(), String> {
     Ok(())
 }
 
+/// The system's clipboard change counter (macOS, Windows), or `None` where there is none (Linux) —
+/// what the clipboard history (`clipboard_history`) watches instead of reading the clipboard.
+pub fn change_stamp() -> Option<i64> {
+    platform::stamp()
+}
+
 /// The shutdown path's step: a secret whose clear has not come round yet is cleared now.
 pub fn clear_on_exit() {
     let pending = *PENDING.lock().unwrap_or_else(|e| e.into_inner());

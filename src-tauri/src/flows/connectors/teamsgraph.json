@@ -74,6 +74,27 @@
       "paginate": { "style": "url", "next": "@odata.nextLink" },
       "path": "/me/joinedTeams",
       "result": "value"
+    },
+    {
+      "id": "listChats",
+      "name": { "es": "Listar mis chats", "en": "List my chats" },
+      "method": "GET",
+      "paginate": { "style": "url", "next": "@odata.nextLink" },
+      "path": "/me/chats",
+      "query": { "$expand": "members", "$top": "50" },
+      "result": "value"
+    },
+    {
+      "id": "listChatMessages",
+      "name": { "es": "Leer los mensajes de un chat", "en": "Read a chat's messages" },
+      "method": "GET",
+      "path": "/me/chats/{{chatId}}/messages",
+      "query": { "$top": "{{top}}", "$orderby": "createdDateTime desc" },
+      "fields": [
+        { "name": "chatId", "label": { "es": "Chat", "en": "Chat" }, "required": true, "lookup": {"path": "/me/chats", "query": {"$expand": "members", "$top": "50"}, "result": "value", "value": "id", "label": "{{topic}} · {{members.displayName}}"} },
+        { "name": "top", "label": { "es": "Cuántos (los más nuevos)", "en": "How many (newest first)" }, "placeholder": "20" }
+      ],
+      "result": "value"
     }
   ]
 }

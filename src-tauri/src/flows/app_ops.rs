@@ -109,7 +109,7 @@ pub(super) async fn call(host: &AppHost, op: &str, args: Value, cancel: Cancella
                 arg(&args, "source"),
                 arg(&args, "target"),
                 args.get("draft").and_then(Value::as_bool).unwrap_or(false),
-                None,
+                args.get("workItems").and_then(Value::as_array).map(|ids| ids.iter().filter_map(Value::as_i64).collect::<Vec<i64>>()).filter(|ids| !ids.is_empty()),
             )
             .await?;
             to_json(summary)
@@ -262,6 +262,16 @@ pub(super) async fn call(host: &AppHost, op: &str, args: Value, cancel: Cancella
             payload["workspaceId"] = json!(host.workspace_id);
             super::bridge::ask(&host.app, "api.collection", payload, Duration::from_secs(60 * 60), cancel).await
         }
+        "ado.integration" => {
+            let state = db(host);
+            let conn = state.0.lock().map_err(|e| e.to_string())?;
+            let (organization, pat) = crate::commands::ado_cmd::integration_pat(&conn, &arg(&args, "organization"))?;
+            Ok(json!({ "organization": organization, "pat": pat }))
+        }
+        "app.commandRisk" => Ok(json!(crate::app_gateway::risk_of(&arg(&args, "command"), args.get("args").unwrap_or(&Value::Null)).unwrap_or_default())),
+        "app.command" => app_command(host, &args, cancel).await,
+        "mcp.tools" => mcp_tools(host, &args).await,
+        "mcp.call" => mcp_call(host, &args).await,
         "flows.tools" => flow_tools(host, &args),
         "flows.callTool" => call_flow_tool(host, &args, cancel).await,
         "db.dbml" => schema_dbml(host, &args, cancel).await,
@@ -1430,6 +1440,23 @@ fn table_op(host: &AppHost, op: &str, args: &Value) -> Result<Value, String> {
             Ok(Value::Array(out))
         }
         "table.write" => {
+            // «Crear si no existe»: the look and the write under the one lock the database is held by,
+            // so two runs cannot both find it missing. Answers the row with `_created`.
+            if arg(args, "how") == "ifAbsent" {
+                let key = arg(args, "key");
+                if let Some(found) = tables::row(&conn, &table.id, &key).map_err(|e| e.to_string())? {
+                    let mut item = found.item();
+                    item["_created"] = json!(false);
+                    return Ok(item);
+                }
+                let written = tables::put(&conn, &table.id, Some(&key), args.get("data").unwrap_or(&Value::Null), tables::Write::Insert)?;
+                changed(&conn);
+                let mut item = written.map(|row| row.item()).unwrap_or(Value::Null);
+                if item.is_object() {
+                    item["_created"] = json!(true);
+                }
+                return Ok(item);
+            }
             let how = match arg(args, "how").as_str() {
                 "insert" => tables::Write::Insert,
                 "update" => tables::Write::Update,
@@ -1744,4 +1771,74 @@ fn ai_usage(host: &AppHost, args: &Value) -> Result<Value, String> {
         out["quota"] = to_json(crate::ai_quota::cached_readings())?;
     }
     Ok(out)
+}
+
+
+/// «Acción de CodeFlow»: one of the app's commands, through the very gates a chat's `app_call` goes
+/// through (`app_gateway::admit`), as a person's call — the node was configured by one. Its answer
+/// is scrubbed of the app's secrets like any other, and JSON text comes back as JSON.
+async fn app_command(host: &AppHost, args: &Value, cancel: CancellationToken) -> Result<Value, String> {
+    let name = arg(args, "command");
+    let session = format!("flow-{}", host.run_id);
+    let scope = crate::app_gateway::Scope {
+        root: "",
+        session: &session,
+        acts: true,
+        workspace_id: Some(host.workspace_id.clone()),
+        project: None,
+        scripts: false,
+        with_call: false,
+        on_screen: None,
+        limits: crate::app_gateway::WriteLimits::default(),
+        person: true,
+    };
+    let admitted = crate::app_gateway::admit(&scope, &name, args.get("args"))?;
+    let answer = crate::app_gateway::invoke_within(&host.app, &admitted, crate::app_gateway::CALL_TIMEOUT, cancel).await?;
+    Ok(match answer {
+        Value::String(text) => serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text)),
+        other => other,
+    })
+}
+
+fn mcp_server(host: &AppHost, name: &str) -> Result<crate::mcp_registry::LiveServer, String> {
+    let candidate = {
+        let state = db(host);
+        let conn = state.0.lock().map_err(|e| e.to_string())?;
+        crate::mcp_registry::live_candidate_named(&conn, &host.workspace_id, name)
+    };
+    let candidate = candidate.ok_or_else(|| format!("There is no MCP server «{name}» in this workspace that CodeFlow can start (Settings › MCP)"))?;
+    crate::mcp_registry::unseal_live(candidate, &crate::db::api_secrets::os_store())
+        .into_iter()
+        .next()
+        .ok_or_else(|| format!("The MCP server «{name}» could not be prepared: is it approved and switched on?"))
+}
+
+/// The tools of one MCP server, with their risk — what «Herramienta MCP» checks before asking.
+async fn mcp_tools(host: &AppHost, args: &Value) -> Result<Value, String> {
+    let server = mcp_server(host, &arg(args, "server"))?;
+    let probe = crate::mcp_probe::probe(&server).await;
+    if !probe.ok {
+        return Err(format!("The MCP server did not answer ({}): {}", probe.stage, probe.error));
+    }
+    to_json(probe.tools)
+}
+
+/// «Herramienta MCP»: one tool of one of the workspace's MCP servers, with no model in between.
+/// A tool's own error fails the node; its answer comes back as JSON when it is JSON.
+async fn mcp_call(host: &AppHost, args: &Value) -> Result<Value, String> {
+    let server = mcp_server(host, &arg(args, "server"))?;
+    let tool = arg(args, "tool");
+    let arguments = match args.get("arguments") {
+        Some(Value::Object(map)) => Value::Object(map.clone()),
+        _ => json!({}),
+    };
+    let result = crate::mcp_probe::call_tool(&server, &tool, arguments).await;
+    if !result.ok {
+        return Err(format!("The MCP server failed ({}): {}", result.stage, result.error));
+    }
+    if result.is_error {
+        return Err(format!("{tool} answered with an error: {}", result.text.chars().take(2_000).collect::<String>()));
+    }
+    let parsed = serde_json::from_str::<Value>(result.text.trim()).ok().filter(|v| v.is_object() || v.is_array());
+    Ok(json!({ "result": parsed.unwrap_or(Value::String(result.text)), "elapsedMs": result.elapsed_ms }))
 }

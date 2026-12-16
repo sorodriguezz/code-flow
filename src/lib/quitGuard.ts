@@ -1,6 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { quitAppConfirmed, quitGuardAck, quitGuardArm, quitGuardCancel } from "./tauri/commands";
-import { showMainWindow } from "./tauri/windows";
+import { autostartEnabled, hideMainToTray, setAutostart, showMainWindow } from "./tauri/windows";
 import { flowsArmedNames } from "./tauri/flowsCommands";
 import { meetingsStatus } from "./tauri/meetingsCommands";
 import { broadcast, onWindowMessage } from "./windowBus";
@@ -110,12 +110,23 @@ export function installQuitGuard(): () => void {
       const armed = await flowsArmedNames().catch(() => [] as string[]);
       if (armed.length > 0) {
         await showMainWindow().catch(() => {});
+        // Login start off means a reboot stops them too: said, and switched on by the same click.
+        const atLogin = await autostartEnabled().catch(() => true);
         const answer = await chooseAction({
-          message: translate("quit.flowsMessage", { n: armed.length }),
+          message: translate(atLogin ? "quit.flowsMessage" : "quit.flowsMessageNoLogin", { n: armed.length }),
           items: armed.length > LISTED ? [...armed.slice(0, LISTED), translate("quit.andMore", { n: armed.length - LISTED })] : armed,
           danger: true,
-          choices: [{ id: "quit", label: translate("quit.flowsQuit"), variant: "danger" }],
+          choices: [
+            { id: "tray", label: translate(atLogin ? "quit.flowsTray" : "quit.flowsTrayLogin"), variant: "primary" },
+            { id: "quit", label: translate("quit.flowsQuit"), variant: "danger" },
+          ],
         });
+        if (answer === "tray") {
+          await quitGuardCancel();
+          if (!atLogin) await setAutostart(true).catch(() => false);
+          await hideMainToTray().catch(() => {});
+          return;
+        }
         if (answer !== "quit") {
           await quitGuardCancel();
           return;

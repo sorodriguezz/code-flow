@@ -100,6 +100,10 @@ pub async fn execute(ctx: &NodeCtx) -> Result<Ports, NodeError> {
                         let found = call(ctx, "table.get", json!({ "name": name, "key": key })).await?;
                         if found.is_null() {
                             ctx.log(LogStream::Info, &format!("No row with the key “{key}” in {name}"));
+                            // «Si no existe: seguir» — the item goes on saying so, for an If after it.
+                            if params.get("onMissing").and_then(Value::as_str) == Some("emit") {
+                                out.push(item(ctx, index, json!({ "_key": key, "_found": false })));
+                            }
                         } else {
                             out.push(item(ctx, index, found));
                         }
@@ -112,6 +116,7 @@ pub async fn execute(ctx: &NodeCtx) -> Result<Ports, NodeError> {
                     write => {
                         let how = match write {
                             "tableInsert" => "insert",
+                            "tableInsertNew" => "ifAbsent",
                             "tableUpdate" => "update",
                             _ => "upsert",
                         };

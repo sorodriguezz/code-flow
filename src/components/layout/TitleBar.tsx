@@ -1,10 +1,11 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { useKeyboardLayoutStore } from "../../lib/keyboardLayout";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Copy, Minus, Square, StickyNote, X } from "lucide-react";
+import { Clipboard, Copy, Minus, Square, StickyNote, X } from "lucide-react";
 import { iconButtonClass } from "../common/Button";
 import { useShortcutHint } from "../../lib/useShortcutHint";
 import { usePostitsStore } from "../../state/postitsStore";
+import { useClipboardHistoryStore } from "../../state/clipboardHistoryStore";
 import { isMac as platformIsMac, usePlatform } from "../../lib/platform";
 import { useLayoutStore } from "../../state/layoutStore";
 import { getWindowStatus, subscribeWindowStatus, toggleMaximize } from "../../lib/windowControls";
@@ -135,6 +136,29 @@ function WindowsControls() {
  * other way round. While the board is up a lit copy of it is drawn above the veil at this exact spot
  * (`[data-postits-button]` is how the board finds it), so the same button puts the board away.
  */
+/**
+ * «Portapapeles»: opens the strip of the last ten copies above the status bar (`ClipboardTray`).
+ * Next to the pósits for the same reason — it belongs to no app.
+ */
+function ClipboardButton() {
+  const open = useClipboardHistoryStore((s) => s.trayOpen);
+  const hint = useShortcutHint();
+  const t = useT();
+  useEffect(() => useClipboardHistoryStore.getState().start(), []);
+  return (
+    <button
+      type="button"
+      aria-label={t("clip.title")}
+      aria-pressed={open}
+      title={hint("clipboard.quickPaste", t("clip.buttonHint"))}
+      onClick={() => useClipboardHistoryStore.getState().toggleTray()}
+      className={iconButtonClass({ size: "md", active: open, className: "shrink-0 text-[var(--cf-text-muted)] hover:text-[var(--cf-text)]" })}
+    >
+      <Clipboard size={15} />
+    </button>
+  );
+}
+
 function PostitsButton({ beforeCaptionButtons }: { beforeCaptionButtons: boolean }) {
   const open = usePostitsStore((s) => s.open);
   const hint = useShortcutHint();
@@ -209,6 +233,7 @@ export function TitleBar() {
       <ChromeScope />
       <div className="min-w-0 flex-1 self-stretch" />
 
+      <ClipboardButton />
       <PostitsButton beforeCaptionButtons={!isMac} />
 
       {/* The "Acciones IA" menu that ended this row is gone (2026-09-25): each of its rows had a
