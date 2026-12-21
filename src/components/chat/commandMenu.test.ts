@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { appCommandFor, cliEscape, commandsForSurface } from "./CommandMenu";
-import { startWith } from "./ComposerCommandsHelp";
+import { helpCommands, startWith } from "./ComposerCommandsHelp";
 
 /**
  * What a typed line does when Enter is pressed.
@@ -159,5 +159,18 @@ describe("the «/» list", () => {
     expect(startWith("arregla el build", "/goal ")).toEqual({ draft: "/goal arregla el build", caret: 6 });
     expect(startWith("  npm test", "!")).toEqual({ draft: "!npm test", caret: 1 });
     expect(startWith("algo", "/status")).toEqual({ draft: "/status algo", caret: 8 });
+  });
+
+  it("groups the commands by what they are for, every one of them, and searches names and descriptions", () => {
+    const workspace = commandsForSurface("workspace");
+    const describe = (command: { descriptionKey: string }) => command.descriptionKey;
+    const all = helpCommands(workspace, "", describe);
+    expect(all).toHaveLength(workspace.length);
+    expect(all.map((row) => row.group)).toEqual([...all.map((row) => row.group)].sort((a, b) => a - b));
+    expect(all.slice(0, 4).map((row) => row.command.name)).toEqual(["/new", "/export", "/branch", "/continue"]);
+    expect(helpCommands(workspace, "comp", describe).map((row) => row.command.name)).toEqual(["/compact"]);
+    expect(helpCommands(workspace, "cmddiff", describe).map((row) => row.command.name)).toEqual(["/diff"]);
+    expect(helpCommands(workspace, "nada-asi", describe)).toEqual([]);
+    expect(helpCommands([{ name: "/unknown" }], "", () => "").map((row) => row.group)).toEqual([3]);
   });
 });

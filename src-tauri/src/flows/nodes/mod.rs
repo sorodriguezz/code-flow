@@ -45,7 +45,7 @@ mod google;
 mod http;
 mod imap;
 mod integrations;
-mod knowhow;
+pub(crate) mod knowhow;
 mod llm;
 mod logic;
 mod media;

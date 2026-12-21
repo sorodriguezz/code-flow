@@ -159,6 +159,9 @@ pub struct Piece {
     /// How the model reads it when it is not attached: the tool's name.
     pub retrieve: Option<&'static str>,
     pub sources: Vec<ContextSource>,
+    /// The ids of the records the text carries (memories), for whoever counts what reached a model:
+    /// [`Manifest::sent_refs`] gives them back only when the piece went.
+    pub refs: Vec<String>,
 }
 
 impl Piece {
@@ -181,6 +184,7 @@ impl Piece {
             joiner: "",
             retrieve: None,
             sources: Vec::new(),
+            refs: Vec::new(),
         }
     }
 
@@ -217,6 +221,11 @@ impl Piece {
 
     pub fn sources(mut self, sources: impl IntoIterator<Item = ContextSource>) -> Self {
         self.sources.extend(sources);
+        self
+    }
+
+    pub fn refs(mut self, refs: Vec<String>) -> Self {
+        self.refs = refs;
         self
     }
 }
@@ -263,6 +272,9 @@ pub struct Entry {
     pub redactions: usize,
     #[serde(flatten)]
     pub status: Status,
+    /// The piece's [`Piece::refs`]. Ids only, and never shown: kept for [`Manifest::sent_refs`].
+    #[serde(skip)]
+    pub refs: Vec<String>,
 }
 
 /// Every decision of one turn.
@@ -282,9 +294,25 @@ pub struct Manifest {
     pub over_budget: bool,
 }
 
+impl Manifest {
+    /// The refs of the pieces of `kind` that went in the message. A piece the session already held,
+    /// a duplicate of another, one deferred, dropped or withheld gives none: it reached nobody now.
+    pub fn sent_refs(&self, kind: &str) -> Vec<String> {
+        self.entries.iter().filter(|e| e.kind == kind && e.status == Status::Sent).flat_map(|e| e.refs.iter().cloned()).collect()
+    }
+}
+
 /// What the app may add to one turn, by model. Estimated from the model's window: a quarter of it,
 /// in characters at four per token, never below a floor that fits an ordinary turn whole and never
-/// above a ceiling no attachment needs. An unknown model gets the window most CLIs run with.
+/// above a ceiling no attachment needs. The floor itself is held to the window — never more than
+/// about three eighths of it — so a small model's turn is not handed more than it can read.
+///
+/// Where the window comes from, most explicit first: what the CLI reported for the model on a real
+/// run (`ai::record_context_window`), the family table (`ai::context_window_for`), and — for an id
+/// neither knows (a custom endpoint, an OpenCode or Cline model, which may be a local server started
+/// with 4K) — a conservative 32K, the same HDP plans an unknown model with. Guessing low costs a turn
+/// pieces it can still fetch (they are deferred, named, retrievable); guessing high pushes a small
+/// model's window past its end, where the server cuts in silence. Until 3.0.22 the guess was 200K.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Budget {
     pub chars: usize,
@@ -293,15 +321,38 @@ pub struct Budget {
 impl Budget {
     const FLOOR: usize = 48_000;
     const CEILING: usize = 400_000;
-    const UNKNOWN_WINDOW: i64 = 200_000;
+    const UNKNOWN_WINDOW: i64 = 32_000;
+
+    /// What the in-process agent runs with when the user set no window (as the flows' local node).
+    const LOCAL_DEFAULT_WINDOW: u32 = 8_192;
 
     pub fn for_window(window: Option<i64>) -> Self {
         let window = window.filter(|w| *w > 0).unwrap_or(Self::UNKNOWN_WINDOW) as usize;
-        Budget { chars: (window / 4 * 4).clamp(Self::FLOOR, Self::CEILING) }
+        let floor = Self::FLOOR.min(window.saturating_mul(3) / 2);
+        Budget { chars: (window / 4 * 4).clamp(floor, Self::CEILING) }
     }
 
     pub fn for_model(model: &str) -> Self {
         Self::for_window(crate::ai::context_window_for(model))
+    }
+
+    /// [`for_model`](Self::for_model) for a turn's engine. The in-process agent's model is a local
+    /// one whose id names no family, so its window is the one the user set for it (`local_ctx`,
+    /// `hybrid::config::Settings::ctx`) — not a guess from its id. And its window holds more than the
+    /// block: the answer's reserve and the template's slack (`hybrid::budget::budget_for`), the tool
+    /// schemas and its own instructions (`local_agent::FIXED_TOKENS`) and the request. The block gets
+    /// what is left, so the compiler — not a blind cut of the message — decides what goes: at 8K that
+    /// is ≈3 400 characters, not the 12 288 a window of that size would otherwise allow, which could
+    /// never reach the model whole.
+    pub fn for_engine(provider: &str, model: &str, local_ctx: impl FnOnce() -> Option<u32>) -> Self {
+        if provider == crate::local_agent::PROVIDER_ID {
+            let ctx = local_ctx().unwrap_or(Self::LOCAL_DEFAULT_WINDOW);
+            let left = crate::hybrid::budget::budget_for(ctx).input.saturating_sub(crate::local_agent::FIXED_TOKENS + crate::local_agent::REQUEST_TOKENS);
+            let room = (f64::from(left) * crate::hybrid::budget::CHARS_PER_TOKEN) as usize;
+            let window = Self::for_window(Some(i64::from(ctx)));
+            return Budget { chars: window.chars.min(room) };
+        }
+        Self::for_model(model)
     }
 }
 
@@ -360,6 +411,12 @@ fn fences(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
 impl Compiler {
     pub fn new(cloud: bool, budget: Budget) -> Self {
         Compiler { pieces: Vec::new(), cloud, budget }
+    }
+
+    /// Takes `chars` off the budget for what the turn sends outside the block — the local agent's HDP
+    /// profile, which rides its system prompt — so that what the block promises still fits the window.
+    pub fn reserve(&mut self, chars: usize) {
+        self.budget.chars = self.budget.chars.saturating_sub(chars);
     }
 
     /// Offers a piece; an empty one is ignored.
@@ -512,6 +569,7 @@ impl Compiler {
                 deduped_chars: deduped[i],
                 redactions: redactions[i],
                 status,
+                refs: piece.refs,
             });
         }
         if !deferred.is_empty() || !dropped.is_empty() {
@@ -668,8 +726,120 @@ mod tests {
     fn the_budget_follows_the_model_window() {
         assert_eq!(Budget::for_window(Some(1_000_000)).chars, 400_000);
         assert_eq!(Budget::for_window(Some(200_000)).chars, 200_000);
-        assert_eq!(Budget::for_window(Some(8_192)).chars, 48_000);
-        assert_eq!(Budget::for_window(None).chars, 200_000);
+        assert_eq!(Budget::for_window(None).chars, 48_000, "an unknown window is planned as 32K (3.0.22; it was 200K)");
+        // From 32K up the floor is what it always was.
+        assert_eq!(Budget::for_window(Some(32_768)).chars, 48_000);
+        assert_eq!(Budget::for_window(Some(128_000)).chars, 128_000);
+    }
+
+    /// A small model's floor no longer outgrows its window: 48 000 characters are some 12 000
+    /// tokens, more than an 8K model holds altogether.
+    #[test]
+    fn a_small_window_gets_a_floor_it_can_hold() {
+        assert_eq!(Budget::for_window(Some(8_192)).chars, 12_288);
+        assert_eq!(Budget::for_window(Some(4_096)).chars, 6_144);
+        for window in [2_048_i64, 4_096, 8_192, 16_384, 32_768] {
+            assert!(Budget::for_window(Some(window)).chars as i64 / 4 <= window * 3 / 8, "{window}");
+        }
+    }
+
+    /// One heavy turn — long history, many tool definitions, a long tool output, a big mention —
+    /// offered at 8K, 32K and 200K. What the compiler governs is its own block: never past the
+    /// budget except by obligations, which go whole and are reported (`over_budget`); what did not
+    /// fit is named or pointed at. The 12 288 characters of an 8K window are this block's bound, not
+    /// the conversation's: the replay and the tools travel apart (the local agent fits the whole
+    /// request itself, material first — `local_agent::fit_user_parts`).
+    #[test]
+    fn a_heavy_turn_stays_in_the_block_s_budget_at_every_window() {
+        let heavy = |compiler: &mut Compiler, rules: usize| {
+            compiler.add(Piece::new("rules", Origin::AppRules, Tier::Mandatory, "R".repeat(rules)));
+            compiler.add(Piece::new("evidence", Origin::Evidence, Tier::Mandatory, "E".repeat(600)));
+            compiler.add(Piece::new("mention", Origin::Mention, Tier::Essential, "M".repeat(30_000)));
+            compiler.add(Piece::new("memories", Origin::Memory, Tier::Relevant, "Y".repeat(3_000)).said(Scope::Project));
+            compiler.add(Piece::new("knowledge", Origin::Knowledge, Tier::Relevant, "K".repeat(40_000)).retrieve("search_knowledge"));
+            compiler.add(Piece::new("memory_catalog", Origin::Tools, Tier::Complementary, "T".repeat(8_000)).said(Scope::Project));
+            compiler.add(Piece::new("thread", Origin::Thread, Tier::Retrievable, "H".repeat(120_000)).retrieve("read_context"));
+        };
+        let mut seen = Vec::new();
+        for (window, expected) in [(8_192_i64, 12_288_usize), (32_768, 48_000), (200_000, 200_000)] {
+            let budget = Budget::for_window(Some(window));
+            assert_eq!(budget.chars, expected);
+            let mut compiler = Compiler::new(false, budget);
+            heavy(&mut compiler, 2_000);
+            let mut message = String::new();
+            let (manifest, _) = compiler.finish(&mut message, &mut said(&conversation()));
+            let block: usize = manifest.entries.iter().map(|e| e.sent_chars).sum();
+            assert!(block <= budget.chars, "{window}: {block} of {}", budget.chars);
+            assert!(!manifest.over_budget);
+            assert!(manifest.entries.iter().filter(|e| e.tier == Tier::Mandatory).all(|e| e.status == Status::Sent));
+            let left_out: Vec<&Entry> = manifest.entries.iter().filter(|e| e.status != Status::Sent).collect();
+            for entry in &left_out {
+                assert!(matches!(entry.status, Status::Deferred(_) | Status::Dropped), "{window}: {entry:?}");
+                assert!(message.contains(&format!("«{}»", entry.kind)), "{window}: what did not fit is named");
+            }
+            seen.push((window, block, left_out.len()));
+        }
+        assert!(seen[0].2 > seen[2].2, "a smaller window leaves more out: {seen:?}");
+        // Obligations past the budget: sent whole, and said.
+        let mut compiler = Compiler::new(false, Budget::for_window(Some(8_192)));
+        heavy(&mut compiler, 20_000);
+        let (manifest, _) = compiler.finish(&mut String::new(), &mut said(&conversation()));
+        assert!(manifest.over_budget, "reported, not hidden");
+        assert!(manifest.entries.iter().filter(|e| e.tier == Tier::Mandatory).all(|e| e.status == Status::Sent && e.sent_chars == e.chars), "no rule cut silently");
+        assert!(manifest.entries.iter().filter(|e| e.tier != Tier::Mandatory).all(|e| e.status != Status::Sent), "and nothing optional rides on top");
+        // A provider that reports no consumption (an OpenAI-compatible endpoint, `custom`): the block
+        // is still measured in characters and its tokens marked estimated; no measured figure is made up.
+        let opaque = Budget::for_engine("custom", "my-endpoint-model", || None);
+        assert_eq!(opaque, Budget::for_window(None));
+        assert_eq!(opaque.chars, 48_000, "an unknown model is planned as a 32K one, not 200K");
+        let entry = &manifest.entries[0];
+        assert_eq!(entry.est_tokens, entry.chars.div_ceil(4));
+    }
+
+    /// The window, most explicit first: what the CLI reported on a real run, then the family table,
+    /// then the conservative guess — and at every size a turn's obligations go whole, said over budget
+    /// when they alone pass it. 4K, 8K, 16K, 32K, 64K and 200K.
+    #[test]
+    fn the_window_comes_from_the_most_explicit_source_and_obligations_survive_every_size() {
+        let unknown = format!("cf-endpoint-{}", uuid::Uuid::new_v4());
+        assert_eq!(Budget::for_model(&unknown).chars, 48_000, "nothing known: 32K");
+        assert_eq!(Budget::for_model("claude-haiku-4-5").chars, 200_000, "the family table");
+        crate::ai::record_context_window(&unknown, 128_000);
+        assert_eq!(Budget::for_model(&unknown).chars, 128_000, "the CLI's own word beats the guess");
+        let expected = [(4_096_i64, 6_144_usize), (8_192, 12_288), (16_384, 24_576), (32_768, 48_000), (65_536, 65_536), (200_000, 200_000)];
+        for (window, chars) in expected {
+            let budget = Budget::for_window(Some(window));
+            assert_eq!(budget.chars, chars, "{window}");
+            assert!(budget.chars as i64 <= window * 3 / 2 || window >= 32_000, "{window}: never more than ~3/8 of a small window in tokens");
+            let mut compiler = Compiler::new(false, budget);
+            compiler.add(Piece::new("rules", Origin::AppRules, Tier::Mandatory, "R".repeat(5_000)));
+            compiler.add(Piece::new("evidence", Origin::Evidence, Tier::Mandatory, "E".repeat(2_000)));
+            compiler.add(Piece::new("knowledge", Origin::Knowledge, Tier::Relevant, "K".repeat(30_000)).retrieve("search_knowledge"));
+            let mut message = String::from("la petición del usuario");
+            let (manifest, _) = compiler.finish(&mut message, &mut said(&conversation()));
+            assert!(message.starts_with("la petición del usuario"), "{window}: the request is the message's own, before any block");
+            assert!(manifest.entries.iter().filter(|e| e.tier == Tier::Mandatory).all(|e| e.status == Status::Sent && e.sent_chars == e.chars), "{window}: obligations whole");
+            assert_eq!(manifest.over_budget, 7_000 > chars, "{window}: past the budget is said, not hidden");
+            let knowledge = manifest.entries.iter().find(|e| e.kind == "knowledge").unwrap();
+            if knowledge.status != Status::Sent {
+                assert!(message.contains("«knowledge»"), "{window}: what was left out is named");
+            }
+        }
+    }
+
+    /// The in-process agent is budgeted by the window the user gave it, not by a guess from its id.
+    #[test]
+    fn the_local_agent_is_budgeted_by_its_own_window() {
+        let local = crate::local_agent::PROVIDER_ID;
+        // What its window has left after the answer, the tools and its instructions (see
+        // `local_agent::tests::the_whole_window_is_accounted_for_from_4k_to_200k`).
+        assert_eq!(Budget::for_engine(local, "qwen3:8b", || Some(8_192)).chars, 3_360);
+        assert_eq!(Budget::for_engine(local, "qwen3:8b", || None).chars, 3_360);
+        assert_eq!(Budget::for_engine(local, "qwen3:8b", || Some(4_096)).chars, 0, "nothing optional fits; obligations still go, said over budget");
+        assert_eq!(Budget::for_engine(local, "qwen3:8b", || Some(16_384)).chars, 21_792);
+        assert_eq!(Budget::for_engine(local, "qwen3:8b", || Some(32_768)).chars, 48_000, "from 32K the window's own share is the smaller");
+        assert_eq!(Budget::for_engine(local, "qwen3:8b", || Some(65_536)).chars, 65_536);
+        assert_eq!(Budget::for_engine("claude", "unknown-model", || Some(8_192)), Budget::for_model("unknown-model"));
     }
 
     /// Compiling is not where a turn's time goes: 200 pieces, a tenth of them code, well under the

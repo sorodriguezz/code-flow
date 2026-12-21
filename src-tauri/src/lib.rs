@@ -1808,6 +1808,7 @@ sharded_invoke_handler! {
         commands::agents_cmd::create_story_chain,
         commands::app_cmd::ai_usage_stats,
         commands::app_cmd::ai_sent_stats,
+        commands::app_cmd::ai_outcomes_report,
         commands::app_cmd::ai_sent_last,
         commands::app_cmd::ai_quota_status,
         commands::app_cmd::power_status,

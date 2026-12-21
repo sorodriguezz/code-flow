@@ -162,11 +162,22 @@
   color: var(--cf-notice-faint);
 }
 
+/* One row, always: on a narrow card, a big text size or with four buttons («Permitir», «Denegar»,
+   «Ver», «Ir») they narrow — each down to its word cut short — rather than drop a lone button onto a
+   second line. */
 .cf-notice-actions {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  min-width: 0;
   gap: 6px;
   padding-top: 5px;
+}
+
+.cf-notice-actions > .cf-notice-btn {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* A toast's long message, or the tool's own words behind «Ver detalle». Selectable. */
@@ -408,10 +419,26 @@
   --cf-notice-toast-h: 46px;
 }
 
+.cf-notice[data-density="compact"] .cf-notice-btn {
+  padding: 0 8px;
+}
+
 .cf-notice[data-density="compact"][data-kind="card"] .cf-notice-title {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+/* A notice that asks for a decision («El chat quiere ejecutar una herramienta») is read before it is
+   answered: its title may take a second line even when compact — never a third, and never a wider
+   card (the width is the user's, «Ancho»). `max-height` holds the two lines where the clamp does
+   not reach (the title is a button when the notice can be opened). */
+.cf-notice[data-density="compact"][data-kind="card"][data-tone="action"] .cf-notice-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  max-height: 36px;
+  white-space: normal;
 }
 
 /* Ancho (cards; a toast is as wide as its words) */

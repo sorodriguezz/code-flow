@@ -2458,6 +2458,9 @@ const KNOWLEDGE: &[ParamSpec] = &[
     p("project", Kind::Project, "\"\"").literal(),
     p("knowledgeQuery", text("¿Cómo se emite un reembolso?"), "\"\""),
     p("maxResults", COUNT, "8").literal(),
+    // A second port, «estado»: one item per question with what the search knew. Off in every flow
+    // saved before it, which keep their single port.
+    p("searchStatus", Kind::Boolean, "false").literal(),
 ];
 
 /// «Memoria»: the memories the user approved, or one proposed for them to approve.

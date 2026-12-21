@@ -49,6 +49,8 @@ struct Script {
     /// Answers for one roster agent, by name — asked at once, agents would otherwise race for `answers`.
     by_agent: Mutex<HashMap<String, std::collections::VecDeque<Result<String, String>>>>,
     team_requests: Mutex<Vec<TeamRequest>>,
+    /// What the defaults resolve an engine to (`resolved_engine`), when a test sets it.
+    resolved: Mutex<Option<EngineChoice>>,
 }
 
 impl Script {
@@ -263,6 +265,9 @@ impl RunHost for Host {
     }
     fn quota(&self, _engine: &EngineChoice) -> Option<(f64, String)> {
         self.script.quota.lock().unwrap().clone()
+    }
+    fn resolved_engine(&self, engine: &EngineChoice) -> EngineChoice {
+        self.script.resolved.lock().unwrap().clone().unwrap_or_else(|| engine.clone())
     }
     fn edits_recorded(&self, path: &str) {
         self.script.edits.lock().unwrap().push(path.to_string());
@@ -1083,12 +1088,61 @@ async fn a_kept_session_is_resumed_and_saved() {
         vec![wire("start", 0, "agent", 0)],
     );
     let memory = Memory::default();
+    let kept = json!({"provider": "claude", "account": "", "model": "", "agent": "", "project": "", "place": "scratch", "session": "old"});
+    memory.state.lock().unwrap().insert("ai-session:agent".into(), kept);
+    let script = Script::answering(vec![Ok("listo")]);
+    let ran = run_scripted(spec.clone(), RunMode::Full, HashMap::new(), CancellationToken::new(), script.clone(), memory, "flow-ai", 0).await;
+    assert_eq!(ran.outcome.status, RunStatus::Success, "{:?}", ran.outcome.error);
+    assert_eq!(script.calls.lock().unwrap()[0].session.as_deref(), Some("old"));
+    let saved = ran.memory.state.lock().unwrap()["ai-session:agent"].clone();
+    assert_eq!(saved["session"], "sess-1");
+    assert_eq!(saved["place"], "scratch", "saved with its owner, never the scratch folder's path");
+
+    // One kept before sessions had owners is nobody's: the node starts a new one, and keeps that.
+    let memory = Memory::default();
     memory.state.lock().unwrap().insert("ai-session:agent".into(), json!({"provider": "claude", "account": "", "session": "old"}));
     let script = Script::answering(vec![Ok("listo")]);
     let ran = run_scripted(spec, RunMode::Full, HashMap::new(), CancellationToken::new(), script.clone(), memory, "flow-ai", 0).await;
     assert_eq!(ran.outcome.status, RunStatus::Success, "{:?}", ran.outcome.error);
-    assert_eq!(script.calls.lock().unwrap()[0].session.as_deref(), Some("old"));
+    assert_eq!(script.calls.lock().unwrap()[0].session, None);
     assert_eq!(ran.memory.state.lock().unwrap()["ai-session:agent"]["session"], "sess-1");
+}
+
+/// A node on the default model and the automatic account is compared by what those resolve to: the
+/// conversation kept on one model or account is not resumed once the default names another.
+#[tokio::test]
+async fn a_kept_session_follows_the_resolved_model_and_account() {
+    let spec = flow(
+        vec![
+            node("start", "trigger.manual", json!({})),
+            node("agent", "ai.agent", json!({"engine": {"provider": "claude"}, "prompt": "Sigue", "session": "continue"})),
+        ],
+        vec![wire("start", 0, "agent", 0)],
+    );
+    let resolved = |model: &str, account: &str| EngineChoice { provider: "claude".into(), model: model.into(), account: account.into() };
+    let run = |kept: Option<Value>, engine: EngineChoice| {
+        let spec = spec.clone();
+        async move {
+            let memory = Memory::default();
+            if let Some(kept) = kept {
+                memory.state.lock().unwrap().insert("ai-session:agent".into(), kept);
+            }
+            let script = Script::answering(vec![Ok("listo")]);
+            *script.resolved.lock().unwrap() = Some(engine);
+            let ran = run_scripted(spec, RunMode::Full, HashMap::new(), CancellationToken::new(), script.clone(), memory, "flow-ai", 0).await;
+            assert_eq!(ran.outcome.status, RunStatus::Success, "{:?}", ran.outcome.error);
+            let asked = script.calls.lock().unwrap()[0].session.clone();
+            let saved = ran.memory.state.lock().unwrap()["ai-session:agent"].clone();
+            (asked, saved)
+        }
+    };
+    // Saved with what the defaults resolved to, not with the blanks the node holds.
+    let (_, saved) = run(None, resolved("claude-sonnet-5-5", "work")).await;
+    assert_eq!((saved["model"].as_str(), saved["account"].as_str()), (Some("claude-sonnet-5-5"), Some("work")));
+    let kept = json!({"provider": "claude", "account": "work", "model": "claude-sonnet-5-5", "agent": "", "project": "", "place": "scratch", "session": "old"});
+    assert_eq!(run(Some(kept.clone()), resolved("claude-sonnet-5-5", "work")).await.0.as_deref(), Some("old"));
+    assert_eq!(run(Some(kept.clone()), resolved("claude-opus-5-5", "work")).await.0, None, "the default model changed");
+    assert_eq!(run(Some(kept), resolved("claude-sonnet-5-5", "personal")).await.0, None, "the automatic account picked another");
 }
 
 #[tokio::test]

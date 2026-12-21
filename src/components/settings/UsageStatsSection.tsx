@@ -12,6 +12,7 @@ import { Select, type SelectOption } from "../common/Select";
 import { Segmented } from "../common/Segmented";
 import { ProviderGlyph } from "../ai/ProviderGlyph";
 import { SentBreakdownCard } from "./SentBreakdownCard";
+import { OutcomesCard } from "./OutcomesCard";
 
 /** The windows the picker offers, in hours. Mirrors nothing on the backend — it takes whatever it
  * is given and buckets accordingly — so the set is a product decision, not a constraint. */
@@ -212,6 +213,8 @@ export function UsageStatsSection() {
       )}
 
       <SentBreakdownCard hours={hours} />
+
+      <OutcomesCard hours={hours} />
 
       {stats?.since && (
         <p className="text-[11px] text-[var(--cf-text-muted)]">

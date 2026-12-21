@@ -335,6 +335,9 @@ export interface FlowBuilt {
 export interface FlowOutputShape {
   sample: Record<string, unknown> | null;
   closed: boolean;
+  /** Ports whose item is not the first output's — a knowledge search's «estado», the error port —
+   *  by port index (`flows::outputs::other_ports`). */
+  ports?: Record<string, { sample: Record<string, unknown> | null; closed: boolean }>;
 }
 
 /** Every node's output shape, by node id (`flows_output_shapes`). */

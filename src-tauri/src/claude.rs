@@ -283,6 +283,10 @@ const HOOK_TIMEOUT_SECS: u64 = 10;
 ///   2.1.339) and the default model. Only when one of them applies.
 /// - **Scope:** where CodeFlow answers the permission prompt, `cf scope` on the shell and the file
 ///   writers, so a call the user allowed in their own settings still reaches CodeFlow's confinement.
+/// - **No signature** ([`AiInvocation::unsigned`]): `attribution` with both texts empty, which hides
+///   «Generated with Claude Code» in a pull request and the «Co-Authored-By» trailer on a commit (the
+///   schema of 2.1.353 says so: "Empty string hides attribution"), and the older
+///   `includeCoAuthoredBy` off for a CLI from before it.
 fn run_settings(inv: &AiInvocation, scope_hook: Option<&str>) -> Option<String> {
     let mut settings = serde_json::Map::new();
     if inv.text_only {
@@ -298,6 +302,10 @@ fn run_settings(inv: &AiInvocation, scope_hook: Option<&str>) -> Option<String> 
         if !pre_tool_use.is_empty() {
             settings.insert("hooks".to_string(), serde_json::json!({ "PreToolUse": pre_tool_use }));
         }
+    }
+    if inv.unsigned {
+        settings.insert("attribution".to_string(), serde_json::json!({ "commit": "", "pr": "" }));
+        settings.insert("includeCoAuthoredBy".to_string(), serde_json::Value::Bool(false));
     }
     if !inv.disabled_plugins.is_empty() {
         let off: serde_json::Map<String, serde_json::Value> =
@@ -2064,6 +2072,22 @@ mod tests {
         assert!(args.iter().any(|a| a == "--add-dir=/tmp/refs"), "{args:?}");
         assert!(args.iter().any(|a| a == "--strict-mcp-config"), "{args:?}");
         assert_eq!(args.iter().filter(|a| *a == "--tools").count(), 1, "{args:?}");
+    }
+
+    /// With the signature off, the run's own settings hide Claude Code's attribution on commits and
+    /// pull requests — for this run alone, over whatever the user's settings say.
+    #[test]
+    fn an_unsigned_run_hides_claude_codes_attribution() {
+        for text_only in [false, true] {
+            let mut inv = AiInvocation::new("Abre un PR", "");
+            inv.unsigned = true;
+            inv.text_only = text_only;
+            let args = command_args(&ClaudeEngine.build_command("claude", &inv));
+            let at = args.iter().position(|a| a == "--settings").expect("run settings");
+            let settings: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&args[at + 1]).unwrap()).unwrap();
+            assert_eq!(settings["attribution"], serde_json::json!({"commit": "", "pr": ""}), "{settings}");
+            assert_eq!(settings["includeCoAuthoredBy"], false);
+        }
     }
 
     /// Plugins a chat keeps out are switched off for the run alone, and nothing else changes; an

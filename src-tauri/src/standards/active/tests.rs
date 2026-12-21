@@ -43,7 +43,7 @@ fn typescript_repo() -> crate::harness::candidate::Scratch {
     crate::harness::candidate::tests::repo(&[("package.json", r#"{"dependencies":{"typescript":"5"}}"#), ("src/orders.ts", "export const a = 1;\n")])
 }
 
-const ROOMY: Limits = Limits { window_tokens: 200_000, used_tokens: 10_000 };
+const ROOMY: Limits = Limits { window_tokens: 200_000, used_tokens: 10_000, reserve_tokens: 8_000 };
 
 #[test]
 fn universal_obligations_are_mandatory_without_any_embedder_and_operations_stay_conditional_until_seen() {
@@ -89,7 +89,7 @@ fn obligations_never_drop_silently_when_the_context_is_small_and_strict_mode_hol
     let mut inputs = inputs("active-test-3", repo.path());
     let mut profile = compile(&inputs, &turn(None, true));
     let total = profile.mandatory_ids().len();
-    let windows = (8_400..400_000).step_by(1_000).map(|window_tokens| Limits { window_tokens, used_tokens: 0 });
+    let windows = (8_400..400_000).step_by(1_000).map(|window_tokens| Limits { window_tokens, used_tokens: 0, reserve_tokens: 8_000 });
     let tiers: Vec<(i64, Rendered)> = windows.map(|limits| (limits.window_tokens, render(&profile, limits))).collect();
     let compact = tiers.iter().find(|(_, rendered)| rendered.tier == Tier::Compact).map(|(_, rendered)| rendered).expect("some window fits the obligations compactly but not the whole profile");
     assert_eq!(compact.coverage, Coverage::Complete);
@@ -97,7 +97,7 @@ fn obligations_never_drop_silently_when_the_context_is_small_and_strict_mode_hol
     let first_full = tiers.iter().position(|(_, rendered)| rendered.tier == Tier::Full).unwrap();
     let first_compact = tiers.iter().position(|(_, rendered)| rendered.tier == Tier::Compact).unwrap();
     assert!(first_compact < first_full, "a smaller window compacts before a larger one sends everything");
-    let tiny = Limits { window_tokens: 8_400, used_tokens: 0 };
+    let tiny = Limits { window_tokens: 8_400, used_tokens: 0, reserve_tokens: 8_000 };
     let partial = render(&profile, tiny);
     let Coverage::Incomplete { missing } = &partial.coverage else { panic!("{:?}", partial.coverage) };
     assert_eq!(partial.delivered.len() + missing.len(), total, "every obligation is delivered or named");
@@ -384,7 +384,7 @@ fn a_held_turn_leaves_no_way_to_change_the_files_on_any_engine() {
     let root_text = root.to_string_lossy().to_string();
     let inputs = inputs("active-test-held-engines", root);
     let mut profile = compile(&inputs, &turn(None, true));
-    let tiny = Limits { window_tokens: 8_400, used_tokens: 0 };
+    let tiny = Limits { window_tokens: 8_400, used_tokens: 0, reserve_tokens: 8_000 };
     let user_tools: Vec<String> = WRITE_TOOLS.iter().map(|tool| tool.to_string()).collect();
     let other_trees = vec![OTHER_TREE.to_string()];
     let providers = crate::flows::ai_host::CLI_PROVIDERS.iter().copied().chain([crate::custom::PROVIDER_ID, crate::local_agent::PROVIDER_ID]);
@@ -582,7 +582,7 @@ fn continuing_with_incomplete_coverage_is_a_recorded_decision_about_what_was_mis
     let complete = plan(&inputs, &turn(None, true), &mut profile, ROOMY);
     abandon(complete.pending);
     assert_eq!(decide_incomplete(&conn, conversation, true, PERSON), Err(COVERAGE_COMPLETE.to_string()));
-    let tiny = Limits { window_tokens: 8_400, used_tokens: 0 };
+    let tiny = Limits { window_tokens: 8_400, used_tokens: 0, reserve_tokens: 8_000 };
     let held = plan(&inputs, &turn(None, true), &mut profile, tiny);
     assert!(held.hold_writes);
     abandon(held.pending);
@@ -745,4 +745,35 @@ fn a_rule_the_library_refuses_is_named_in_the_profile_not_dropped() {
     assert!(text.contains(LIBRARY_LABEL), "{text}");
     assert!(text.contains("HDP-SEC-001") && text.contains("declared by both"), "{text}");
     assert!(text.contains("broken-unit.md"), "{text}");
+}
+
+/// The local agent's window decides its profile's room. Before, it was planned as a 32 000-token
+/// CLI's (`ai::context_window_for` knows no local model, on purpose): 12 000 characters of profile and
+/// 8 000 tokens kept for an answer, in a window of 8 192. Now its pane's window and its own reserve;
+/// an obligation that does not fit is named and writes are held, as on any small window.
+#[test]
+fn the_local_agent_plans_its_profile_in_its_own_window() {
+    let as_before = Limits { window_tokens: 32_000, used_tokens: 0, reserve_tokens: 8_000 };
+    assert_eq!(as_before.chars(), 12_000);
+    let local = Limits::local(8_192, 0);
+    assert_eq!((local.window_tokens, local.reserve_tokens), (8_192, 2_048));
+    assert_eq!(local.chars(), 3_072, "an eighth of the window, at three characters a token");
+    assert_eq!(Limits::for_turn(crate::local_agent::PROVIDER_ID, "qwen2.5-coder:7b", "c", None), Limits::local(8_192, 0), "no pane setting: 8 192");
+    assert_eq!(Limits::local(32_768, 0).chars(), 12_288);
+    // The CLIs keep theirs.
+    assert_eq!(Limits::for_turn("claude", "claude-sonnet-4-6", "c", None).reserve_tokens, 8_000);
+    let repo = typescript_repo();
+    let mut inputs = inputs("active-local-window", repo.path());
+    let mut profile = compile(&inputs, &turn(None, true));
+    let total = profile.mandatory_ids().len();
+    let rendered = render(&profile, local);
+    assert!(rendered.text.chars().count() <= local.chars() + INCOMPLETE_NOTE.len() + 400 || rendered.coverage != Coverage::Complete, "{} chars", rendered.text.chars().count());
+    match &rendered.coverage {
+        Coverage::Complete => assert_eq!(rendered.delivered.len(), total),
+        Coverage::Incomplete { missing } => {
+            assert_eq!(rendered.delivered.len() + missing.len(), total, "every obligation delivered or named");
+            assert!(plan(&inputs, &turn(None, true), &mut profile, local).hold_writes, "and strict mode holds the writes");
+        }
+    }
+    let _ = &mut inputs;
 }

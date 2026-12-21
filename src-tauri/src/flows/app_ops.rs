@@ -607,8 +607,31 @@ async fn knowledge_search(host: &AppHost, args: &Value) -> Result<Value, String>
     }
     .ok_or_else(|| "That repository has no knowledge index".to_string())?;
     let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(8).clamp(1, 50) as usize;
-    let found = crate::knowledge::search(&scope, &arg(args, "query"), limit).await?;
-    serde_json::to_value(found).map_err(|e| e.to_string())
+    let answer = crate::knowledge::search_answer(&scope, &arg(args, "query"), limit).await?;
+    // The passages alone, as every caller before `withStatus` reads them; with it, the search's
+    // state beside them.
+    if args.get("withStatus").and_then(Value::as_bool) != Some(true) {
+        return serde_json::to_value(&answer.found).map_err(|e| e.to_string());
+    }
+    Ok(json!({ "passages": answer.found, "status": search_status(&answer) }))
+}
+
+/// What a flow needs to tell an empty answer from an incomplete search, as three independent facts:
+/// how many passages came back; whether every source was indexed when it answered (`complete`,
+/// with the ones that were not in `partial`); and whether the semantic retriever took part, and if
+/// not why (`noModel` — none configured, a lexical search that is complete as it is —
+/// `modelUnavailable`, `indexing`, `noVectors`, `failed`). Names of sources and states only: never
+/// a passage, so it may go wherever the passages may.
+pub(crate) fn search_status(answer: &crate::knowledge::Answer) -> Value {
+    let semantic_reason = answer.embedding_fallback.map(|reason| serde_json::to_value(reason).unwrap_or(Value::Null));
+    json!({
+        "results": answer.found.len(),
+        "complete": answer.partial.is_empty(),
+        "partial": answer.partial,
+        "semantic": answer.embedding_fallback.is_none() && answer.embedding_model.is_some(),
+        "semanticReason": semantic_reason,
+        "semanticIndexing": answer.embedding_indexing,
+    })
 }
 
 /// «Memoria»: `memory.recall` lists the approved memories for the project (or the workspace, or the
@@ -622,6 +645,8 @@ fn memory_op(host: &AppHost, op: &str, args: &Value) -> Result<Value, String> {
     let conn = state.0.lock().map_err(|e| e.to_string())?;
     if op == "memory.recall" {
         let found = crate::ai_memory::relevant(&conn, workspace.as_deref(), project.as_ref().map(|p| p.id.as_str()), &arg(args, "topic"), true, 12_000).map_err(|e| e.to_string())?;
+        // An explicit read: the flow asked for them.
+        let _ = crate::ai_memory::mark_used(&conn, &crate::ai_memory::ids(&found));
         return serde_json::to_value(found).map_err(|e| e.to_string());
     }
     let fact = arg(args, "fact");
@@ -1116,6 +1141,20 @@ async fn whisper_transcribe(host: &AppHost, args: &Value, cancel: CancellationTo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The search's state, as a flow's status port reads it: three independent facts, never a
+    /// passage. A words-only search with no model configured is complete.
+    #[test]
+    fn the_search_status_keeps_count_coverage_and_semantics_apart() {
+        use crate::knowledge::{Answer, EmbeddingFallback};
+        let lexical = Answer { embedding_fallback: Some(EmbeddingFallback::NoModel), ..Default::default() };
+        assert_eq!(search_status(&lexical), json!({"results": 0, "complete": true, "partial": [], "semantic": false, "semanticReason": "noModel", "semanticIndexing": false}));
+        let partial = Answer { embedding_model: Some("m".into()), embedding_indexing: true, partial: vec!["Docs".into()], ..Default::default() };
+        assert_eq!(search_status(&partial), json!({"results": 0, "complete": false, "partial": ["Docs"], "semantic": true, "semanticReason": null, "semanticIndexing": true}));
+        let failed = Answer { embedding_model: Some("m".into()), embedding_fallback: Some(EmbeddingFallback::Failed), ..Default::default() };
+        assert_eq!(search_status(&failed)["semanticReason"], "failed");
+        assert_eq!(search_status(&failed)["semantic"], false);
+    }
 
     fn finding(file: Option<&str>, lines: Option<&str>) -> crate::review_memory::MemoryFinding {
         serde_json::from_value(json!({

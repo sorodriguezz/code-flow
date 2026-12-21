@@ -54,6 +54,29 @@ pub struct Ledger {
     pub said: Vec<(&'static str, usize, bool)>,
     /// What the turn's compiler decided, piece by piece (`context::compiler`).
     pub manifest: Option<crate::context::compiler::Manifest>,
+    /// The approved memories this turn's message carries — only those whose block went
+    /// (`Manifest::sent_refs`). Counted as used when the run takes the ledger: once, at dispatch.
+    pub memories: Vec<String>,
+}
+
+impl Ledger {
+    /// What the turn delivers of memories: the compiled block's, when it went, and any that rode the
+    /// message outside the compiler (`direct`).
+    pub fn memories_of(manifest: Option<&crate::context::compiler::Manifest>, direct: Vec<String>) -> Vec<String> {
+        let mut ids = manifest.map(|m| m.sent_refs("memories")).unwrap_or_default();
+        ids.extend(direct);
+        ids
+    }
+}
+
+/// Counts the uses of what `ledger` delivers (`ai_memory::mark_used`) and says how many. Called
+/// where the run takes the ledger, which it does once: a retry, a vote or a sub-agent inside the
+/// same turn finds none, and a turn cancelled before it was handed over never gets here.
+pub fn count_memory_uses(conn: &Connection, ledger: &Ledger) -> usize {
+    if ledger.memories.is_empty() {
+        return 0;
+    }
+    crate::ai_memory::mark_used(conn, &ledger.memories).unwrap_or(0)
 }
 
 tokio::task_local! {
@@ -91,6 +114,8 @@ pub struct Sent {
     /// Every piece the turn offered and what was decided about it — for a chat turn.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub manifest: Option<crate::context::compiler::Manifest>,
+    /// Approved memories this turn delivered and counted as used — sent, which is not "applied".
+    pub memory_uses: usize,
 }
 
 /// How much of a turn's text is kept for reading back. A turn is a question and its context, not a
@@ -206,6 +231,8 @@ fn text_of(parts: &Parts<'_>) -> (String, bool) {
 
 /// Files one run: its daily totals always, and — for a chat's turn — the turn itself.
 pub fn record(parts: &Parts<'_>, ledger: Option<&Ledger>) {
+    // The database only when there is something to count: most turns deliver no memory.
+    let memory_uses = ledger.filter(|ledger| !ledger.memories.is_empty()).and_then(|ledger| crate::ai_usage::with_conn(|conn| count_memory_uses(conn, ledger))).unwrap_or(0);
     let blocks = blocks(parts, ledger);
     if blocks.is_empty() {
         return;
@@ -225,6 +252,7 @@ pub fn record(parts: &Parts<'_>, ledger: Option<&Ledger>) {
         text,
         truncated,
         manifest: ledger.manifest.clone(),
+        memory_uses,
     };
     if let Ok(mut all) = remembered().lock() {
         if all.len() >= KEEP && !all.contains_key(&ledger.conversation) {
@@ -365,7 +393,7 @@ mod tests {
         let data = "x".repeat(100);
         // 10 typed, 30 of rules, 15 of something cited.
         let ask = "q".repeat(55);
-        let ledger = Ledger { conversation: "c".into(), asked_chars: 10, said: vec![("rules", 30, true), ("memories", 500, false)], manifest: None };
+        let ledger = Ledger { conversation: "c".into(), asked_chars: 10, said: vec![("rules", 30, true), ("memories", 500, false)], manifest: None, memories: vec![] };
         let blocks = blocks(&parts(&contexts, &data, &ask), Some(&ledger));
         assert_eq!(size(&blocks, "system"), 8);
         assert_eq!(size(&blocks, "context"), 100);
@@ -382,7 +410,7 @@ mod tests {
         let contexts = vec![("Conventions".to_string(), "x".repeat(100))];
         // The contexts and, after them, a 5,000-character message; the ask is a pointer to it.
         let data = "x".repeat(100 + 5_000);
-        let ledger = Ledger { conversation: "c".into(), asked_chars: 4_900, said: vec![("rules", 100, true)], manifest: None };
+        let ledger = Ledger { conversation: "c".into(), asked_chars: 4_900, said: vec![("rules", 100, true)], manifest: None, memories: vec![] };
         let mut long = parts(&contexts, &data, "read the input");
         long.message_in_data = true;
         let blocks = blocks(&long, Some(&ledger));
@@ -420,7 +448,7 @@ mod tests {
 
     #[test]
     fn the_last_turn_of_a_conversation_is_the_one_read_back() {
-        let ledger = Ledger { conversation: "ai-sent-test".into(), asked_chars: 5, said: vec![], manifest: None };
+        let ledger = Ledger { conversation: "ai-sent-test".into(), asked_chars: 5, said: vec![], manifest: None, memories: vec![] };
         record(&parts(&[], "", "hello"), Some(&ledger));
         record(&parts(&[], "", "again, longer"), Some(&ledger));
         let sent = last("ai-sent-test").unwrap();

@@ -2127,7 +2127,9 @@ pub async fn chat_send(
     use crate::context::compiler::{Origin, Permission, Piece, Scope, Tier};
     let mut compiler = crate::context::compiler::Compiler::new(
         config.provider != crate::local_agent::PROVIDER_ID,
-        crate::context::compiler::Budget::for_model(&config.model),
+        crate::context::compiler::Budget::for_engine(&config.provider, &config.model, || {
+            db.0.lock().ok().and_then(|conn| crate::hybrid::config::read(&conn).ok()).and_then(|settings| settings.ctx)
+        }),
     );
     // The question's judgement (`context::need`), for a workspace chat: what goes with it, and — for
     // the in-process agent, which reads it inside the run — whether passages do.
@@ -2347,7 +2349,7 @@ pub async fn chat_send(
             let cloud = config.provider != crate::local_agent::PROVIDER_ID;
             if let Ok(found) = crate::ai_memory::relevant_with(&conn, Some(&conversation.workspace_id), None, &asked, cloud, 3_000, push.memories()) {
                 if let Some((note, sources)) = crate::ai_memory::note(&found) {
-                    compiler.add(Piece::new("memories", Origin::Memory, Tier::Relevant, note).said(Scope::Workspace).sources(sources));
+                    compiler.add(Piece::new("memories", Origin::Memory, Tier::Relevant, note).said(Scope::Workspace).sources(sources).refs(crate::ai_memory::ids(&found)));
                 }
             }
             if let Ok(catalog) = crate::ai_memory::tools::catalog(&conn, Some(&conversation.workspace_id), None, cloud) {
@@ -2386,7 +2388,7 @@ pub async fn chat_send(
             let cloud = config.provider != crate::local_agent::PROVIDER_ID;
             if let Ok(found) = crate::ai_memory::relevant(&conn, Some(&conversation.workspace_id), Some(&project.id), &asked, cloud, 3_000) {
                 if let Some((note, sources)) = crate::ai_memory::note(&found) {
-                    compiler.add(Piece::new("memories", Origin::Memory, Tier::Relevant, note).said(Scope::Project).sources(sources));
+                    compiler.add(Piece::new("memories", Origin::Memory, Tier::Relevant, note).said(Scope::Project).sources(sources).refs(crate::ai_memory::ids(&found)));
                 }
             }
             if let Ok(catalog) = crate::ai_memory::tools::catalog(&conn, Some(&conversation.workspace_id), Some(&project.id), cloud) {
@@ -2418,7 +2420,7 @@ pub async fn chat_send(
             tokio::task::spawn_blocking(move || {
                 let turn = crate::standards::active::Turn { question: &question, active_path: active_path.as_deref(), model: &model, provider: &provider, account: &account, resumed: resumed.as_deref(), writes };
                 let mut profile = crate::standards::active::compile(&inputs, &turn);
-                let limits = crate::standards::active::Limits::for_turn(&model, &inputs.conversation_id, resumed.as_deref());
+                let limits = crate::standards::active::Limits::for_turn(&provider, &model, &inputs.conversation_id, resumed.as_deref());
                 crate::standards::active::plan(&inputs, &turn, &mut profile, limits)
             })
             .await
@@ -2448,7 +2450,10 @@ pub async fn chat_send(
     let protected_hdp = if is_cli_command {
         String::new()
     } else if local_hdp {
-        format!("{hdp_profile}{hdp_note}")
+        // It rides the local agent's system prompt, outside the block: the block gets what it leaves.
+        let protected = format!("{hdp_profile}{hdp_note}");
+        compiler.reserve(protected.chars().count());
+        protected
     } else {
         compiler.add(Piece::new("hdp_profile", Origin::Hdp, Tier::Mandatory, hdp_profile.clone()));
         compiler.add(Piece::new("hdp_guidance", Origin::Hdp, Tier::Essential, hdp_note.clone()));
@@ -2527,7 +2532,8 @@ pub async fn chat_send(
         },
     );
     // What this turn carries besides the question, for «Ver lo enviado» (`ai_sent`).
-    let ledger = crate::ai_sent::Ledger { conversation: conversation_id.clone(), asked_chars: asked.chars().count(), said: said.tally(), manifest };
+    let memories = crate::ai_sent::Ledger::memories_of(manifest.as_ref(), Vec::new());
+    let ledger = crate::ai_sent::Ledger { conversation: conversation_id.clone(), asked_chars: asked.chars().count(), said: said.tally(), manifest, memories };
     let (result, mut trace) = ai_runs::scoped_with_trace(app, run_id, crate::context::need::within(judgement, crate::standards::selection::within(protected_hdp, async {
         // The token was made before the run began: from here its `app_run` steps land in this turn's log.
         if let Some((_, grant)) = &ws_knowledge {

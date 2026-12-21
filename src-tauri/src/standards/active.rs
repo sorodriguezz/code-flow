@@ -26,6 +26,8 @@ const MAX_SYMBOLS: usize = 64;
 const MAX_CACHED_PROFILES: usize = 64;
 const MAX_HELD: usize = 1024;
 const DEFAULT_WINDOW_TOKENS: i64 = 32_000;
+/// The local agent's window when its pane sets none (as `context::compiler::Budget::for_engine`).
+const LOCAL_DEFAULT_CTX: u32 = 8_192;
 const OUTPUT_RESERVE_TOKENS: i64 = 8_000;
 const HDP_SHARE_NUMERATOR: i64 = 1;
 const HDP_SHARE_DENOMINATOR: i64 = 8;
@@ -253,7 +255,7 @@ pub fn plan_for_root(conversation: &str, root: &str, turn: &Turn) -> Option<Plan
     let project = crate::harness::evidence::project_for(root)?;
     let inputs = crate::ai_usage::with_conn(|conn| Inputs::load(conn, &project.workspace_id, conversation, &project, Some(root))).flatten()?;
     let mut profile = compile(&inputs, turn);
-    let limits = Limits::for_turn(turn.model, conversation, turn.resumed);
+    let limits = Limits::for_turn(turn.provider, turn.model, conversation, turn.resumed);
     Some(plan(&inputs, turn, &mut profile, limits))
 }
 
@@ -535,18 +537,35 @@ fn build(inputs: &Inputs, evidence: Evidence, evidence_hash: String, symbols: Ve
 pub struct Limits {
     pub window_tokens: i64,
     pub used_tokens: i64,
+    /// What the answer is kept: [`OUTPUT_RESERVE_TOKENS`] for the CLIs, the local agent's own reserve
+    /// for it (`hybrid::budget::budget_for`).
+    pub reserve_tokens: i64,
 }
 
 impl Limits {
-    pub fn for_turn(model: &str, conversation: &str, resumed: Option<&str>) -> Self {
-        let window_tokens = crate::ai::context_window_for(model).unwrap_or(DEFAULT_WINDOW_TOKENS);
+    /// `provider`: the local agent runs with the window its pane sets (8 192 tokens unless changed),
+    /// which no model name tells (`ai::context_window_for` answers `None` for it on purpose) — so it
+    /// was planned as a 32 000-token CLI: 12 000 characters of profile and 8 000 tokens kept for an
+    /// answer, in a window of 8 192.
+    pub fn for_turn(provider: &str, model: &str, conversation: &str, resumed: Option<&str>) -> Self {
         let used_tokens = resumed.and_then(|session| crate::context::said::last_context(conversation, session)).unwrap_or_default();
-        Self { window_tokens, used_tokens }
+        if provider == crate::local_agent::PROVIDER_ID {
+            let ctx = crate::ai_usage::with_conn(|conn| crate::hybrid::config::read(conn).ok().and_then(|s| s.ctx)).flatten();
+            return Self::local(ctx.unwrap_or(LOCAL_DEFAULT_CTX), used_tokens);
+        }
+        let window_tokens = crate::ai::context_window_for(model).unwrap_or(DEFAULT_WINDOW_TOKENS);
+        Self { window_tokens, used_tokens, reserve_tokens: OUTPUT_RESERVE_TOKENS }
+    }
+
+    /// The local agent's, with a window of `ctx` tokens.
+    pub fn local(ctx: u32, used_tokens: i64) -> Self {
+        let budget = crate::hybrid::budget::budget_for(ctx);
+        Self { window_tokens: i64::from(ctx), used_tokens, reserve_tokens: i64::from(budget.output) }
     }
 
     pub fn chars(&self) -> usize {
         let share = self.window_tokens * HDP_SHARE_NUMERATOR / HDP_SHARE_DENOMINATOR;
-        let free = self.window_tokens - self.used_tokens - OUTPUT_RESERVE_TOKENS;
+        let free = self.window_tokens - self.used_tokens - self.reserve_tokens;
         let tokens = share.min(free).max(0);
         (tokens * CHARS_PER_TOKEN) as usize
     }

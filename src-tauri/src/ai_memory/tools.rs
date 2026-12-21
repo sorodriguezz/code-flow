@@ -39,7 +39,7 @@ pub fn schemas(acts: bool) -> Vec<Value> {
                 "id": {"type": "string", "description": "Required except for create; use memory_list."},
                 "title": {"type": "string"}, "body": {"type": "string"},
                 "kind": {"type": "string", "enum": ["preference", "convention", "decision", "fact"]},
-                "scope": {"type": "string", "enum": ["project", "workspace", "global"]},
+                "scope": {"type": "string", "enum": ["project", "workspace", "global", "task"], "description": "task: only in a run that belongs to an agent task; the memory holds for that task alone."},
                 "workspaces": {"type": "array", "items": {"type": "string"}, "description": "With set_workspaces: the workspaces (names or ids) a global or workspace memory should hold in — one or several, not all; empty makes it global. Only when the user asks."},
                 "group": {"type": "string", "description": "With set_group: the group of workspaces (e.g. Trabajo, Personal) a global or workspace memory should hold in — every workspace in that group, later ones included. With set_workspace_group: the group to put this chat's workspace in (or the one named in workspace); empty takes it out of any. Only when the user asks."},
                 "workspace": {"type": "string", "description": "With set_workspace_group: the workspace (name or id) to put in the group; defaults to this chat's."}
@@ -50,33 +50,54 @@ pub fn schemas(acts: bool) -> Vec<Value> {
     out
 }
 
-fn visible(m: &Memory, workspace: Option<&str>, group: Option<&str>, project: Option<&str>, cloud: bool) -> bool {
+/// Whether a model asking from `workspace`/`project` — within the task `task`, when its run has one
+/// (`ai_memory::current_task`) — may see `m`. A task's memory needs that task, still of this project:
+/// without one none is shown, rather than every task's of the project (`ai_memory::IN_SCOPE`).
+fn visible(conn: &Connection, m: &Memory, workspace: Option<&str>, group: Option<&str>, project: Option<&str>, task: Option<&str>, cloud: bool) -> bool {
     (!cloud || !m.local_only) && match m.scope.as_str() {
         "global" => true,
         "workspace" => workspace.is_some() && (m.workspace_id.as_deref() == workspace || m.also_in.iter().any(|w| Some(w.as_str()) == workspace)),
         GROUP_SCOPE => group.is_some() && m.group_name.as_deref() == group,
-        "project" | "task" => project.is_some() && m.project_id.as_deref() == project,
+        "project" => project.is_some() && m.project_id.as_deref() == project,
+        "task" => match (task, project) {
+            (Some(task), Some(project)) => {
+                m.project_id.as_deref() == Some(project) && m.task_ref.as_deref() == Some(task) && task_is_of(conn, task, project)
+            }
+            _ => false,
+        },
         _ => false,
     }
 }
 
-fn rows(conn: &Connection, workspace: Option<&str>, project: Option<&str>, cloud: bool) -> rusqlite::Result<Vec<Memory>> {
+/// Whether the agent task `task` still exists and is of `project` — asked on every read.
+fn task_is_of(conn: &Connection, task: &str, project: &str) -> bool {
+    conn.query_row("SELECT 1 FROM agent_tasks WHERE id = ?1 AND project_id = ?2", params![task, project], |_| Ok(())).is_ok()
+}
+
+fn rows(conn: &Connection, workspace: Option<&str>, project: Option<&str>, task: Option<&str>, cloud: bool) -> rusqlite::Result<Vec<Memory>> {
     // Filtering precedes pagination, so other scopes and private entries cannot crowd out a page.
     let mut stmt = conn.prepare(&format!("{} WHERE (m.scope = 'global'
         OR (m.scope = 'workspace' AND ?1 IS NOT NULL AND (m.workspace_id = ?1
             OR EXISTS (SELECT 1 FROM ai_memory_workspaces w WHERE w.memory_id = m.id AND w.workspace_id = ?1)))
         OR (m.scope = 'group' AND ?1 IS NOT NULL AND m.group_name = (SELECT g.memory_group FROM workspaces g WHERE g.id = ?1))
-        OR (m.scope IN ('project', 'task') AND ?2 IS NOT NULL AND m.project_id = ?2))
+        OR (m.scope = 'project' AND ?2 IS NOT NULL AND m.project_id = ?2)
+        OR (m.scope = 'task' AND ?2 IS NOT NULL AND ?4 IS NOT NULL AND m.project_id = ?2 AND m.task_ref = ?4
+            AND EXISTS (SELECT 1 FROM agent_tasks t WHERE t.id = ?4 AND t.project_id = ?2)))
         AND (?3 = 0 OR m.local_only = 0) ORDER BY m.updated_at DESC, m.id", select_sql()))?;
-    let found = stmt.query_map(params![workspace, project, cloud], row_to_memory)?.collect();
+    let found = stmt.query_map(params![workspace, project, cloud, task], row_to_memory)?.collect();
     found
 }
 
 /// A bounded catalog on every chat turn (deduplicated by `said`). Its digest includes all approved
 /// text, even bodies too large for the prompt. Empty is a real update after the last deletion.
 pub fn catalog(conn: &Connection, workspace: Option<&str>, project: Option<&str>, cloud: bool) -> rusqlite::Result<String> {
+    catalog_in_task(conn, workspace, project, None, cloud)
+}
+
+/// [`catalog`] within the task `task`: its memories are listed too.
+pub fn catalog_in_task(conn: &Connection, workspace: Option<&str>, project: Option<&str>, task: Option<&str>, cloud: bool) -> rusqlite::Result<String> {
     use std::hash::{Hash, Hasher};
-    let all: Vec<_> = rows(conn, workspace, project, cloud)?.into_iter()
+    let all: Vec<_> = rows(conn, workspace, project, task, cloud)?.into_iter()
         .filter(|m| m.status == "approved" && m.expires_at.is_none_or(|at| at >= now())).collect();
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     for m in &all {
@@ -88,13 +109,22 @@ pub fn catalog(conn: &Connection, workspace: Option<&str>, project: Option<&str>
 }
 
 /// The database part is pure with respect to the app, so scope and authorization are testable.
+/// Outside any task; the app calls [`run_in_task`].
+#[cfg(test)]
 pub fn run(conn: &Connection, workspace: Option<&str>, project: Option<&str>, cloud: bool, acts: bool, name: &str, args: &Value) -> Result<String, String> {
+    run_in_task(conn, workspace, project, None, cloud, acts, name, args)
+}
+
+/// [`run`] for a run within the task `task` ([`crate::ai_memory::task_of`]): it lists and reads that
+/// task's memories, and may write one for it (`scope: "task"`) — nothing of another task.
+#[allow(clippy::too_many_arguments)]
+pub fn run_in_task(conn: &Connection, workspace: Option<&str>, project: Option<&str>, task: Option<&str>, cloud: bool, acts: bool, name: &str, args: &Value) -> Result<String, String> {
     if !is_tool(name) { return Err("unknown memory tool".into()); }
     let text = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or_default().trim().to_string();
     let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0).min(usize::MAX as u64) as usize;
     if name == "memory_list" {
         let query = text("query").to_lowercase();
-        let all: Vec<_> = rows(conn, workspace, project, cloud).map_err(|e| e.to_string())?.into_iter()
+        let all: Vec<_> = rows(conn, workspace, project, task, cloud).map_err(|e| e.to_string())?.into_iter()
             .filter(|m| query.is_empty() || format!("{} {}", m.title, m.body).to_lowercase().contains(&query)).collect();
         let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(50).clamp(1, 100) as usize;
         let page: Vec<_> = all.iter().skip(offset).take(limit).map(|m| json!({
@@ -121,6 +151,9 @@ pub fn run(conn: &Connection, workspace: Option<&str>, project: Option<&str>, cl
             "" if project.is_some() => Scope::Project,
             "" => Scope::Workspace,
             "project" if project.is_some() => Scope::Project,
+            // The run's own task, and only while it is still of this run's project: a run is never
+            // trusted to name a task, and a task id alone grants nothing.
+            "task" if task.zip(project).is_some_and(|(task, project)| task_is_of(conn, task, project)) => Scope::Task,
             "workspace" => Scope::Workspace,
             "global" if requested => Scope::Global,
             _ => return Err("scope unavailable or requires an explicit user request".into()),
@@ -129,6 +162,7 @@ pub fn run(conn: &Connection, workspace: Option<&str>, project: Option<&str>, cl
             return Err("this run belongs to no workspace".into());
         }
         let input = NewMemory { scope: Some(scope), workspace_id: workspace.map(str::to_string), project_id: project.map(str::to_string),
+            task_ref: (scope == Scope::Task).then(|| task.map(str::to_string)).flatten(),
             kind: Some(kind.unwrap_or(Kind::Fact)), title: text("title"), body: text("body"),
             // The model wrote it either way; asked by the user, it is approved and theirs to own.
             source: Some("agent".into()), on_request: requested, approved: requested, ..Default::default() };
@@ -157,7 +191,7 @@ pub fn run(conn: &Connection, workspace: Option<&str>, project: Option<&str>, cl
         Some(workspace) => group_of_workspace(conn, workspace).map_err(|e| e.to_string())?,
         None => None,
     };
-    let m = get(conn, &id).map_err(|e| e.to_string())?.filter(|m| visible(m, workspace, group.as_deref(), project, cloud)).ok_or("memory not found in this scope")?;
+    let m = get(conn, &id).map_err(|e| e.to_string())?.filter(|m| visible(conn, m, workspace, group.as_deref(), project, task, cloud)).ok_or("memory not found in this scope")?;
     if name == "read_memory" {
         let content = if m.body.is_empty() { &m.title } else { &m.body };
         let total = content.chars().count();
@@ -203,15 +237,20 @@ fn workspace_named(conn: &Connection, wanted: &str) -> Result<String, String> {
 }
 
 pub async fn call(root: &str, cloud: bool, acts: bool, name: &str, args: &Value) -> Result<String, String> {
+    call_in_task(root, None, cloud, acts, name, args).await
+}
+
+/// [`call`] for a run within the task `task`.
+pub async fn call_in_task(root: &str, task: Option<&str>, cloud: bool, acts: bool, name: &str, args: &Value) -> Result<String, String> {
     if name == WRITE && !acts { return Err("manage_memory is not available to a read-only run".into()); }
-    let (root, name, args) = (root.to_string(), name.to_string(), args.clone());
+    let (root, name, args, task) = (root.to_string(), name.to_string(), args.clone(), task.map(str::to_string));
     tokio::task::spawn_blocking(move || {
         let result = crate::ai_usage::with_conn(|conn| {
             let (project, workspace) = crate::knowledge::owning_project(conn, &root)
                 .map(|p| (Some(p.id), Some(p.workspace_id)))
                 .or_else(|| crate::workspace_chat::workspace_of_dir(conn, &root).map(|ws| (None, Some(ws))))
                 .ok_or("this run belongs to no workspace")?;
-            run(conn, workspace.as_deref(), project.as_deref(), cloud, acts, &name, &args)
+            run_in_task(conn, workspace.as_deref(), project.as_deref(), task.as_deref(), cloud, acts, &name, &args)
         }).unwrap_or_else(|| Err("Memories are not available here".into()));
         if name == WRITE && result.is_ok() { notify_changed(); }
         result

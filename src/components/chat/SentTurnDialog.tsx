@@ -214,6 +214,9 @@ export function SentTurnDialog({ conversationId, onClose }: { conversationId: st
                 {turn.manifest.overBudget && (
                   <p className="mt-1 text-[11px] leading-relaxed text-[var(--cf-text-muted)]">{t("chat.sent.manifest.overBudget")}</p>
                 )}
+                {(turn.memoryUses ?? 0) > 0 && (
+                  <p className="mt-1 text-[11px] leading-relaxed text-[var(--cf-text-muted)]">{t("chat.sent.manifest.memoryUses", { count: String(turn.memoryUses) })}</p>
+                )}
                 <table className="mt-2 w-full border-collapse text-[11.5px]">
                   <thead>
                     <tr className="text-left text-[10.5px] text-[var(--cf-text-muted)]">

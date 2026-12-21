@@ -97,6 +97,22 @@ pub fn ai_sent_stats(db: State<Db>, days: i64) -> Result<Vec<crate::ai_sent::Tot
     crate::ai_sent::summary(&conn, days).map_err(|e| e.to_string())
 }
 
+/// How the work of the last `days` days ended, by kind, by CodeFlow's checks (`harness::outcomes`).
+/// A verdict still on record is held against the files as they are now (git, off the database and
+/// off the main thread): one about code that changed since is reported stale.
+#[tauri::command]
+pub async fn ai_outcomes_report(db: State<'_, Db>, days: i64) -> Result<Vec<crate::harness::outcomes::Row>, String> {
+    use crate::harness::outcomes;
+    let since = chrono::Utc::now().timestamp_millis() - days.clamp(1, 90) * 86_400_000;
+    let roots = {
+        let conn = db.0.lock().map_err(|e| e.to_string())?;
+        outcomes::roots_to_confirm(&conn, since).map_err(|e| e.to_string())?
+    };
+    let now = tokio::task::spawn_blocking(move || outcomes::digests_now(&roots)).await.map_err(|e| e.to_string())?;
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    outcomes::report(&conn, since, &now).map_err(|e| e.to_string())
+}
+
 /// The last turn a conversation sent to its engine since the app started — every block with its
 /// size, and the text as it went: the chat's «Ver lo enviado». `None` when no turn has run yet.
 #[tauri::command]

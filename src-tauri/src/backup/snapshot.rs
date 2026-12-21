@@ -191,6 +191,12 @@ pub const TABLES: &[&str] = &[
     // History, activity and agent work. Last because every one of them hangs off a project or a
     // workspace, and `agent_chain_steps` and `agent_chain_repos` hang off `agent_chains` in turn.
     "activity_log",
+    // How the checked turns of those conversations ended (`harness::outcomes`): states and digests,
+    // no text. Kept with them, because the report counts a task as run from `activity_log` — restored
+    // without its verdicts, every restored task would read "ran without evidence". A verdict about
+    // files this machine does not have (another checkout, a removed worktree) is not trusted for
+    // that: the report holds each one against the files as they are now and calls it stale.
+    "turn_outcomes",
     "job_history",
     // What the engines spent. No foreign key of its own, so its position here is only about
     // reading order: it belongs with the history of the work that spent it.
@@ -591,6 +597,8 @@ pub const GROUPS: &[Group] = &[
             "workspace_activity",
             "job_history",
             "ai_usage",
+            // The verdicts of these conversations' checked turns: they travel, or stay, together.
+            "turn_outcomes",
         ],
     },
     Group { key: "reviews", tables: &["review_runs", "quality_runs", "quality_findings"] },

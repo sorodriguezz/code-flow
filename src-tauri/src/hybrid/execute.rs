@@ -459,6 +459,8 @@ fn memory_block<R: Runtime>(job: &Job<'_, R>, item: &HybridItem) -> String {
     let project_id = project.map(|p| p.id).unwrap_or_else(|| repo.project_id.clone());
     let question = format!("{}\n{}\n{}", item.title, item.file, item.instruction);
     let found = crate::ai_memory::relevant(&conn, workspace.as_deref(), Some(&project_id), &question, false, MEMORY_CHARS).unwrap_or_default();
+    // This prompt goes to the model as built: building it is delivering it.
+    let _ = crate::ai_memory::mark_used(&conn, &crate::ai_memory::ids(&found));
     crate::ai_memory::note(&found).map(|(note, _)| note).unwrap_or_default()
 }
 

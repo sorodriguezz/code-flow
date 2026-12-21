@@ -52,6 +52,14 @@ pub use tools::{Grants, Reach};
 /// The provider id, in `engine_for`, the `ai_provider` setting and the frontend's catalogue.
 pub const PROVIDER_ID: &str = "codeflow";
 
+/// What the agent's window holds before the request: the tool schemas of a run with every grant and
+/// its own instructions, estimated as `budget::estimate_tokens` does (high on purpose), with room to
+/// spare. `the_whole_window_is_accounted_for_from_4k_to_200k` fails when the real ones outgrow it.
+/// The compiled block is budgeted from what is left (`context::compiler::Budget::for_engine`).
+pub const FIXED_TOKENS: u32 = 4_000;
+/// The user's own words and the cut's notice, kept out of the compiled block's share.
+pub const REQUEST_TOKENS: u32 = 512;
+
 /// Tool turns before the model must answer in words.
 const MAX_STEPS: usize = 30;
 
@@ -640,7 +648,13 @@ fn memories_for(root: &str, question: &str, budget_chars: usize, already: &str, 
         let found = crate::ai_memory::relevant_with(conn, workspace.as_deref(), project.as_ref().map(|p| p.id.as_str()), question, false, budget_chars, bar)
             .unwrap_or_default();
         let Some((note, _)) = crate::ai_memory::note(&found) else { return (String::new(), 0) };
-        (if carries_note(already, &note) { String::new() } else { note }, found.len())
+        if carries_note(already, &note) {
+            // The message brought them, and the turn that put them there counted them.
+            return (String::new(), found.len());
+        }
+        // In process, the prompt built is the prompt sent: one use each.
+        let _ = crate::ai_memory::mark_used(conn, &crate::ai_memory::ids(&found));
+        (note, found.len())
     })
     .unwrap_or_default()
 }
@@ -678,7 +692,7 @@ async fn text(session: &Session, inv: &AiInvocation<'_>, ctx: &Option<RunCtx>, c
     if !memories.is_empty() {
         log(ctx, json!({ "event": "note", "text": "approved memories attached" }));
     }
-    let (mut user, mut dropped) = fit_user(&asked, session.budget.input, budget::estimate_tokens(&system));
+    let (mut user, mut dropped) = fit_user_parts(inv.prompt, inv.stdin_content, session.budget.input, budget::estimate_tokens(&system));
     // The estimate runs high for code and prose, low for CJK and dense symbols: where the server can
     // count, its count has the last word, and a prompt over the budget is cut again to it.
     let mut sent = session.measure(&format!("{system}\n{user}")).await;
@@ -686,7 +700,7 @@ async fn text(session: &Session, inv: &AiInvocation<'_>, ctx: &Option<RunCtx>, c
         if exact > session.budget.input as u64 {
             let shrink = session.budget.input as f64 / exact as f64 * 0.95;
             let room = (budget::estimate_tokens(&user) as f64 * shrink) as u32 + budget::estimate_tokens(&system) as u32 + 256;
-            (user, dropped) = fit_user(&asked, room, budget::estimate_tokens(&system));
+            (user, dropped) = fit_user_parts(inv.prompt, inv.stdin_content, room, budget::estimate_tokens(&system));
             sent = session.measure(&format!("{system}\n{user}")).await;
         }
     }
@@ -826,11 +840,50 @@ fn fit_user(user: &str, input_budget: u32, system_tokens: u64) -> (String, usize
     (out, dropped)
 }
 
+/// [`fit_user`] that cuts the material first: `prompt` is the ask with what CodeFlow compiled for it
+/// — the rules, the evidence, a plan's instruction, the obligations — and `material` the rest of the
+/// run (a chat's replayed conversation and contexts, a diff). Cut as one string, the middle that went
+/// was the end of the prompt and the start of the material — the compiled obligations, which the
+/// turn's manifest still called sent. The prompt is cut only when it alone does not fit, and then as
+/// [`fit_user`] cuts, saying so.
+fn fit_user_parts(prompt: &str, material: &str, input_budget: u32, system_tokens: u64) -> (String, usize) {
+    let whole = if material.trim().is_empty() { prompt.to_string() } else { format!("{prompt}\n\n{material}") };
+    let room = (input_budget as u64).saturating_sub(system_tokens + 256);
+    if budget::estimate_tokens(&whole) <= room {
+        return (whole, 0);
+    }
+    let prompt_tokens = budget::estimate_tokens(prompt) + 1;
+    if material.trim().is_empty() || prompt_tokens + 64 >= room {
+        return fit_user(&whole, input_budget, system_tokens);
+    }
+    let (material, dropped) = fit_user(material, input_budget, system_tokens + prompt_tokens);
+    (format!("{prompt}\n\n{material}"), dropped)
+}
+
 // --------------------------------------------------------------------------------------- agent
 
 /// Characters of project map a step with `input_budget` tokens of input can carry.
 fn map_budget(input_budget: u64) -> usize {
     (((input_budget / MAP_SHARE) as f64 * 3.5) as usize).clamp(MAP_MIN_CHARS, MAP_MAX_CHARS)
+}
+
+/// A map shorter than this names too few files to be worth its place: the tools list them.
+const MAP_SKIP_BELOW_CHARS: usize = 1_000;
+/// What the map leaves beside the request: [`fit_user`]'s margin (256), the guard
+/// [`fit_user_parts`] keeps before it will cut the material instead of the prompt (64), and the
+/// newest of the material — a chat's latest turns — with the notice of its cut (384).
+const BESIDE_REQUEST_TOKENS: u64 = 704;
+
+/// Characters of map a step can carry once the rest of the system prompt (`system_tokens`: the
+/// instructions, skills, memories and the HDP obligations) and the request (`prompt_tokens`: the ask
+/// and the block CodeFlow compiled for it) are counted: [`map_budget`] at most, what is left at
+/// least, and none when that is too little. Until 3.0.22 the map took [`MAP_MIN_CHARS`] whatever was
+/// left, and on an 8K window with an HDP profile it pushed the whole request out.
+fn map_room(input_budget: u64, system_tokens: u64, prompt_tokens: u64) -> usize {
+    let left = input_budget.saturating_sub(system_tokens + prompt_tokens + BESIDE_REQUEST_TOKENS);
+    let chars = ((left as f64) * budget::CHARS_PER_TOKEN) as usize;
+    let room = chars.min(map_budget(input_budget));
+    if room < MAP_SKIP_BELOW_CHARS { 0 } else { room }
 }
 
 /// The agent's own instructions, for what this run is offered (`offered`, the tool names): nothing
@@ -980,15 +1033,6 @@ async fn agent(
     let offered = toolbox.offered();
     let tools_tokens = budget::estimate_tokens(&Value::Array(schemas.clone()).to_string());
     let input_budget = (session.budget.input as u64).saturating_sub(tools_tokens);
-    let map = if listed {
-        let (map, built) = toolbox.project_map(map_budget(input_budget)).await;
-        if let Some(info) = built {
-            log(ctx, json!({ "event": "map", "files": info.files, "symbols": info.symbols, "parsed": info.parsed, "ms": info.millis }));
-        }
-        map
-    } else {
-        String::new()
-    };
     // The skills `ai::run` found on disk (`inv.skills_note`) ride the system prompt, where neither the
     // cut of a long request nor the compaction of a long run can drop them; read_file opens them.
     let skills = inv.skills_note.trim();
@@ -996,14 +1040,33 @@ async fn agent(
         log(ctx, json!({ "event": "note", "text": "approved memories attached" }));
     }
     let hdp = crate::standards::selection::protected();
-    let more: Vec<&str> = [skills, memories.trim(), map.as_str(), hdp.trim()].into_iter().filter(|part| !part.trim().is_empty()).collect();
-    let mut own = agent_system(toolbox.grants(), &offered, listed, grounding, !skills.is_empty());
     let repos = toolbox.repo_names();
-    if !repos.is_empty() {
-        own = own.replacen(ONE_FOLDER, "You work across several repositories, listed at the end of these instructions.", 1);
+    let system_with = |listed: bool, map: &str| {
+        let more: Vec<&str> = [skills, memories.trim(), map, hdp.trim()].into_iter().filter(|part| !part.trim().is_empty()).collect();
+        let mut own = agent_system(toolbox.grants(), &offered, listed, grounding, !skills.is_empty());
+        if !repos.is_empty() {
+            own = own.replacen(ONE_FOLDER, "You work across several repositories, listed at the end of these instructions.", 1);
+        }
+        own.push_str(&workspace_rules(&repos));
+        join_system(&own, inv.system_prompt, &more.join("\n\n"))
+    };
+    // The map is the one part of the system prompt the tools can fetch again, so it takes what the
+    // instructions, the obligations and the request leave — never their room (`map_room`).
+    let room = if listed { map_room(input_budget, budget::estimate_tokens(&system_with(true, "")), budget::estimate_tokens(inv.prompt)) } else { 0 };
+    let map = if room > 0 {
+        let (map, built) = toolbox.project_map(room).await;
+        if let Some(info) = built {
+            log(ctx, json!({ "event": "map", "files": info.files, "symbols": info.symbols, "parsed": info.parsed, "ms": info.millis }));
+        }
+        // A fallback listing is not held to the budget the map is.
+        if map.chars().count() <= room { map } else { String::new() }
+    } else {
+        String::new()
+    };
+    if listed && map.is_empty() {
+        log(ctx, json!({ "event": "note", "text": "project map left out: the window is taken by the instructions, the obligations and the request (list_files and find_files still reach the files)" }));
     }
-    own.push_str(&workspace_rules(&repos));
-    let system = join_system(&own, inv.system_prompt, &more.join("\n\n"));
+    let system = system_with(listed && !map.is_empty(), &map);
     // Retrieval before the first step: the passages of the project's knowledge closest to the
     // request ride the first message (`crate::knowledge`), cut to a sixth of the budget. A small
     // model answers from what it is shown far more reliably than it decides to go and look — which is
@@ -1023,7 +1086,7 @@ async fn agent(
     } else {
         log(ctx, json!({ "event": "note", "text": "nothing of the project attached: the request does not need it (the tools can still fetch it)" }));
     }
-    let (user, dropped) = fit_user(&asked, input_budget as u32, budget::estimate_tokens(&system));
+    let (user, dropped) = fit_user_parts(inv.prompt, inv.stdin_content, input_budget as u32, budget::estimate_tokens(&system));
     if dropped > 0 {
         log(ctx, json!({ "event": "note", "text": format!("request cut to fit the window: {dropped} characters of its middle left out") }));
     }
@@ -1697,6 +1760,150 @@ mod tests {
         assert_eq!(fit_user("short", 4_000, 100), ("short".to_string(), 0));
     }
 
+    /// A chat turn on an 8K local window: the question and the compiled obligations ride the prompt,
+    /// a long replayed conversation the material. Cut as one string, the obligation at the prompt's
+    /// end went with the middle; cut by parts, the material gives way and the prompt arrives whole.
+    #[test]
+    fn the_material_gives_way_before_the_compiled_obligations() {
+        let input = budget::budget_for(8_192).input;
+        let compiled = format!("¿Por qué falla la agenda los feriados?{}\n\nOBLIGATORIO: no escribas archivos en modo plan.", "\n- regla del repositorio".repeat(350));
+        let replay = (0..400).map(|i| format!("turno {i}: una respuesta larga sobre la agenda y sus horarios.\n")).collect::<String>() + "ÚLTIMO TURNO";
+        let system_tokens = 900;
+        let (before, _) = fit_user(&format!("{compiled}\n\n{replay}"), input, system_tokens);
+        assert!(!before.contains("OBLIGATORIO"), "the single cut took the obligation: the defect this guards against");
+        let (after, dropped) = fit_user_parts(&compiled, &replay, input, system_tokens);
+        assert!(after.starts_with(&compiled), "the prompt, obligations included, whole");
+        assert!(after.ends_with("ÚLTIMO TURNO"), "the newest of the material kept");
+        assert!(after.contains("left out") && dropped > 0, "and the cut said, to the model and the run card");
+        assert!(budget::estimate_tokens(&after) + system_tokens <= input as u64);
+        // Nothing to cut: as it was. A prompt that alone does not fit: cut as before, and said.
+        assert_eq!(fit_user_parts("short", "also short", input, system_tokens), ("short\n\nalso short".to_string(), 0));
+        let huge = "x".repeat(100_000);
+        let (cut, dropped) = fit_user_parts(&huge, &replay, input, system_tokens);
+        assert!(dropped > 0 && cut.contains("left out"));
+    }
+
+    /// The whole of what CodeFlow puts in the local model's window, at 4K, 8K, 16K, 32K, 64K and 200K:
+    /// the tool schemas, the agent's own instructions, the compiled block as full as the compiler may
+    /// send it (`context::compiler::Budget::for_engine`), the user's request, the material (a replayed
+    /// conversation), the answer's reserve and the template's slack. Printed per window; the request
+    /// survives whole at every one, the compiled block survives whole wherever the window can hold it,
+    /// and any cut is said — to the model in the text and to the caller in `dropped`.
+    #[test]
+    fn the_whole_window_is_accounted_for_from_4k_to_200k() {
+        let root = std::env::temp_dir().join(format!("cf-local-window-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let toolbox = crate::local_agent::tools::Toolbox::new(&root.to_string_lossy(), Grants { write: true, run: true, reach: Reach::Act }).unwrap();
+        let tools_tokens = budget::estimate_tokens(&Value::Array(toolbox.schemas()).to_string());
+        let system = agent_system(toolbox.grants(), &toolbox.offered(), false, false, false);
+        let system_tokens = budget::estimate_tokens(&system);
+        assert!(tools_tokens + system_tokens <= u64::from(FIXED_TOKENS), "the fixed share grew: {tools_tokens} + {system_tokens} > {FIXED_TOKENS}");
+        let request = "¿Por qué la agenda acepta citas en feriados? Revisa agenda/booking.py y corrígelo sin tocar reports/.";
+        let replay = (0..2_000).map(|i| format!("turno {i}: una respuesta larga sobre la agenda.\n")).collect::<String>();
+        for ctx in [4_096_u32, 8_192, 16_384, 32_768, 65_536, 200_000] {
+            let window = budget::budget_for(ctx);
+            let input = (window.input as u64).saturating_sub(tools_tokens);
+            let block_chars = crate::context::compiler::Budget::for_engine(PROVIDER_ID, "", || Some(ctx)).chars;
+            // The compiled block is appended after the request; its last line is an obligation.
+            let block = format!("{}\nOBLIGATORIO-FINAL", "r".repeat(block_chars.saturating_sub(18)));
+            let prompt = format!("{request}\n\n{block}");
+            let (user, dropped) = fit_user_parts(&prompt, &replay, input as u32, system_tokens);
+            let block_whole = user.contains(&block);
+            let total = tools_tokens + system_tokens + budget::estimate_tokens(&user) + u64::from(window.output) + u64::from(budget::TEMPLATE_SLACK);
+            eprintln!(
+                "window {ctx}: tools {tools_tokens} + system {system_tokens} + block {} ({block_chars} chars) + request {} → user {} tok (dropped {dropped}), output {}, slack {} = {total} of {ctx} · block whole: {block_whole}",
+                budget::estimate_tokens(&block), budget::estimate_tokens(request), budget::estimate_tokens(&user), window.output, budget::TEMPLATE_SLACK
+            );
+            if input <= system_tokens + budget::estimate_tokens(request) + 256 {
+                // Not even the instructions and the request fit beside the tools: the run does not
+                // start on a mangled request — it ends with a reason the person can act on.
+                let mut messages = vec![json!({"role": "system", "content": system}), json!({"role": "user", "content": user})];
+                assert!(compact(&mut messages, input).is_err(), "{ctx}: refused, not cut in silence");
+                continue;
+            }
+            assert!(user.starts_with(request), "{ctx}: the user's request is never cut");
+            if dropped > 0 {
+                assert!(user.contains("left out"), "{ctx}: a cut is said to the model");
+            }
+            assert!(block_whole, "{ctx}: the compiled block — budgeted for what the window has left — is sent whole");
+            assert!(total <= u64::from(ctx), "{ctx}: what CodeFlow sends fits the window: {total}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// An 8K local turn where everything competes for room: the HDP profile in the system prompt
+    /// (none, half the share, all of it), the turn's rules and plan, a mentioned file, approved
+    /// memories, knowledge passages, the memory catalogue, the thread, the project map and a long
+    /// replayed conversation. Obligations go whole first, then tier by tier while the room lasts;
+    /// what does not fit is named, never cut out of a block the manifest calls sent; the map and the
+    /// replay give way; the request is never cut; and the whole fits the window.
+    #[test]
+    fn everything_competes_for_an_8k_window_and_goes_in_order() {
+        use crate::context::compiler::{Budget, Compiler, Origin, Piece, Status, Tier};
+        let root = std::env::temp_dir().join(format!("cf-local-8k-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let toolbox = crate::local_agent::tools::Toolbox::new(&root.to_string_lossy(), Grants { write: true, run: true, reach: Reach::Act }).unwrap();
+        let tools_tokens = budget::estimate_tokens(&Value::Array(toolbox.schemas()).to_string());
+        let own = agent_system(toolbox.grants(), &toolbox.offered(), true, false, false);
+        let ctx = 8_192;
+        let window = budget::budget_for(ctx);
+        let input_budget = (window.input as u64).saturating_sub(tools_tokens);
+        let share = crate::standards::active::Limits::local(ctx, 0).chars();
+        let request = "¿Por qué la agenda acepta citas en feriados? Corrígelo sin tocar reports/.";
+        let replay = (0..600).map(|i| format!("turno {i}: una respuesta larga sobre la agenda.\n")).collect::<String>();
+        // (HDP chars, what goes, what is named as left out)
+        let cases: [(usize, &[&str], &[&str]); 3] = [
+            (0, &["rules", "plan", "mention", "memories", "knowledge"], &["memory_catalog", "thread"]),
+            (share / 2, &["rules", "plan", "mention"], &["memories", "knowledge", "memory_catalog", "thread"]),
+            (share, &["rules", "plan"], &["mention", "memories", "knowledge", "memory_catalog", "thread"]),
+        ];
+        for (hdp_chars, sent, left_out) in cases {
+            let hdp = "h".repeat(hdp_chars);
+            let mut compiler = Compiler::new(false, Budget::for_engine(PROVIDER_ID, "qwen3:8b", || Some(ctx)));
+            compiler.reserve(hdp.chars().count());
+            compiler.add(Piece::new("rules", Origin::AppRules, Tier::Mandatory, format!("\n\n{}REGLA-FINAL", "r".repeat(590))));
+            compiler.add(Piece::new("plan", Origin::UserInstruction, Tier::Mandatory, format!("\n\n{}PLAN-FINAL", "p".repeat(190))));
+            compiler.add(Piece::new("mention", Origin::Mention, Tier::Essential, "\n\n".to_string() + &"m".repeat(500)));
+            compiler.add(Piece::new("memories", Origin::Memory, Tier::Relevant, "\n\n".to_string() + &"y".repeat(900)));
+            compiler.add(Piece::new("knowledge", Origin::Knowledge, Tier::Relevant, "\n\n".to_string() + &"k".repeat(1_100)).retrieve("search_knowledge"));
+            compiler.add(Piece::new("memory_catalog", Origin::Tools, Tier::Complementary, "\n\n".to_string() + &"c".repeat(600)));
+            compiler.add(Piece::new("thread", Origin::Thread, Tier::Retrievable, "\n\n".to_string() + &"t".repeat(4_000)).retrieve("read_context"));
+            let mut message = request.to_string();
+            let (manifest, _) = compiler.finish(&mut message, &mut crate::context::said::Blocks::new(&format!("8k-{}", uuid::Uuid::new_v4()), None));
+            let status = |kind: &str| manifest.entries.iter().find(|e| e.kind == kind).unwrap().status.clone();
+            for kind in sent {
+                assert_eq!(status(kind), Status::Sent, "hdp {hdp_chars}: {kind} goes");
+            }
+            for kind in left_out {
+                assert_ne!(status(kind), Status::Sent, "hdp {hdp_chars}: {kind} waits");
+                assert!(message.contains(&format!("«{kind}»")), "hdp {hdp_chars}: {kind} is named as left out");
+            }
+            assert_eq!(manifest.over_budget, 800 > manifest.budget_chars, "hdp {hdp_chars}: obligations past the budget are said");
+
+            // The window: the system prompt without the map, the map in what is left, the request.
+            let without_map = join_system(&own, None, &hdp);
+            let room = map_room(input_budget, budget::estimate_tokens(&without_map), budget::estimate_tokens(&message));
+            let map = "f".repeat(room);
+            let system = join_system(&own, None, &[map.as_str(), hdp.as_str()].join("\n\n"));
+            let system_tokens = budget::estimate_tokens(&system);
+            let (user, dropped) = fit_user_parts(&message, &replay, input_budget as u32, system_tokens);
+            let total = tools_tokens + system_tokens + budget::estimate_tokens(&user) + u64::from(window.output) + u64::from(budget::TEMPLATE_SLACK);
+            eprintln!(
+                "8K, hdp {hdp_chars}: block budget {} · block {} chars · map {room} chars · system {system_tokens} tok · user {} tok (replay dropped {dropped}) · total {total} of {ctx}",
+                manifest.budget_chars, message.chars().count(), budget::estimate_tokens(&user)
+            );
+            assert!(user.starts_with(&message), "hdp {hdp_chars}: the request and its whole block, before any material");
+            assert!(user.contains("REGLA-FINAL") && user.contains("PLAN-FINAL"), "hdp {hdp_chars}: obligations reach the model whole");
+            assert!(dropped > 0 && user.contains("left out"), "hdp {hdp_chars}: the replay gives way, and says so");
+            assert!(total <= u64::from(ctx), "hdp {hdp_chars}: it fits the window: {total}");
+        }
+        // The map yields: with the HDP share taken there is no room for one…
+        assert_eq!(map_room(input_budget, budget::estimate_tokens(&join_system(&own, None, &"h".repeat(share))), 300), 0);
+        // …and a short task's request leaves it its usual share.
+        assert_eq!(map_room(input_budget, budget::estimate_tokens(&own), 50), map_budget(input_budget));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn compact_drops_the_oldest_tool_results_first() {
         let big = "y".repeat(40_000);
@@ -1858,6 +2065,7 @@ mod tests_support {
             stdin_content: "",
             skills_note: String::new(),
             resume_session_id: None,
+            unsigned: false,
             auto_approve_edits: false,
             attachments: &[],
             effort: None,

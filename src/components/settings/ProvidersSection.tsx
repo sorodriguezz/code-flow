@@ -1036,6 +1036,42 @@ function AutoResumeQuotaField() {
   );
 }
 
+/** `ai::AI_SIGNATURE_KEY`: `"true"` lets the AI sign its commits and pull requests; anything else keeps it off. */
+const AI_SIGNATURE_KEY = "ai_sign_commits_prs";
+
+/**
+ * Whether the AI signs the commits and pull requests it writes for the user («Generated with Claude
+ * Code», «Co-Authored-By»). Off by default: Claude Code is told by its own setting for each run, the
+ * other engines in their instructions; the user's own CLI configuration is not touched.
+ */
+function AiSignatureField() {
+  const t = useT();
+  const [on, setOn] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    void getSetting(AI_SIGNATURE_KEY)
+      .then((raw) => live && setOn(raw === "true"))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  return (
+    <label title={t("settings.aiSignatureHint")} className="flex w-fit cursor-pointer items-center gap-2 text-[12px] text-[var(--cf-text-muted)]">
+      <Checkbox
+        checked={on}
+        onChange={() => {
+          setOn(!on);
+          void setSetting(AI_SIGNATURE_KEY, on ? "false" : "true").catch(() => setOn(on));
+        }}
+      />
+      {t("settings.aiSignatureLabel")}
+    </label>
+  );
+}
+
 /**
  * Lets a script or a CI job outside the app start one of the saved plans with `cf run` and wait for how
  * it ended. Off until switched on here; turning it off removes the connection file at once. It opens
@@ -1276,6 +1312,7 @@ export function ProvidersSection() {
       {/* The switches read as one list: same column, same step between them. */}
       <div className="flex flex-col gap-1.5">
         <AutoResumeQuotaField />
+        <AiSignatureField />
         <CliUpdatesField />
         <AutomationField />
       </div>

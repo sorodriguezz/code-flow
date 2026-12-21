@@ -261,6 +261,9 @@ export function categoryNames(params: Record<string, unknown>): string[] {
 /** Whether a classifier sends each item out of its category's port. `catalog::routes_by_category`. */
 export const routesByCategory = (params: Record<string, unknown>) => params.routing === "routeBranch";
 
+/** Whether a knowledge search has its «estado» port. `knowhow::knowledge_status`. */
+export const knowledgeStatus = (params: Record<string, unknown>) => params.searchStatus === true;
+
 /** How many inputs a node has with its parameters — `catalog::input_count`: a Merge joins as many
  *  as its `inputCount` says, 2 when unset. */
 export function inputCount(node: FlowNodeSpec, descriptor: FlowNodeDescriptor | undefined): number {
@@ -277,6 +280,7 @@ export function baseOutputCount(node: FlowNodeSpec, descriptor: FlowNodeDescript
   if (!descriptor) return 0;
   const params = node.params ?? {};
   if (node.type === "logic.switch") return switchCases(params) + 1;
+  if (node.type === "app.knowledge" && knowledgeStatus(params)) return 2;
   if (node.type === "ai.classify" && routesByCategory(params)) {
     const categories = clamp(categoryNames(params).length, 1, MAX_ROUTES);
     return categories + (params.allowOther === false ? 0 : 1);
@@ -303,6 +307,7 @@ export function portLabels(node: FlowNodeSpec, descriptor: FlowNodeDescriptor): 
     // Past nine cases a digit is no longer one character: shown raw, not looked up.
     return { inputs, outputs: [...numbered(switchCases(params)).map((n) => (n.length > 1 ? `raw:${n}` : n)), "other"] };
   }
+  if (node.type === "app.knowledge" && knowledgeStatus(params)) return { inputs, outputs: ["passages", "searchStatus"] };
   if (node.type === "ai.classify" && routesByCategory(params)) {
     const names = categoryNames(params).slice(0, MAX_ROUTES);
     return { inputs, outputs: [...(names.length > 0 ? names : ["?"]).map((name) => `raw:${name}`), ...(params.allowOther === false ? [] : ["other"])] };
@@ -410,6 +415,7 @@ export function setNodeDisabled(spec: FlowSpec, ids: Iterable<string>, disabled:
  * inputs) takes their connections with them.
  */
 export function setNodeParam(spec: FlowSpec, id: string, name: string, value: unknown, catalog?: Catalog): FlowSpec {
+  const before = spec.nodes.find((n) => n.id === id);
   const next = {
     ...spec,
     nodes: spec.nodes.map((n) => {
@@ -420,7 +426,27 @@ export function setNodeParam(spec: FlowSpec, id: string, name: string, value: un
       return { ...n, params };
     }),
   };
-  return catalog ? withoutLostPorts(next, catalog, id) : next;
+  if (!catalog || !before) return next;
+  const after = next.nodes.find((n) => n.id === id);
+  const descriptor = catalog.get(before.type);
+  return withoutLostPorts(rerouteOutputs(next, id, baseOutputCount(before, descriptor), after ? baseOutputCount(after, descriptor) : 0), catalog, id);
+}
+
+/**
+ * The wires out of `id` after a setting changed how many outputs it has (`from` → `to`, the error
+ * port aside): each keeps its meaning. A port that is still there keeps its wires, a port that is gone
+ * takes them with it, and the error port — always the last, right after them — moves with the count,
+ * so a wire that carried failures never starts carrying results (or the other way round). The same
+ * rule as `flows::spec::reroute_outputs` for the chats' edits.
+ */
+export function rerouteOutputs(spec: FlowSpec, id: string, from: number, to: number): FlowSpec {
+  if (from === to) return spec;
+  const connections = spec.connections.flatMap((c) => {
+    if (c.from !== id || c.out < Math.min(from, to)) return [c];
+    if (c.out < from) return []; // a port the new count no longer has
+    return [{ ...c, out: c.out - from + to }]; // the error port
+  });
+  return { ...spec, connections };
 }
 
 /**

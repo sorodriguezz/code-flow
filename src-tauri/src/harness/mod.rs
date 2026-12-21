@@ -24,6 +24,7 @@ pub mod architecture;
 pub mod candidate;
 pub mod evidence;
 pub mod files;
+pub mod outcomes;
 pub mod profile;
 pub mod store;
 pub mod verify;

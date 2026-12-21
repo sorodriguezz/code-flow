@@ -191,6 +191,8 @@ struct Ask {
     effort: Option<String>,
     /// Stops this one question — one of several asked at once — without stopping the node.
     cancel: Option<tokio_util::sync::CancellationToken>,
+    /// What the turn may read of CodeFlow's knowledge beyond its folder — set by the Agent node only.
+    knowledge: crate::flows::engine::KnowledgeAccess,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -259,6 +261,7 @@ async fn ask_once(ctx: &NodeCtx, engine: &EngineChoice, ask: &Ask) -> Result<Rep
         mcp: ask.mcp.clone(),
         effort: ask.effort.clone(),
         node_name: ctx.node.name.clone(),
+        knowledge: ask.knowledge.clone(),
     };
     let answer = ctx.run.host.ai(call, ask.cancel.clone().unwrap_or_else(|| ctx.cancel.clone())).await?;
     Ok(Reply {
@@ -592,6 +595,23 @@ fn work_folder(ctx: &NodeCtx) -> Result<(String, Option<String>), NodeError> {
     Ok((folder, repo))
 }
 
+/// What an Agent node's turn reads of CodeFlow's knowledge, from where it works (`work_folder`): in
+/// a scratch folder, its flow's workspace's; in a folder inside a repository, that repository's,
+/// found from its root; at a repository's root, nothing extra — the run gives it the map there by
+/// itself. Only the Agent node asks: the other nodes that answer in a scratch folder (classify,
+/// summarize, a commit message…) read the material they are handed and no more.
+fn knowledge_for(folder: &str, repo: Option<&str>, scratch: bool) -> crate::flows::engine::KnowledgeAccess {
+    use crate::flows::engine::KnowledgeAccess;
+    let canonical = |path: &str| Path::new(path).canonicalize().unwrap_or_else(|_| PathBuf::from(path.trim_end_matches(['/', '\\'])));
+    if scratch {
+        return KnowledgeAccess::Workspace;
+    }
+    match repo {
+        Some(root) if canonical(root) != canonical(folder) => KnowledgeAccess::RepoRoot(root.to_string()),
+        _ => KnowledgeAccess::None,
+    }
+}
+
 /// A field of the input item to write the answer into: `target` set on a copy of the item, or the
 /// answer's fields merged into it when the target is empty and the answer is an object.
 fn with_answer(item: Option<&Item>, target: &str, answer: Value) -> Value {
@@ -628,12 +648,88 @@ fn effort_of(ctx: &NodeCtx) -> Option<String> {
 
 // -------------------------------------------------------------------------------------- the agent
 
-/// The resume token kept for this node between runs, when it is the same engine and account.
-fn stored_session(ctx: &NodeCtx, key: &str, engine: &EngineChoice) -> Option<String> {
+/// Whose a kept conversation is: the engine, model and account that hold it, the roster agent that
+/// spoke in it, and the project and place it worked in — by what they are, never by a folder's
+/// path, which for a scratch folder is new every run. A conversation is resumed only by the same
+/// owner: another model, agent or repository starts its own, so one incident's or customer's
+/// thread is never carried into another's. «Clave de memoria» still keeps one per key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SessionOwner {
+    provider: String,
+    account: String,
+    model: String,
+    agent: String,
+    project: String,
+    place: String,
+}
+
+impl SessionOwner {
+    const FIELDS: [&'static str; 6] = ["provider", "account", "model", "agent", "project", "place"];
+
+    /// `work_in`, `project` and `subfolder` are the node's «Trabaja en» and what goes with it; `folder`
+    /// its own chosen folder (`workDir`), the one path the user picks and so the same every run.
+    fn of(engine: &EngineChoice, agent: &str, work_in: &str, project: &str, subfolder: &str, folder: &str) -> Self {
+        let (project, place) = match work_in {
+            "project" => (project.trim().to_string(), format!("project:{}", subfolder.trim().trim_matches(['/', '\\']))),
+            "path" => (String::new(), format!("path:{}", folder.trim())),
+            _ => (String::new(), "scratch".to_string()),
+        };
+        SessionOwner {
+            provider: engine.provider.clone(),
+            account: engine.account.clone(),
+            model: engine.model.clone(),
+            agent: agent.trim().to_string(),
+            project,
+            place,
+        }
+    }
+
+    fn values(&self) -> [&str; 6] {
+        [&self.provider, &self.account, &self.model, &self.agent, &self.project, &self.place]
+    }
+
+    fn stored(&self, session: &str) -> Value {
+        let mut out = Map::new();
+        for (field, value) in Self::FIELDS.iter().zip(self.values()) {
+            out.insert((*field).into(), json!(value));
+        }
+        out.insert("session".into(), json!(session));
+        Value::Object(out)
+    }
+
+    /// The kept session when it is this owner's; otherwise what is not the same (a record kept before
+    /// owners were — without `place` — is nobody's).
+    fn resume(&self, stored: &Value) -> Result<String, &'static str> {
+        if stored.get("place").is_none() {
+            return Err("place");
+        }
+        for (field, value) in Self::FIELDS.iter().zip(self.values()) {
+            if stored.get(*field).and_then(Value::as_str).unwrap_or_default() != value {
+                return Err(field);
+            }
+        }
+        stored.get("session").and_then(Value::as_str).map(str::to_string).ok_or("session")
+    }
+}
+
+/// The resume token kept for this node between runs, when it is `owner`'s — and a line in the log when
+/// one was kept for someone else and a new conversation starts instead.
+fn stored_session(ctx: &NodeCtx, key: &str, owner: &SessionOwner) -> Option<String> {
     let stored = ctx.run.host.state_get(key).ok().flatten()?;
-    let same = stored.get("provider").and_then(Value::as_str) == Some(engine.provider.as_str())
-        && stored.get("account").and_then(Value::as_str).unwrap_or_default() == engine.account;
-    same.then(|| stored.get("session").and_then(Value::as_str).map(str::to_string)).flatten()
+    match owner.resume(&stored) {
+        Ok(session) => Some(session),
+        Err(changed) => {
+            let what = match changed {
+                "provider" | "account" => "the engine or its account",
+                "model" => "the model",
+                "agent" => "the agent",
+                "project" | "place" => "where it works",
+                _ => "how sessions are kept",
+            };
+            ctx.log(LogStream::Info, &format!("New conversation: {what} changed since the one kept for this node"));
+            None
+        }
+    }
 }
 
 /// A restore point for the repository at `root`, before a node works in it: one it may write to, or —
@@ -670,7 +766,13 @@ async fn agent(ctx: &NodeCtx) -> Result<Ports, NodeError> {
     if let Some(root) = &repo {
         protect_repo(ctx, &engines, root, can_edit)?;
     }
+    let work_in = ctx.param_str("workIn");
+    let scratch = !matches!(work_in.as_str(), "project" | "path");
+    let knowledge = knowledge_for(&cwd, repo.as_deref(), scratch);
     let keep_session = ctx.param_str("session") == "continue";
+    let agent_id = if roster.is_some() { ctx.param_str("agent") } else { String::new() };
+    // Compared as resolved: an empty model or an automatic account is whatever it stands for today.
+    let owner = SessionOwner::of(&ctx.run.host.resolved_engine(&engines[0]), &agent_id, &work_in, &ctx.param_str("project"), &ctx.param_str("subfolder"), &ctx.param_str("workDir"));
     let mcp = if can_edit { strings(&ctx.params, "mcp") } else { Vec::new() };
     let resolved = if ctx.param_str("runFor") == "once" { vec![ctx.resolve_once().await?] } else { ctx.resolve_each().await? };
     ensure_room(ctx, resolved.len())?;
@@ -691,7 +793,7 @@ async fn agent(ctx: &NodeCtx) -> Result<Ports, NodeError> {
             "" => format!("ai-session:{}", ctx.node.id),
             key => format!("ai-session:{}:{key}", ctx.node.id),
         };
-        let session = if keep_session { stored_session(ctx, &session_key, &engines[0]) } else { None };
+        let session = if keep_session { stored_session(ctx, &session_key, &owner) } else { None };
         let node_system = Some(text(params, "system")).filter(|system| !system.trim().is_empty());
         let question = Ask {
             prompt: full,
@@ -707,6 +809,7 @@ async fn agent(ctx: &NodeCtx) -> Result<Ports, NodeError> {
             mcp: mcp.clone(),
             effort: effort_of(ctx).or_else(|| roster.as_ref().and_then(agents::effort_of_agent)),
             cancel: None,
+            knowledge: knowledge.clone(),
         };
         let started = Instant::now();
         let answered = async {
@@ -723,8 +826,7 @@ async fn agent(ctx: &NodeCtx) -> Result<Ports, NodeError> {
         let (reply, used, data) = or_next!(ctx, index, failed, answered);
         if keep_session && used == 0 {
             if let Some(id) = &reply.session {
-                let stored = json!({ "provider": engines[0].provider, "account": engines[0].account, "session": id });
-                let _ = ctx.run.host.state_set(&session_key, Some(&stored));
+                let _ = ctx.run.host.state_set(&session_key, Some(&owner.stored(id)));
             }
         }
         let mut json = Map::new();
@@ -1755,6 +1857,57 @@ async fn agent_task(ctx: &NodeCtx) -> Result<Ports, NodeError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Audit 2026-12-21: an Agent node in its scratch folder, or in a subfolder of a repository, got
+    /// none of CodeFlow's knowledge — the map server needs a repository's root. Now the node names
+    /// what it reads; at a root nothing changes.
+    #[test]
+    fn an_agent_reads_the_knowledge_of_where_it_works() {
+        use crate::flows::engine::KnowledgeAccess;
+        let root = std::env::temp_dir().join(format!("cf-knowledge-for-{}", std::process::id()));
+        let sub = root.join("services").join("api");
+        std::fs::create_dir_all(&sub).unwrap();
+        let (root_s, sub_s) = (root.to_string_lossy().to_string(), sub.to_string_lossy().to_string());
+        assert_eq!(knowledge_for(&root_s, Some(&root_s), false), KnowledgeAccess::None, "a root has its map already");
+        assert_eq!(knowledge_for(&format!("{root_s}/"), Some(&root_s), false), KnowledgeAccess::None);
+        assert_eq!(knowledge_for(&sub_s, Some(&root_s), false), KnowledgeAccess::RepoRoot(root_s.clone()), "a subfolder reads its repository");
+        assert_eq!(knowledge_for("/tmp/cf-scratch/ai-node-1", None, true), KnowledgeAccess::Workspace, "a scratch folder reads its workspace");
+        assert_eq!(knowledge_for(&sub_s, Some(&root_s), true), KnowledgeAccess::Workspace, "a scratch folder is never taken for a repository's");
+        assert_eq!(knowledge_for("/Users/me/Downloads", None, false), KnowledgeAccess::None, "a folder the user chose outside any repository: as before");
+        let _ = std::fs::remove_dir_all(&root);
+        // Every other node asks with no knowledge of its own.
+        assert_eq!(Ask::default().knowledge, KnowledgeAccess::None);
+    }
+
+    /// Audit 2026-12-21: a kept conversation was resumed whatever model, agent or repository the node
+    /// now ran with, when only the engine and account matched. Its owner is what it is, not its folder.
+    #[test]
+    fn a_kept_conversation_is_resumed_only_by_its_own_owner() {
+        let engine = EngineChoice { provider: "claude".into(), model: "claude-sonnet-5-5".into(), account: "work".into() };
+        let owner = SessionOwner::of(&engine, "agent-1", "project", "p1", "services/api/", "");
+        let kept = owner.stored("sess-1");
+        assert_eq!(owner.resume(&kept), Ok("sess-1".to_string()));
+        assert_eq!(SessionOwner::of(&engine, "agent-1", "project", "p1", "/services/api", "").resume(&kept), Ok("sess-1".to_string()));
+
+        let other_model = EngineChoice { model: "claude-opus-5-5".into(), ..engine.clone() };
+        assert_eq!(SessionOwner::of(&other_model, "agent-1", "project", "p1", "services/api", "").resume(&kept), Err("model"));
+        let other_account = EngineChoice { account: "personal".into(), ..engine.clone() };
+        assert_eq!(SessionOwner::of(&other_account, "agent-1", "project", "p1", "services/api", "").resume(&kept), Err("account"));
+        assert_eq!(SessionOwner::of(&engine, "agent-2", "project", "p1", "services/api", "").resume(&kept), Err("agent"));
+        assert_eq!(SessionOwner::of(&engine, "agent-1", "project", "p2", "services/api", "").resume(&kept), Err("project"));
+        assert_eq!(SessionOwner::of(&engine, "agent-1", "project", "p1", "web", "").resume(&kept), Err("place"));
+
+        // A scratch folder is new every run; its conversation is still the same owner's.
+        let scratch = SessionOwner::of(&engine, "", "scratch", "p1", "x", "/tmp/run-1/ai-n1");
+        assert_eq!(scratch, SessionOwner::of(&engine, "", "", "p9", "", "/tmp/run-2/ai-n1"));
+        assert_eq!(scratch.resume(&scratch.stored("sess-2")), Ok("sess-2".to_string()));
+        // A folder the user chose is part of who owns it.
+        let chosen = SessionOwner::of(&engine, "", "path", "", "", "/Users/me/incidentes");
+        assert_eq!(SessionOwner::of(&engine, "", "path", "", "", "/Users/me/otra").resume(&chosen.stored("s")), Err("place"));
+        // A record kept before owners were is nobody's: it starts again once.
+        let old = json!({"provider": "claude", "account": "work", "session": "sess-0"});
+        assert_eq!(owner.resume(&old), Err("place"));
+    }
 
     #[test]
     fn fallbacks_keep_one_engine_per_provider() {

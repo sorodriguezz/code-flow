@@ -4285,6 +4285,8 @@ fn add_ai_usage(conn: &Connection) -> rusqlite::Result<()> {
     )?;
     // What the app itself sent, by kind of block, a day at a time — read beside the spend above.
     crate::ai_sent::create_table(conn)?;
+    // How each checked turn ended, by CodeFlow's own checks (`harness::outcomes`).
+    crate::harness::outcomes::create_table(conn)?;
     add_task_to_ai_usage(conn)
 }
 

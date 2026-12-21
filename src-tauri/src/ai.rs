@@ -1055,6 +1055,11 @@ pub struct AiInvocation<'a> {
     /// the user's own Claude Code is untouched. Set by the chats from
     /// [`crate::claude::CHAT_PLUGINS_OFF_KEY`]; other engines ignore it.
     pub disabled_plugins: Vec<String>,
+    /// The user keeps the AI's signature off what it writes for them ([`AI_SIGNATURE_KEY`]): no
+    /// «Generated with …» in a pull request, no «Co-Authored-By» on a commit. Claude Code is told by
+    /// its own setting (`attribution`, in the run's `--settings`), the other engines by a line in the
+    /// system prompt ([`UNSIGNED_NOTE`]). Set by [`run_engine`]; `false` changes nothing.
+    pub unsigned: bool,
     /// The gate a Claude run's `PreToolUse` hook on `Agent|Task` asks before each sub-agent starts
     /// (`crate::subagent_gate`): «Máximo de subagentes en paralelo» and the sub-agents' default
     /// model. Set by [`run_engine`] only when one of them applies; `None` adds no hook.
@@ -1596,6 +1601,7 @@ impl<'a> AiInvocation<'a> {
             text_only: false,
             lean: false,
             disabled_plugins: Vec::new(),
+            unsigned: false,
             subagent_gate: None,
             subagents: None,
             asks_tool_permissions: false,
@@ -1604,6 +1610,33 @@ impl<'a> AiInvocation<'a> {
         }
     }
 }
+
+/// Whether the AI signs the commits and pull requests it writes for the user (Ajustes › Proveedores):
+/// `"true"` signs, as each CLI does on its own; anything else — unset included — keeps it off. Off by
+/// default: the user's work goes out under the user's name.
+pub const AI_SIGNATURE_KEY: &str = "ai_sign_commits_prs";
+
+/// [`AI_SIGNATURE_KEY`] as stored.
+pub fn signs_work() -> bool {
+    signs_work_from(crate::ai_usage::setting(AI_SIGNATURE_KEY).as_deref())
+}
+
+fn signs_work_from(stored: Option<&str>) -> bool {
+    stored.is_some_and(|value| value.trim() == "true")
+}
+
+/// A run's system prompt with [`UNSIGNED_NOTE`] after it — or the note alone, for a run with none.
+fn with_unsigned_note(own: Option<&str>) -> String {
+    match own.filter(|own| !own.trim().is_empty()) {
+        Some(own) => format!("{own}\n\n{UNSIGNED_NOTE}"),
+        None => UNSIGNED_NOTE.to_string(),
+    }
+}
+
+/// What an engine with no setting of its own for it is told when the signature is off.
+pub(crate) const UNSIGNED_NOTE: &str = "Cuando escribas un mensaje de commit o la descripción de un pull request, no agregues firmas ni \
+    atribuciones a la IA o a la herramienta (nada como «Generated with …», «Co-Authored-By: …» ni un emoji de robot): \
+    el trabajo sale a nombre del usuario.";
 
 /// A model list an engine has to go and fetch. See [`AiEngine::fetch_models`].
 ///
@@ -3400,6 +3433,19 @@ async fn run_engine(engine: &dyn AiEngine, binary: &str, inv: AiInvocation<'_>) 
     if !inv.text_only && !inv.lean && inv.subagents.is_none() {
         inv.subagents = crate::subagent_gate::plan(engine.id());
     }
+    // The signature on what it writes for the user, for every run: a team member, a flow or a chat
+    // opens a pull request just the same. Claude Code has a setting for it (`claude::run_settings`);
+    // the others are told in their system prompt. The local agent writes no commits of its own.
+    if !inv.unsigned && !signs_work() {
+        inv.unsigned = true;
+    }
+    let unsigned_note: String;
+    let inv = if inv.unsigned && !matches!(engine.id(), "claude" | crate::local_agent::PROVIDER_ID) {
+        unsigned_note = with_unsigned_note(inv.system_prompt);
+        AiInvocation { system_prompt: Some(&unsigned_note), ..inv }
+    } else {
+        inv
+    };
     let off = inv.subagents.as_ref().is_some_and(|plan| plan.off);
     let subagent_gate = (engine.id() == "claude" && !off && !inv.text_only && !inv.lean && inv.subagent_gate.is_none())
         .then(crate::subagent_gate::open)
@@ -8657,6 +8703,20 @@ pub async fn apply_finding_fix(
 mod tests {
     use super::*;
 
+    /// The AI's signature is off unless the user turned it on; the engines without a setting of their
+    /// own get one line after whatever system prompt the run had.
+    #[test]
+    fn the_signature_is_off_unless_turned_on() {
+        assert!(!signs_work_from(None));
+        assert!(!signs_work_from(Some("")));
+        assert!(!signs_work_from(Some("false")));
+        assert!(signs_work_from(Some("true")));
+        assert_eq!(with_unsigned_note(None), UNSIGNED_NOTE);
+        assert_eq!(with_unsigned_note(Some("  ")), UNSIGNED_NOTE);
+        assert_eq!(with_unsigned_note(Some("Eres revisor.")), format!("Eres revisor.\n\n{UNSIGNED_NOTE}"));
+        assert!(UNSIGNED_NOTE.contains("Generated with") && UNSIGNED_NOTE.contains("Co-Authored-By"));
+    }
+
     #[test]
     fn every_chat_turn_is_told_not_to_commit_push_or_open_a_pr_unasked() {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
@@ -9862,6 +9922,8 @@ mod tests {
             "claude-opus-4-8-20260101",
             "claude-opus-5",
             "claude-opus-5-5",
+            "claude-opus-5-6",
+            "claude-sonnet-5-6",
             "claude-sonnet-4-6",
             "claude-sonnet-5",
             "claude-sonnet-5-5",

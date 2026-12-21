@@ -20,6 +20,8 @@ use serde::{Deserialize, Serialize};
 pub mod compiler;
 #[cfg(test)]
 mod continuity;
+#[cfg(test)]
+mod incident_tests;
 pub mod handoff;
 pub mod need;
 pub mod on_demand;

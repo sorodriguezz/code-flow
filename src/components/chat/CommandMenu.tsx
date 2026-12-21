@@ -184,7 +184,8 @@ export function commandsForSurface(surface: CommandSurface): readonly { name: st
  *
  * Exists because picking a row in the menu was, until now, the *only* way to run one of these:
  * typing `/compact` and pressing Enter sent the literal seven characters to the model, which read
- * as the command being ignored. The menu is a discovery aid, not the mechanism.
+ * as the command being ignored. The menu is a discovery aid, not the mechanism — and since 3.0.22
+ * the only way: picking a row writes the command in the box, and sending it is what runs it.
  *
  * Exported and pure so it can be tested without a DOM — the parsing is where the surprises live:
  * an exact match for most commands, an exact match *or* a name followed by arguments for the ones
@@ -253,7 +254,6 @@ export function CommandMenu({
   provider,
   surface = "chat",
   scope = {},
-  onRunApp,
   onInsert,
   onPickSkill,
   onOpenTerminal,
@@ -275,8 +275,9 @@ export function CommandMenu({
     projectId?: string | null;
     conversationId?: string | null;
   };
-  onRunApp: (command: ChatAppCommand) => void;
-  /** Puts a pass-through command's name in the composer for the user to complete and send. */
+  /** Puts a command's name in the composer for the user to complete and send. Picking never runs
+   *  one — not CodeFlow's own either: a `/clear` or `/new` taken by a stray click or Enter lost the
+   *  conversation's context before the user meant it. It runs when the line is sent (`appCommandFor`). */
   onInsert: (name: string) => void;
   /** Stages a skill for the next turn. Absent where a surface cannot carry one. */
   onPickSkill?: (skill: ProviderSkill) => void;
@@ -371,7 +372,8 @@ export function CommandMenu({
   const terminalRow = others.length === 0 && !caps.headlessSlashCommands && Boolean(onOpenTerminal);
   const rows = useMemo(() => {
     const out: { key: string; run: () => void; exact: boolean }[] = [];
-    for (const command of apps) out.push({ key: `app:${command.id}`, run: () => onRunApp(command.id), exact: false });
+    // Written, not run; typed out whole, Enter sends it — and sending is what runs it.
+    for (const command of apps) out.push({ key: `app:${command.id}`, run: () => onInsert(command.name), exact: command.name.slice(1) === query });
     if (onPickPrompt) for (const prompt of saved) out.push({ key: `prompt:${prompt.name}`, run: () => onPickPrompt(prompt), exact: false });
     for (const command of others)
       out.push({
@@ -383,7 +385,7 @@ export function CommandMenu({
     if (terminalRow && onOpenTerminal) out.push({ key: "terminal", run: onOpenTerminal, exact: false });
     if (onPickSkill) for (const skill of pickable) out.push({ key: `skill:${skill.source}:${skill.name}`, run: () => onPickSkill(skill), exact: false });
     return out;
-  }, [apps, saved, others, pickable, terminalRow, onOpenTerminal, onPickSkill, onPickPrompt, onRunApp, onInsert, query]);
+  }, [apps, saved, others, pickable, terminalRow, onOpenTerminal, onPickSkill, onPickPrompt, onInsert, query]);
   const [active, setActive] = useState(0);
   useEffect(() => setActive(0), [query]);
   const at = rows.length === 0 ? -1 : Math.min(active, rows.length - 1);
@@ -445,7 +447,7 @@ export function CommandMenu({
               role="option"
               aria-selected={activeKey === `app:${command.id}`}
               data-active={activeKey === `app:${command.id}`}
-              onClick={() => onRunApp(command.id)}
+              onClick={() => onInsert(command.name)}
               className={`flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-[var(--cf-hover)] ${highlight(`app:${command.id}`)}`}
             >
               <command.icon size={12} className="shrink-0 text-[var(--cf-text-muted)]" />

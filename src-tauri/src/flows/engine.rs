@@ -144,6 +144,22 @@ impl EngineChoice {
     }
 }
 
+/// Which of CodeFlow's knowledge a turn reads when its folder alone does not say: named by the node
+/// that knows what the folder is, never guessed from a path. A turn at a repository's root needs
+/// none of this — the run gives it that repository's map by itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum KnowledgeAccess {
+    /// What the folder gives: a repository's root its map; anything else nothing.
+    #[default]
+    None,
+    /// A folder of its own (a scratch folder): the flow's workspace's knowledge and memories,
+    /// queries only (`codemap::mcp::for_workspace_grounding`).
+    Workspace,
+    /// A folder inside this repository's working tree: that repository's map, knowledge and
+    /// memories, queries only — the turn's own folder and permissions stay as they were.
+    RepoRoot(String),
+}
+
 /// One turn of a subscription CLI, as an AI node asks for it.
 #[derive(Debug, Clone, Default)]
 pub struct AiCall {
@@ -166,6 +182,8 @@ pub struct AiCall {
     pub effort: Option<String>,
     /// For the status bar: which node is asking.
     pub node_name: String,
+    /// The knowledge to read when `cwd` alone does not say ([`KnowledgeAccess`]).
+    pub knowledge: KnowledgeAccess,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -398,6 +416,13 @@ pub trait RunHost: Send + Sync {
     fn quota(&self, engine: &EngineChoice) -> Option<(f64, String)> {
         let _ = engine;
         None
+    }
+    /// The engine a turn on `engine` would run on, as the user's routing and defaults resolve it: the
+    /// provider an empty one routes to, the model an empty one falls back to, the account the automatic
+    /// choice picks. What a kept conversation is compared by — «the default model» names a different
+    /// model once the default changes. The choice as written when it cannot be resolved.
+    fn resolved_engine(&self, engine: &EngineChoice) -> EngineChoice {
+        engine.clone()
     }
     /// A node of this run may have edited the repository at `path`: its restore point exists, and the
     /// run should offer to undo it.

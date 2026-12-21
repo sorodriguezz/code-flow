@@ -325,6 +325,8 @@ export const PROVIDER_MODELS: Record<string, AiModelOption[]> = {
     // Newest first, and that order carries weight: `sameModelFamily` below walks this list in
     // order, so `claude-opus-5` would answer for a dated `claude-opus-5-5-…` if it came first (and
     // `claude-sonnet-5` for `claude-sonnet-5-5-…`).
+    { id: "claude-opus-5-6", label: "Opus 5.6" },
+    { id: "claude-sonnet-5-6", label: "Sonnet 5.6" },
     { id: "claude-opus-5-5", label: "Opus 5.5" },
     { id: "claude-sonnet-5-5", label: "Sonnet 5.5" },
     // Released 2026-10-07: the fastest of the 5.5 line, 1M context like the rest of it.

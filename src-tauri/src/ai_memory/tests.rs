@@ -4,6 +4,8 @@ fn db() -> Connection {
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch("PRAGMA foreign_keys = ON; CREATE TABLE workspaces (id TEXT PRIMARY KEY); CREATE TABLE projects (id TEXT PRIMARY KEY); CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT);").unwrap();
     conn.execute_batch("INSERT INTO workspaces VALUES ('w1'), ('w2'); INSERT INTO projects VALUES ('p1'), ('p2');").unwrap();
+    // The agent tasks a task's memories belong to (`task_of`), as `db::migrations` has them, reduced.
+    conn.execute_batch("CREATE TABLE agent_tasks (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, conversation_id TEXT NOT NULL DEFAULT '', goal TEXT NOT NULL DEFAULT '', agent_id TEXT NOT NULL DEFAULT '', provider TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '');").unwrap();
     crate::db::migrations::add_ai_platform_tables(&conn).unwrap();
     conn
 }
@@ -227,7 +229,7 @@ fn only_approved_memories_of_the_right_scope_reach_a_model() {
     assert!(titles.contains(&"Responde en español"), "a preference holds for every question");
     assert!(!titles.contains(&"Colas"), "a candidate is not shown");
     assert!(!titles.contains(&"Otra base"), "another project's decision is not shown");
-    assert_eq!(get(&conn, &found[0].id).unwrap().unwrap().use_count, 1);
+    assert_eq!(get(&conn, &found[0].id).unwrap().unwrap().use_count, 0, "selecting is not using (`mark_used`)");
     // A question with no project sees no project memory at all.
     let workspace_only = relevant(&conn, Some("w1"), None, "base de datos", false, 2_000).unwrap();
     assert!(workspace_only.iter().all(|m| m.scope != "project"), "{workspace_only:?}");
@@ -759,4 +761,197 @@ fn a_group_memory_holds_in_every_workspace_of_its_group_and_no_other() {
     assert!(set_group(&conn, &project.id, "Trabajo", By::USER).is_err());
     assert!(set_group(&conn, &memory.id, "   ", By::USER).is_err(), "a group needs a name");
     assert!(set_workspace_group(&conn, "nope", "Trabajo").is_err());
+}
+
+/// A task's memory belongs to its task (`task_ref`), not to every task of the project: with no task
+/// known — every question and tool call today — none goes; with its own task it does; another task's
+/// never; and two tasks' memories are not folded into one as duplicates.
+#[test]
+fn a_tasks_memory_reaches_only_its_own_task() {
+    use serde_json::json;
+    let conn = db();
+    conn.execute_batch("INSERT INTO agent_tasks (id, project_id) VALUES ('t-1', 'p1'), ('t-2', 'p1');").unwrap();
+    let task = |task_ref: &str, title: &str, body: &str| NewMemory { task_ref: Some(task_ref.into()), ..new(Scope::Task, Kind::Decision, title, body, true) };
+    let mine = create(&conn, task("t-1", "Migración de agenda", "Validar horarios con el motor de reglas.")).unwrap();
+    let other = create(&conn, task("t-2", "Migración de agenda", "Validar horarios con el motor de reglas.")).unwrap();
+    assert_ne!(mine.id, other.id, "two tasks' memories are not one memory");
+    assert_eq!(get(&conn, &mine.id).unwrap().unwrap().task_ref.as_deref(), Some("t-1"));
+    create(&conn, new(Scope::Project, Kind::Decision, "Agenda del proyecto", "Horarios en UTC.", true)).unwrap();
+
+    // No task known: the project's memory goes, no task's does — in the turn's note, the catalog,
+    // the list and a read by id.
+    let found = relevant(&conn, Some("w1"), Some("p1"), "migración de agenda horarios", false, 4_000).unwrap();
+    let titles: Vec<&str> = found.iter().map(|m| m.title.as_str()).collect();
+    assert_eq!(titles, vec!["Agenda del proyecto"], "{titles:?}");
+    let catalog = tools::catalog(&conn, Some("w1"), Some("p1"), false).unwrap();
+    assert!(!catalog.contains("Migración de agenda"), "{catalog}");
+    assert_eq!(memory_tool(&conn, "memory_list", json!({}))["total"], 1);
+    for id in [&mine.id, &other.id] {
+        assert!(tools::run(&conn, Some("w1"), Some("p1"), false, false, "read_memory", &json!({"id": id})).is_err());
+    }
+
+    // Within its task it goes; the other task's does not.
+    let in_task = relevant_in_task(&conn, Some("w1"), Some("p1"), Some("t-1"), "migración de agenda horarios", false, 4_000, Bar::Any).unwrap();
+    let ids: Vec<&str> = in_task.iter().map(|m| m.id.as_str()).collect();
+    assert!(ids.contains(&mine.id.as_str()), "{ids:?}");
+    assert!(!ids.contains(&other.id.as_str()), "{ids:?}");
+    // The same task in another project is not this one.
+    assert!(relevant_in_task(&conn, Some("w1"), Some("p2"), Some("t-1"), "migración de agenda", false, 4_000, Bar::Any).unwrap().is_empty());
+}
+
+/// What counts as a use of a memory (`mark_used`): a delivery the run took — once, whatever retries
+/// follow — or an explicit read. A block the compiler dropped for room, one the session already
+/// held, a duplicate of a more important piece and a turn cancelled before it was handed over count
+/// nothing, and so cannot move the ranking's tie-break.
+#[tokio::test]
+async fn a_memory_counts_as_used_only_when_it_reaches_a_model_and_once() {
+    use crate::ai_sent::{count_memory_uses, take_ledger, with_ledger, Ledger};
+    use crate::context::compiler::{Budget, Compiler, Manifest, Origin, Piece, Scope as Place, Tier};
+    use crate::context::said::Blocks;
+    let conn = db();
+    let first = create(&conn, new(Scope::Project, Kind::Preference, "Respuestas cortas", "", true)).unwrap();
+    let second = create(&conn, new(Scope::Project, Kind::Preference, "Código en inglés", "", true)).unwrap();
+    let uses = |id: &str| get(&conn, id).unwrap().unwrap().use_count;
+    // Equal on everything but use: the tie-break decides, creation order while nothing was used.
+    let order = || relevant(&conn, Some("w1"), Some("p1"), "", false, 2_000).unwrap().into_iter().map(|m| m.id).collect::<Vec<_>>();
+    let before = order();
+    assert_eq!(before, vec![first.id.clone(), second.id.clone()]);
+
+    let only_second = vec![get(&conn, &second.id).unwrap().unwrap()];
+    let (text, _) = note(&only_second).unwrap();
+    let compile = |budget: usize, twin: bool, said: &mut Blocks| -> Manifest {
+        let mut compiler = Compiler::new(false, Budget { chars: budget });
+        if twin {
+            compiler.add(Piece::new("pinned_1", Origin::UserInstruction, Tier::Essential, text.clone()));
+        }
+        compiler.add(Piece::new("memories", Origin::Memory, Tier::Relevant, text.clone()).said(Place::Project).refs(ids(&only_second)));
+        compiler.finish(&mut String::from("Q"), said).0
+    };
+    let conversation = format!("memory-use-{}", uuid::Uuid::new_v4());
+    let dropped = compile(10, false, &mut Blocks::new(&conversation, None));
+    let duplicate = compile(100_000, true, &mut Blocks::new(&conversation, None));
+    let mut opening = Blocks::new(&conversation, None);
+    let delivered = compile(100_000, false, &mut opening);
+    opening.settle(Some("s1"));
+    let held = compile(100_000, false, &mut Blocks::new(&conversation, Some("s1")));
+
+    // What the run would do when it takes the turn's ledger (`ai_sent::record`).
+    let dispatch = || take_ledger().map(|ledger| count_memory_uses(&conn, &ledger));
+    for (why, manifest) in [("dropped for room", &dropped), ("a duplicate", &duplicate), ("held by the session", &held)] {
+        let ledger = Ledger { memories: Ledger::memories_of(Some(manifest), Vec::new()), ..Default::default() };
+        assert!(ledger.memories.is_empty(), "{why}: {:?}", manifest.entries);
+        assert_eq!(with_ledger(ledger, async { dispatch() }).await, Some(0), "{why}");
+    }
+    // Cancelled before the run took it: the ledger is dropped unread.
+    let cancelled = Ledger { memories: Ledger::memories_of(Some(&delivered), Vec::new()), ..Default::default() };
+    with_ledger(cancelled, async {}).await;
+    assert_eq!((uses(&first.id), uses(&second.id)), (0, 0));
+    assert_eq!(order(), before, "nothing that reached nobody moves the tie-break");
+
+    // Delivered, and the run retried inside the same turn: one use.
+    let ledger = Ledger { memories: Ledger::memories_of(Some(&delivered), Vec::new()), ..Default::default() };
+    assert_eq!(ledger.memories, vec![second.id.clone()]);
+    let (taken, retried) = with_ledger(ledger, async { (dispatch(), dispatch()) }).await;
+    assert_eq!((taken, retried), (Some(1), None), "the retry finds no ledger");
+    assert_eq!((uses(&first.id), uses(&second.id)), (0, 1));
+    assert_eq!(order(), vec![second.id.clone(), first.id.clone()], "a real delivery is what the tie-break rewards");
+
+    // An explicit read (`recall`): one use per memory read, a repeated id included once.
+    let read = relevant(&conn, Some("w1"), Some("p1"), "", false, 2_000).unwrap();
+    let mut asked = ids(&read);
+    asked.push(first.id.clone());
+    assert_eq!(mark_used(&conn, &asked).unwrap(), 2);
+    assert_eq!((uses(&first.id), uses(&second.id)), (1, 2));
+}
+
+/// Two agent tasks of one project. Task A keeps its continuity whoever takes it — another agent,
+/// model or session — and B sees nothing of A's: in the turn's memories, the catalog, the tools and
+/// the handoff brief. No task, a reference that is not an agent task's (a chat, a `memoryKey`), one
+/// of another project, a revoked memory and a deleted task open nothing; a cloud engine gets none
+/// of the task's local-only memories.
+#[test]
+fn two_tasks_keep_their_continuity_apart_across_agents_models_and_sessions() {
+    use serde_json::json;
+    let conn = db();
+    conn.execute_batch(
+        "INSERT INTO agent_tasks (id, project_id, conversation_id, goal, agent_id, provider, model) VALUES
+            ('task-a', 'p1', 'agent-a', 'Agendamiento: no permitir citas en feriados.', 'backend', 'claude', 'opus'),
+            ('task-b', 'p1', 'agent-b', 'Reporte mensual de atenciones.', 'reports', 'codex', 'gpt');",
+    )
+    .unwrap();
+    let in_task = |task: &str, title: &str, body: &str, local_only: bool| NewMemory { task_ref: Some(task.into()), local_only, ..new(Scope::Task, Kind::Decision, title, body, true) };
+    let a_rule = create(&conn, in_task("task-a", "Feriados del motor de reglas", "Los feriados se leen de la regla HOLIDAYS, nunca de una lista en el código.", false)).unwrap();
+    let a_private = create(&conn, in_task("task-a", "Cuenta de staging", "Probar con la cuenta de pruebas local.", true)).unwrap();
+    let b_rule = create(&conn, in_task("task-b", "Formato del reporte", "El reporte se exporta en CSV.", false)).unwrap();
+
+    // The identity: an agent task's conversation, of this project — nothing else.
+    assert_eq!(task_of(&conn, Some("agent-a"), "p1").as_deref(), Some("task-a"));
+    assert_eq!(task_of(&conn, Some("agent-b"), "p1").as_deref(), Some("task-b"));
+    for (conversation, project) in [(None, "p1"), (Some("chat-123"), "p1"), (Some("ai-session:node-1:agenda"), "p1"), (Some("agent-nope"), "p1"), (Some("agent-a"), "p2")] {
+        assert_eq!(task_of(&conn, conversation, project), None, "{conversation:?} in {project}");
+    }
+
+    let question = "feriados cuenta reporte";
+    let titles = |task: Option<&str>, cloud: bool| -> Vec<String> {
+        let mut t: Vec<String> = relevant_in_task(&conn, Some("w1"), Some("p1"), task, question, cloud, 4_000, Bar::Any).unwrap().into_iter().map(|m| m.title).collect();
+        t.sort();
+        t
+    };
+    let a_then = titles(Some("task-a"), false);
+    assert_eq!(a_then, vec!["Cuenta de staging", "Feriados del motor de reglas"]);
+    assert_eq!(titles(Some("task-b"), false), vec!["Formato del reporte"]);
+    assert!(titles(None, false).is_empty(), "without a task, no task's memory");
+
+    // Another agent, model and session take task A: its identity is the task, so nothing changes.
+    conn.execute("UPDATE agent_tasks SET agent_id = 'frontend', provider = 'opencode', model = 'qwen' WHERE id = 'task-a'", []).unwrap();
+    assert_eq!(task_of(&conn, Some("agent-a"), "p1").as_deref(), Some("task-a"));
+    assert_eq!(titles(Some("task-a"), false), a_then, "A keeps its continuity");
+
+    // The catalog and the tools of a run within A: A's, never B's.
+    let catalog = tools::catalog_in_task(&conn, Some("w1"), Some("p1"), Some("task-a"), false).unwrap();
+    assert!(catalog.contains(&a_rule.id) && !catalog.contains(&b_rule.id), "{catalog}");
+    let tool = |task: Option<&str>, name: &str, args: serde_json::Value| tools::run_in_task(&conn, Some("w1"), Some("p1"), task, false, true, name, &args);
+    assert!(tool(Some("task-a"), "read_memory", json!({"id": a_rule.id})).is_ok());
+    assert!(tool(Some("task-a"), "read_memory", json!({"id": b_rule.id})).is_err(), "B's memory is not in A's scope");
+    assert!(tool(None, "read_memory", json!({"id": a_rule.id})).is_err());
+    let listed: serde_json::Value = serde_json::from_str(&tool(Some("task-b"), "memory_list", json!({})).unwrap()).unwrap();
+    assert_eq!(listed["total"], 1);
+    // A run within a task may write for it; one in no task may not claim one.
+    let saved: serde_json::Value = serde_json::from_str(&tool(Some("task-a"), tools::WRITE, json!({"action": "create", "user_requested": true, "scope": "task", "title": "Zona horaria", "body": "Las citas se guardan en UTC."})).unwrap()).unwrap();
+    assert_eq!(get(&conn, saved["id"].as_str().unwrap()).unwrap().unwrap().task_ref.as_deref(), Some("task-a"));
+    assert!(tool(None, tools::WRITE, json!({"action": "create", "user_requested": true, "scope": "task", "title": "x", "body": "y"})).is_err());
+    // A run whose folder is another project's, though it carries task A: A is not of that project, so
+    // nothing is written for it there — the task id alone grants nothing.
+    conn.execute("INSERT INTO projects (id, workspace_id, name, local_path) VALUES ('p2', 'w1', 'other', '/tmp/other')", []).ok();
+    assert!(tools::run_in_task(&conn, Some("w1"), Some("p2"), Some("task-a"), false, true, tools::WRITE, &json!({"action": "create", "user_requested": true, "scope": "task", "title": "x", "body": "y"})).is_err());
+    assert!(tools::run_in_task(&conn, Some("w1"), Some("p2"), Some("task-a"), false, true, "read_memory", &json!({"id": a_rule.id})).is_err());
+
+    // The handoff brief: what the user wrote and approved, local-only memories out for the cloud.
+    let cloud = task_brief(&conn, "task-a", Some("w1"), "p1", true, 2_000).unwrap();
+    assert!(cloud.contains("no permitir citas en feriados") && cloud.contains("Feriados del motor de reglas") && cloud.contains("Zona horaria"), "{cloud}");
+    assert!(!cloud.contains("Cuenta de staging"), "local-only stays local: {cloud}");
+    assert!(!cloud.contains("Formato del reporte") && !cloud.contains("Reporte mensual"), "nothing of B: {cloud}");
+    assert!(task_brief(&conn, "task-a", Some("w1"), "p1", false, 2_000).unwrap().contains("Cuenta de staging"), "a local engine gets it");
+    assert!(task_brief(&conn, "task-a", Some("w1"), "p2", true, 2_000).is_none(), "another project's");
+
+    // Revoked: gone from the turn and the brief at once.
+    let _ = a_private;
+    conn.execute("UPDATE ai_memories SET status = 'revoked' WHERE id = ?1", params![a_rule.id]).unwrap();
+    assert!(!titles(Some("task-a"), false).contains(&"Feriados del motor de reglas".to_string()));
+    assert!(!task_brief(&conn, "task-a", Some("w1"), "p1", false, 2_000).unwrap().contains("Feriados del motor de reglas"));
+    // Deleted (or moved to another project): the reference opens nothing, though the run began with it.
+    conn.execute("DELETE FROM agent_tasks WHERE id = 'task-a'", []).unwrap();
+    assert!(titles(Some("task-a"), false).is_empty());
+    assert!(task_brief(&conn, "task-a", Some("w1"), "p1", false, 2_000).is_none());
+    assert!(tool(Some("task-a"), "read_memory", json!({"id": saved["id"]})).is_err());
+    assert_eq!(titles(Some("task-b"), false), vec!["Formato del reporte"], "B is untouched");
+}
+
+/// The memory tools of a run started within a task learn it from the run, as they learn the run:
+/// `within_task` → `current_task`, which `codemap::mcp::Access` reads when its token is granted.
+#[tokio::test]
+async fn a_run_started_within_a_task_carries_it_and_others_carry_none() {
+    assert_eq!(current_task(), None);
+    assert_eq!(within_task(Some("task-a".into()), async { current_task() }).await.as_deref(), Some("task-a"));
+    assert_eq!(within_task(None, async { current_task() }).await, None);
 }

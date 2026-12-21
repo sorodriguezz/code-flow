@@ -146,7 +146,44 @@ fn open_global(path: &Path) -> Result<Connection, String> {
 
 /// Opens or migrates the index on first use, and serializes access to its writer.
 pub fn global() -> Result<MutexGuard<'static, Connection>, String> {
+    #[cfg(test)]
+    if let Some(isolated) = ISOLATED.with(std::cell::Cell::get) {
+        return isolated.lock().map_err(|e| e.to_string());
+    }
     global_index()?.writer.lock().map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// This test thread's own index ([`isolate`]), in place of the process-wide one.
+    static ISOLATED: std::cell::Cell<Option<&'static Mutex<Connection>>> = const { std::cell::Cell::new(None) };
+}
+
+/// Gives the calling test thread an index of its own until the guard drops: bm25 weighs a word by
+/// how rare it is in the whole index, so a measurement in the shared one moved with whatever other
+/// tests had indexed (the Python case of `docs/knowledge-eval-cases.md` passed "sometimes").
+#[cfg(test)]
+pub fn isolate() -> Isolated {
+    let path = std::env::temp_dir().join(format!("codeflow-isolated-index-{}.db", uuid::Uuid::new_v4()));
+    let conn = open_at(&path).expect("an isolated index");
+    let leaked: &'static Mutex<Connection> = Box::leak(Box::new(Mutex::new(conn)));
+    ISOLATED.with(|cell| cell.set(Some(leaked)));
+    Isolated { path }
+}
+
+#[cfg(test)]
+pub struct Isolated {
+    path: PathBuf,
+}
+
+#[cfg(test)]
+impl Drop for Isolated {
+    fn drop(&mut self) {
+        ISOLATED.with(|cell| cell.set(None));
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", self.path.display()));
+        }
+    }
 }
 
 /// Reads committed data from the WAL without waiting for the writer's current batch.
@@ -1118,6 +1155,10 @@ pub struct Hit {
     pub private: bool,
     pub title: String,
     pub label: String,
+    /// The version of its source this chunk was cut from (`sources.hash`: a document's stamp, a
+    /// file's content hash), read in the same row as the text — so whoever checks it against the
+    /// source as it is now checks what was actually found, not what the index holds a moment later.
+    pub version: String,
 }
 
 /// A word of a question worth searching for.
@@ -1245,7 +1286,7 @@ fn placeholders(n: usize, from: usize) -> String {
     (0..n).map(|i| format!("?{}", i + from)).collect::<Vec<_>>().join(", ")
 }
 
-const HIT_COLUMNS: &str = "c.id, s.collection, s.path, c.start_line, c.end_line, c.heading, c.text, c.prose, s.private, s.title, s.label";
+const HIT_COLUMNS: &str = "c.id, s.collection, s.path, c.start_line, c.end_line, c.heading, c.text, c.prose, s.private, s.title, s.label, s.hash";
 
 /// The `limit` best chunks of `collections` for `question` by bm25 (heading weighed double), with
 /// their bm25 — lower is better, as SQLite has it. `include_private`: local-only sources too (a
@@ -1295,7 +1336,7 @@ pub fn search_fts_ranked_hiding(conn: &Connection, collections: &[String], quest
         values.push(collection);
         values.push(paths);
     }
-    let rows = stmt.query_map(values.as_slice(), |r| Ok((row_to_hit(r)?, r.get::<_, f64>(11)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let rows = stmt.query_map(values.as_slice(), |r| Ok((row_to_hit(r)?, r.get::<_, f64>(12)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }
 
@@ -1318,6 +1359,7 @@ fn row_to_hit(r: &rusqlite::Row<'_>) -> rusqlite::Result<Hit> {
         private: r.get(8)?,
         title: r.get(9)?,
         label: r.get(10)?,
+        version: r.get(11)?,
     })
 }
 
@@ -2411,6 +2453,7 @@ mod tests {
             private: false,
             title: String::new(),
             label: String::new(),
+            version: String::new(),
         };
         let matched: Vec<&str> = matched_terms(&terms, &hit).iter().map(|t| t.word.as_str()).collect();
         assert_eq!(matched, vec!["días", "guarda", "apply_discount"], "accents fold and prefixes match, as in the FTS");

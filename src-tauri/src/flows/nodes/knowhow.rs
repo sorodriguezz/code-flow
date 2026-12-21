@@ -73,9 +73,19 @@ async fn codemap(ctx: &NodeCtx) -> Result<Ports, NodeError> {
 }
 
 /// «Buscar en el conocimiento»: one item per passage, best first, with its file and lines.
+///
+/// With «Estado de la búsqueda» (`searchStatus`) on, a second port says, one item per question,
+/// what the search knew: how many passages, whether every source was indexed, whether the semantic
+/// retriever took part (`app_ops::search_status`). A question with no passages still gets its
+/// status, so a flow can tell "nothing found" from "not everything was searched". The passages' port
+/// is the same with it on or off, and so is a failure: it goes through the node's «Si falla» setting
+/// (stop, continue, error port, retries) exactly as without the status port — a status item is never
+/// made up for a search that did not answer.
 async fn knowledge(ctx: &NodeCtx) -> Result<Ports, NodeError> {
     let resolved = ctx.resolve_each().await?;
+    let with_status = resolved.first().is_some_and(knowledge_status);
     let mut out = Vec::new();
+    let mut states = Vec::new();
     for (index, params) in resolved.iter().enumerate() {
         let project = need_project(params)?;
         let query = text(params, "knowledgeQuery");
@@ -83,7 +93,12 @@ async fn knowledge(ctx: &NodeCtx) -> Result<Ports, NodeError> {
             return Err(NodeError::failed("Write the question"));
         }
         let limit = number(params, "maxResults").unwrap_or(8.0).clamp(1.0, 50.0) as u64;
-        let found = call(ctx, "knowledge.search", json!({ "projectId": project, "query": query.trim(), "limit": limit })).await?;
+        let mut args = json!({ "projectId": project, "query": query.trim(), "limit": limit });
+        if with_status {
+            args["withStatus"] = json!(true);
+        }
+        let answer = call(ctx, "knowledge.search", args).await?;
+        let (found, status) = if with_status { (answer.get("passages").cloned().unwrap_or_default(), answer.get("status").cloned()) } else { (answer, None) };
         for (rank, hit) in found.as_array().cloned().unwrap_or_default().into_iter().enumerate() {
             let mut json = hit;
             if let Value::Object(map) = &mut json {
@@ -92,8 +107,17 @@ async fn knowledge(ctx: &NodeCtx) -> Result<Ports, NodeError> {
             }
             out.push(item(ctx, index, json));
         }
+        if let Some(Value::Object(mut status)) = status {
+            status.insert("query".into(), json!(query.trim()));
+            states.push(item(ctx, index, Value::Object(status)));
+        }
     }
-    Ok(vec![out])
+    Ok(if with_status { vec![out, states] } else { vec![out] })
+}
+
+/// Whether «Buscar en el conocimiento» has its status port (`catalog::output_count`).
+pub fn knowledge_status(params: &Value) -> bool {
+    params.get("searchStatus").and_then(Value::as_bool).unwrap_or(false)
 }
 
 /// «Memoria»: the approved memories for a project (one item each), or a fact proposed as a memory —

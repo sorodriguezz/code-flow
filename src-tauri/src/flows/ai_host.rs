@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 use tauri::{Emitter, Manager};
 use tokio_util::sync::CancellationToken;
 
-use super::engine::{AgentRequest, AiAnswer, AiCall, EngineChoice, LocalAnswer, LocalCall, LogStream, RunHost};
+use super::engine::{AgentRequest, AiAnswer, AiCall, EngineChoice, KnowledgeAccess, LocalAnswer, LocalCall, LogStream, RunHost};
 use super::runs::AppHost;
 use crate::ai_accounts::Choice;
 use crate::ai_runs;
@@ -103,6 +103,18 @@ pub(super) async fn cli(host: &AppHost, call: AiCall, cancel: CancellationToken)
         };
         (config, app_mcp)
     };
+    // CodeFlow's knowledge for a turn whose folder does not give it (`KnowledgeAccess`): queries only,
+    // its folder and permissions untouched. The grant lives as long as this call — the run's length.
+    let _knowledge_grant = match &call.knowledge {
+        KnowledgeAccess::None => None,
+        KnowledgeAccess::Workspace => crate::codemap::mcp::for_workspace_grounding(&host.workspace_id),
+        KnowledgeAccess::RepoRoot(root) => crate::codemap::mcp::for_repository(root, false, false, true, &[]),
+    }
+    .map(|(server, grant)| {
+        grant.for_provider(&config.provider);
+        app_mcp.push(server);
+        grant
+    });
     // Codex's read-only sandbox does not reach the programs its own config starts: a node that may not
     // write switches the user's MCP servers off by name, as a text-only chat turn does.
     let mut mcp_block = if !call.can_edit && config.provider == "codex" {
@@ -557,6 +569,21 @@ pub(super) fn enforces_read_only(host: &AppHost, engine: &EngineChoice) -> bool 
     match engine_config(&conn, engine, &host.workspace_id) {
         Ok(config) => crate::ai::engine_for(&config.provider).enforces_read_only(),
         Err(_) => false,
+    }
+}
+
+/// [`RunHost::resolved_engine`](super::engine::RunHost::resolved_engine): the same resolution a turn's
+/// run makes ([`engine_config`]), so the provider, model and account named are the ones it runs on. The
+/// local model is not resolved here (its node keeps no session); a choice that cannot be resolved is
+/// returned as written.
+pub(super) fn resolved_engine(host: &AppHost, engine: &EngineChoice) -> EngineChoice {
+    if engine.is_local() {
+        return engine.clone();
+    }
+    let Ok(conn) = lock_db(host) else { return engine.clone() };
+    match engine_config(&conn, engine, &host.workspace_id) {
+        Ok(config) => EngineChoice { provider: config.provider.clone(), model: config.model.clone(), account: config.account_id().unwrap_or_default().to_string() },
+        Err(_) => engine.clone(),
     }
 }
 

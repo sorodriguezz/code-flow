@@ -442,7 +442,7 @@ mod tests {
 
     fn db() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE workspaces (id TEXT PRIMARY KEY); CREATE TABLE projects (id TEXT PRIMARY KEY); INSERT INTO workspaces VALUES ('w1'); INSERT INTO projects VALUES ('p1');").unwrap();
+        conn.execute_batch("CREATE TABLE workspaces (id TEXT PRIMARY KEY); CREATE TABLE projects (id TEXT PRIMARY KEY); INSERT INTO workspaces VALUES ('w1'); INSERT INTO projects VALUES ('p1'); CREATE TABLE agent_tasks (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, conversation_id TEXT NOT NULL DEFAULT '', goal TEXT NOT NULL DEFAULT '');").unwrap();
         crate::db::migrations::add_ai_platform_tables(&conn).unwrap();
         conn
     }

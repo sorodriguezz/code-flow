@@ -70,6 +70,8 @@ pub struct ChatReply {
 
 /// How much of a turn's message the approved memories may take.
 const MEMORY_NOTE_CHARS: usize = 3_000;
+/// Characters of an agent task's goal and approved decisions a handoff carries (`ai_memory::task_brief`).
+const TASK_BRIEF_CHARS: usize = 2_000;
 
 /// The active AI provider id, from the `ai_provider` setting. Falls back to Claude when unset or
 /// blank so a fresh install (or a cleared setting) always has a working engine.
@@ -1407,12 +1409,19 @@ fn carried_context(db: &State<'_, Db>, project_id: &str, conversation_id: &str, 
 /// threads: it runs git. Paths are redacted for a cloud provider like any other context.
 /// `progress` is what the conversation's stored turns say they did (`handoff::progress`): it is told
 /// after the facts, with the next action CodeFlow infers from both.
-async fn work_state(path: &str, name: &str, conversation_id: Option<&str>, cloud: bool, progress: Option<crate::context::handoff::Progress>) -> Option<String> {
+/// `brief`: the task's goal and approved decisions (`ai_memory::task_brief`), when the conversation is
+/// an agent task's — told first: it is what the work is for.
+async fn work_state(path: &str, name: &str, conversation_id: Option<&str>, cloud: bool, progress: Option<crate::context::handoff::Progress>, brief: Option<String>) -> Option<String> {
     let (root, name, conversation) = (std::path::PathBuf::from(path), name.to_string(), conversation_id.unwrap_or_default().to_string());
     let text = tokio::task::spawn_blocking(move || {
         let facts = crate::context::handoff::repo_facts(&root)?;
-        let check = crate::harness::evidence::last_check(&conversation);
+        // The one in memory, or — after a restart — the one kept on disk: the evidence outlives the app.
+        let check = crate::harness::evidence::last_check(&conversation)
+            .or_else(|| crate::ai_usage::with_conn(|conn| crate::harness::evidence::stored_check(conn, &conversation, &name)).flatten());
         let mut note = crate::context::handoff::note(&name, &facts, check.as_ref());
+        if let Some(brief) = brief {
+            note = format!("{brief}\n\n{note}");
+        }
         let (failed, stale) = crate::context::handoff::check_state(&facts, check.as_ref());
         if let Some(progress) = progress.as_ref().and_then(|progress| crate::context::handoff::progress_note(progress, failed, stale)) {
             note.push_str("\n\n");
@@ -1623,6 +1632,9 @@ pub async fn send_chat_message(
     let full_access = !plan && permissions.as_deref() == Some(super::chat_cmd::FULL_PERMISSIONS);
     let editor = editor.unwrap_or_default();
     let mut context_sources: Vec<crate::context::ContextSource> = Vec::new();
+    // Memories that ride the message outside the compiler (a read-only Gemini/Grok step's), counted
+    // as used when the turn is handed over (`ai_sent::Ledger::memories`).
+    let mut direct_memories: Vec<String> = Vec::new();
     let mut learned_memory: Option<String> = None;
     let mut learned_outcome: Option<crate::ai_memory::Remembered> = None;
     // A finished team member's worktree brought back to read: this turn writes nothing.
@@ -1663,6 +1675,11 @@ pub async fn send_chat_message(
         project
     };
     let workspace_id = project.workspace_id.clone();
+    // The agent task this conversation is, when it is one (`ai_memory::task_of`): that task's
+    // memories go with its turns, its goal and decisions with a handoff, and its run's memory tools
+    // see them — whatever agent, model, account or session takes it next. Any other conversation
+    // belongs to no task.
+    let task_ref = db.0.lock().ok().and_then(|conn| crate::ai_memory::task_of(&conn, conversation_id.as_deref(), &project_id));
 
     // One turn per *conversation*, taken before anything else happens: a phone and the desk asking in
     // the same thread at once would resume one engine session twice. Refusing here — before the
@@ -1896,7 +1913,14 @@ pub async fn send_chat_message(
                     let queued = crate::context::handoff::pending_from_queues(&blob, &[format!("panel:{id}")], &message).len();
                     Some(crate::context::handoff::progress(&records, paused, queued))
                 });
-                if let Some(state) = work_state(&project.local_path, &project.name, conversation_id.as_deref(), config.provider != crate::local_agent::PROVIDER_ID, progress).await {
+                let cloud = config.provider != crate::local_agent::PROVIDER_ID;
+                // The task's own goal and approved decisions, read again now — a task deleted or
+                // moved since gives none, and a cloud engine none of its local-only memories.
+                let brief = task_ref.as_deref().and_then(|task| {
+                    let conn = db.0.lock().ok()?;
+                    crate::ai_memory::task_brief(&conn, task, Some(&workspace_id), &project_id, cloud, TASK_BRIEF_CHARS)
+                });
+                if let Some(state) = work_state(&project.local_path, &project.name, conversation_id.as_deref(), cloud, progress, brief).await {
                     enabled_contexts.push(("Work state".to_string(), state));
                 }
                 if let Some(id) = conversation_id.as_deref() {
@@ -1981,7 +2005,9 @@ pub async fn send_chat_message(
     use crate::context::compiler::{Origin, Piece, Scope, Tier};
     let mut compiler = crate::context::compiler::Compiler::new(
         config.provider != crate::local_agent::PROVIDER_ID,
-        crate::context::compiler::Budget::for_model(&config.model),
+        crate::context::compiler::Budget::for_engine(&config.provider, &config.model, || {
+            db.0.lock().ok().and_then(|conn| crate::hybrid::config::read(&conn).ok()).and_then(|settings| settings.ctx)
+        }),
     );
     // The question's judgement (`context::need`), for a conversation: what goes with it, and — for the
     // in-process agent, which reads it inside the run — whether the project's map and passages do.
@@ -2120,13 +2146,13 @@ pub async fn send_chat_message(
                 }
             }
             if let Ok(found) =
-                crate::ai_memory::relevant_with(&conn, Some(&workspace_id), Some(&project_id), &asked, cloud, MEMORY_NOTE_CHARS, push.memories())
+                crate::ai_memory::relevant_in_task(&conn, Some(&workspace_id), Some(&project_id), task_ref.as_deref(), &asked, cloud, MEMORY_NOTE_CHARS, push.memories())
             {
                 if let Some((note, sources)) = crate::ai_memory::note(&found) {
-                    compiler.add(Piece::new("memories", Origin::Memory, Tier::Relevant, note).said(Scope::Project).sources(sources));
+                    compiler.add(Piece::new("memories", Origin::Memory, Tier::Relevant, note).said(Scope::Project).sources(sources).refs(crate::ai_memory::ids(&found)));
                 }
             }
-            if let Ok(catalog) = crate::ai_memory::tools::catalog(&conn, Some(&workspace_id), Some(&project_id), cloud) {
+            if let Ok(catalog) = crate::ai_memory::tools::catalog_in_task(&conn, Some(&workspace_id), Some(&project_id), task_ref.as_deref(), cloud) {
                 compiler.add(Piece::new("memory_catalog", Origin::Tools, Tier::Complementary, catalog).said(Scope::Project));
             }
         }
@@ -2164,10 +2190,11 @@ pub async fn send_chat_message(
         // hands them a server only on runs that may write). Without this the step had neither, so
         // they ride the step's message, as they do this chat's.
         if let Ok(conn) = db.0.lock() {
-            if let Ok(found) = crate::ai_memory::relevant(&conn, Some(&workspace_id), Some(&project_id), &asked, true, MEMORY_NOTE_CHARS) {
+            if let Ok(found) = crate::ai_memory::relevant_in_task(&conn, Some(&workspace_id), Some(&project_id), task_ref.as_deref(), &asked, true, MEMORY_NOTE_CHARS, crate::ai_memory::Bar::Any) {
                 if let Some((note, sources)) = crate::ai_memory::note(&found) {
                     engine_message.push_str(&note);
                     context_sources.extend(sources);
+                    direct_memories = crate::ai_memory::ids(&found);
                 }
             }
             if let Some((note, sources)) = crate::knowledge::prompt_note(&conn, &project.local_path, &asked, false) {
@@ -2296,7 +2323,7 @@ pub async fn send_chat_message(
             tokio::task::spawn_blocking(move || {
                 let turn = crate::standards::active::Turn { question: &question, active_path: active_path.as_deref(), model: &model, provider: &provider, account: &account, resumed: resumed.as_deref(), writes };
                 let mut profile = crate::standards::active::compile(&inputs, &turn);
-                let limits = crate::standards::active::Limits::for_turn(&model, &inputs.conversation_id, resumed.as_deref());
+                let limits = crate::standards::active::Limits::for_turn(&provider, &model, &inputs.conversation_id, resumed.as_deref());
                 crate::standards::active::plan(&inputs, &turn, &mut profile, limits)
             })
             .await
@@ -2321,7 +2348,10 @@ pub async fn send_chat_message(
     let protected_hdp = if is_cli_command {
         String::new()
     } else if local_hdp {
-        format!("{hdp_profile}{hdp_note}")
+        // It rides the local agent's system prompt, outside the block: the block gets what it leaves.
+        let protected = format!("{hdp_profile}{hdp_note}");
+        compiler.reserve(protected.chars().count());
+        protected
     } else {
         compiler.add(Piece::new("hdp_profile", Origin::Hdp, Tier::Mandatory, hdp_profile.clone()));
         compiler.add(Piece::new("hdp_guidance", Origin::Hdp, Tier::Essential, hdp_note.clone()));
@@ -2337,9 +2367,10 @@ pub async fn send_chat_message(
     // «Pausar antes de agotar la sesión»: this turn is one the session guard may pause.
     let _session_watch = crate::session_guard::watch(steer_key.as_deref(), &format!("panel::{project_id}::{}", conversation_id.as_deref().unwrap_or("")), &config.provider, &config.model, &config.account.key());
     // What this turn carries besides the question, for «Ver lo enviado» (`ai_sent`).
-    let ledger = crate::ai_sent::Ledger { conversation: said_key.clone(), asked_chars: asked.chars().count(), said: said.tally(), manifest: Some(manifest) };
+    let memories = crate::ai_sent::Ledger::memories_of(Some(&manifest), direct_memories);
+    let ledger = crate::ai_sent::Ledger { conversation: said_key.clone(), asked_chars: asked.chars().count(), said: said.tally(), manifest: Some(manifest), memories };
     let (result, mut trace) = ai_runs::scoped_with_trace(app, run_id, crate::context::with_unsaved(unsaved, crate::context::need::within(turn, crate::standards::selection::within(protected_hdp, async {
-        crate::subagent_gate::within(subagents, crate::ai_sent::with_ledger(ledger, Box::pin(ai::chat_with_repo(
+        crate::subagent_gate::within(subagents, crate::ai_memory::within_task(task_ref.clone(), crate::ai_sent::with_ledger(ledger, Box::pin(ai::chat_with_repo(
             &*config.engine,
             &config.binary,
             &config.model,
@@ -2365,7 +2396,7 @@ pub async fn send_chat_message(
             // A read-only turn (plan, a team member's worktree) keeps every question it has.
             full_access && !read_only_run,
             hdp_text_only,
-        ))))
+        )))))
         .await
     }))))
     .await;

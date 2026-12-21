@@ -141,6 +141,7 @@ function Popup({
                   type="button"
                   data-primary={action.primary ? "true" : undefined}
                   className="cf-notice-btn"
+                  title={t(action.labelKey, action.params)}
                   onClick={() => {
                     void runNotificationAction(item, action).catch((e: unknown) => pushErrorToast(String(e)));
                     if (item.status !== "action") onDismiss();

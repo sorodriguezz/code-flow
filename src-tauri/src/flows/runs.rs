@@ -910,6 +910,10 @@ impl RunHost for AppHost {
         super::ai_host::quota(self, engine)
     }
 
+    fn resolved_engine(&self, engine: &engine::EngineChoice) -> engine::EngineChoice {
+        super::ai_host::resolved_engine(self, engine)
+    }
+
     fn edits_recorded(&self, path: &str) {
         record_restore_point(&self.run_id, path);
     }

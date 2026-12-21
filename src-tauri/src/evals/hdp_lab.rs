@@ -55,7 +55,7 @@ const STOP_AFTER_INFRA_ERRORS: usize = 2;
 const LAB_ACCOUNT: &str = "hdp-lab";
 const NORMATIVE_PILOT_KEY: &str = "CODEFLOW_HDP_LAB_NORMATIVE";
 pub(super) const NORMATIVE_PILOT: [&str; 3] = ["order-event-delivery", "download-handler", "ledger-transfer"];
-const LAB_WINDOW: crate::standards::active::Limits = crate::standards::active::Limits { window_tokens: 200_000, used_tokens: 0 };
+const LAB_WINDOW: crate::standards::active::Limits = crate::standards::active::Limits { window_tokens: 200_000, used_tokens: 0, reserve_tokens: 8_000 };
 
 /// Arms each model tier runs by default: the full ladder on the cheap model, the extremes on the others.
 const PLAN: &[(&str, &str)] = &[("haiku", "ABE"), ("sonnet", "AE"), ("opus", "AE"), ("codex", "AE"), ("local", "AE")];

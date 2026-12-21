@@ -17,6 +17,7 @@ import {
   noteColor,
   outputCount,
   parseFragment,
+  portLabels,
   parseSpec,
   pasteFragment,
   removeElements,
@@ -52,6 +53,8 @@ const CATALOG: Catalog = new Map(
     descriptor("logic.merge", 2, 1),
     descriptor("logic.stop", 1, 0),
     descriptor(LOOP_TYPE, 1, 2),
+    descriptor("app.knowledge", 1, 1),
+    descriptor("logic.switch", 1, 4),
   ].map((d) => [d.typeId, d]),
 );
 
@@ -232,6 +235,53 @@ describe("tidy", () => {
     spec = setNodeSettings(spec, CATALOG, api, { onError: "stop" });
     expect(spec.connections).toHaveLength(0);
     expect(spec.nodes.find((n) => n.id === api)!.settings).toEqual({ onError: "stop" });
+  });
+
+  it("keeps every wire's meaning when the status port of a search comes and goes", () => {
+    // A search saved before the status port, failures routed to their own node.
+    const saved =
+      '{"schema":1,"nodes":[{"id":"k","type":"app.knowledge","name":"Buscar","pos":[0,0],"params":{"project":"p1"},"settings":{"onError":"errorOutput"}},' +
+      '{"id":"a","type":"net.http","name":"Usar","pos":[200,0]},{"id":"e","type":"net.http","name":"Falla","pos":[200,200]},{"id":"s","type":"net.http","name":"Estados","pos":[200,400]}],' +
+      '"connections":[{"from":"k","out":0,"to":"a","in":0},{"from":"k","out":1,"to":"e","in":0}]}';
+    let spec = parseSpec(saved);
+    const knowledge = CATALOG.get("app.knowledge")!;
+    expect(outputCount(spec.nodes[0], knowledge)).toBe(2);
+    expect(JSON.parse(serializeSpec(spec)).nodes[0].params).toEqual({ project: "p1" });
+
+    spec = setNodeParam(spec, "k", "searchStatus", true, CATALOG);
+    expect(outputCount(spec.nodes[0], knowledge)).toBe(3);
+    expect(portLabels(spec.nodes[0], knowledge).outputs).toEqual(["passages", "searchStatus"]);
+    expect(spec.connections).toEqual([
+      { from: "k", out: 0, to: "a", in: 0 },
+      { from: "k", out: 2, to: "e", in: 0 },
+    ]);
+    spec = connect(spec, CATALOG, { from: "k", out: 1, to: "s", in: 0 })!;
+    expect(spec).not.toBeNull();
+    // A document written and read again keeps the port and its wires.
+    expect(parseSpec(serializeSpec(spec))).toEqual(spec);
+
+    spec = setNodeParam(spec, "k", "searchStatus", false, CATALOG);
+    expect(spec.connections).toEqual([
+      { from: "k", out: 0, to: "a", in: 0 },
+      { from: "k", out: 1, to: "e", in: 0 },
+    ]);
+    spec = setNodeParam(spec, "k", "searchStatus", undefined, CATALOG);
+    expect(parseSpec(serializeSpec(spec)).connections).toEqual(parseSpec(saved).connections);
+  });
+
+  it("moves a Switch's error wire with its cases instead of handing it to a case", () => {
+    let spec = parseSpec(
+      '{"schema":1,"nodes":[{"id":"w","type":"logic.switch","name":"S","pos":[0,0],"params":{"caseCount":2},"settings":{"onError":"errorOutput"}},' +
+        '{"id":"a","type":"net.http","name":"A","pos":[200,0]},{"id":"e","type":"net.http","name":"E","pos":[200,200]}],' +
+        '"connections":[{"from":"w","out":1,"to":"a","in":0},{"from":"w","out":3,"to":"e","in":0}]}',
+    );
+    spec = setNodeParam(spec, "w", "caseCount", 4, CATALOG);
+    expect(spec.connections).toContainEqual({ from: "w", out: 5, to: "e", in: 0 });
+    spec = setNodeParam(spec, "w", "caseCount", 1, CATALOG);
+    expect(spec.connections).toEqual([
+      { from: "w", out: 1, to: "a", in: 0 },
+      { from: "w", out: 2, to: "e", in: 0 },
+    ]);
   });
 
   it("drops a setting set back to its default and a parameter set to undefined", () => {

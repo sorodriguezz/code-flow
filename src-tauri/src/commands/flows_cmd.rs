@@ -267,9 +267,17 @@ pub fn flows_node_catalog() -> Vec<CatalogEntry> {
 #[tauri::command]
 pub fn flows_output_shapes(spec: String) -> Result<HashMap<String, Value>, String> {
     let parsed = spec::parse(&spec)?;
+    let mut others = crate::flows::outputs::other_ports(&parsed);
     Ok(crate::flows::outputs::for_spec(&parsed)
         .into_iter()
-        .map(|(id, out)| (id, serde_json::json!({"sample": out.sample, "closed": out.closed})))
+        .map(|(id, out)| {
+            let mut shape = serde_json::json!({"sample": out.sample, "closed": out.closed});
+            // The ports that give another item (a status port, the error port), by index.
+            if let Some(ports) = others.remove(&id) {
+                shape["ports"] = ports.into_iter().map(|(port, out)| (port.to_string(), serde_json::json!({"sample": out.sample, "closed": out.closed}))).collect::<serde_json::Map<_, _>>().into();
+            }
+            (id, shape)
+        })
         .collect())
 }
 

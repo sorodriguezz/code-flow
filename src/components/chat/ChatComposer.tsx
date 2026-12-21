@@ -420,12 +420,6 @@ export function ChatComposer({
             // A conversation stamped with no account runs as the system one, which is not the same
             // question as "automatic" — resolution could land on a default account instead.
             scope={{ ...skillScope, accountId: account === null ? "system" : (account ?? skillScope?.accountId ?? null) }}
-            onRunApp={(command) => {
-              onDraftChange("");
-              // No arguments from a click: the row was picked before anything could be typed after
-              // it. `/compact` with a steer is reached by typing it, which `submit` handles.
-              onRunAppCommand(command, "");
-            }}
             onInsert={(name) => {
               onDraftChange(`${name} `);
               boxRef.current?.focus();

@@ -388,11 +388,13 @@ pub fn input_count(type_id: &str, params: &Value) -> u8 {
 /// How many outputs a node has with these parameters, the error port aside: the catalogue's,
 /// except for a Switch (its `caseCount` cases plus "other" — 3 + 1 when unset, which is where every
 /// flow saved before this left them) and a classifier set to route by category (one output per
-/// category, plus "other" when the model may answer none of them).
+/// category, plus "other" when the model may answer none of them) and a knowledge search with its
+/// status port.
 pub fn output_count(type_id: &str, params: &Value) -> u8 {
     let Some(descriptor) = find(type_id) else { return 0 };
     match type_id {
         "logic.switch" => switch_cases(params) + 1,
+        "app.knowledge" if crate::flows::nodes::knowhow::knowledge_status(params) => 2,
         "ai.classify" if routes_by_category(params) => {
             let categories = category_names(params).len().clamp(1, MAX_ROUTES as usize) as u8;
             categories + u8::from(params.get("allowOther").and_then(Value::as_bool).unwrap_or(true))

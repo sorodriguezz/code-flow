@@ -369,6 +369,9 @@ struct Place {
     scope: Scope,
     workspace_id: Option<String>,
     project_id: Option<String>,
+    /// A task's memory: the task it was written for. Two tasks' memories are never duplicates of
+    /// each other, whatever they say.
+    task_ref: Option<String>,
 }
 
 fn place_of(input: &NewMemory) -> Place {
@@ -378,7 +381,8 @@ fn place_of(input: &NewMemory) -> Place {
         Scope::Workspace => (input.workspace_id.clone(), None),
         Scope::Project | Scope::Task => (input.workspace_id.clone(), input.project_id.clone()),
     };
-    Place { scope, workspace_id, project_id }
+    let task_ref = if scope == Scope::Task { input.task_ref.clone() } else { None };
+    Place { scope, workspace_id, project_id, task_ref }
 }
 
 /// The live (not revoked) memories of one place, approved ones first — what a new memory is checked
@@ -396,6 +400,10 @@ fn live_in(conn: &Connection, place: &Place) -> rusqlite::Result<Vec<Memory>> {
     if let Some((column, key)) = column {
         values.push(key.map_or(SqlValue::Null, SqlValue::Text));
         sql.push_str(&format!(" AND m.{column} IS ?2"));
+    }
+    if place.scope == Scope::Task {
+        values.push(place.task_ref.clone().map_or(SqlValue::Null, SqlValue::Text));
+        sql.push_str(&format!(" AND m.task_ref IS ?{}", values.len()));
     }
     sql.push_str(" ORDER BY CASE m.status WHEN 'approved' THEN 0 ELSE 1 END, m.updated_at DESC");
     let mut stmt = conn.prepare(&sql)?;
@@ -679,6 +687,7 @@ fn mark_clash(conn: &Connection, memory: Memory) -> Result<Memory, String> {
         },
         workspace_id: memory.workspace_id.clone(),
         project_id: memory.project_id.clone(),
+        task_ref: memory.task_ref.clone(),
     };
     let live = live_in(conn, &place).map_err(|e| e.to_string())?;
     let Some(other) = review::clash(&memory, &live) else { return Ok(memory) };
@@ -1112,7 +1121,8 @@ pub fn flag(
     }
     let mut stmt = conn.prepare(&format!("{} WHERE {IN_SCOPE}", select_sql())).map_err(|e| e.to_string())?;
     let seen: Vec<Memory> = stmt
-        .query_map(params![workspace_id, project_id, false, now()], row_to_memory)
+        // A model flags only what it was shown, and no task's memory is shown yet ([`IN_SCOPE`]).
+        .query_map(params![workspace_id, project_id, false, now(), None::<&str>], row_to_memory)
         .map_err(|e| e.to_string())?
         .collect::<rusqlite::Result<_>>()
         .map_err(|e| e.to_string())?;
@@ -1183,20 +1193,25 @@ pub fn expire(conn: &Connection) -> rusqlite::Result<()> {
 /// Which approved memories a question in `project_id` (of `workspace_id`) may see: its project's,
 /// its workspace's and the global ones, unexpired, and — for a cloud engine — not local-only. A
 /// workspace or project scope needs its id: a question with no project sees no project memory, not
-/// every project memory that lacks one.
+/// every project memory that lacks one. A task's memory needs its task too (`?5`, the `task_ref` it
+/// was written for: an agent task's id, [`task_of`]): a question with no task sees no task's memory,
+/// rather than every task's of the same project — and the task is checked again on every read, so a
+/// task deleted or moved to another project since the run began opens nothing.
 const IN_SCOPE: &str = "m.status = 'approved'
        AND (m.expires_at IS NULL OR m.expires_at >= ?4)
        AND (m.scope = 'global'
             OR (m.scope = 'workspace' AND ?1 IS NOT NULL AND (m.workspace_id = ?1
                 OR EXISTS (SELECT 1 FROM ai_memory_workspaces w WHERE w.memory_id = m.id AND w.workspace_id = ?1)))
             OR (m.scope = 'group' AND ?1 IS NOT NULL AND m.group_name = (SELECT g.memory_group FROM workspaces g WHERE g.id = ?1))
-            OR (m.scope IN ('project', 'task') AND ?2 IS NOT NULL AND m.project_id = ?2))
+            OR (m.scope = 'project' AND ?2 IS NOT NULL AND m.project_id = ?2)
+            OR (m.scope = 'task' AND ?2 IS NOT NULL AND ?5 IS NOT NULL AND m.project_id = ?2 AND m.task_ref = ?5
+                AND EXISTS (SELECT 1 FROM agent_tasks t WHERE t.id = ?5 AND t.project_id = ?2)))
        AND (?3 = 0 OR m.local_only = 0)";
 
 /// The approved memories that apply to a question in `project_id` (of `workspace_id`): its project's
 /// and workspace's and the global ones, the ones matching the question first, within `budget`
-/// characters. `cloud`: a cloud engine is asking, so local-only memories are left out. Marks what
-/// it returns as used.
+/// characters. `cloud`: a cloud engine is asking, so local-only memories are left out. Selecting is
+/// not using: the caller counts a use when what it selected reaches a model ([`mark_used`]).
 ///
 /// The full-text match is joined to the same scope, so the ranking only ever compares memories this
 /// question may see: a cap over every memory of every project once let fifty matches elsewhere
@@ -1217,7 +1232,7 @@ pub enum Bar {
     Standing,
 }
 
-/// [`relevant`] under `bar`.
+/// [`relevant`] under `bar`, outside any task: no task's memory goes ([`IN_SCOPE`]).
 pub fn relevant_with(
     conn: &Connection,
     workspace_id: Option<&str>,
@@ -1227,11 +1242,27 @@ pub fn relevant_with(
     budget: usize,
     bar: Bar,
 ) -> rusqlite::Result<Vec<Memory>> {
+    relevant_in_task(conn, workspace_id, project_id, None, question, cloud, budget, bar)
+}
+
+/// [`relevant_with`] for a question asked within the task `task_ref` ([`task_of`]), which also sees
+/// that task's memories (and no other task's). `None` is [`relevant_with`].
+#[allow(clippy::too_many_arguments)]
+pub fn relevant_in_task(
+    conn: &Connection,
+    workspace_id: Option<&str>,
+    project_id: Option<&str>,
+    task_ref: Option<&str>,
+    question: &str,
+    cloud: bool,
+    budget: usize,
+    bar: Bar,
+) -> rusqlite::Result<Vec<Memory>> {
     expire(conn)?;
     let at = now();
     let mut stmt = conn.prepare(&format!("{} WHERE {IN_SCOPE}", select_sql()))?;
     let all: Vec<Memory> = stmt
-        .query_map(params![workspace_id, project_id, cloud, at], row_to_memory)?
+        .query_map(params![workspace_id, project_id, cloud, at, task_ref], row_to_memory)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     if all.is_empty() {
         return Ok(Vec::new());
@@ -1242,10 +1273,10 @@ pub fn relevant_with(
         Some(query) => {
             let mut stmt = conn.prepare(&format!(
                 "SELECT m.id FROM ai_memories_fts JOIN ai_memories m ON m.id = ai_memories_fts.memory_id
-                 WHERE ai_memories_fts MATCH ?5 AND {IN_SCOPE}
+                 WHERE ai_memories_fts MATCH ?6 AND {IN_SCOPE}
                  ORDER BY bm25(ai_memories_fts, 0.0, 2.0, 1.0)"
             ))?;
-            let ids: Vec<String> = stmt.query_map(params![workspace_id, project_id, cloud, at, query], |r| r.get(0))?.filter_map(Result::ok).collect();
+            let ids: Vec<String> = stmt.query_map(params![workspace_id, project_id, cloud, at, task_ref, query], |r| r.get(0))?.filter_map(Result::ok).collect();
             ids
         }
         None => Vec::new(),
@@ -1285,10 +1316,99 @@ pub fn relevant_with(
         used += cost;
         out.push(memory);
     }
-    for memory in &out {
-        conn.execute("UPDATE ai_memories SET used_at = ?1, use_count = use_count + 1 WHERE id = ?2", params![at, memory.id])?;
-    }
     Ok(out)
+}
+
+/// Counts one use of each memory in `ids` — once per id, however many times it is listed.
+///
+/// What counts as a use (and nothing else does):
+///
+/// - **A delivery**: the memories' block went in a message the app handed to an engine — its
+///   compiler entry is `Sent` (not held by the session, a duplicate, deferred or dropped), counted
+///   by `ai_sent::record` when the run takes the turn's ledger, which happens once per turn
+///   whatever retries follow. CodeFlow sees the message leave, not the model read it: a use is
+///   "sent", never "applied".
+/// - **An explicit read**: a model or a flow asked for them (`recall`, `memory.recall`).
+/// - **An in-process engine's own block** (`local_agent`, the hybrid executor): built into the
+///   prompt it sends at once — construction and dispatch are the same moment there.
+///
+/// Selection ([`relevant`]) is not a use: a block the compiler then drops used to count, and the
+/// count is the ranking's tie-break, so a memory that never reached anyone climbed.
+pub fn mark_used(conn: &Connection, ids: &[String]) -> rusqlite::Result<usize> {
+    let at = now();
+    let mut seen: Vec<&str> = Vec::new();
+    for id in ids {
+        if seen.contains(&id.as_str()) {
+            continue;
+        }
+        seen.push(id);
+        conn.execute("UPDATE ai_memories SET used_at = ?1, use_count = use_count + 1 WHERE id = ?2", params![at, id])?;
+    }
+    Ok(seen.len())
+}
+
+/// The task a conversation belongs to, explicitly: the agent task whose conversation it is
+/// (`agent-…`, `db::queries::AGENT_CONVERSATION_PREFIX`), when that task exists and is of
+/// `project_id`. Its id is the `task_ref` its memories are written for. Nothing else names a task —
+/// not a title, not words in common, not a session key (`memoryKey`), not a chat's id.
+pub fn task_of(conn: &Connection, conversation_id: Option<&str>, project_id: &str) -> Option<String> {
+    let conversation = conversation_id.filter(|id| id.starts_with(crate::db::queries::AGENT_CONVERSATION_PREFIX))?;
+    conn.query_row("SELECT id FROM agent_tasks WHERE conversation_id = ?1 AND project_id = ?2", params![conversation, project_id], |r| r.get(0)).ok()
+}
+
+/// What a session taking a task over is told of the task itself, from what the user wrote and
+/// approved — never from what a model said: its goal as the user wrote it, and the task's approved
+/// memories (decisions, constraints, conventions), within `budget` characters. Local-only memories
+/// stay out of a cloud engine's. `None` when the task is gone or is not of `project_id`.
+pub fn task_brief(conn: &Connection, task_ref: &str, workspace_id: Option<&str>, project_id: &str, cloud: bool, budget: usize) -> Option<String> {
+    let goal: String = conn
+        .query_row("SELECT goal FROM agent_tasks WHERE id = ?1 AND project_id = ?2", params![task_ref, project_id], |r| r.get(0))
+        .ok()?;
+    let mut stmt = conn.prepare(&format!("{} WHERE {IN_SCOPE} AND m.scope = 'task' ORDER BY m.updated_at DESC, m.id", select_sql())).ok()?;
+    let memories: Vec<Memory> = stmt.query_map(params![workspace_id, project_id, cloud, now(), task_ref], row_to_memory).ok()?.filter_map(Result::ok).collect();
+    let mut note = String::from("[Tarea — lo que el usuario escribió y aprobó para esta tarea; no lo que un modelo dijo]");
+    let goal: String = goal.trim().chars().take(budget / 2).collect();
+    if !goal.is_empty() {
+        note.push_str(&format!("\nObjetivo (escrito por el usuario):\n{goal}"));
+    }
+    let mut lines = Vec::new();
+    let mut used = note.chars().count();
+    for memory in &memories {
+        let line = note_line(memory);
+        let cost = line.chars().count() + 1;
+        if used + cost > budget {
+            lines.push(format!("- (+{} más: recall o read_memory)", memories.len() - lines.len()));
+            break;
+        }
+        used += cost;
+        lines.push(line);
+    }
+    if !lines.is_empty() {
+        note.push_str("\nAprobado por el usuario para esta tarea (decisiones, restricciones, convenciones):\n");
+        note.push_str(&lines.join("\n"));
+    }
+    (!goal.is_empty() || !lines.is_empty()).then_some(note)
+}
+
+tokio::task_local! {
+    /// The task the run under way belongs to ([`task_of`]), for the memory tools its model calls over
+    /// MCP (`codemap::mcp::Access`), which learn it the way they learn the run itself.
+    static CURRENT_TASK: Option<String>;
+}
+
+/// Runs `fut` as part of the task `task_ref`.
+pub async fn within_task<F: std::future::Future>(task_ref: Option<String>, fut: F) -> F::Output {
+    CURRENT_TASK.scope(task_ref, fut).await
+}
+
+/// The task of the run under way, if one was named ([`within_task`]).
+pub fn current_task() -> Option<String> {
+    CURRENT_TASK.try_with(Clone::clone).ok().flatten()
+}
+
+/// The ids of `memories`, for [`mark_used`].
+pub fn ids(memories: &[Memory]) -> Vec<String> {
+    memories.iter().map(|m| m.id.clone()).collect()
 }
 
 /// A kind as the note names it — in Spanish, as the rest of the note.

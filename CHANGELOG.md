@@ -16,6 +16,50 @@ Cómo usarlo:
   y el workflow deja un aviso.
 -->
 
+## 3.0.22
+
+### ✨ Nuevo
+
+- **La IA ya no firma tus commits ni tus pull requests.** Antes, al pedir un PR desde CodeFlow, la descripción terminaba con «Generated with Claude Code» y los commits llevaban «Co-Authored-By». Ahora no aparecen, con todos los motores. Si quieres la firma, actívala en Ajustes › Proveedores › «Dejar que la IA firme los commits y pull requests que escribe». La configuración propia de tus CLI no cambia.
+- **Cómo terminó el trabajo, en Ajustes › Estadísticas.** Una tabla nueva muestra, por tareas de agente, chats y flujos, cuántas tareas corrieron, cuántas tenían comprobaciones que correr y, de esas, cuántas quedaron verificadas, fallidas o vencidas. También cuántas corrieron sin evidencia. El resultado sale de las comprobaciones que CodeFlow corre después de cada turno que cambia archivos, nunca de lo que respondió el modelo. La cobertura de verificación (verificables sobre las que corrieron) y el porcentaje de éxito (verificadas sobre verificables) aparecen por separado, cada uno con su denominador. Una verificación sobre archivos que cambiaron después, aunque haya sido fuera de la tarea, se muestra como vencida. Cada tarea cuenta una vez, aunque haya hecho falta reintentarla. Los tokens aparecen cuando el motor los informa. Solo se comprueba en los repositorios con comprobaciones activas.
+- **El nodo «Buscar en el conocimiento» de Flujos puede decir cómo fue la búsqueda.** Con «Salida con el estado de la búsqueda», el nodo gana una segunda salida con un ítem por pregunta: cuántos resultados hubo, si todas las fuentes estaban indexadas y si participó la búsqueda semántica (y, si no, por qué). Así un flujo distingue «no existe» de «todavía se está indexando», incluso cuando no hubo ningún resultado. Si la búsqueda falla, el nodo sigue lo que diga «Si falla» (detenerse, continuar, salida de error y reintentos), igual que sin la salida de estado. Al activarla o desactivarla, el cable de errores sigue llevando errores. El editor, las sugerencias, el constructor con IA y los chats conocen los campos de esa salida. Los flujos guardados no cambian.
+- **Las tareas de agente conservan su continuidad aunque cambies de agente, modelo o cuenta.** La IA que retoma una tarea recibe el objetivo que escribiste y las decisiones que aprobaste para esa tarea, además del estado del repositorio. Las memorias de una tarea solo las ve esa tarea, en el turno, en el catálogo y en las herramientas de memoria; ninguna otra tarea del repositorio las recibe. La IA también puede guardar una memoria para la tarea en la que trabaja, siempre que esa tarea sea del repositorio donde corre. Después de reiniciar la app, la IA que retoma la tarea sigue sabiendo cómo terminó la última verificación y si todavía vale.
+
+### 🚀 Mejorado
+
+- **Opus 5.6 y Sonnet 5.6 en la lista de modelos de Claude.** Aparecen primero, antes de los modelos 5.5.
+- **Nuevo menú de comandos «/» del chat.** Es más ancho y tiene un buscador con el foco puesto. Los comandos se agrupan por lo que hacen (conversación, contexto, adjuntar del repositorio, ejecutar y revisar) y cada uno muestra en una sola línea el argumento que espera. A la derecha se ve el comando activo completo, con un ejemplo. Los prefijos (`:`, `@`, `#`, `!`…) tienen su propia pestaña. Se maneja con el teclado: ↑ ↓ para moverse, ↵ para escribir el comando y Esc para cerrar.
+- **La búsqueda encuentra la definición junto al código que la usa.** Ante una pregunta como «dónde se define el límite de reintentos y dónde se usa», antes la búsqueda solía traer solo el archivo que usa el valor. Ahora también trae el archivo que lo define, siempre que los dos estén unidos por un import y compartan el nombre que menciona la pregunta. Solo ocupa lugares que la respuesta dejó libres: nunca desplaza un resultado que la búsqueda ya había elegido. No cambian las búsquedas por nombre exacto ni las de notas.
+- **«Ver lo enviado» dice cuántas memorias se entregaron en el mensaje.** Una memoria cuenta como usada solo cuando de verdad salió en el mensaje hacia el modelo, o cuando la IA o un flujo la pidió. Antes también contaba cuando se elegía y después no cabía, cuando ya estaba en la sesión o cuando se cancelaba el turno, y eso cambiaba qué memoria se ofrecía primero.
+
+### 🐛 Corregido
+
+- **Elegir un comando del menú «/» ya no lo ejecuta de inmediato.** Antes, al hacer clic en `/clear` o `/new`, o al presionar Enter sobre ellos, el comando corría en el acto. Ahora solo se escribe en la caja, y se ejecuta cuando envías el mensaje.
+- **Una nota que dejaste de compartir ya no aparece en las búsquedas del otro espacio de trabajo.** Antes podía seguir apareciendo unos segundos, hasta que el índice se actualizaba. Ahora la búsqueda aplica la misma regla que la lectura directa de una nota.
+- **La IA ya no recibe el texto viejo de una nota que editaste.** Si la nota cambió después de indexarse, en lugar del pasaje viejo la IA recibe un aviso para leer la versión actual.
+- **El nodo Agente de Flujos ahora consulta el conocimiento de tu espacio de trabajo.** Cuando trabaja en su propia carpeta, puede buscar en el conocimiento, leer notas y consultar tus memorias aprobadas; antes no tenía nada de eso. Cuando trabaja en una subcarpeta de un repositorio, consulta el conocimiento de ese repositorio, sin cambiar su carpeta ni sus permisos. Los demás nodos de IA siguen igual.
+- **Una conversación que se continúa en un flujo ya no se mezcla con otra.** Con «Continuar la sesión», el nodo solo retoma la conversación si siguen iguales el modelo, la cuenta, el agente y el repositorio o la carpeta. Si el nodo usa el modelo o la cuenta predeterminados, se compara el modelo y la cuenta que realmente le tocan. Si algo cambió, empieza una nueva y lo anota en el registro. «Clave de memoria» funciona como antes.
+- **Las memorias de una tarea ya no le llegan a la IA cuando trabaja en otra tarea del mismo repositorio.**
+- **Los modelos locales chicos ya no reciben más contexto del que caben.** El contexto que la app agrega a cada turno se ajusta al tamaño de la ventana del modelo. Para el agente local se cuenta lo que ocupan sus herramientas, sus instrucciones y la respuesta: con 8 192 tokens, el contexto agregado llega completo, y lo que no cabe se nombra. Antes se le preparaba un bloque que nunca alcanzaba a llegar entero.
+- **Un modelo que CodeFlow no conoce ya no se trata como si tuviera una ventana de 200 000 tokens.** Primero se usa la ventana que informa la propia CLI y después la que corresponde a la familia del modelo. Si no hay ninguna, se asume una ventana conservadora de 32 000 tokens, la misma que ya usaban los estándares. Lo que no cabe se nombra y la IA lo puede pedir con sus herramientas.
+- **Activar o desactivar salidas en un nodo de Flujos ya no cambia a dónde van los errores.** Si un nodo envía sus errores a una salida propia, al cambiar la cantidad de casos de un Switch o la salida de estado de una búsqueda, el cable de errores se mueve con la salida de errores. Antes podía quedar conectado a un caso o a la salida de estado. Pasa lo mismo cuando un chat edita el flujo.
+- **Las reglas de estándares (HDP) del agente local se ajustan a su ventana.** Antes se calculaban como si el modelo tuviera una ventana de 32 000 tokens, aunque tuvieras configurados 8 192. Si una regla obligatoria no cabe, se nombra y la escritura se detiene, igual que en cualquier ventana chica.
+- **El agente local con 8 192 tokens ya no pierde tu pregunta cuando el repositorio tiene estándares.** Las reglas de estándares y el mapa del proyecto ocupaban la ventana sin descontarse, y la pregunta con sus reglas quedaba fuera. Ahora el contexto agregado descuenta las reglas de estándares, y el mapa del proyecto solo se incluye si queda lugar después de tu pregunta. Si no queda, la IA sigue pudiendo listar y buscar archivos con sus herramientas.
+- **El agente local ya no pierde las instrucciones obligatorias cuando la conversación es larga.** Cuando el pedido no cabía en la ventana, se recortaba su parte central, justo donde iban las reglas y el modo plan. Ahora primero se recorta el historial y los contextos, siempre avisando, y la pregunta llega completa con sus obligaciones.
+- **Los botones de los avisos quedan en una sola fila.** Si no caben, se angostan y muestran el texto completo al pasar el puntero, en vez de mandar un botón suelto a una segunda línea.
+- **En la densidad «Compacta», el título de un aviso que pide permiso se lee completo.** Puede ocupar hasta dos líneas en vez de cortarse a la mitad, y el aviso mantiene su ancho.
+
+### ⚠️ Importante
+
+- La primera vez que corra después de actualizar, un nodo Agente con «Continuar la sesión» empieza una conversación nueva. Desde ahí retoma la conversación como siempre.
+- Cuando el nodo Agente trabaja en su propia carpeta, Antigravity y Grok (sin el modo de agente) todavía no reciben el conocimiento del espacio de trabajo.
+- El nodo «Modelo local» sigue respondiendo solo con lo que le das; no busca en el conocimiento.
+- La continuidad por tarea es para las tareas de agente, incluidos los miembros de un equipo. Un chat común no pertenece a ninguna tarea, así que no recibe memorias de tarea.
+- La búsqueda trae la definición junto al código que la usa solo cuando el mapa del código del repositorio ya está cargado. La búsqueda no lo construye. Si el texto de otro archivo coincide mucho mejor con la pregunta y deja fuera al código que la usa, la búsqueda queda como estaba.
+- «Cómo terminó el trabajo» empieza a llenarse desde esta versión, y viaja en el respaldo junto con las conversaciones. Una verificación restaurada en otro equipo, o sobre archivos que ya no existen, se muestra como vencida.
+- Si un servidor local fija la ventana en 4 096 tokens, las herramientas del agente local no caben: el agente no empieza y pide subir el contexto o dividir la petición. No recorta tu pedido.
+- Los fallos de herramientas todavía no se relacionan con cada tarea en «Cómo terminó el trabajo».
+
 ## 3.0.21
 
 ### ✨ Nuevo

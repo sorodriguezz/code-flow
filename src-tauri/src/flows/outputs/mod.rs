@@ -151,12 +151,56 @@ pub fn for_spec(spec: &FlowSpec) -> HashMap<String, Out> {
     walk_spec(spec).0
 }
 
-/// What travels `wire`: what its parent gives — or, out of the parent's error port, the item it
-/// failed on, carrying its `error` (not known in full: it is whatever reached the parent).
+/// The item a port other than the first gives, when it is not the first's: the knowledge search's
+/// «estado» port (one item per question, `app_ops::search_status` plus the question). Every other
+/// extra port (a Switch's cases, an If's false branch, a classifier's categories) hands on the same
+/// item as the first, so it is `None` here and the first output's sample stands for it.
+pub fn of_port(type_id: &str, params: &Value, port: u8) -> Option<Out> {
+    let params = &params::with_defaults(type_id, params);
+    match (type_id, port) {
+        ("app.knowledge", 1) if super::nodes::knowhow::knowledge_status(params) => Some(Out::item(json!({
+            "query": "…pregunta", "results": 0, "complete": true, "partial": [],
+            "semantic": true, "semanticReason": null, "semanticIndexing": false,
+        }))),
+        _ => None,
+    }
+}
+
+/// What a node's error port gives: the item it failed on, carrying its `error` (not known in full: it
+/// is whatever reached the node).
+fn error_item() -> Out {
+    Out { sample: Some(json!({"error": "…mensaje del error"})), closed: false }
+}
+
+/// The ports of each node of `spec` that give something other than its first output, by node id and
+/// port index: the extra ports [`of_port`] declares and the error port, when the node routes its
+/// failures there. What the editor shows as the input of a node wired to one of them.
+pub fn other_ports(spec: &FlowSpec) -> HashMap<String, Vec<(u8, Out)>> {
+    let mut out = HashMap::new();
+    for node in &spec.nodes {
+        let base = super::catalog::output_count(&node.type_id, &node.params);
+        let mut ports: Vec<(u8, Out)> = (1..base).filter_map(|port| Some((port, of_port(&node.type_id, &node.params, port)?))).collect();
+        if super::run::has_error_output(node) {
+            ports.push((base, error_item()));
+        }
+        if !ports.is_empty() {
+            out.insert(node.id.clone(), ports);
+        }
+    }
+    out
+}
+
+/// What travels `wire`: what its parent gives on that port — the first output's item, the item of a
+/// port that gives another ([`of_port`]), or, out of the parent's error port, the item it failed on.
 fn on_wire(spec: &FlowSpec, wire: &super::spec::Connection, parent_out: &Out) -> Out {
     let Some(parent) = spec.nodes.iter().find(|n| n.id == wire.from) else { return Out::open() };
     if wire.out >= super::catalog::output_count(&parent.type_id, &parent.params) {
-        return Out { sample: Some(json!({"error": "…mensaje del error"})), closed: false };
+        return error_item();
+    }
+    if wire.out > 0 {
+        if let Some(other) = of_port(&parent.type_id, &parent.params, wire.out) {
+            return other;
+        }
     }
     parent_out.clone()
 }
@@ -230,7 +274,14 @@ pub fn describe(type_id: &str) -> Option<String> {
     if text.len() > 400 {
         text = format!("{}…", text.chars().take(400).collect::<String>());
     }
-    Some(if sample.get("…").is_some() { format!("its input item plus {text}") } else { text })
+    let mut said = if sample.get("…").is_some() { format!("its input item plus {text}") } else { text };
+    if type_id == "app.knowledge" {
+        let status = of_port(type_id, &json!({"searchStatus": true}), 1).and_then(|out| out.sample).unwrap_or_default();
+        said.push_str(&format!(
+            "; with searchStatus=true, output 1 (searchStatus) gives one item per question, passages found or not: {status} — `complete` false means a source was still being indexed (`partial` names it), so 0 results is not \"it does not exist\""
+        ));
+    }
+    Some(said)
 }
 
 /// The top-level keys an expression in `text` reads from `$json` (`$json.a`, `$json["a"]`,
@@ -461,5 +512,26 @@ mod tests {
     fn expression_reads_are_found_in_every_spelling() {
         assert_eq!(json_reads("{{ $json.a.b }} {{ $json[\"c d\"] }} {{ $json?.e }}"), ["a", "c d", "e"]);
         assert_eq!(node_refs("{{ $('Uno').item.json.x }} {{ $node[\"Dos\"].json }}"), ["Uno", "Dos"]);
+    }
+
+    /// A node after the status port reads the status, not a passage: suggestions and the check of
+    /// reads follow the port the wire leaves. A flow saved before the port reads as it did.
+    #[test]
+    fn a_node_after_the_status_port_is_checked_against_the_status() {
+        let search = |status: bool| node("k", "Buscar", "app.knowledge", json!({"project": "p1", "knowledgeQuery": "x", "searchStatus": status}));
+        let reader = |body: &str| node("n", "Avisar", "app.notify", json!({"body": body}));
+        let on_status = |body: &str| flow(vec![search(true), reader(body)], vec![Connection { from: "k".into(), out: 1, to: "n".into(), input: 0 }]);
+        assert!(check_reads(&on_status("={{ $json.complete }} {{ $json.results }} {{ $json.partial }}")).is_empty());
+        let wrong = check_reads(&on_status("={{ $json.snippet }}"));
+        assert_eq!(wrong.len(), 1, "{wrong:?}");
+        assert!(wrong[0].contains("complete"), "names what the status has: {wrong:?}");
+        // The passages' port, on or off, still gives passages.
+        for status in [false, true] {
+            let spec = flow(vec![search(status), reader("={{ $json.snippet }} {{ $json.path }}")], vec![wire("k", "n")]);
+            assert!(check_reads(&spec).is_empty(), "status={status}");
+        }
+        assert_eq!(of_port("app.knowledge", &json!({}), 1), None, "a saved search has no status port");
+        assert_eq!(of_port("logic.switch", &json!({}), 1), None, "a Switch's cases hand on the same item");
+        assert!(describe("app.knowledge").unwrap().contains("searchStatus"));
     }
 }

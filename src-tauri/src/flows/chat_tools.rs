@@ -135,21 +135,29 @@ pub async fn call(caller: &Caller, name: &str, args: &Value) -> Result<String, S
                 let row = flow_queries::get_flow(conn, &meta.id).map_err(|e| e.to_string())?.ok_or("the flow is gone")?;
                 let document: Value = serde_json::from_str(&row.spec).unwrap_or(Value::String(row.spec.clone()));
                 // What each node hands on, and what its expressions read that is not there.
-                let (gives, problems) = match spec::parse(&row.spec) {
+                let (gives, on_port, problems) = match spec::parse(&row.spec) {
                     Ok(parsed) => {
                         let gives: Map<String, Value> = crate::flows::outputs::for_spec(&parsed)
                             .into_iter()
                             .filter_map(|(id, out)| Some((id, out.sample?)))
                             .collect();
-                        (Value::Object(gives), crate::flows::outputs::check_reads(&parsed))
+                        // Ports whose item is not the first output's (a status port, the error port).
+                        let on_port: Map<String, Value> = crate::flows::outputs::other_ports(&parsed)
+                            .into_iter()
+                            .map(|(id, ports)| (id, Value::Object(ports.into_iter().filter_map(|(port, out)| Some((port.to_string(), out.sample?))).collect())))
+                            .collect();
+                        (Value::Object(gives), Value::Object(on_port), crate::flows::outputs::check_reads(&parsed))
                     }
-                    Err(_) => (json!({}), Vec::new()),
+                    Err(_) => (json!({}), json!({}), Vec::new()),
                 };
                 let mut answer = json!({
                     "id": meta.id, "name": meta.name, "version": meta.version, "active": meta.active, "trusted": meta.trusted,
                     "spec": document,
                     "gives": gives,
                 });
+                if on_port.as_object().is_some_and(|ports| !ports.is_empty()) {
+                    answer["givesOnPort"] = on_port;
+                }
                 if !problems.is_empty() {
                     answer["readProblems"] = json!(problems);
                 }
@@ -264,6 +272,8 @@ fn apply_changes(document: &str, changes: &[Value]) -> Result<(String, Vec<Strin
     let mut doc: Value = serde_json::from_str(document).map_err(|e| format!("The saved flow is not readable: {e}"))?;
     let nodes = doc.get_mut("nodes").and_then(Value::as_array_mut).ok_or("The flow has no nodes")?;
     let mut said = Vec::new();
+    // Nodes whose outputs a change of parameters added or took away: their wires follow (below).
+    let mut rerouted: Vec<(String, u8, u8)> = Vec::new();
     for change in changes {
         let which = change.get("node").and_then(Value::as_str).map(str::trim).unwrap_or_default();
         if which.is_empty() {
@@ -281,6 +291,8 @@ fn apply_changes(document: &str, changes: &[Value]) -> Result<(String, Vec<Strin
         let label = node.get("name").and_then(Value::as_str).unwrap_or(which).to_string();
         let mut parts = Vec::new();
         if let Some(params) = change.get("params").and_then(Value::as_object) {
+            let type_id = node.get("type").and_then(Value::as_str).unwrap_or_default().to_string();
+            let outputs_before = crate::flows::catalog::output_count(&type_id, node.get("params").unwrap_or(&Value::Null));
             let target = node.entry("params").or_insert_with(|| Value::Object(Map::new()));
             if !target.is_object() {
                 *target = Value::Object(Map::new());
@@ -295,6 +307,10 @@ fn apply_changes(document: &str, changes: &[Value]) -> Result<(String, Vec<Strin
             }
             let keys: Vec<&str> = params.keys().map(String::as_str).collect();
             parts.push(format!("params {}", keys.join(", ")));
+            let outputs_after = crate::flows::catalog::output_count(&type_id, node.get("params").unwrap_or(&Value::Null));
+            if outputs_after != outputs_before {
+                rerouted.push((node.get("id").and_then(Value::as_str).unwrap_or_default().to_string(), outputs_before, outputs_after));
+            }
         }
         if let Some(name) = change.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
             node.insert("name".into(), Value::String(name.to_string()));
@@ -308,6 +324,9 @@ fn apply_changes(document: &str, changes: &[Value]) -> Result<(String, Vec<Strin
             return Err(format!("The change for {label:?} changes nothing: give params, name or disabled"));
         }
         said.push(format!("{label}: {}", parts.join(", ")));
+    }
+    for (id, from, to) in rerouted {
+        crate::flows::spec::reroute_outputs(&mut doc, &id, from, to);
     }
     Ok((serde_json::to_string(&doc).map_err(|e| e.to_string())?, said))
 }
@@ -357,5 +376,101 @@ mod tests {
         assert!(INSTRUCTIONS.len() < 300, "{}", INSTRUCTIONS.len());
         assert!(schemas(false).iter().all(|t| t["annotations"]["readOnlyHint"] == true));
         assert_eq!(schemas(true)[3]["annotations"]["readOnlyHint"], false);
+    }
+
+    /// A flow saved before the status port, with failures routed to their own node.
+    fn search_with_failures(extra_status_wire: bool) -> String {
+        let mut connections = vec![json!({"from": "t", "to": "k"}), json!({"from": "k", "out": 0, "to": "use"}), json!({"from": "k", "out": 1, "to": "alert"})];
+        if extra_status_wire {
+            connections.push(json!({"from": "k", "out": 1, "to": "states"}));
+        }
+        json!({
+            "schema": 1,
+            "nodes": [
+                {"id": "t", "type": "trigger.manual", "name": "Manual", "pos": [0, 0], "params": {}},
+                {"id": "k", "type": "app.knowledge", "name": "Buscar", "pos": [200, 0], "params": {"project": "p1", "knowledgeQuery": "refunds"}, "settings": {"onError": "errorOutput"}},
+                {"id": "use", "type": "transform.set", "name": "Usar", "pos": [400, 0], "params": {}},
+                {"id": "alert", "type": "transform.set", "name": "Avisar falla", "pos": [400, 200], "params": {}},
+                {"id": "states", "type": "transform.set", "name": "Estados", "pos": [400, 400], "params": {}},
+            ],
+            "connections": connections,
+        })
+        .to_string()
+    }
+
+    fn wires(document: &str) -> Vec<(String, u64, String)> {
+        let doc: Value = serde_json::from_str(document).unwrap();
+        doc["connections"].as_array().unwrap().iter().map(|c| (c["from"].as_str().unwrap().to_string(), c["out"].as_u64().unwrap_or(0), c["to"].as_str().unwrap().to_string())).collect()
+    }
+
+    /// A chat that turns the status port on or off keeps each wire's meaning: the failures' wire
+    /// moves with the error port (1 ↔ 2) instead of starting to carry states, and turning it off
+    /// takes the status wire away instead of handing it the failures.
+    #[test]
+    fn turning_the_status_port_on_and_off_keeps_the_failures_wire_on_failures() {
+        let saved = search_with_failures(false);
+        crate::flows::spec::validate(&crate::flows::spec::parse(&saved).unwrap()).unwrap();
+        let (on, _) = apply_changes(&saved, &[json!({"node": "Buscar", "params": {"searchStatus": true}})]).unwrap();
+        let mut on_doc: Value = serde_json::from_str(&on).unwrap();
+        assert!(wires(&on).contains(&("k".into(), 2, "alert".into())), "{:?}", wires(&on));
+        assert!(wires(&on).contains(&("k".into(), 0, "use".into())));
+        on_doc["connections"].as_array_mut().unwrap().push(json!({"from": "k", "out": 1, "to": "states"}));
+        let on = on_doc.to_string();
+        crate::flows::spec::validate(&crate::flows::spec::parse(&on).unwrap()).unwrap();
+
+        let (off, _) = apply_changes(&on, &[json!({"node": "k", "params": {"searchStatus": false}})]).unwrap();
+        let mut back = wires(&off);
+        back.sort();
+        assert_eq!(back, vec![("k".into(), 0, "use".into()), ("k".into(), 1, "alert".into()), ("t".into(), 0, "k".into())], "the status wire is gone, not turned into failures");
+        crate::flows::spec::validate(&crate::flows::spec::parse(&off).unwrap()).unwrap();
+        // Back where it started, wire for wire.
+        let mut start = wires(&saved);
+        start.sort();
+        assert_eq!(back, start);
+    }
+
+    /// The same rule for the other node whose count a setting changes: a Switch with failures routed.
+    #[test]
+    fn more_or_fewer_switch_cases_keep_the_failures_wire_on_failures() {
+        let doc = json!({
+            "schema": 1,
+            "nodes": [
+                {"id": "t", "type": "trigger.manual", "name": "Manual", "pos": [0, 0], "params": {}},
+                {"id": "s", "type": "logic.switch", "name": "Switch", "pos": [200, 0], "params": {"caseCount": 2}, "settings": {"onError": "errorOutput"}},
+                {"id": "a", "type": "transform.set", "name": "A", "pos": [400, 0], "params": {}},
+                {"id": "b", "type": "transform.set", "name": "B", "pos": [400, 100], "params": {}},
+                {"id": "e", "type": "transform.set", "name": "E", "pos": [400, 200], "params": {}},
+            ],
+            // Cases 0 and 1, "other" at 2, the error port at 3.
+            "connections": [{"from": "t", "to": "s"}, {"from": "s", "out": 1, "to": "a"}, {"from": "s", "out": 2, "to": "b"}, {"from": "s", "out": 3, "to": "e"}],
+        })
+        .to_string();
+        let (more, _) = apply_changes(&doc, &[json!({"node": "Switch", "params": {"caseCount": 3}})]).unwrap();
+        // "other" was case-count's last port: it is now case 2 — a port that is still there keeps its
+        // wire by index, as the editor does — and the error port moves from 3 to 4.
+        assert!(wires(&more).contains(&("s".into(), 4, "e".into())), "{:?}", wires(&more));
+        crate::flows::spec::validate(&crate::flows::spec::parse(&more).unwrap()).unwrap();
+        let (fewer, _) = apply_changes(&doc, &[json!({"node": "Switch", "params": {"caseCount": 1}})]).unwrap();
+        assert_eq!(wires(&fewer).iter().filter(|w| w.0 == "s").cloned().collect::<Vec<_>>(), vec![("s".into(), 1, "a".into()), ("s".into(), 2, "e".into())], "port 2 is gone with its wire; failures still go to E");
+        crate::flows::spec::validate(&crate::flows::spec::parse(&fewer).unwrap()).unwrap();
+    }
+
+    /// `flow_read` tells a chat what the status port and the error port give, apart from the first
+    /// output — what it needs to wire a node after either.
+    #[test]
+    fn a_saved_search_is_read_with_one_port_and_the_status_port_once_on() {
+        let saved = crate::flows::spec::parse(&search_with_failures(false)).unwrap();
+        assert_eq!(crate::flows::run::output_count(saved.nodes.iter().find(|n| n.id == "k").unwrap()), 2, "passages + error");
+        let ports = crate::flows::outputs::other_ports(&saved);
+        assert_eq!(ports["k"].iter().map(|(port, _)| *port).collect::<Vec<_>>(), vec![1], "only the error port");
+        let (on, _) = apply_changes(&search_with_failures(false), &[json!({"node": "k", "params": {"searchStatus": true}})]).unwrap();
+        let on = crate::flows::spec::parse(&on).unwrap();
+        let ports = crate::flows::outputs::other_ports(&on);
+        assert_eq!(ports["k"].iter().map(|(port, _)| *port).collect::<Vec<_>>(), vec![1, 2]);
+        let status = ports["k"][0].1.sample.clone().unwrap();
+        for key in ["query", "results", "complete", "partial", "semantic", "semanticReason", "semanticIndexing"] {
+            assert!(status.get(key).is_some(), "{key} in {status}");
+        }
+        assert!(ports["k"][1].1.sample.clone().unwrap().get("error").is_some());
     }
 }

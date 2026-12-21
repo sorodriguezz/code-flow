@@ -119,6 +119,32 @@ pub fn parse(text: &str) -> Result<FlowSpec, String> {
     Ok(spec)
 }
 
+/// The wires out of `node_id` in a flow document after a setting changed how many outputs it has
+/// (`from` → `to`, the error port aside), each keeping its meaning: a port still there keeps its
+/// wires, a port that is gone takes them with it, and the error port — always the last, right after
+/// them — moves with the count, so a wire that carried failures never starts carrying results (or the
+/// other way round). The editor does the same (`spec.ts` `rerouteOutputs`).
+pub fn reroute_outputs(document: &mut Value, node_id: &str, from: u8, to: u8) {
+    if from == to {
+        return;
+    }
+    let Some(wires) = document.get_mut("connections").and_then(Value::as_array_mut) else { return };
+    wires.retain_mut(|wire| {
+        if wire.get("from").and_then(Value::as_str) != Some(node_id) {
+            return true;
+        }
+        let out = wire.get("out").and_then(Value::as_u64).unwrap_or(0).min(u8::MAX as u64) as u8;
+        if out < from.min(to) {
+            return true;
+        }
+        if out < from {
+            return false; // a port the new count no longer has
+        }
+        wire["out"] = Value::from(out - from + to); // the error port
+        true
+    });
+}
+
 pub fn validate(spec: &FlowSpec) -> Result<(), String> {
     let invalid = |detail: String| Err(format!("invalid-spec: {detail}"));
     if spec.schema > SCHEMA {
@@ -551,5 +577,33 @@ mod tests {
         assert_eq!(base, doc("echo hola", "https://example.com/b", 500, false), "a URL, a position, key order: not what runs");
         assert_ne!(base, doc("echo adios", "https://example.com/a", 0, true));
         assert_eq!(executable_hash(&parse(&empty_text()).unwrap()), "");
+    }
+
+    /// A flow saved before the status port reads, validates, serializes and hashes as it did: no
+    /// parameter is written into it, its wires keep their ports, and turning the port on and off
+    /// again gives back the same document.
+    #[test]
+    fn a_saved_knowledge_flow_round_trips_without_the_status_port() {
+        let saved = r#"{"schema":1,"nodes":[{"id":"t","type":"trigger.manual","name":"Manual","pos":[0,0],"params":{}},{"id":"k","type":"app.knowledge","name":"Buscar","pos":[200,0],"params":{"project":"p1","knowledgeQuery":"refunds","maxResults":8},"settings":{"onError":"errorOutput"}},{"id":"a","type":"transform.set","name":"A","pos":[400,0],"params":{}},{"id":"e","type":"transform.set","name":"E","pos":[400,200],"params":{}}],"connections":[{"from":"t","to":"k"},{"from":"k","to":"a"},{"from":"k","out":1,"to":"e"}]}"#;
+        let parsed = parse(saved).unwrap();
+        validate(&parsed).unwrap();
+        let hash = executable_hash(&parsed);
+        let written = serde_json::to_string(&parsed).unwrap();
+        assert!(!written.contains("searchStatus"), "nothing is added to a saved flow");
+        let again = parse(&written).unwrap();
+        assert_eq!(again, parsed);
+        assert_eq!(executable_hash(&again), hash, "the trust a saved flow has is not lost by reading it");
+        assert_eq!(super::super::run::output_count(&parsed.nodes[1]), 2, "passages + error, as before");
+
+        let mut document: Value = serde_json::from_str(&written).unwrap();
+        document["nodes"][1]["params"]["searchStatus"] = Value::Bool(true);
+        reroute_outputs(&mut document, "k", 1, 2);
+        let on = parse(&document.to_string()).unwrap();
+        validate(&on).unwrap();
+        assert_eq!(on.connections.iter().find(|c| c.to == "e").unwrap().out, 2);
+        assert_eq!(executable_hash(&on), hash, "a search runs no code: turning its status on asks for no new trust");
+        document["nodes"][1]["params"].as_object_mut().unwrap().remove("searchStatus");
+        reroute_outputs(&mut document, "k", 2, 1);
+        assert_eq!(parse(&document.to_string()).unwrap(), parsed);
     }
 }

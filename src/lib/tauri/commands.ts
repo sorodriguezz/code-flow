@@ -900,6 +900,8 @@ export interface SentTurn {
   truncated: boolean;
   /** What the turn's Context Compiler decided, piece by piece — chat turns only. */
   manifest?: SentManifest;
+  /** Approved memories the turn delivered and counted as used (`ai_memory::mark_used`). */
+  memoryUses?: number;
 }
 
 /** How much a piece of context matters (`context::compiler::Tier`). */
@@ -951,6 +953,29 @@ export interface SentTotal {
 }
 
 export const aiSentStats = (days: number) => invoke<SentTotal[]>("ai_sent_stats", { days });
+
+/** How a kind of work ended over a window, by CodeFlow's own checks (`harness::outcomes::Row`).
+ *  Each task once, by its latest checked turn; retries beside it. Tokens only where reported. */
+/** `harness::outcomes::Row`: tasks, each once. Coverage is `verifiable / executed`, success
+ *  `verified / verifiable`. */
+export interface OutcomeRow {
+  kind: "agent" | "chat" | "flow" | "all";
+  executed: number;
+  verifiable: number;
+  verified: number;
+  failed: number;
+  stale: number;
+  unverified: number;
+  withoutEvidence: number;
+  retries: number;
+  trimmed: number;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number | null;
+  withUsage: number;
+}
+
+export const aiOutcomesReport = (days: number) => invoke<OutcomeRow[]>("ai_outcomes_report", { days });
 
 /** How much of each provider's plan is left, read from the providers themselves.
  *

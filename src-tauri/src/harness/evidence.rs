@@ -294,6 +294,8 @@ pub async fn turn_start(conversation: &str, root: &str) {
             return;
         }
         if let Ok(digest) = super::candidate::digest(Path::new(&root)) {
+            // The last verdict on record, when it was about other files, no longer stands.
+            crate::ai_usage::with_conn(|conn| super::outcomes::files_now(conn, &conversation, &digest));
             if let Ok(mut starts) = TURN_START.lock() {
                 starts.insert(conversation, (root, digest));
             }
@@ -346,6 +348,10 @@ pub fn after_turn(conversation: &str) {
             None => ("none".to_string(), String::new()),
         };
         let check = TurnCheck { repository: project.name.clone(), checks, failures: failures_text, layout, at: super::now(), digest: now, rules };
+        // Kept as a state, not a text: the verdict, what it judged, and what the turn's context left
+        // out (`harness::outcomes`).
+        let cut = super::outcomes::Cut::of(crate::ai_sent::last(&conversation).and_then(|sent| sent.manifest).as_ref());
+        crate::ai_usage::with_conn(|conn| super::outcomes::record(conn, &conversation, &root, &check.checks, &check.digest, chrono::Utc::now().timestamp_millis(), cut));
         if let Ok(mut last) = LAST.lock() {
             last.insert(conversation.clone(), check);
         }
@@ -360,6 +366,23 @@ pub fn after_turn(conversation: &str) {
 /// over (`context::handoff`). In memory: gone with the app, and then there is none on record.
 pub fn last_check(conversation: &str) -> Option<TurnCheck> {
     LAST.lock().ok()?.get(conversation).cloned()
+}
+
+/// The conversation's last verdict as kept on disk (`outcomes::last_verdict`), for when the one in
+/// memory is gone — the app restarted since. States only: the verdict, when, and the files it judged
+/// (their digest), so a session taking the work over can still tell a verdict that stands from one
+/// about other files. What the checks reported is not kept, so it is not told.
+pub fn stored_check(conn: &rusqlite::Connection, conversation: &str, repository: &str) -> Option<TurnCheck> {
+    let (checks, digest, at) = super::outcomes::last_verdict(conn, conversation)?;
+    Some(TurnCheck {
+        repository: repository.to_string(),
+        checks,
+        failures: String::new(),
+        layout: Vec::new(),
+        at: chrono::DateTime::from_timestamp_millis(at).map(|t| t.to_rfc3339()).unwrap_or_default(),
+        digest,
+        rules: None,
+    })
 }
 
 /// The last check of a conversation's change, when it found something.

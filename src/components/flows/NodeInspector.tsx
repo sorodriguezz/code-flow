@@ -247,7 +247,9 @@ export default function NodeInspector({ nodeId, onClose }: { nodeId: string; onC
   }, [draftSpec]);
   const declaredInput = useMemo<unknown[] | null>(() => {
     const link = parentLinks.find((c) => c.in === inPort) ?? parentLinks[0];
-    const sample = link ? shapes[link.from]?.sample : null;
+    // From the port the wire leaves: a status or error port gives its own item, not the first's.
+    const shape = link ? shapes[link.from] : undefined;
+    const sample = link ? (shape?.ports?.[String(link.out)] ?? shape)?.sample : null;
     return sample ? [sample] : null;
   }, [parentLinks, inPort, shapes]);
   const declaredOutput = shapes[nodeId]?.sample ?? null;

@@ -560,12 +560,6 @@ export function PanelComposer(props: PanelComposerProps) {
           provider={provider}
           surface={surface}
           scope={{ accountId: account ?? "system", workspaceId, projectId, conversationId: persisted ? conversationId : null }}
-          onRunApp={(command) => {
-            setDraft("");
-            if (isComposerCommand(command)) prefixes.runCommand(command, "");
-            else ops.current.runAppCommand(command, "");
-            boxRef.current?.focus();
-          }}
           onInsert={(name) => {
             setDraft(`${name} `);
             boxRef.current?.focus();

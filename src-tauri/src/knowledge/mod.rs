@@ -1419,6 +1419,10 @@ pub struct Found {
     /// The index collection, which is what tells two `README.md` apart.
     #[serde(skip)]
     pub collection: String,
+    /// The version of its source the passage was cut from ([`index::Hit::version`]): for a note,
+    /// the `updated_at` it had when indexed. Empty for a result that did not come from the index.
+    #[serde(skip)]
+    pub version: String,
     /// A code result's place in its repository's import graph, in words — `imported by 4:
     /// a.rs, b.rs, c.rs +1 · imports index.rs` — for the model to follow with `file_outline` or
     /// `find_usages`. Shown, never ranked by: the graph as a voter moved whatever hung from a file
@@ -1530,14 +1534,22 @@ fn metas(index: &Connection, keys: &[String]) -> HashMap<String, (i64, String)> 
 /// The lexical half of a search: the FTS (past [`relevant`]'s floor) and the map, fused. No model is
 /// started, and the app's database is not touched.
 fn lexical(scope: &Scope, question: &str, limit: usize, map: MapUse) -> Vec<Found> {
+    lexical_reserving(scope, question, limit, map).0
+}
+
+/// [`lexical`], and every passage the words reached — the ones under [`relevant`]'s floor and past
+/// the limit included — that [`relate`] may bring back on the code map's evidence, and only on it.
+fn lexical_reserving(scope: &Scope, question: &str, limit: usize, map: MapUse) -> (Vec<Found>, Vec<Found>) {
     let hidden = overlay::hidden(scope.overlay.as_ref());
     let keys = scope.ranking_keys(hidden.as_ref());
     let terms = index::query_terms(question);
     let mut lists: Vec<Vec<Found>> = Vec::new();
+    let mut reserve = Vec::new();
     if let Ok(index) = index::global() {
         let ranked = index::search_fts_ranked_hiding(&index, &keys, question, 40, !scope.cloud, hidden.as_ref().map(|(c, p)| (c.as_str(), &**p))).unwrap_or_default();
         let metas = metas(&index, &keys);
         drop(index);
+        reserve = overlay::mask(scope.overlay.as_ref(), ranked.iter().map(|(h, _)| found_of(scope, &metas, h.clone())).collect());
         lists.push(overlay::mask(scope.overlay.as_ref(), relevant(&terms, ranked).into_iter().map(|h| found_of(scope, &metas, h)).collect()));
     }
     let mut symbols = Vec::new();
@@ -1595,7 +1607,103 @@ fn lexical(scope: &Scope, question: &str, limit: usize, map: MapUse) -> Vec<Foun
         }
     }
     lists.push(overlay::mask(scope.overlay.as_ref(), symbols));
-    fuse(lists, limit)
+    (fuse(lists, limit), reserve)
+}
+
+/// How many files [`relate`] may add to one answer, and how many of the answer's first code results
+/// it looks from: one hop, few candidates.
+const RELATED_MAX: usize = 2;
+const RELATED_FROM: usize = 3;
+
+/// The definition, the use or the counterpart a code result is directly tied to, when the words
+/// alone left it out — "where is the retry limit set and where is it used" found the file that uses
+/// `STOCK_SYNC_RETRY_LIMIT` twice and not the one-line file that sets it (`docs/knowledge-eval-cases.md`).
+///
+/// A file comes in only on three pieces of evidence together, never on the graph alone (as a voter
+/// the graph moved whatever hung from a file importing everything: `code_bench`, 2026-11-17):
+///
+/// 1. **An import between the two**, either way, in a code map **already in memory** — the search
+///    never builds one, and a repository without it answers as before;
+/// 2. **An identifier written in both passages as the index holds them now** — what keeps a stale
+///    map from vouching for a file that changed;
+/// 3. **That identifier names the question**: two of its words, or one that looks like code.
+///
+/// And the candidate is a passage the words reached already, in the scope, past the overlay and the
+/// privacy rules ([`lexical_reserving`]'s reserve): nothing is read that the search could not see.
+/// It goes right after the result that vouched for it; the limit holds, so it displaces the last.
+/// A question that names an identifier is an exact search and is left alone, as is anything that is
+/// not a repository's code.
+fn relate(scope: &Scope, question: &str, found: Vec<Found>, reserve: &[Found], limit: usize) -> Vec<Found> {
+    // Only into the room the answer has left: a related file comes from the reserve — words ranked it
+    // lower than every result kept — so it never pushes one of them out.
+    let room = limit.saturating_sub(found.len()).min(RELATED_MAX);
+    if room == 0 || !identifiers(question).is_empty() || reserve.is_empty() {
+        return found;
+    }
+    let terms = index::query_terms(question);
+    if terms.len() < 2 {
+        return found;
+    }
+    let names_question = |name: &str| {
+        let matched = index::matched_in(&terms, name, false);
+        matched.len() >= 2 || matched.iter().any(|t| t.code_like)
+    };
+    let mut added: Vec<(usize, Found)> = Vec::new();
+    // Each repository's map, looked up once per answer (finding it touches the disk).
+    let mut maps: HashMap<&str, Option<std::sync::Arc<crate::codemap::Snapshot>>> = HashMap::new();
+    for (at, from) in found.iter().enumerate().filter(|(_, f)| f.source == "repo").take(RELATED_FROM) {
+        if added.len() >= room {
+            break;
+        }
+        // The cheap test first: a name this passage writes that the question names, shared with a
+        // passage of the reserve. Only then the map, to see that one file imports the other.
+        let ours: Vec<String> = code_names(&from.snippet).into_iter().filter(|name| names_question(name)).collect();
+        if ours.is_empty() {
+            continue;
+        }
+        let taken = |r: &Found| found.iter().chain(added.iter().map(|(_, f)| f)).any(|f| f.collection == r.collection && f.path == r.path);
+        let sharing: Vec<&Found> = reserve
+            .iter()
+            .filter(|r| r.collection == from.collection && r.path != from.path && !taken(r) && code_names(&r.snippet).iter().any(|name| ours.contains(name)))
+            .collect();
+        if sharing.is_empty() {
+            continue;
+        }
+        let map = maps.entry(from.collection.as_str()).or_insert_with(|| {
+            let (_, _, root) = scope.repos.iter().find(|(id, _, _)| repo_key(id) == from.collection)?;
+            crate::codemap::snapshot_if_built(&root.to_string_lossy())
+        });
+        let Some(map) = map.as_ref() else { continue };
+        let Some(origin) = map.index_of(&from.path) else { continue };
+        let candidate = sharing.into_iter().find(|r| map.index_of(&r.path).is_some_and(|other| map.edges(origin).contains(&other) || map.imported_by(origin).contains(&other)));
+        if let Some(candidate) = candidate {
+            added.push((at, candidate.clone()));
+        }
+    }
+    if added.is_empty() {
+        return found;
+    }
+    let mut out = Vec::with_capacity(found.len() + added.len());
+    for (at, result) in found.into_iter().enumerate() {
+        out.push(result);
+        out.extend(added.iter().filter(|(from, _)| *from == at).map(|(_, f)| f.clone()));
+    }
+    out.truncate(limit);
+    out
+}
+
+/// The identifiers a passage writes: `snake_case`, `SCREAMING_CASE`, `camelCase` words of four letters
+/// or more — what two files share when one defines and the other uses.
+fn code_names(text: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for word in text.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
+        let word = word.trim_matches('_');
+        let named = word.len() >= 4 && (word.contains('_') || word.chars().skip(1).any(char::is_uppercase));
+        if named && !names.iter().any(|n| n == word) {
+            names.push(word.to_string());
+        }
+    }
+    names
 }
 
 /// The lexical search, with the notes it found re-checked against `main` when given (a note trashed
@@ -1603,11 +1711,19 @@ fn lexical(scope: &Scope, question: &str, limit: usize, map: MapUse) -> Vec<Foun
 /// is not in memory yet.
 #[cfg(test)]
 pub fn search_lexical(main: Option<&Connection>, scope: &Scope, question: &str, limit: usize) -> Vec<Found> {
-    let found = lexical(scope, question, limit, MapUse::Build);
+    let (found, reserve) = lexical_reserving(scope, question, limit, MapUse::Build);
+    let found = relate(scope, question, found, &reserve, limit);
     match main {
-        Some(conn) => drop_unshareable(conn, &found, scope.cloud),
+        Some(conn) => drop_unshareable(conn, &found, scope),
         None => found,
     }
+}
+
+/// [`search_lexical`] without [`relate`]: the answer as it was before the code map could add to it,
+/// for measuring one against the other in the same index.
+#[cfg(test)]
+pub fn search_lexical_unrelated(scope: &Scope, question: &str, limit: usize) -> Vec<Found> {
+    lexical(scope, question, limit, MapUse::Build)
 }
 
 fn found_of(scope: &Scope, metas: &HashMap<String, (i64, String)>, hit: index::Hit) -> Found {
@@ -1638,6 +1754,7 @@ fn found_of(scope: &Scope, metas: &HashMap<String, (i64, String)>, hit: index::H
         indexed_at,
         matched_by: MatchMethod::TextAndCode,
         collection: hit.collection,
+        version: hit.version,
         links: String::new(),
     }
 }
@@ -1652,7 +1769,10 @@ fn same_place(a: &Found, b: &Found) -> bool {
     } else {
         family(&a.source) == family(&b.source) && a.label == b.label
     };
-    same_collection && a.path == b.path && (a.start_line == 0 || b.start_line == 0 || (a.start_line <= b.end_line && b.start_line <= a.end_line))
+    // Two versions of one document are two results, each checked against the source on its own
+    // ([`drop_unshareable`]): fused, the older one's text could ride on the newer one's version.
+    let same_version = a.version.is_empty() || b.version.is_empty() || a.version == b.version;
+    same_collection && same_version && a.path == b.path && (a.start_line == 0 || b.start_line == 0 || (a.start_line <= b.end_line && b.start_line <= a.end_line))
 }
 
 /// Reciprocal rank fusion: each list votes `1 / (k + rank)` for its results; the same place found by
@@ -1720,13 +1840,20 @@ fn note_of(main: &Connection, found: &Found) -> Option<Option<String>> {
     }
 }
 
-/// The results whose note is still there and, for a cloud engine, still not in a local-only book —
-/// asked of the database itself, so a book turned local-only a second ago is honoured even before the
-/// index's refresh sees it.
-fn drop_unshareable(main: &Connection, found: &[Found], cloud: bool) -> Vec<Found> {
+/// The results whose note is still there, still reaches the asking workspace and, for a cloud
+/// engine, is still not in a local-only book — asked of the database itself, so a book turned
+/// local-only or unshared a second ago is honoured even before the index's refresh sees it, by the
+/// same rule as [`read_note`] (`db::scope_shares::reaches`; with no workspace, global notes only).
+///
+/// A note's passage is also checked against the note as it is now: the version it was cut from
+/// ([`Found::version`], read with the passage) must be the note's `updated_at`. One that is not is
+/// text the note no longer says, so it is not handed over; in its place goes one line pointing at
+/// the note, for `read_note` — once per note, where its first passage stood. A meeting is checked
+/// for reach only: its stamp is not one column of the database.
+fn drop_unshareable(main: &Connection, found: &[Found], scope: &Scope) -> Vec<Found> {
     // A cloud engine is only handed a note once the database has said its book is not local-only:
     // when it cannot say, no note goes — an empty answer from a failed question is not "none".
-    let private = if cloud {
+    let private = if scope.cloud {
         match sources::local_only_books_checked(main) {
             Some(books) => books,
             None => return found.iter().filter(|f| note_of(main, f).is_none()).cloned().collect(),
@@ -1734,18 +1861,48 @@ fn drop_unshareable(main: &Connection, found: &[Found], cloud: bool) -> Vec<Foun
     } else {
         HashSet::new()
     };
-    found
-        .iter()
-        .filter(|f| {
-            let Some(note) = note_of(main, f) else { return true };
-            let Some(note) = note else { return false };
-            let row = main
-                .query_row("SELECT deleted_at, COALESCE(book_id, '') FROM notes WHERE id = ?1", params![note], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-                .ok();
-            matches!(row, Some((deleted, book)) if deleted.is_empty() && !private.contains(&book))
-        })
-        .cloned()
-        .collect()
+    let mut pointed: HashSet<String> = HashSet::new();
+    let mut kept = Vec::with_capacity(found.len());
+    for f in found {
+        let Some(note) = note_of(main, f) else {
+            kept.push(f.clone());
+            continue;
+        };
+        let Some(note) = note else { continue };
+        let row = main
+            .query_row(
+                "SELECT deleted_at, COALESCE(book_id, ''), workspace_id, scope, updated_at FROM notes WHERE id = ?1",
+                params![note],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?)),
+            )
+            .ok();
+        let Some((deleted, book, owner, note_scope, updated_at)) = row else { continue };
+        let reaches = note_scope == "global"
+            || scope.workspace_id.as_deref().is_some_and(|ws| crate::db::scope_shares::reaches(main, &note_scope, &owner, &book, ws));
+        if !deleted.is_empty() || private.contains(&book) || !reaches {
+            continue;
+        }
+        if f.source == "note" && !f.version.is_empty() && f.version != updated_at {
+            if pointed.insert(note.clone()) {
+                kept.push(changed_note(f, &note));
+            }
+            continue;
+        }
+        kept.push(f.clone());
+    }
+    kept
+}
+
+/// In place of a passage of a note edited after it was indexed: where to read the note as it is.
+fn changed_note(found: &Found, note: &str) -> Found {
+    Found {
+        heading: String::new(),
+        snippet: format!("This note changed after it was indexed, so its indexed passage is not shown: read the current text with read_note(\"note:{note}\")."),
+        start_line: 0,
+        end_line: 0,
+        version: String::new(),
+        ..found.clone()
+    }
 }
 
 /// One search's results and what the model should know about them.
@@ -1857,8 +2014,7 @@ async fn search_answer_by(scope: &Scope, question: &str, limit: usize, plan: Pla
             answer.partial.push(label);
         }
     }
-    let cloud = scope.cloud;
-    match crate::ai_usage::with_conn(|conn| drop_unshareable(conn, &answer.found, cloud)) {
+    match crate::ai_usage::with_conn(|conn| drop_unshareable(conn, &answer.found, scope)) {
         Some(kept) => answer.found = kept,
         // The database could not be reached to check them: the notes and meetings are left out
         // (trashed, or in a local-only book, they would be handed over on trust), and the answer
@@ -2004,8 +2160,9 @@ async fn search_in(
     let lexical_hits = {
         let scope = scope.clone();
         let question = question.to_string();
-        tokio::task::spawn_blocking(move || lexical(&scope, &question, limit * 3, MapUse::Build)).await.map_err(|e| e.to_string())?
+        tokio::task::spawn_blocking(move || lexical_reserving(&scope, &question, limit * 3, MapUse::Build)).await.map_err(|e| e.to_string())?
     };
+    let (lexical_hits, reserve) = lexical_hits;
     // The vectors get what is left of the search, no more: the passages waiting are embedded only
     // when the profile allows it, and nothing is started once the deadline has passed or while an
     // earlier search's embedder task still runs ([`SemanticFlight`]).
@@ -2051,7 +2208,8 @@ async fn search_in(
         });
     }
     let semantic_k = if identifiers(question).is_empty() { DESCRIBED_SEMANTIC_K } else { RRF_K };
-    let mut found = fuse_by(vec![(lexical_hits, RRF_K), (semantic_hits, semantic_k)], limit);
+    let found = fuse_by(vec![(lexical_hits, RRF_K), (semantic_hits, semantic_k)], limit);
+    let mut found = relate(scope, question, found, &reserve, limit);
     link_code(scope, &mut found);
     Ok(Answer {
         found,
@@ -2183,11 +2341,6 @@ fn partial(scope: &Scope) -> Vec<String> {
     keys.sort();
     keys.dedup();
     keys.iter().map(|key| Some(scope.label_of(key)).filter(|l| !l.is_empty()).unwrap_or_else(|| key.clone())).collect()
-}
-
-/// [`search_answer`]'s results alone.
-pub async fn search(scope: &Scope, question: &str, limit: usize) -> Result<Vec<Found>, String> {
-    Ok(search_answer(scope, question, limit).await?.found)
 }
 
 fn date_of(ms: i64) -> String {
@@ -2420,7 +2573,7 @@ pub fn shares_vocabulary(main: &Connection, scope: &Scope, question: &str) -> bo
     if terms.is_empty() {
         return false;
     }
-    drop_unshareable(main, &lexical(scope, question, 6, MapUse::Ready), scope.cloud).iter().any(|found| strong(&terms, found))
+    drop_unshareable(main, &lexical(scope, question, 6, MapUse::Ready), scope).iter().any(|found| strong(&terms, found))
 }
 
 /// The passages a run that cannot call `search_knowledge` is handed in its prompt instead — a
@@ -2439,7 +2592,7 @@ fn note_for(main: &Connection, scope: Scope, question: &str, strict: bool) -> Op
     std::thread::spawn(move || {
         let _ = refresh_blocking(&background, false);
     });
-    let found = drop_unshareable(main, &lexical(&scope, question, 6, MapUse::Ready), scope.cloud);
+    let found = drop_unshareable(main, &lexical(&scope, question, 6, MapUse::Ready), &scope);
     note_from_found(scope, found, question, strict)
 }
 
@@ -2490,7 +2643,7 @@ pub fn candidates(scope: Scope, question: &str) -> Candidates {
 impl Candidates {
     /// What may be shared with this scope's engine, vetted against the app's database (`main`).
     fn vetted(&self, main: &Connection) -> Vec<Found> {
-        drop_unshareable(main, &self.found, self.scope.cloud)
+        drop_unshareable(main, &self.found, &self.scope)
     }
 
     /// [`shares_vocabulary`] over the passages already found.
@@ -2799,6 +2952,7 @@ mod tests {
             private: false,
             title: String::new(),
             label: String::new(),
+            version: String::new(),
         }
     }
 
@@ -3156,12 +3310,111 @@ mod tests {
 
         // The database cannot say which books are local-only: a cloud engine gets no note.
         let main = Connection::open_in_memory().unwrap();
-        main.execute_batch("CREATE TABLE notes (id TEXT, deleted_at TEXT NOT NULL DEFAULT '', book_id TEXT); INSERT INTO notes (id, book_id) VALUES ('n1', 'vault');").unwrap();
+        main.execute_batch(
+            "CREATE TABLE notes (id TEXT, deleted_at TEXT NOT NULL DEFAULT '', book_id TEXT, workspace_id TEXT NOT NULL DEFAULT '', scope TEXT NOT NULL DEFAULT 'workspace', updated_at TEXT NOT NULL DEFAULT '');
+             INSERT INTO notes (id, book_id, scope) VALUES ('n1', 'vault', 'global');",
+        )
+        .unwrap();
         let note = Found { source: "note".into(), path: "note:n1".into(), ..Found::default() };
         let code = hit("a.ts");
-        let kept = drop_unshareable(&main, &[note.clone(), code.clone()], true);
+        let kept = drop_unshareable(&main, &[note.clone(), code.clone()], &Scope { cloud: true, ..scope.clone() });
         assert_eq!(kept, vec![code.clone()], "the note is not handed over on trust");
-        assert_eq!(drop_unshareable(&main, &[note.clone(), code.clone()], false).len(), 2, "a local engine is not held back by it");
+        assert_eq!(drop_unshareable(&main, &[note.clone(), code.clone()], &Scope { cloud: false, ..scope.clone() }).len(), 2, "a local engine is not held back by it");
+    }
+
+    /// The notes a search may hand over, against the database as it is: `n-own` is w1's, `n-shared` is
+    /// w2's in book `b-shared` shared with w1, `n-global` is everybody's.
+    fn reach_notes_db() -> Connection {
+        let main = Connection::open_in_memory().unwrap();
+        main.execute_batch(
+            "CREATE TABLE notes (id TEXT, deleted_at TEXT NOT NULL DEFAULT '', book_id TEXT, workspace_id TEXT NOT NULL DEFAULT '', scope TEXT NOT NULL DEFAULT 'workspace', updated_at TEXT NOT NULL DEFAULT '');
+             CREATE TABLE note_books (id TEXT PRIMARY KEY, parent_id TEXT, name TEXT, local_only INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE scope_shares (row_id TEXT NOT NULL, workspace_id TEXT NOT NULL, PRIMARY KEY (row_id, workspace_id));
+             INSERT INTO notes (id, book_id, workspace_id, scope, updated_at) VALUES
+                 ('n-own', NULL, 'w1', 'workspace', '2026-12-01T10:00:00Z'),
+                 ('n-shared', 'b-shared', 'w2', 'shared', '2026-12-01T10:00:00Z'),
+                 ('n-global', NULL, 'w2', 'global', '2026-12-01T10:00:00Z');
+             INSERT INTO note_books (id, name) VALUES ('b-shared', 'Arquitectura');
+             INSERT INTO scope_shares VALUES ('b-shared', 'w1');",
+        )
+        .unwrap();
+        main
+    }
+
+    fn note_passage(id: &str, version: &str) -> Found {
+        Found { source: "note".into(), path: format!("note:{id}"), collection: "notes:w1".into(), title: id.into(), snippet: format!("texto de {id}"), start_line: 1, end_line: 3, version: version.into(), ..Found::default() }
+    }
+
+    /// Audit 2026-12-21: a book unshared from a workspace kept handing that workspace its notes from
+    /// the index until the next refresh — the search checked trash and local-only books but not
+    /// reach, which `read_note` did check. Now both ask `scope_shares::reaches`.
+    #[test]
+    fn a_note_unshared_a_moment_ago_is_not_handed_over_from_the_index() {
+        let main = reach_notes_db();
+        let w1 = Scope { workspace_id: Some("w1".into()), cloud: false, ..Scope::default() };
+        let at = "2026-12-01T10:00:00Z";
+        let found = vec![note_passage("n-own", at), note_passage("n-shared", at), note_passage("n-global", at)];
+        assert_eq!(drop_unshareable(&main, &found, &w1).len(), 3, "shared and global notes reach w1");
+        main.execute("DELETE FROM scope_shares WHERE row_id = 'b-shared'", []).unwrap();
+        let kept: Vec<String> = drop_unshareable(&main, &found, &w1).into_iter().map(|f| f.path).collect();
+        assert_eq!(kept, vec!["note:n-own", "note:n-global"], "the unshared book's note is gone at once");
+        // Another workspace never had w1's own note; a search with no workspace sees global notes only.
+        let w3 = Scope { workspace_id: Some("w3".into()), cloud: false, ..Scope::default() };
+        let kept: Vec<String> = drop_unshareable(&main, &found, &w3).into_iter().map(|f| f.path).collect();
+        assert_eq!(kept, vec!["note:n-global"]);
+        let nobody = Scope { workspace_id: None, cloud: false, ..Scope::default() };
+        assert_eq!(drop_unshareable(&main, &found, &nobody).len(), 1);
+        // Unshared and edited: the reach is asked first, so not even the pointer to read it goes —
+        // no title, no id, no suggestion to read it.
+        main.execute("UPDATE notes SET updated_at = '2026-12-21T09:00:00Z' WHERE id = 'n-shared'", []).unwrap();
+        let kept = drop_unshareable(&main, &found, &w1);
+        assert!(kept.iter().all(|f| !f.path.contains("n-shared") && f.title != "n-shared" && !f.snippet.contains("n-shared")), "{kept:?}");
+        // Trashed and edited: the same.
+        main.execute("UPDATE notes SET deleted_at = '2026-12-21', updated_at = '2026-12-21T09:30:00Z' WHERE id = 'n-own'", []).unwrap();
+        let kept = drop_unshareable(&main, &found, &w1);
+        assert!(kept.iter().all(|f| !f.path.contains("n-own") && !f.snippet.contains("n-own")), "{kept:?}");
+    }
+
+    /// Audit 2026-12-21: a note edited after it was indexed could be handed over as it used to read.
+    /// The version travels with the passage from the same index row, so the check compares what was
+    /// found — not what the index holds a moment later — and an outdated passage gives way to one
+    /// line pointing at `read_note`, once per note.
+    #[test]
+    fn a_note_edited_after_indexing_is_pointed_at_not_quoted() {
+        let main = reach_notes_db();
+        let w1 = Scope { workspace_id: Some("w1".into()), cloud: false, ..Scope::default() };
+        let old = "2026-12-01T10:00:00Z";
+        main.execute("UPDATE notes SET updated_at = '2026-12-21T09:00:00Z' WHERE id = 'n-own'", []).unwrap();
+        let mut second = note_passage("n-own", old);
+        second.start_line = 10;
+        second.end_line = 12;
+        let found = vec![note_passage("n-own", old), note_passage("n-global", old), second];
+        let kept = drop_unshareable(&main, &found, &w1);
+        assert_eq!(kept.len(), 2, "{kept:?}");
+        assert_eq!(kept[0].path, "note:n-own", "the pointer stands where the first passage stood");
+        assert!(!kept[0].snippet.contains("texto de n-own"), "the outdated text is not quoted");
+        assert!(kept[0].snippet.contains("read_note(\"note:n-own\")"), "{}", kept[0].snippet);
+        assert_eq!(kept[1].snippet, "texto de n-global", "an unchanged note is quoted as before");
+        // A passage of the current version goes as it is.
+        let current = note_passage("n-own", "2026-12-21T09:00:00Z");
+        assert_eq!(drop_unshareable(&main, std::slice::from_ref(&current), &w1), vec![current]);
+    }
+
+    /// The same place in two versions — a refresh between the lexical and the semantic search — is
+    /// two results, not one fused result whose text and version could come from different versions.
+    #[test]
+    fn fusion_never_merges_two_versions_of_a_document() {
+        let old = Found { matched_by: MatchMethod::TextAndCode, ..note_passage("n-own", "v1") };
+        let new = Found { matched_by: MatchMethod::Semantic, snippet: "texto nuevo, más largo que el viejo".into(), ..note_passage("n-own", "v2") };
+        let fused = fuse(vec![vec![old.clone()], vec![new.clone()]], 10);
+        assert_eq!(fused.len(), 2, "{fused:?}");
+        assert!(fused.iter().any(|f| f.version == "v1" && f.snippet == old.snippet));
+        assert!(fused.iter().any(|f| f.version == "v2" && f.snippet == new.snippet));
+        // The same version still fuses, as it always did.
+        let again = Found { matched_by: MatchMethod::Semantic, ..note_passage("n-own", "v1") };
+        let fused = fuse(vec![vec![old.clone()], vec![again]], 10);
+        assert_eq!(fused.len(), 1);
+        assert_eq!(fused[0].matched_by, MatchMethod::Hybrid);
     }
 
     /// Finding 7: the retrieval checks covered one stack and one file per question. Three small
@@ -3359,41 +3612,272 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// **Evaluation case, kept on purpose** (`docs/knowledge-eval-cases.md`): a question that needs two
-    /// files, where words alone find only the one that *uses* the constant. The file that sets it names
-    /// it as `STOCK_SYNC_RETRY_LIMIT` and says "retried" in its comment, and `relevant`'s relative
-    /// floor (`RELATIVE_FLOOR`) leaves it out behind the file that uses it twice. The floor is not
-    /// retuned for it: closing this gap is the job of the contextual expansion through the code map
-    /// and the dependencies (the neighbours of a found file, `link_code`), which is a later
-    /// iteration. The test reports what words find today (`--nocapture`) and asserts only the stable half.
-    #[test]
-    fn eval_case_python_two_file_question_waits_for_context_expansion() {
-        let base = std::env::temp_dir().join(format!("codeflow-knowledge-evalcase-{}", uuid::Uuid::new_v4()));
-        let files = [
-            ("pyproject.toml", "[project]\nname = \"inventory\"\ndependencies = [\"django\"]\n"),
-            ("inventory/settings.py", "# How many times a stock sync is retried before it is reported.\nSTOCK_SYNC_RETRY_LIMIT = 3\n"),
-            ("inventory/sync.py", "from inventory.settings import STOCK_SYNC_RETRY_LIMIT\n\n\ndef sync_stock(warehouse):\n    for attempt in range(STOCK_SYNC_RETRY_LIMIT):\n        if warehouse.push():\n            return True\n    return False\n"),
-            ("inventory/models.py", "class Product:\n    sku: str\n    quantity: int\n"),
-        ];
+    /// One question's answer measured: which of the `required` files it covers, where the first of
+    /// them is, how many characters of passages it hands over, and how long it took (mean of `runs`).
+    struct Measured {
+        found: Vec<String>,
+        covered: usize,
+        first_hit: Option<usize>,
+        chars: usize,
+        micros: u128,
+    }
+
+    fn measure(search: impl Fn() -> Vec<Found>, required: &[&str], runs: u32) -> Measured {
+        let started = std::time::Instant::now();
+        let mut answer = Vec::new();
+        for _ in 0..runs {
+            answer = search();
+        }
+        let micros = started.elapsed().as_micros() / u128::from(runs);
+        let found: Vec<String> = answer.iter().map(|f| f.path.clone()).collect();
+        Measured {
+            covered: required.iter().filter(|r| found.iter().any(|p| p == *r)).count(),
+            first_hit: found.iter().position(|p| required.contains(&p.as_str())).map(|i| i + 1),
+            chars: answer.iter().map(|f| f.snippet.chars().count()).sum(),
+            micros,
+            found,
+        }
+    }
+
+    /// A repository on disk, indexed in this thread's own index ([`index::isolate`]), with its code
+    /// map built when `map` — as a chat or an agent leaves it in memory; the search never builds it.
+    fn eval_repo(tag: &str, files: &[(&str, &str)], map: bool) -> (std::path::PathBuf, Scope) {
+        let base = std::env::temp_dir().join(format!("codeflow-knowledge-{tag}-{}", uuid::Uuid::new_v4()));
         for (rel, text) in files {
             let path = base.join(rel);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         }
-        let id = format!("eval-py-{}", uuid::Uuid::new_v4());
-        let scope = Scope { repos: vec![(id.clone(), "inventory".into(), base.clone())], ..Scope::default() };
+        git2::Repository::init(&base).unwrap();
+        let id = format!("eval-{tag}-{}", uuid::Uuid::new_v4());
+        let scope = Scope { repos: vec![(id.clone(), tag.into(), base.clone())], ..Scope::default() };
         let listed: Vec<String> = files.iter().map(|(rel, _)| rel.to_string()).collect();
         index::refresh(&mut index::global().unwrap(), &repo_key(&id), &base, &listed).unwrap();
-        let found: Vec<String> = search_lexical(None, &scope, "where is the retry limit set and where is it used", 6).into_iter().map(|f| f.path).collect();
-        eprintln!("eval case python-two-files: found {found:?} of [inventory/settings.py (sets), inventory/sync.py (uses)]");
-        // Only what is stable is asserted. Whether the setting's file also clears the relative floor
-        // depends on the statistics of the whole index (bm25 weighs a word by how rare it is across
-        // it), which these tests share: alone it is left out, among other tests' collections it can
-        // come in. So the number is reported, and the iteration that adds the expansion compares it.
-        assert!(found.iter().any(|p| p == "inventory/sync.py"), "the file that uses it is found: {found:?}");
-        if let Ok(index) = index::global() {
-            let _ = index::remove_collection(&index, &repo_key(&id));
+        if map {
+            crate::codemap::snapshot(&base.to_string_lossy()).unwrap();
         }
+        (base, scope)
+    }
+
+    const PYTHON_TWO_FILES: [(&str, &str); 4] = [
+        ("pyproject.toml", "[project]\nname = \"inventory\"\ndependencies = [\"django\"]\n"),
+        ("inventory/settings.py", "# How many times a stock sync is retried before it is reported.\nSTOCK_SYNC_RETRY_LIMIT = 3\n"),
+        ("inventory/sync.py", "from inventory.settings import STOCK_SYNC_RETRY_LIMIT\n\n\ndef sync_stock(warehouse):\n    for attempt in range(STOCK_SYNC_RETRY_LIMIT):\n        if warehouse.push():\n            return True\n    return False\n"),
+        ("inventory/models.py", "class Product:\n    sku: str\n    quantity: int\n"),
+    ];
+
+    /// **Evaluation case, kept on purpose** (`docs/knowledge-eval-cases.md`): a question that needs two
+    /// files, where words alone find only the one that *uses* the constant — `relevant`'s relative
+    /// floor leaves the one-line file that sets it behind the file that uses it twice. Measured in an
+    /// index of its own, so the number no longer moves with the other tests' collections: before,
+    /// words alone; after, the same search with the code map's evidence ([`relate`]). Same limit (6).
+    #[test]
+    fn eval_case_python_two_file_question_is_answered_with_the_code_map() {
+        let _isolated = index::isolate();
+        let (base, scope) = eval_repo("python", &PYTHON_TWO_FILES, true);
+        let question = "where is the retry limit set and where is it used";
+        let required = ["inventory/settings.py", "inventory/sync.py"];
+        let before = measure(|| search_lexical_unrelated(&scope, question, 6), &required, 20);
+        let after = measure(|| search_lexical(None, &scope, question, 6), &required, 20);
+        eprintln!(
+            "eval python-two-files: before {:?} covered {}/2 first {:?} {} chars {} µs · after {:?} covered {}/2 first {:?} {} chars {} µs",
+            before.found, before.covered, before.first_hit, before.chars, before.micros, after.found, after.covered, after.first_hit, after.chars, after.micros
+        );
+        assert_eq!(before.covered, 1, "words alone, isolated: the setting's file is left out — {:?}", before.found);
+        assert_eq!(after.covered, 2, "with the map's evidence both files: {:?}", after.found);
+        assert_eq!(after.first_hit, before.first_hit, "the first hit does not move");
+        assert!(after.found.len() <= 6);
+        // An answer with no room left is the words' own: the related file would push a result out.
+        assert_eq!(
+            search_lexical(None, &scope, question, 1).iter().map(|f| f.path.clone()).collect::<Vec<_>>(),
+            vec!["inventory/sync.py".to_string()],
+            "with limit 1 the setting's file does not replace the result the words ranked first"
+        );
+        // Without the map in memory nothing changes: the search does not build it.
+        let (cold, cold_scope) = eval_repo("python-cold", &PYTHON_TWO_FILES, false);
+        assert_eq!(
+            search_lexical(None, &cold_scope, question, 6).iter().map(|f| f.path.clone()).collect::<Vec<_>>(),
+            search_lexical_unrelated(&cold_scope, question, 6).iter().map(|f| f.path.clone()).collect::<Vec<_>>()
+        );
+        assert!(crate::codemap::snapshot_if_built(&cold.to_string_lossy()).is_none(), "and the query left no map behind");
+        // An exact search — the question names the identifier — is the words' and the map's own.
+        let exact = "STOCK_SYNC_RETRY_LIMIT";
+        assert_eq!(
+            search_lexical(None, &scope, exact, 6).iter().map(|f| f.path.clone()).collect::<Vec<_>>(),
+            search_lexical_unrelated(&scope, exact, 6).iter().map(|f| f.path.clone()).collect::<Vec<_>>()
+        );
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&cold);
+    }
+
+    /// TypeScript, with a namesake: the consumer imports its limit from `./limits`; a legacy file
+    /// declares a constant of the same name that nobody imports; documents about retries share some
+    /// of the question's words. Two versions of the namesake:
+    ///
+    /// - **(A) it describes itself in the question's own words**: the words rank it alone and leave the
+    ///   consumer under the floor. The map has nothing to start from (the namesake imports nothing and
+    ///   nothing imports it), so the answer is exactly the words' — no worse, not fixed: a limit.
+    /// - **(B) it does not**: the consumer is found, and the map's evidence brings the definition it
+    ///   imports right after it — never the namesake.
+    #[test]
+    fn a_consumer_brings_its_own_definition_and_not_a_namesake() {
+        let _isolated = index::isolate();
+        let question = "where is the maximum number of charge attempts defined and where is it used";
+        let required = ["src/payments/limits.ts", "src/payments/charge.ts"];
+        let files = |namesake: &'static str| {
+            vec![
+                ("package.json", "{\"name\": \"shop\"}\n"),
+                ("src/payments/limits.ts", "export const MAX_CHARGE_ATTEMPTS = 4;\nexport const CHARGE_TIMEOUT_MS = 2000;\n"),
+                ("src/payments/charge.ts", "import { MAX_CHARGE_ATTEMPTS } from './limits';\n\n// Charges a card and gives up after the maximum number of attempts.\nexport async function chargeCard(card: Card) {\n  for (let attempt = 0; attempt < MAX_CHARGE_ATTEMPTS; attempt++) {\n    if (await gateway(card)) return true;\n  }\n  return false;\n}\n"),
+                ("src/legacy/charge-limits.ts", namesake),
+                ("docs/retries.md", "# Retries\n\nCharges are retried a few times before the order is marked unpaid.\n"),
+                ("docs/billing.md", "# Billing\n\nEvery charge attempt is logged with its gateway answer.\n"),
+                ("src/http/client.ts", "// HTTP calls are capped at a few attempts per request.\nexport const HTTP_MAX_ATTEMPTS = 3;\n"),
+                ("src/mail/send.ts", "// Mail is sent once; a failure is queued for later.\nexport function send() {}\n"),
+            ]
+        };
+        let report = |tag: &str, before: &Measured, after: &Measured| {
+            eprintln!(
+                "eval {tag}: before {:?} covered {}/2 first {:?} {} chars {} µs · after {:?} covered {}/2 first {:?} {} chars {} µs",
+                before.found, before.covered, before.first_hit, before.chars, before.micros, after.found, after.covered, after.first_hit, after.chars, after.micros
+            );
+        };
+
+        // (A)
+        let (adversarial, scope) = eval_repo("ts-a", &files("// Legacy: the maximum number of charge attempts of the old v1 export, defined here and used by nothing now.\nexport const MAX_CHARGE_ATTEMPTS = 9;\n"), true);
+        let before = measure(|| search_lexical_unrelated(&scope, question, 6), &required, 20);
+        let after = measure(|| search_lexical(None, &scope, question, 6), &required, 20);
+        report("ts-namesake-in-the-question's-words", &before, &after);
+        assert_eq!(after.found, before.found, "nothing to vouch from: the words' answer, unchanged");
+
+        // (B)
+        let (realistic, scope) = eval_repo("ts-b", &files("// v1 export: the old cap, kept for the archive job.\nexport const MAX_CHARGE_ATTEMPTS = 9;\n"), true);
+        let before = measure(|| search_lexical_unrelated(&scope, question, 6), &required, 20);
+        let after = measure(|| search_lexical(None, &scope, question, 6), &required, 20);
+        report("ts-namesake", &before, &after);
+        assert_eq!(after.covered, 2, "{:?}", after.found);
+        assert!(after.found.len() <= 6);
+        assert_eq!(after.first_hit, before.first_hit, "the first hit does not move");
+        let added: Vec<&String> = after.found.iter().filter(|p| !before.found.contains(p)).collect();
+        assert!(added.iter().all(|p| p.as_str() == "src/payments/limits.ts"), "the map added only the imported definition: {added:?}");
+        if !added.is_empty() {
+            let consumer = after.found.iter().position(|p| p == "src/payments/charge.ts").unwrap();
+            assert_eq!(after.found[consumer + 1], "src/payments/limits.ts", "right after the result that vouched for it: {:?}", after.found);
+        }
+        let _ = std::fs::remove_dir_all(&adversarial);
+        let _ = std::fs::remove_dir_all(&realistic);
+    }
+
+    /// One repository for the bilingual evaluation (`docs/knowledge-eval-cases.md`): Python and
+    /// TypeScript, English and Spanish comments, definitions with their consumers, and namesakes that
+    /// nothing imports.
+    const EVAL_REPO: &[(&str, &str)] = &[
+        ("pyproject.toml", "[project]\nname = \"shop\"\n"),
+        ("package.json", "{\"name\": \"shop\"}\n"),
+        // Python, English.
+        ("inventory/settings.py", "# How many times a stock sync is retried before it is reported.\nSTOCK_SYNC_RETRY_LIMIT = 3\n"),
+        ("inventory/sync.py", "from inventory.settings import STOCK_SYNC_RETRY_LIMIT\n\n\ndef sync_stock(warehouse):\n    for attempt in range(STOCK_SYNC_RETRY_LIMIT):\n        if warehouse.push():\n            return True\n    return False\n"),
+        ("inventory/models.py", "class Product:\n    sku: str\n    quantity: int\n"),
+        // Python, Spanish, with a namesake nobody imports.
+        ("facturacion/config.py", "# Cuántas veces se reintenta emitir una factura antes de avisar.\nMAX_REINTENTOS_FACTURA = 5\n"),
+        ("facturacion/emision.py", "from facturacion.config import MAX_REINTENTOS_FACTURA\n\n\ndef emitir_factura(factura):\n    # Reintenta la emisión hasta el máximo configurado.\n    for intento in range(MAX_REINTENTOS_FACTURA):\n        if factura.enviar_al_sii():\n            return True\n    return False\n"),
+        ("legado/config_antigua.py", "# Versión 1, solo para el archivo histórico.\nMAX_REINTENTOS_FACTURA = 9\n"),
+        ("facturacion/notas.py", "def anular_nota(nota):\n    nota.estado = 'anulada'\n"),
+        // TypeScript, English, with a namesake nobody imports.
+        ("src/payments/limits.ts", "export const MAX_CHARGE_ATTEMPTS = 4;\nexport const CHARGE_TIMEOUT_MS = 2000;\n"),
+        ("src/payments/charge.ts", "import { MAX_CHARGE_ATTEMPTS } from './limits';\n\n// Charges a card and gives up after the maximum number of attempts.\nexport async function chargeCard(card: Card) {\n  for (let attempt = 0; attempt < MAX_CHARGE_ATTEMPTS; attempt++) {\n    if (await gateway(card)) return true;\n  }\n  return false;\n}\n"),
+        ("src/payments/refund.ts", "import { CHARGE_TIMEOUT_MS } from './limits';\n\n// Refunds wait for the gateway as long as a charge does.\nexport async function refund(id: string) {\n  return withTimeout(gatewayRefund(id), CHARGE_TIMEOUT_MS);\n}\n"),
+        ("src/legacy/charge-limits.ts", "// v1 export: the old cap, kept for the archive job.\nexport const MAX_CHARGE_ATTEMPTS = 9;\n"),
+        // TypeScript, Spanish.
+        ("src/agenda/feriados.ts", "// Días en que no se agenda: feriados nacionales.\nexport const FERIADOS_NACIONALES = ['2026-09-18', '2026-09-19'];\n"),
+        ("src/agenda/reservas.ts", "import { FERIADOS_NACIONALES } from './feriados';\n\n// Una reserva se rechaza si cae en un feriado.\nexport function puedeReservar(fecha: string) {\n  return !FERIADOS_NACIONALES.includes(fecha);\n}\n"),
+        // Prose that shares words with the questions.
+        ("docs/retries.md", "# Retries\n\nCharges are retried a few times before the order is marked unpaid.\n"),
+        ("docs/facturas.md", "# Facturas\n\nUna factura rechazada se reintenta y luego se avisa a finanzas.\n"),
+        ("src/http/client.ts", "// HTTP calls are capped at a few attempts per request.\nexport const HTTP_MAX_ATTEMPTS = 3;\n"),
+    ];
+
+    /// The bilingual cases: (name, kind, question, the files a right answer holds).
+    const EVAL_CASES: &[(&str, &str, &str, &[&str])] = &[
+        ("py-en-descriptive", "definition+consumer", "where is the retry limit set and where is it used", &["inventory/settings.py", "inventory/sync.py"]),
+        ("py-en-exact", "identifier", "STOCK_SYNC_RETRY_LIMIT", &["inventory/settings.py", "inventory/sync.py"]),
+        ("py-en-implementation", "implementation", "how is the stock pushed to the warehouse", &["inventory/sync.py"]),
+        ("py-es-descriptive", "definition+consumer", "¿dónde se define el máximo de reintentos de una factura y dónde se usa?", &["facturacion/config.py", "facturacion/emision.py"]),
+        ("py-es-exact-namesake", "identifier+namesake", "MAX_REINTENTOS_FACTURA", &["facturacion/config.py", "facturacion/emision.py"]),
+        ("py-es-implementation", "implementation", "¿cómo se emite una factura al SII?", &["facturacion/emision.py"]),
+        ("ts-en-descriptive-namesake", "definition+consumer+namesake", "where is the maximum number of charge attempts defined and where is it used", &["src/payments/limits.ts", "src/payments/charge.ts"]),
+        ("ts-en-consumer", "consumer", "which code waits for the charge timeout", &["src/payments/refund.ts", "src/payments/limits.ts"]),
+        ("ts-en-exact-namesake", "identifier+namesake", "MAX_CHARGE_ATTEMPTS", &["src/payments/limits.ts", "src/payments/charge.ts"]),
+        ("ts-es-descriptive", "definition+consumer", "¿dónde están los feriados nacionales y quién los usa para rechazar una reserva?", &["src/agenda/feriados.ts", "src/agenda/reservas.ts"]),
+        ("ts-es-implementation", "implementation", "¿cuándo se rechaza una reserva?", &["src/agenda/reservas.ts"]),
+    ];
+
+    fn percentile(sorted: &[u128], p: f64) -> u128 {
+        sorted[(((sorted.len() - 1) as f64) * p).round() as usize]
+    }
+
+    /// **The bilingual evaluation**: the same cases, the same index and the same map, before (words
+    /// alone) and after ([`relate`]), at the limit a chat asks for (6). Precision (right files among
+    /// those returned), coverage (right files found of those needed), characters handed over and
+    /// latency p50/p95 over interleaved runs. A related file never pushes out a result the words kept,
+    /// never takes the answer past its limit, and an exact search (an identifier) is untouched.
+    #[test]
+    fn eval_bilingual_cases_before_and_after_the_code_map() {
+        const LIMIT: usize = 6;
+        const RUNS: usize = 40;
+        let _isolated = index::isolate();
+        let (base, scope) = eval_repo("bilingual", EVAL_REPO, true);
+        let (mut right_before, mut returned_before, mut right_after, mut returned_after, mut needed) = (0, 0, 0, 0, 0);
+        let (mut chars_before, mut chars_after) = (0, 0);
+        let (mut lat_before, mut lat_after): (Vec<u128>, Vec<u128>) = (Vec::new(), Vec::new());
+        let mut lines = Vec::new();
+        for (name, kind, question, required) in EVAL_CASES {
+            let before = search_lexical_unrelated(&scope, question, LIMIT);
+            let after = search_lexical(None, &scope, question, LIMIT);
+            for _ in 0..RUNS {
+                let t = std::time::Instant::now();
+                std::hint::black_box(search_lexical_unrelated(&scope, question, LIMIT));
+                lat_before.push(t.elapsed().as_micros());
+                let t = std::time::Instant::now();
+                std::hint::black_box(search_lexical(None, &scope, question, LIMIT));
+                lat_after.push(t.elapsed().as_micros());
+            }
+            let paths = |found: &[Found]| found.iter().map(|f| f.path.clone()).collect::<Vec<_>>();
+            let (b, a) = (paths(&before), paths(&after));
+            let right = |p: &[String]| p.iter().filter(|p| required.contains(&p.as_str())).count();
+            right_before += right(&b);
+            right_after += right(&a);
+            returned_before += b.len();
+            returned_after += a.len();
+            needed += required.len();
+            let chars = |found: &[Found]| found.iter().map(|f| f.snippet.chars().count()).sum::<usize>();
+            chars_before += chars(&before);
+            chars_after += chars(&after);
+            lines.push(format!("{name} [{kind}] before {}/{} of {} {b:?} · after {}/{} of {} {a:?}", right(&b), required.len(), b.len(), right(&a), required.len(), a.len()));
+
+            assert!(a.len() <= LIMIT, "{name}: past the limit");
+            assert!(b.iter().all(|p| a.contains(p)), "{name}: a related file pushed out a result the words kept: {b:?} → {a:?}");
+            assert_eq!(a.iter().filter(|p| b.contains(p)).cloned().collect::<Vec<_>>(), b, "{name}: the words' results keep their order");
+            if !identifiers(question).is_empty() {
+                assert_eq!(a, b, "{name}: an exact search is the words' own");
+            }
+            assert!(a.iter().filter(|p| !b.contains(p)).all(|p| !p.contains("legado") && !p.contains("legacy")), "{name}: never a namesake nobody imports: {a:?}");
+        }
+        lat_before.sort_unstable();
+        lat_after.sort_unstable();
+        let pct = |n: usize, d: usize| if d == 0 { 0.0 } else { 100.0 * n as f64 / d as f64 };
+        for line in &lines {
+            eprintln!("eval {line}");
+        }
+        eprintln!(
+            "eval bilingual ({} cases, limit {LIMIT}, {RUNS} interleaved runs each): precision {:.1}% → {:.1}% ({right_before}/{returned_before} → {right_after}/{returned_after}) · coverage {:.1}% → {:.1}% ({right_before}/{needed} → {right_after}/{needed}) · chars {chars_before} → {chars_after} · p50 {} → {} µs · p95 {} → {} µs",
+            EVAL_CASES.len(),
+            pct(right_before, returned_before), pct(right_after, returned_after),
+            pct(right_before, needed), pct(right_after, needed),
+            percentile(&lat_before, 0.5), percentile(&lat_after, 0.5), percentile(&lat_before, 0.95), percentile(&lat_after, 0.95),
+        );
+        assert!(right_after >= right_before, "coverage never drops");
+        assert!(pct(right_after, returned_after) >= pct(right_before, returned_before), "precision never drops");
         let _ = std::fs::remove_dir_all(&base);
     }
 

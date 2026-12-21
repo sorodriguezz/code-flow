@@ -254,6 +254,8 @@ pub fn node_brief(descriptor: &super::catalog::NodeDescriptor, note: Option<&str
     }
     if descriptor.type_id == "logic.switch" {
         out.push_str(" [outputs: one per case — `caseCount` param, 3 when unset — numbered 0.., then other]");
+    } else if descriptor.type_id == "app.knowledge" {
+        out.push_str(" [outputs: 1 (the passages); with searchStatus=true, 2: passages, then searchStatus (one item per question)]");
     } else if descriptor.type_id == "ai.classify" {
         out.push_str(" [outputs: 1 (the category in a field); with routing=routeBranch, one per category in order, then other when allowOther]");
     } else if !descriptor.output_labels.is_empty() {
@@ -334,6 +336,7 @@ pub fn request_text(request: &BuildRequest) -> String {
     match request.current.filter(|spec| !spec.nodes.is_empty()) {
         Some(spec) => {
             let gives = outputs::for_spec(spec);
+            let other_ports = outputs::other_ports(spec);
             let nodes: Vec<Value> = spec
                 .nodes
                 .iter()
@@ -342,6 +345,10 @@ pub fn request_text(request: &BuildRequest) -> String {
                            "params": node.params, "disabled": node.disabled});
                     if let Some(sample) = gives.get(&node.id).and_then(|out| out.sample.clone()) {
                         entry["gives"] = sample;
+                    }
+                    // A port whose item is not the first output's (a status port, the error port).
+                    if let Some(ports) = other_ports.get(&node.id) {
+                        entry["givesOnPort"] = ports.iter().filter_map(|(port, out)| Some((port.to_string(), out.sample.clone()?))).collect::<serde_json::Map<_, _>>().into();
                     }
                     entry
                 })
