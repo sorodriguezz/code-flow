@@ -16,6 +16,12 @@ Cómo usarlo:
   y el workflow deja un aviso.
 -->
 
+## 3.0.23
+
+### 🐛 Corregido
+
+- **El chat ya puede consultar «Cómo terminó el trabajo».** El informe nuevo de Ajustes › Estadísticas no estaba en la lista de acciones que el chat conoce, así que no podía leerlo. Ahora puede pedirlo para cualquier cantidad de días, sin aprobación, porque solo lee.
+
 ## 3.0.22
 
 ### ✨ Nuevo
