@@ -483,6 +483,10 @@ export interface AgentCliAsk {
   detail?: string;
   /** Offer "allow in this terminal" — never for the guard or a Llavero entry. */
   always: boolean;
+  /** `secret`: the values the user has to type, when nobody saved them (`agentcli::vault::Wanted`). */
+  fields?: { name: string; label: string; create: boolean; typed: boolean }[];
+  /** `secret`: about values typed for this chat rather than a Llavero entry. */
+  fresh?: boolean;
   /** The chat whose turn asked, when it is a chat's question (`agentcli::origin`): the dialog names
    *  it and is shown where that chat is (`lib/askRouting`). */
   chat?: AskChat;

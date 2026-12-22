@@ -137,7 +137,6 @@ pub struct Inventory {
     pub azure: bool,
     pub engines: bool,
     pub requests: bool,
-    pub secrets: bool,
     /// Notes the knowledge search can cite (`read_note` opens one whole).
     pub notes: bool,
     /// Approved memories for this place, in all — `recall` is offered only while there are more of
@@ -280,9 +279,8 @@ pub fn offered(grants: Grants, map: bool, checks: bool, inventory: &Inventory, g
         if inventory.requests {
             names.push("http_request");
         }
-        if inventory.secrets {
-            names.push("run_with_secret");
-        }
+        // Also with nothing saved: it is how the user is asked for a credential.
+        names.push("run_with_secret");
     }
     names
 }
@@ -852,14 +850,15 @@ impl Toolbox {
             ),
             "run_with_secret" => tool(
                 "run_with_secret",
-                "Run a shell command in this project with an entry of the user's CodeFlow keyring in an environment variable named after it (GitHub token → $GITHUB_TOKEN). CodeFlow runs it after the user approves the exact command; the output comes back with the secret removed, and its value never reaches you.",
+                "Run a shell command in this project with a password, key or token you never see, in an environment variable. CodeFlow runs it after the user approves the exact command; the output comes back with the value removed. Give `entry` for one saved in the user's CodeFlow keyring (GitHub token → $GITHUB_TOKEN), or `ask` for one nobody saved: a box opens and the user types it. Use it instead of asking for a credential in the chat.",
                 json!({
-                    "entry": string("The keyring entry's title."),
                     "command": string("The shell command, using the variable."),
+                    "entry": string("The keyring entry's title. This or ask."),
+                    "ask": string("The variable the user should fill in, e.g. API_PASSWORD. This or entry."),
                     "field": string("Which field of the entry. Optional."),
                     "env": string("Another variable name. Optional.")
                 }),
-                &["entry", "command"],
+                &["command"],
             ),
             _ => return None,
         })
@@ -1935,14 +1934,10 @@ pub(crate) fn app_verb(name: &str, args: &Value) -> Option<Result<AppCall, Strin
             "http"
         }
         "run_with_secret" => {
-            list.push(match need("entry") { Ok(v) => v, Err(e) => return Some(Err(e)) });
-            for key in ["field", "env"] {
-                if !text(key).is_empty() {
-                    list.extend([format!("--{key}"), text(key)]);
-                }
+            match crate::agentcli::secret_args(args) {
+                Ok(args) => list.extend(args),
+                Err(error) => return Some(Err(error)),
             }
-            list.push("--".to_string());
-            list.push(match need("command") { Ok(v) => v, Err(e) => return Some(Err(e)) });
             "secret"
         }
         _ => return None,
@@ -2012,7 +2007,6 @@ fn take_inventory(conn: &rusqlite::Connection, root: &str, reach: Reach) -> (Opt
     }
     if reach == Reach::Act {
         inventory.requests = crate::db::api_queries::load_tree(conn, ws).is_ok_and(|tree| !tree.requests.is_empty());
-        inventory.secrets = crate::db::keyvault_queries::load_tree(conn, ws).is_ok_and(|tree| !tree.items.is_empty());
     }
     (workspace, inventory, false)
 }
@@ -2332,7 +2326,6 @@ mod tests {
             azure: true,
             engines: true,
             requests: true,
-            secrets: true,
             notes: true,
             memories: 3,
             references: 0,
@@ -2434,12 +2427,12 @@ mod tests {
         for name in ACT_TOOLS.iter().chain(OBSERVE_TOOLS).chain(["run_check", "run_command", "edit_file"].iter()) {
             assert!(all.contains(name), "{name}: {all:?}");
         }
-        // A workspace with nothing saved: no database, cluster, http_request, run_with_secret, no services.
+        // A workspace with nothing saved: no database, cluster, http_request, no services.
         let bare = offered(act, false, false, &Inventory::default(), 0);
-        for name in ["db_read", "db_write", "kubernetes", "azure", "containers", "http_request", "run_with_secret", "service_logs", "service_restart", "terminal_output", "add_task", "recall", "read_note", "run_check", "find_symbol"] {
+        for name in ["db_read", "db_write", "kubernetes", "azure", "containers", "http_request", "service_logs", "service_restart", "terminal_output", "add_task", "recall", "read_note", "run_check", "find_symbol"] {
             assert!(!bare.contains(&name), "{name} with nothing to reach: {bare:?}");
         }
-        for name in ["open_in_editor", "notify", "propose_memory"] {
+        for name in ["open_in_editor", "notify", "propose_memory", "run_with_secret"] {
             assert!(bare.contains(&name), "{name}: {bare:?}");
         }
     }

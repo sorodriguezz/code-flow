@@ -16,6 +16,22 @@ Cómo usarlo:
   y el workflow deja un aviso.
 -->
 
+## 3.0.25
+
+### ✨ Nuevo
+
+- **Cuando la IA necesita una clave, la escribes tú y ella no la ve.** Si un comando necesita una contraseña, un token o una frase, se abre una caja sobre la del chat con el nombre de lo que falta, el destino y el comando completo. CodeFlow entrega el valor directo al comando y lo tapa si aparece en la salida. Por defecto dura lo que dura este chat y solo en memoria; también puedes usarla una sola vez o guardarla en el Llavero. Si la IA quiere usarla en otro comando, te vuelve a preguntar, salvo que el chat esté en «Completo». Los programas que piden la contraseña ellos mismos, como `ssh`, también funcionan. Desde una terminal, `cf secret --ask` hace lo mismo. Ten en cuenta que un comando que guarda la clave en un archivo la deja ahí, donde la IA podría leerla: la caja te avisa cuando lo detecta.
+- **CodeFlow te frena antes de enviar un token pegado en el chat.** Si tu mensaje trae un token de un formato conocido, el envío se detiene y puedes usarlo sin mostrarlo: en el mensaje queda solo su nombre y la IA lo usa sin leerlo. También puedes enviarlo igual. Una contraseña común no tiene un formato reconocible y no se detecta.
+
+### 🚀 Mejorado
+
+- **Más chats usan las cuentas que ya conectaste, sin pedirte el token.** La app Chat sin repositorio, y Gemini y Grok en el chat del espacio de trabajo, ahora llegan a tus tableros, pull requests, Azure DevOps y demás conexiones. CodeFlow se conecta por ellos y no les muestra el token. En la app Chat sin repositorio, la IA puede mirar tus repositorios, pero no cambiarlos. Con Gemini y Grok hace falta la conexión ACP, que es la predeterminada.
+- **La IA revisa primero lo que ya tienes conectado antes de pedirte una clave.**
+
+### 🐛 Corregido
+
+- **Las claves del Llavero se tapan también cuando un programa las muestra transformadas.** Por ejemplo, `curl -v` escribe el usuario y la contraseña juntos y codificados, y así la clave podía llegar a la IA. Ahora se tapa esa forma y otras parecidas.
+
 ## 3.0.24
 
 ### ✨ Nuevo

@@ -53,14 +53,17 @@
 mod automation;
 mod infra;
 mod knowhow;
+pub(crate) mod held;
 pub(crate) mod origin;
 pub(crate) mod place;
 mod vault;
 pub(crate) use vault::request_path;
+mod typed;
 mod work;
 
 /// What the user lets a model do on a saved database connection — read by the map server too.
 pub(crate) use vault::AiAccess;
+pub(crate) use vault::secret_args;
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -93,13 +96,18 @@ static AUTOMATION_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 /// The verdict is its own field and never read out of the text: `cf ask "drop it?" && …` runs the
 /// second half on a zero exit, so an answer box where typing "no" and pressing Enter counted as a
 /// reply — and so as success — was a yes to everything.
-#[derive(Debug)]
+/// No `Debug`: `values` are secrets.
+#[derive(Default)]
 struct Answer {
     yes: bool,
     text: String,
     /// "Allow in this terminal": the same use, by the same terminal, is not asked again until the app
     /// restarts. Read only where the question offered it (see [`AskEvent::always`]).
     always: bool,
+    /// What was typed for each of [`AskEvent::fields`], in order.
+    values: Vec<zeroize::Zeroizing<String>>,
+    /// How long those are kept: `once`, `chat` (in memory) or `vault` (also saved in the Llavero).
+    keep: String,
 }
 
 type AnswerSender = tokio::sync::oneshot::Sender<Answer>;
@@ -193,6 +201,11 @@ struct AskEvent {
     /// Offer "allow in this terminal". Never for the guard or a Llavero secret: each of those is a
     /// different command every time, and one click must not approve the next one unseen.
     always: bool,
+    /// `secret`: the values the user has to type, when nobody saved them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    fields: Vec<vault::Wanted>,
+    /// `secret`: about values typed for this chat rather than a Llavero entry.
+    fresh: bool,
     /// The chat the question comes from, when it is a chat turn's (`origin`): the window names it and
     /// shows the question where that chat is. Filled in at the door ([`ask_user`]).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -441,11 +454,48 @@ pub fn agentcli_focus(workspace: String, project: String, task: String) {
 pub fn agentcli_answer(app: AppHandle, id: String, yes: bool, text: String, always: Option<bool>) {
     let sender = pending().lock().ok().and_then(|mut held| held.remove(&id));
     if let Some(sender) = sender {
-        let _ = sender.send(Answer { yes, text, always: always.unwrap_or(false) });
+        let _ = sender.send(Answer { yes, text, always: always.unwrap_or(false), ..Default::default() });
     }
     // A question can be on screen in more than one window (the main one keeps what a chat's own
     // window shows, in case that window closes): answered in one, it leaves all of them.
     let _ = app.emit(ANSWERED_EVENT, &id);
+}
+
+/// The answer to a question that asked for secrets: one value per field, and how long to keep them.
+/// Its own command so the values never ride in `agentcli_answer`'s text, which is printed.
+#[tauri::command]
+pub fn agentcli_secret_answer(app: AppHandle, id: String, values: Vec<String>, keep: String) {
+    let values = values.into_iter().map(zeroize::Zeroizing::new).collect();
+    if let Some(sender) = pending().lock().ok().and_then(|mut held| held.remove(&id)) {
+        let _ = sender.send(Answer { yes: true, values, keep, ..Default::default() });
+    }
+    let _ = app.emit(ANSWERED_EVENT, &id);
+}
+
+/// Keeps a secret the user pasted in a message, so the message goes out with `$NAME` in its place.
+/// `conversation_id` is empty for a chat its first message has not created yet (`held`).
+#[tauri::command]
+pub fn agentcli_secret_hold(app: AppHandle, conversation_id: String, name: String, value: String) -> Result<(), String> {
+    let value = zeroize::Zeroizing::new(value);
+    if !vault::is_env_name(&name) || value.is_empty() {
+        return Err("a name and a value are required".to_string());
+    }
+    crate::applog::register_secret(&value);
+    held::put(&conversation_id, &name, &value);
+    let _ = app.emit(vault::HELD_EVENT, &conversation_id);
+    Ok(())
+}
+
+/// The names of the secrets a chat holds in memory — never their values.
+#[tauri::command]
+pub fn agentcli_secret_names(conversation_id: String) -> Vec<String> {
+    held::names(&conversation_id)
+}
+
+#[tauri::command]
+pub fn agentcli_secret_forget(app: AppHandle, conversation_id: String, name: String) {
+    held::forget(&conversation_id, &name);
+    let _ = app.emit(vault::HELD_EVENT, &conversation_id);
 }
 
 /// What `cf` is told for an answer. A no with nothing typed still says "no", so a script that
@@ -920,16 +970,16 @@ mod tests {
     /// because the user pressed No, and a Yes with a note is still a yes.
     #[test]
     fn the_verdict_decides_the_exit_code_not_the_text() {
-        let yes = reply_for(Answer { yes: true, text: " go ahead ".into(), always: false });
+        let yes = reply_for(Answer { yes: true, text: " go ahead ".into(), always: false, ..Default::default() });
         assert!(yes.ok);
         assert_eq!(yes.text, "go ahead");
-        let typed_no = reply_for(Answer { yes: false, text: "not the prod table".into(), always: false });
+        let typed_no = reply_for(Answer { yes: false, text: "not the prod table".into(), always: false, ..Default::default() });
         assert!(!typed_no.ok);
         assert_eq!(typed_no.text, "not the prod table");
-        let dismissed = reply_for(Answer { yes: false, text: String::new(), always: false });
+        let dismissed = reply_for(Answer { yes: false, text: String::new(), always: false, ..Default::default() });
         assert!(!dismissed.ok);
         assert_eq!(dismissed.text, "no");
-        assert!(!reply_for(Answer { yes: true, text: "no".into(), always: false }).text.is_empty(), "a yes keeps what was typed");
+        assert!(!reply_for(Answer { yes: true, text: "no".into(), always: false, ..Default::default() }).text.is_empty(), "a yes keeps what was typed");
     }
 
     #[test]

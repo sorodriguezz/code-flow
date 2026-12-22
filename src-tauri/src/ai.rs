@@ -744,6 +744,7 @@ pub fn chat_turn_rules(conn: &rusqlite::Connection) -> String {
     let mut rules = answer_length_rules(&mode).unwrap_or_default().to_string();
     rules.push_str(QUESTION_RULES);
     rules.push_str(GIT_RULES);
+    rules.push_str(SECRET_RULES);
     rules.push_str(MEMORY_RULES);
     rules.push_str(crate::chat_refs::artifacts::ARTIFACT_RULES);
     rules
@@ -757,6 +758,16 @@ password, key, token or any other secret, nor personal or sensitive data about p
 tied to health, IDs such as a RUT, e-mails, phones, addresses, bank or card numbers, diagnoses, salaries). Save the rule \
 or the fact without them («the prod password is in the keyring», not the password); if the point cannot be kept without \
 them, do not save it and say why.";
+
+/// A credential is typed in CodeFlow's box, never in the chat (user, 2026-12-22): what is written in a
+/// message reaches the provider and stays in the history. `$NAME` in a message is a token the user
+/// pasted and the composer took out before sending (`agentcli::held`).
+pub const SECRET_RULES: &str = "\n\nSecrets: never ask the user to write a password, key or token in the chat, and never put one in a \
+command, a file or an answer. First use what the user already connected: git with this computer's own credentials, and CodeFlow's \
+tools (app_commands and app_call: pull requests, boards, git push and pull; azure_devops; db_read; http_request), which sign in \
+for you — never ask for a token of an account those cover. When a command needs one they do not, call CodeFlow's run_with_secret tool with `ask`: a box opens for the user, \
+and the command runs without you seeing the value. A $NAME the user writes where a token would go is one CodeFlow already holds: \
+use it with `ask` and that same env. Without that tool (a read-only turn), give the user the command to run themselves.";
 
 /// Commits, pushes and pull requests only when the user asks for one (user, 2026-12-07): a chat
 /// that changed files leaves them in the working tree. Said with the chat's other rules, once a

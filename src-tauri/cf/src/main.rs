@@ -338,7 +338,9 @@ Saved credentials: the app uses them and never shows them; every use is approved
                                     environment variable named after it (GitHub token: $GITHUB_TOKEN;
                                     --env VAR picks another, --field KEY another field) and prints its
                                     output with the secret removed; single quotes keep your shell from
-                                    expanding the variable before the app has set it";
+                                    expanding the variable before the app has set it
+  cf secret --ask <VAR> -- '<cmd>'  the same with a value nobody saved: the user types it in the app,
+                                    and it is kept in memory only";
 
 /// Where the app is listening, and what a request carries besides its verb.
 struct Endpoint {

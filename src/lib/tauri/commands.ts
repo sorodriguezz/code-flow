@@ -3730,6 +3730,18 @@ export const deleteWorkItemReview = (id: string) => invoke<void>("delete_work_it
 export const agentCliAnswer = (id: string, yes: boolean, text: string, always = false) =>
   invoke<void>("agentcli_answer", { id, yes, text, always });
 
+/** The secrets typed for a question that asked for them, one per field. `keep`: `once`, `chat` or `vault`. */
+export const agentCliSecretAnswer = (id: string, values: string[], keep: string) => invoke<void>("agentcli_secret_answer", { id, values, keep });
+
+/** Keeps a pasted secret in memory for a chat (empty id: one not created yet), out of its message. */
+export const agentCliSecretHold = (conversationId: string, name: string, value: string) =>
+  invoke<void>("agentcli_secret_hold", { conversationId, name, value });
+
+/** The names of the secrets a chat holds — never the values. */
+export const agentCliSecretNames = (conversationId: string) => invoke<string[]>("agentcli_secret_names", { conversationId });
+
+export const agentCliSecretForget = (conversationId: string, name: string) => invoke<void>("agentcli_secret_forget", { conversationId, name });
+
 /** What the window has in focus, so `cf status` can answer. Pushed on change — see `agentCliStore`. */
 export const agentCliFocus = (workspace: string, project: string, task: string) =>
   invoke<void>("agentcli_focus", { workspace, project, task });

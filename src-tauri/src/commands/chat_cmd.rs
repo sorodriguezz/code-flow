@@ -1152,6 +1152,7 @@ pub fn chat_delete_conversation(db: State<'_, Db>, conversation_id: String) -> R
     // a workspace deletion cascading rows away.
     super::chat_attach::discard_conversation_attachments(&conversation_id);
     super::chat_attach::discard_conversation_outputs(&conversation_id);
+    crate::agentcli::held::forget_all(&conversation_id);
     Ok(())
 }
 
@@ -1987,8 +1988,11 @@ pub async fn chat_send(
     // notes and memories — through the map's server, on the engines that take the app's servers per
     // run. Queries only, so a read-only turn has it too — plus a database write, approved statement by
     // statement, on a turn that may write. Held until the turn ends: dropping the grant
-    // revokes its token. Agy and Grok get the best passages with the question instead, below.
-    let ws_knowledge = if workspace_scope && matches!(config.provider.as_str(), "claude" | "codex" | "opencode" | "cline") {
+    // revokes its token. Agy and Grok take it over ACP — for the app's tools and the accounts the
+    // user connected — and still get the best passages with the question, below.
+    let takes_servers = matches!(config.provider.as_str(), "claude" | "codex" | "opencode" | "cline")
+        || (matches!(config.provider.as_str(), "gemini" | "grok") && crate::acp::enabled_for(&config.provider));
+    let ws_knowledge = if workspace_scope && takes_servers {
         crate::codemap::mcp::for_workspace_chat_without(&conversation.workspace_id, may_write, full_access, &ws_excluded, &ws_excluded_roots, &ws_extra_dirs).inspect(|(_, grant)| grant.for_provider(&config.provider))
     } else {
         None
@@ -2509,6 +2513,13 @@ pub async fn chat_send(
     } else {
         Vec::new()
     };
+    // A conversation about no repository: the accounts the user connected and the box a credential is
+    // typed in. A repository's chat gets its own server where the run starts (`ai::run`).
+    let own_tools = if write_access && project.is_none() && !workspace_scope && takes_servers {
+        crate::codemap::mcp::for_repo_less_chat(&cwd, full_access).inspect(|(_, grant)| grant.for_provider(&config.provider))
+    } else {
+        None
+    };
     // Kept for the title run below; `app` moves into the run's scope.
     let title_app = app.clone();
     // Which chat this run is a turn of, for the chat tools it may call (`chat_refs`).
@@ -2520,7 +2531,7 @@ pub async fn chat_send(
     // Which chat a question of this turn comes from (`agentcli::origin`), so an approval names it and
     // is shown where it is. A workspace's chats share one folder: the session of this turn's own
     // grant is what tells them apart.
-    let asking_session = ws_knowledge.as_ref().map(|(_, grant)| grant.session());
+    let asking_session = ws_knowledge.as_ref().or(own_tools.as_ref()).map(|(_, grant)| grant.session());
     let _asking = crate::agentcli::origin::Asking::turn(
         &cwd,
         asking_session.as_deref(),
@@ -2560,7 +2571,7 @@ pub async fn chat_send(
                 // engine's CLI enforces — see the module docs, §1, for which ones that is.
                 read_only: !write_access,
                 mcp_block: crate::standards::tools::without_standalone(turn_mcp.block.clone(), &cwd),
-                app_mcp: turn_mcp.app.iter().cloned().chain(ws_knowledge.as_ref().map(|(server, _)| server.clone())).chain(browser.clone()).collect(),
+                app_mcp: turn_mcp.app.iter().cloned().chain(ws_knowledge.as_ref().or(own_tools.as_ref()).map(|(server, _)| server.clone())).chain(browser.clone()).collect(),
                 json_schema: None,
                 extra_dirs: &ws_extra_dirs,
                 text_only: hdp_text_only,

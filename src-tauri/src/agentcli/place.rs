@@ -56,7 +56,9 @@ pub fn of(app: &AppHandle, cwd: &str, session: &str) -> Place {
         .as_ref()
         .map(|p| p.workspace_id.clone())
         .or_else(|| bench_workspace(app, session))
-        .or_else(|| crate::ai_usage::with_conn(|conn| crate::workspace_chat::workspace_of_dir(conn, cwd)).flatten());
+        .or_else(|| crate::ai_usage::with_conn(|conn| crate::workspace_chat::workspace_of_dir(conn, cwd)).flatten())
+        // A conversation about no repository works in a folder that says nothing: its turn does.
+        .or_else(|| super::origin::asking(cwd, session).map(|chat| chat.workspace_id).filter(|id| !id.is_empty()));
     Place { root, project, workspace_id }
 }
 

@@ -17,7 +17,8 @@
 //! - `cf secret` is the one where the secret must reach a program — so the *app* runs the program,
 //!   with the secret in its environment, and returns its output with the secret (and its base64 and
 //!   URL-encoded forms) scrubbed. The user approves the exact command each time: a command is code,
-//!   and `echo $TOKEN` is a command too.
+//!   and `echo $TOKEN` is a command too. A value nobody saved is typed by the user in a box the chat
+//!   shows ([`ask_and_run`]) and stays in memory for that chat ([`super::held`]).
 //!
 //! A given saved request can be allowed for the rest of the run of one terminal ("allow in this
 //! terminal"); database writes and Llavero secrets are asked every time.
@@ -27,8 +28,9 @@ use std::time::Duration;
 use base64::Engine as _;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
+use zeroize::Zeroizing;
 
-use super::{approve, pick, place, AskEvent, Reply, Request};
+use super::{approve, ask_user, has_full_access, held, pick, place, AskEvent, Reply, Request};
 use crate::db::Db;
 
 /// What a scrubbed secret reads as.
@@ -37,46 +39,70 @@ const REDACTED: &str = "[secret]";
 /// and wrecks the output. The API client draws the same line (`api_secrets::MIN_SCRUB_LEN`).
 const MIN_SCRUB: usize = 4;
 /// The most of a command's output, or a response's body, sent back.
-const MAX_OUTPUT: usize = 1 << 20;
+pub(super) const MAX_OUTPUT: usize = 1 << 20;
 
 // ----------------------------------------------------------------------------------------- secret
 
-/// `cf secret <NAME> [--field <key>] [--env <VAR>] -- '<command>'`.
+/// `cf secret <NAME> [--field <key>] [--env <VAR>] -- '<command>'`, or
+/// `cf secret --ask '<fields>' -- '<command>'` for values nobody saved ([`Wanted`]).
+///
+/// A name the Llavero does not have is asked for too: the agent need not know what is saved.
 pub async fn secret(request: &Request, app: &AppHandle) -> Reply {
-    let usage = || Reply::no("usage: cf secret <NAME> [--field <key>] [--env <VAR>] -- '<command using $VAR>'");
+    let usage = || Reply::no("usage: cf secret <NAME> [--field <key>] [--env <VAR>] -- '<command using $VAR>'\n       cf secret --ask <VAR> -- '<command using $VAR>'");
     let Some(split) = request.args.iter().position(|a| a == "--") else { return usage() };
     let (head, command) = (&request.args[..split], request.args[split + 1..].join(" "));
     let mut name = Vec::new();
     let mut field: Option<String> = None;
     let mut var: Option<String> = None;
+    let mut asked: Option<String> = None;
     let mut iter = head.iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "--field" => field = iter.next().cloned(),
             "--env" => var = iter.next().cloned(),
+            "--ask" => asked = iter.next().cloned(),
             _ => name.push(arg.clone()),
         }
     }
     let name = name.join(" ");
-    if name.trim().is_empty() || command.trim().is_empty() {
+    if (name.trim().is_empty() && asked.is_none()) || command.trim().is_empty() {
         return usage();
     }
-    let var = match var {
-        Some(var) if is_env_name(&var) => var,
-        Some(var) => return Reply::no(format!("{var} is not a valid environment variable name")),
-        None => env_name(&name),
-    };
-
     let place = place::of(app, &request.cwd, &request.session);
     let workspace = place.workspace_id.clone().unwrap_or_default();
     let items = crate::ai_usage::with_conn(|conn| crate::db::keyvault_queries::load_tree(conn, &workspace))
         .and_then(Result::ok)
         .map(|tree| tree.items)
         .unwrap_or_default();
-    let item = match pick(items, &name, |item| item.title.as_str()) {
-        Ok(item) => item,
-        Err(names) if names.is_empty() => return Reply::no(format!("no Llavero entry named {name} here (it lists only this workspace's and the global ones)")),
-        Err(names) => return Reply::no(format!("{name} matches several Llavero entries: {}", names.join(", "))),
+
+    let (item, var) = if let Some(asked) = asked {
+        let wanted = match wanted_from(&asked) {
+            Ok(wanted) => wanted,
+            Err(error) => return Reply::no(error),
+        };
+        // One the user saved from this very box in an earlier chat: used from there, not asked again.
+        let saved = match wanted.as_slice() {
+            [one] if !one.create && !one.typed => items.iter().position(|item| item.kind == "key" && item.subtitle == one.name),
+            _ => None,
+        };
+        match saved {
+            Some(at) => (items.into_iter().nth(at).expect("the position just found"), wanted[0].name.clone()),
+            None => return ask_and_run(request, app, wanted, &command, &workspace).await,
+        }
+    } else {
+        let var = match var {
+            Some(var) if is_env_name(&var) => var,
+            Some(var) => return Reply::no(format!("{var} is not a valid environment variable name")),
+            None => env_name(&name),
+        };
+        match pick(items, &name, |item| item.title.as_str()) {
+            Ok(item) => (item, var),
+            Err(names) if names.is_empty() => {
+                let wanted = vec![Wanted { name: var, label: name, create: false, typed: false }];
+                return ask_and_run(request, app, wanted, &command, &workspace).await;
+            }
+            Err(names) => return Reply::no(format!("{name} matches several Llavero entries: {}", names.join(", "))),
+        }
     };
     let session = app.state::<crate::keyvault::session::VaultSession>();
     if !session.is_unlocked() {
@@ -105,17 +131,195 @@ pub async fn secret(request: &Request, app: &AppHandle) -> Reply {
         Ok(value) => value,
         Err(error) => return Reply::no(error),
     };
+    run_with(&command, &request.cwd, vec![(var, Zeroizing::new(value))]).await
+}
 
+/// A value the agent needs and nobody saved: the box asks the user for it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct Wanted {
+    /// The environment variable the command reads it from.
+    pub name: String,
+    /// What it is, in the agent's words: «Password of the store account».
+    pub label: String,
+    /// A password being made up now, for an account the command creates: the box offers to generate it.
+    pub create: bool,
+    /// The program asks for it itself (`ssh`, `sudo`): handed to its prompt, never to the environment.
+    pub typed: bool,
+}
+
+/// The most values one box asks for.
+const MAX_WANTED: usize = 6;
+
+/// What `--ask` carries: a list of fields as JSON, one of them, or just the variable's name.
+fn wanted_from(raw: &str) -> Result<Vec<Wanted>, String> {
+    let list = match serde_json::from_str::<Value>(raw.trim()) {
+        Ok(Value::Array(list)) => list,
+        Ok(one @ (Value::Object(_) | Value::String(_))) => vec![one],
+        _ => vec![Value::String(raw.trim().to_string())],
+    };
+    let mut wanted: Vec<Wanted> = Vec::new();
+    for one in &list {
+        let text = |key: &str| one.get(key).and_then(Value::as_str).unwrap_or_default().trim().to_string();
+        let flag = |key: &str| one.get(key).and_then(Value::as_bool).unwrap_or(false);
+        let name = one.as_str().map_or_else(|| text("env"), |name| name.trim().trim_start_matches('$').to_string());
+        if !is_env_name(&name) {
+            return Err(format!("«{name}» is not a valid environment variable name"));
+        }
+        // A program looks these up before anything else: a value under one would change what runs.
+        if matches!(name.as_str(), "PATH" | "HOME" | "SHELL" | "IFS" | "ENV" | "BASH_ENV") || name.starts_with("LD_") || name.starts_with("DYLD_") {
+            return Err(format!("{name} cannot hold a secret: pick another variable name"));
+        }
+        if wanted.iter().any(|w| w.name == name) {
+            continue;
+        }
+        let label = text("label").chars().take(120).collect::<String>();
+        wanted.push(Wanted { label: if label.is_empty() { name.clone() } else { label }, name, create: flag("create"), typed: flag("typed") });
+    }
+    if wanted.is_empty() || wanted.len() > MAX_WANTED {
+        return Err(format!("ask for between 1 and {MAX_WANTED} values"));
+    }
+    if wanted.iter().any(|w| w.typed) && !wanted.iter().all(|w| w.typed) {
+        return Err("either every value is typed into the program or none is".to_string());
+    }
+    Ok(wanted)
+}
+
+/// The arguments of `cf secret` for a model's `run_with_secret` call — one reading for the MCP server
+/// and the app's own agent.
+pub(crate) fn secret_args(args: &Value) -> Result<Vec<String>, String> {
+    let text = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or_default().trim().to_string();
+    let mut list = Vec::new();
+    match args.get("ask") {
+        Some(Value::String(raw)) if !raw.trim().is_empty() => list.extend(["--ask".to_string(), raw.trim().to_string()]),
+        Some(ask @ (Value::Array(_) | Value::Object(_))) => list.extend(["--ask".to_string(), ask.to_string()]),
+        _ if text("entry").is_empty() => return Err("entry or ask is required".to_string()),
+        _ => {
+            list.push(text("entry"));
+            for key in ["field", "env"] {
+                if !text(key).is_empty() {
+                    list.extend([format!("--{key}"), text(key)]);
+                }
+            }
+        }
+    }
+    if text("command").is_empty() {
+        return Err("command is required".to_string());
+    }
+    list.extend(["--".to_string(), text("command")]);
+    Ok(list)
+}
+
+const NOT_GIVEN: &str = "the user did not give it. Do not ask for the value in the chat: say what is missing, or give them the command to run themselves";
+
+/// Asks for what this chat does not hold yet, then runs `command` with it.
+///
+/// The box shows the exact command, so giving a value approves that command and no other: the next
+/// one asks again, unless the chat runs with full permissions. A value never typed is asked for even
+/// then — nobody else has it.
+async fn ask_and_run(request: &Request, app: &AppHandle, wanted: Vec<Wanted>, command: &str, workspace: &str) -> Reply {
+    let scope = super::origin::asking(&request.cwd, &request.session)
+        .map(|chat| chat.conversation_id)
+        .unwrap_or_else(|| if request.session.is_empty() { request.cwd.clone() } else { request.session.clone() });
+    let typed = wanted.iter().any(|w| w.typed);
+    let names: Vec<String> = wanted.iter().map(|w| w.name.clone()).collect();
+    let claimed = !typed && names.iter().fold(false, |any, name| held::claim(&scope, name) || any);
+    // A password being created is a new one even where the name was used before.
+    let missing: Vec<Wanted> = wanted.iter().filter(|w| w.typed || w.create || held::get(&scope, &w.name).is_none()).cloned().collect();
+    // Asked again with the same command, a created one is the one just made.
+    let settled = !typed && held::approved(&scope, &names, command);
+    let mut given: Vec<(String, Zeroizing<String>)> = Vec::new();
+
+    if !settled && (!missing.is_empty() || claimed || !has_full_access(&request.session)) {
+        let mut event = AskEvent::new("secret", names.iter().map(|n| format!("${n}")).collect::<Vec<_>>().join(", "), &request.cwd).asked_by(request);
+        event.detail = command.to_string();
+        event.fields = missing.clone();
+        event.fresh = true;
+        let Some(answer) = ask_user(app, event).await else { return Reply::no(format!("no answer: {NOT_GIVEN}")) };
+        if !answer.yes {
+            let said = answer.text.trim();
+            return Reply::no(if said.is_empty() { NOT_GIVEN.to_string() } else { format!("{NOT_GIVEN}. They said: {said}") });
+        }
+        if answer.values.len() != missing.len() || answer.values.iter().any(|v| v.is_empty()) {
+            return Reply::no(NOT_GIVEN);
+        }
+        for (field, value) in missing.iter().zip(answer.values) {
+            crate::applog::register_secret(&value);
+            if !typed && answer.keep != "once" {
+                held::put(&scope, &field.name, &value);
+            }
+            if !typed && answer.keep == "vault" {
+                save_to_vault(app, field, &value, workspace);
+            }
+            given.push((field.name.clone(), value));
+        }
+        held::approve(&scope, &names, command);
+        let _ = app.emit(HELD_EVENT, &scope);
+    }
+
+    let mut values = Vec::new();
+    for name in &names {
+        let value = given.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone()).or_else(|| held::get(&scope, name));
+        // Forgotten between the question and here.
+        let Some(value) = value else { return Reply::no(NOT_GIVEN) };
+        values.push((name.clone(), value));
+    }
+    if !typed {
+        return run_with(command, &request.cwd, values).await;
+    }
+    let (command, cwd) = (command.to_string(), request.cwd.clone());
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let _stopper = super::typed::StopOnDrop(stop.clone());
+    let answers: Vec<_> = values.iter().map(|(_, v)| v.clone()).collect();
+    let ran = tokio::task::spawn_blocking(move || super::typed::run(&command, &cwd, crate::shell_env::fresh_path(), answers, &stop)).await;
+    match ran {
+        Ok(Ok((ok, text))) => finished(ok, text, &values),
+        Ok(Err(error)) => Reply::no(error),
+        Err(_) => Reply::no("the command could not be followed to its end"),
+    }
+}
+
+/// Told to every window when what a chat holds changed: the chat's id.
+pub(super) const HELD_EVENT: &str = "agentcli:held";
+
+/// Keeps a value typed in the box in the Llavero as well. The chat already holds it, so a Llavero that
+/// locked meanwhile loses nothing the user is using — but they are told it was not saved.
+fn save_to_vault(app: &AppHandle, field: &Wanted, value: &str, workspace: &str) {
+    let session = app.state::<crate::keyvault::session::VaultSession>();
+    let saved = if session.is_unlocked() {
+        crate::commands::keyvault_cmd::keyvault_create_item(
+            app.state::<Db>(),
+            session,
+            None,
+            "key".into(),
+            field.label.clone(),
+            field.name.clone(),
+            String::new(),
+            "[]".into(),
+            workspace.to_string(),
+            json!({ "apiKey": value }),
+        )
+        .is_ok()
+    } else {
+        false
+    };
+    let _ = app.emit("agentcli:secret-saved", json!({ "label": field.label, "saved": saved }));
+}
+
+/// Runs `command` with `values` in its environment, and gives back its output without them.
+async fn run_with(command: &str, cwd: &str, values: Vec<(String, Zeroizing<String>)>) -> Reply {
     let mut cmd = if cfg!(windows) {
         let mut cmd = crate::proc::command("cmd");
-        cmd.arg("/C").arg(&command);
+        cmd.arg("/C").arg(command);
         cmd
     } else {
         let mut cmd = crate::proc::command("sh");
-        cmd.arg("-c").arg(&command);
+        cmd.arg("-c").arg(command);
         cmd
     };
-    cmd.current_dir(&request.cwd).env(&var, &value).stdin(std::process::Stdio::null()).kill_on_drop(true);
+    cmd.current_dir(cwd).stdin(std::process::Stdio::null()).kill_on_drop(true);
+    for (name, value) in &values {
+        cmd.env(name, value.as_str());
+    }
     if let Some(path) = crate::shell_env::fresh_path() {
         cmd.env("PATH", path);
     }
@@ -132,11 +336,24 @@ pub async fn secret(request: &Request, app: &AppHandle) -> Reply {
         }
         text.push_str(&errors);
     }
-    let mut text = scrub(&clip(text), &forms_of(&value));
-    if output.status.success() {
+    if !output.status.success() {
+        text.push_str(&format!("\n[exit code {}]", output.status.code().map_or_else(|| "signal".to_string(), |c| c.to_string())));
+    }
+    finished(output.status.success(), text, &values)
+}
+
+/// A command's output as the agent reads it. Scrubbed before it is cut, so a value on the cut is not
+/// left in halves — and withheld whole when a value is too short to be told from ordinary text.
+fn finished(ok: bool, text: String, values: &[(String, Zeroizing<String>)]) -> Reply {
+    let text = if values.iter().any(|(_, v)| v.chars().count() < MIN_SCRUB) {
+        "[output withheld: the secret is too short to be removed from it]".to_string()
+    } else {
+        let values: Vec<String> = values.iter().map(|(_, v)| v.to_string()).collect();
+        clip(scrub_values(&text, &values))
+    };
+    if ok {
         Reply::ok(text.trim_end().to_string())
     } else {
-        text.push_str(&format!("\n[exit code {}]", output.status.code().map_or_else(|| "signal".to_string(), |c| c.to_string())));
         Reply::no(text.trim().to_string())
     }
 }
@@ -188,12 +405,13 @@ fn env_name(title: &str) -> String {
     }
 }
 
-fn is_env_name(name: &str) -> bool {
+pub(super) fn is_env_name(name: &str) -> bool {
     !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !name.starts_with(|c: char| c.is_ascii_digit())
 }
 
-/// The secret as output could carry it: itself, base64 (standard and URL-safe, padded or not), and
-/// percent-encoded — the forms an `Authorization: Basic` header or a query string turns it into.
+/// The secret as output could carry it: itself, base64 (standard and URL-safe, padded or not),
+/// percent-encoded, escaped in a JSON string, in hexadecimal and backwards. One of several lines — a
+/// private key — also line by line.
 fn forms_of(value: &str) -> Vec<String> {
     let mut forms = vec![value.to_string()];
     for engine in [&base64::engine::general_purpose::STANDARD, &base64::engine::general_purpose::URL_SAFE] {
@@ -202,7 +420,70 @@ fn forms_of(value: &str) -> Vec<String> {
         forms.push(encoded);
     }
     forms.push(percent_encoding::utf8_percent_encode(value, percent_encoding::NON_ALPHANUMERIC).to_string());
+    if let Ok(quoted) = serde_json::to_string(value) {
+        forms.push(quoted[1..quoted.len() - 1].to_string());
+    }
+    let hex: String = value.bytes().map(|b| format!("{b:02x}")).collect();
+    forms.push(hex.to_uppercase());
+    forms.push(hex);
+    forms.push(value.chars().rev().collect());
+    forms.extend(value.lines().map(str::trim).filter(|line| line.len() >= 16 && *line != value).map(str::to_string));
     forms
+}
+
+/// `text` without the base64 that carries one of `secrets` anywhere inside — `user:password` in an
+/// `Authorization: Basic` header, which `curl -v` prints. Every run of base64 characters is decoded and
+/// looked into, from each of the four places a group can start (it may be glued to what precedes it), so
+/// neither the length of the secret nor its place matters: matching the encoded middle of the value
+/// needed five characters of it, and a password of four went through (user report, 2026-12-22). A
+/// blob broken into lines (`base64`, `openssl`) is read as one.
+fn scrub_base64(text: &str, secrets: &[&String]) -> String {
+    static BLOB: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"[A-Za-z0-9+/_-]{6,}(?:\r?\n[A-Za-z0-9+/_-]+)*={0,2}").expect("static pattern"));
+    if secrets.is_empty() {
+        return text.to_string();
+    }
+    BLOB.replace_all(text, |found: &regex::Captures| {
+        let digits: Vec<u8> = found[0].bytes().filter_map(base64_digit).collect();
+        let carries = (0..4.min(digits.len())).any(|start| {
+            let plain = from_base64_digits(&digits[start..]);
+            secrets.iter().any(|secret| plain.windows(secret.len()).any(|part| part == secret.as_bytes()))
+        });
+        if carries { REDACTED.to_string() } else { found[0].to_string() }
+    })
+    .into_owned()
+}
+
+/// The value of a base64 character, standard or URL-safe.
+fn base64_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'A'..=b'Z' => Some(byte - b'A'),
+        b'a'..=b'z' => Some(byte - b'a' + 26),
+        b'0'..=b'9' => Some(byte - b'0' + 52),
+        b'+' | b'-' => Some(62),
+        b'/' | b'_' => Some(63),
+        _ => None,
+    }
+}
+
+/// The whole bytes `digits` carry; a tail that makes no byte is dropped, never an error.
+fn from_base64_digits(digits: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(digits.len() * 3 / 4);
+    let (mut held, mut bits) = (0u32, 0);
+    for digit in digits {
+        held = (held << 6 | u32::from(*digit)) & 0xFFFF;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            bytes.push((held >> bits) as u8);
+        }
+    }
+    bytes
+}
+
+/// `text` without `values`, in any of their [`forms_of`].
+fn scrub_values(text: &str, values: &[String]) -> String {
+    scrub(text, &values.iter().flat_map(|v| forms_of(v)).collect::<Vec<_>>())
 }
 
 /// `text` with every one of `secrets` (at least [`MIN_SCRUB`] long) replaced, longest first so a
@@ -210,10 +491,12 @@ fn forms_of(value: &str) -> Vec<String> {
 /// credential (`secret_scan`'s rules: a token a login endpoint just issued, a key in a row), because
 /// the rule is that an agent never receives one, not only that it never receives ours.
 fn scrub(text: &str, secrets: &[String]) -> String {
-    let mut secrets: Vec<&String> = secrets.iter().filter(|s| s.chars().count() >= MIN_SCRUB).collect();
+    // And whatever a chat holds in memory, in any answer CodeFlow hands a model.
+    let kept: Vec<String> = held::values().iter().flat_map(|v| forms_of(v)).collect();
+    let mut secrets: Vec<&String> = secrets.iter().chain(&kept).filter(|s| s.chars().count() >= MIN_SCRUB).collect();
     secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
     secrets.dedup();
-    let mut out = text.to_string();
+    let mut out = scrub_base64(text, &secrets);
     for secret in secrets {
         if out.contains(secret.as_str()) {
             out = out.replace(secret.as_str(), REDACTED);
@@ -1324,6 +1607,78 @@ mod tests {
         let clean = scrub(&output, &forms_of(value));
         assert!(!clean.contains(value) && !clean.contains(&basic) && !clean.contains("s3cret%2Fvalue"), "{clean}");
         assert!(clean.contains("short=abc"));
+    }
+
+    #[test]
+    fn a_password_inside_a_basic_header_is_scrubbed_wherever_it_starts() {
+        let value = "Luna+Verde/2031";
+        for user in ["a", "ab", "abc", "tienda", "integracion"] {
+            let basic = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{value}"));
+            let clean = scrub_values(&format!("> Authorization: Basic {basic}\n< HTTP/1.1 200 OK"), &[value.to_string()]);
+            assert_eq!(clean, "> Authorization: Basic [secret]\n< HTTP/1.1 200 OK", "{user}");
+        }
+        let hex: String = value.bytes().map(|b| format!("{b:02x}")).collect();
+        let back: String = value.chars().rev().collect();
+        let clean = scrub_values(&format!("{hex} {back} ordinary-text-stays"), &[value.to_string()]);
+        assert_eq!(clean, "[secret] [secret] ordinary-text-stays");
+    }
+
+    #[test]
+    fn a_secret_too_short_to_scrub_withholds_the_output() {
+        let reply = finished(true, "pin is 123".into(), &[("PIN".into(), Zeroizing::new("123".into()))]);
+        assert!(reply.ok && !reply.text.contains("123"), "{}", reply.text);
+    }
+
+    #[test]
+    fn what_to_ask_for_reads_a_list_or_a_name() {
+        let one = wanted_from("$API_PASSWORD").unwrap();
+        assert_eq!(one, vec![Wanted { name: "API_PASSWORD".into(), label: "API_PASSWORD".into(), create: false, typed: false }]);
+        let two = wanted_from(r#"[{"env":"ID","label":"Client id"},{"env":"KEY","create":true}]"#).unwrap();
+        assert_eq!((two.len(), two[0].label.as_str(), two[1].create), (2, "Client id", true));
+        assert!(wanted_from("PATH").is_err() && wanted_from("not a name").is_err() && wanted_from("[]").is_err());
+        assert!(wanted_from(r#"[{"env":"A","typed":true},{"env":"B"}]"#).is_err(), "one way or the other");
+    }
+
+    #[test]
+    fn a_models_call_becomes_the_verbs_arguments() {
+        let ask = secret_args(&json!({ "ask": [{ "env": "KEY" }], "command": "run $KEY" })).unwrap();
+        assert_eq!(ask, vec!["--ask", r#"[{"env":"KEY"}]"#, "--", "run $KEY"]);
+        assert_eq!(secret_args(&json!({ "command": "x" })).unwrap_err(), "entry or ask is required");
+        assert_eq!(secret_args(&json!({ "entry": "GitHub token" })).unwrap_err(), "command is required");
+    }
+
+    /// The report of 2026-12-22: `curl -v -u "tienda:$API_PASSWORD"` with a password of four letters.
+    /// Every length from the shortest that is scrubbed, after user names of every alignment.
+    #[test]
+    fn no_password_survives_in_a_basic_header_however_short() {
+        for length in MIN_SCRUB..24 {
+            let password: String = "zQ7é+Kw/3xV~pLm9?Tb2 Hn5".chars().take(length).collect();
+            for user in ["", "a", "ab", "abc", "tienda", "a.long.user@example.com"] {
+                let blob = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{password}"));
+                let url = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(format!("{user}:{password}"));
+                let text = format!("* [HTTP/2] [1] [authorization: Basic {blob}]\n> Authorization: Basic {blob}\n> User-Agent: curl/8.14.1\n\"Authorization\": \"Basic {blob}\", x=/{url}\n");
+                let clean = scrub_values(&text, std::slice::from_ref(&password));
+                let bare = blob.trim_end_matches('=');
+                assert!(!clean.contains(bare) && !clean.contains(&url), "{user:?} {length}: {clean}");
+                assert!(clean.contains("User-Agent: curl/8.14.1"), "{clean}");
+            }
+        }
+        // Broken into lines, the password across the break.
+        let long = base64::engine::general_purpose::STANDARD.encode(format!("{}:luna", "u".repeat(54)));
+        let wrapped = format!("{}\n{}\n", &long[..76], &long[76..]);
+        assert_eq!(scrub_values(&wrapped, &["luna".to_string()]), "[secret]\n");
+        // What carries no secret stays: hashes, paths, words.
+        let plain = "commit 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b in /Users/me/projects/storefront/src\nBasic dGllbmRhOm90aGluZw==";
+        assert_eq!(scrub_base64(plain, &[&"luna".to_string()]), plain);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_command_uses_the_value_and_its_output_comes_back_without_it() {
+        let values = vec![("API_PASSWORD".to_string(), Zeroizing::new("Luna+Verde/2031".to_string()))];
+        let reply = run_with(r#"printf 'len=%s value=%s basic=' "${#API_PASSWORD}" "$API_PASSWORD"; printf 'tienda:%s' "$API_PASSWORD" | base64"#, "/", values).await;
+        assert!(reply.ok, "{}", reply.text);
+        assert_eq!(reply.text, "len=15 value=[secret] basic=[secret]");
     }
 
     #[test]

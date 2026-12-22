@@ -35,6 +35,7 @@ import { DictationBar, DictationMic, useDictatingHere } from "../dictation/Dicta
 import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import { isImeKey, isSendKey, ownsChatKey } from "./chatKeys";
 import { BackgroundDock } from "./BackgroundDock";
+import { SecretBox, usePastedSecrets } from "./SecretBox";
 import { useRunSettled } from "../../state/aiRunStore";
 
 /** How tall the box may grow before it starts scrolling instead. Roughly twelve lines — past that
@@ -258,6 +259,12 @@ export function ChatComposer({
     el.setSelectionRange(el.value.length, el.value.length);
   }, [focusTick]);
 
+  // A token in the message: it waits, with an offer to keep it out of the conversation.
+  const conversationId = skillScope?.conversationId ?? null;
+  const pasted = usePastedSecrets({ conversationId, text: draft, setText: onDraftChange, send: () => submitRef.current() });
+  const checkPasted = useRef(pasted.check);
+  checkPasted.current = pasted.check;
+
   const submit = useCallback(() => {
     const trimmed = draft.trim();
     // A running turn stops nothing when there is a queue to put the message in — see the note on
@@ -275,6 +282,7 @@ export function ChatComposer({
       onRunAppCommand(command.id, command.args);
       return;
     }
+    if (checkPasted.current(trimmed)) return;
     onSend(escaped ?? trimmed, skill);
     onDraftChange("");
     setSkill(null);
@@ -472,6 +480,9 @@ export function ChatComposer({
         {provider !== "flow" && <ComposerNotice provider={provider} onPickEngine={onPickEngine} />}
 
         {shownQueue && <QueuedMessages queue={shownQueue} />}
+
+        {pasted.card}
+        <SecretBox conversationId={conversationId} boxRef={boxRef} />
 
         <div
           ref={composerRef}

@@ -14,6 +14,7 @@ import { useChatStore } from "../../state/chatStore";
 import { useWorkspaceChatStore } from "../../state/workspaceChatStore";
 import { useWorkspaceStore } from "../../state/workspaceStore";
 import { isImeKey, isSendKey } from "../chat/chatKeys";
+import { SecretAskForm } from "../chat/SecretBox";
 
 /**
  * What an agent asked through `cf`, in front of the user: a question (`cf ask`), a choice
@@ -86,6 +87,33 @@ export function AgentAskModal() {
   const Icon = look.icon;
   const choosing = ask.kind === "choose";
   const approval = look.approval;
+
+  // Asks for a secret: the same form its chat shows over the composer.
+  if (ask.fresh) {
+    return (
+      <div className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/40 p-6">
+        <div role="dialog" aria-modal="true" className="w-full max-w-[520px] rounded-xl border border-[var(--cf-border)] bg-[var(--cf-surface-raised)] p-4 text-[12.5px] text-[var(--cf-text)] shadow-[var(--cf-shadow)]">
+          <div className="mb-2 flex items-start gap-2">
+            <div className="min-w-0 flex-1">
+              {ask.chat && <AskingChat chat={ask.chat} />}
+              {ask.cwd && (
+                <p title={ask.cwd} className="truncate font-mono text-[11px] text-[var(--cf-text-muted)]">
+                  {ask.cwd}
+                </p>
+              )}
+            </div>
+            {fromNotice && (
+              <button type="button" onClick={closeView} aria-label={t("common.close")} title={t("agentcli.closeView")} className="shrink-0 rounded p-1 text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)]">
+                <X size={13} />
+              </button>
+            )}
+          </div>
+          <SecretAskForm key={ask.id} ask={ask} autoFocus />
+          <p className="mt-2 text-[10.5px] leading-relaxed text-[var(--cf-text-muted)]">{t("chat.secret.hint")}</p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/40 p-6">

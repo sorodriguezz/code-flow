@@ -44,6 +44,7 @@ import { EMPTY_PROMPTS, useSavedPromptsStore } from "../../state/savedPromptsSto
 import { useToastStore } from "../../state/toastStore";
 import { useTreeDragStore } from "../../state/treeDragStore";
 import { BackgroundDock } from "../chat/BackgroundDock";
+import { SecretBox, usePastedSecrets } from "../chat/SecretBox";
 import { useRunSettled } from "../../state/aiRunStore";
 
 /** Roughly eight lines; past it the box scrolls instead of eating the transcript. */
@@ -231,6 +232,9 @@ export function PanelComposer(props: PanelComposerProps) {
   /** The open `/` menu's key handler — arrows, Enter / Tab, Escape — called before the box's own. */
   const slashKeys = useRef<((e: ReactKeyboardEvent) => boolean) | null>(null);
 
+  // A token in the message: it waits, with an offer to keep it out of the conversation.
+  const pasted = usePastedSecrets({ conversationId, text: draft, setText: setDraft, send: () => submitRef.current() });
+
   const submit = (mod = false) => {
     // From the store, not the render: a send asked for from outside can land before the re-render.
     const text = (useAiPanelStore.getState().drafts[tabKey] ?? "").trim();
@@ -239,6 +243,7 @@ export function PanelComposer(props: PanelComposerProps) {
     // past the prefixes, the app's commands and the `#` note (which would become its arguments).
     const escaped = cliEscape(text);
     if (escaped) {
+      if (pasted.check(text)) return;
       ops.current.send(escaped, skill);
       setDraft("");
       setSkill(null);
@@ -257,6 +262,7 @@ export function PanelComposer(props: PanelComposerProps) {
       else ops.current.runAppCommand(command.id, command.args);
       return;
     }
+    if (pasted.check(text)) return;
     // A `#123` in the words: the model is told what each reference is, so it reads it first.
     const outgoing = prefixes.outgoing(text);
     if (ops.current.isEditing()) {
@@ -630,6 +636,8 @@ export function PanelComposer(props: PanelComposerProps) {
       <QueuedMessages queue={queue} />
       <HdpTurnBanner conversationId={conversationId} sending={props.sending} />
       {props.sending && <BackgroundDock runId={props.runId ?? null} onRestart={props.onRestartTurn} />}
+      {pasted.card}
+      <SecretBox conversationId={conversationId} boxRef={boxRef} />
       {textMenu.menu}
       {pinsOpen && <PinContextDialog scope={pinScope} onClose={() => setPinsOpen(false)} />}
       <div

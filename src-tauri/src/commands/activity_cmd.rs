@@ -72,6 +72,7 @@ pub fn delete_chat_conversation(db: State<'_, Db>, project_id: String, session_i
     // Its images go with it — best effort, and outside the lock; the startup sweep collects
     // whatever this misses.
     super::chat_attach::discard_repo_conversation_attachments(&session_id);
+    crate::agentcli::held::forget_all(&session_id);
     Ok(())
 }
 

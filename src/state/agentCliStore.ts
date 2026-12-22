@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { agentCliAnswer, agentCliFocus } from "../lib/tauri/commands";
+import { agentCliAnswer, agentCliFocus, agentCliSecretAnswer } from "../lib/tauri/commands";
 import {
   announceAskIsland,
   claimAgentCliAsk,
@@ -91,6 +91,48 @@ interface AgentCliState {
    *  be pressed for a question that is not the one on screen. Never "always": that choice is the
    *  dialog's checkbox, read with the command in front of the user. */
   answerById: (id: string, yes: boolean) => void;
+  /** Hands over the secrets a question asked for, one per field. */
+  answerSecret: (id: string, values: string[], keep: SecretKeep) => void;
+}
+
+/** How long a typed secret is kept: this use, this chat (in memory), or the Llavero as well. */
+export type SecretKeep = "once" | "chat" | "vault";
+
+/** The chats of this window with their box for secrets mounted, and whether each can be seen. */
+const secretBoxes = new Map<string, Set<() => boolean>>();
+
+/** A chat's composer saying it shows its own questions about secrets (`SecretBox`). */
+export function registerSecretBox(conversationId: string, visible: () => boolean): () => void {
+  const boxes = secretBoxes.get(conversationId) ?? new Set();
+  boxes.add(visible);
+  secretBoxes.set(conversationId, boxes);
+  return () => {
+    boxes.delete(visible);
+    if (boxes.size === 0) secretBoxes.delete(conversationId);
+  };
+}
+
+/** Whether the question is on screen over its own chat's composer. */
+function inItsChat(ask: AgentCliAsk): boolean {
+  if (ask.kind !== "secret" || !ask.chat) return false;
+  return [...(secretBoxes.get(ask.chat.conversationId) ?? [])].some((visible) => visible());
+}
+
+/** Files the question's notice — at once, or once its chat is no longer what the user is looking at:
+ *  the box is already in front of them, and a notice would say the same thing twice. */
+function fileWhenUnseen(ask: AgentCliAsk): void {
+  const since = Date.now();
+  const seen = () => inItsChat(ask) && document.hasFocus();
+  if (!seen()) {
+    fileAsk(ask, since);
+    return;
+  }
+  const timer = setInterval(() => {
+    const waiting = pending.some((one) => one.id === ask.id);
+    if (waiting && seen()) return;
+    clearInterval(timer);
+    if (waiting) fileAsk(ask, since);
+  }, 1000);
 }
 
 let started = false;
@@ -138,7 +180,8 @@ function settle(id: string): void {
 /** The question the dialog shows in this window, if any: in the main window the one opened from
  *  its notice, in a chat's own window the oldest of its own. */
 export function onScreen(state: Pick<AgentCliState, "asks" | "viewing">): AgentCliAsk | null {
-  if (!isMainWindow()) return state.asks[0] ?? null;
+  // A secret is asked over the chat's own composer, not in a dialog on top of it.
+  if (!isMainWindow()) return state.asks.find((ask) => !inItsChat(ask)) ?? null;
   return state.viewing ? (state.asks.find((ask) => ask.id === state.viewing) ?? null) : null;
 }
 
@@ -186,7 +229,7 @@ const ASK_TITLE: Record<AgentCliAsk["kind"], TranslationKey> = {
 
 /** The command, statement or question, cut to what a row and a system banner can show. */
 function askDetail(ask: AgentCliAsk): string {
-  const parts = [ask.question, ask.detail].map((part) => (part ?? "").trim()).filter(Boolean);
+  const parts = [ask.fields?.length ? ask.fields.map((field) => field.label).join(", ") : ask.question, ask.detail].map((part) => (part ?? "").trim()).filter(Boolean);
   const text = parts.join(" — ").replace(/\s+/g, " ");
   return text.length > 240 ? `${text.slice(0, 239)}…` : text;
 }
@@ -198,6 +241,13 @@ function askSource(ask: AgentCliAsk): NotificationSource {
 
 function askActions(ask: AgentCliAsk, target: NotificationTarget | undefined): NotificationAction[] {
   const actions: NotificationAction[] = [];
+  // A secret has to be typed: the notice can only refuse it, and «Ver» opens where to type it.
+  if (ask.fields?.length) {
+    return [
+      { id: "agentcliShow", labelKey: "chat.secret.write", primary: true, data: { id: ask.id } },
+      { id: "agentcliDeny", labelKey: "agentcli.deny", data: { id: ask.id } },
+    ];
+  }
   // A choice needs one of its options, and a typed one at that: only the dialog can take it.
   if (ask.kind !== "choose") {
     const approval = ask.kind !== "ask";
@@ -231,13 +281,13 @@ function workspaceOfAsk(ask: AgentCliAsk): string | null {
   return task?.workspace_id ?? useWorkspaceStore.getState().activeWorkspaceId;
 }
 
-function fileAsk(ask: AgentCliAsk): void {
+function fileAsk(ask: AgentCliAsk, since = Date.now()): void {
   const target = askTarget(ask);
-  const deadline = Date.now() + ASK_TIMEOUT_MS;
+  const deadline = since + ASK_TIMEOUT_MS;
   notify({
     source: askSource(ask),
     workspaceId: workspaceOfAsk(ask),
-    titleKey: ASK_TITLE[ask.kind] ?? ASK_TITLE.ask,
+    titleKey: ask.fields?.length ? "chat.secret.noticeTitle" : (ASK_TITLE[ask.kind] ?? ASK_TITLE.ask),
     detail: askDetail(ask),
     status: "action",
     key: askKey(ask.id),
@@ -259,7 +309,7 @@ function fileAsk(ask: AgentCliAsk): void {
         key: expiringKey(ask.id),
         target,
       });
-    }, ASK_TIMEOUT_MS - ASK_WARN_BEFORE_MS),
+    }, Math.max(0, deadline - ASK_WARN_BEFORE_MS - Date.now())),
   );
 }
 
@@ -368,11 +418,14 @@ export const useAgentCliStore = create<AgentCliState>((set, get) => ({
 
     registerAskActions();
     void watchVault();
+    void listen<{ label: string; saved: boolean }>("agentcli:secret-saved", ({ payload }) => {
+      useToastStore.getState().pushToast(translate(payload.saved ? "chat.secret.saved" : "chat.secret.notSaved", { label: payload.label }), payload.saved ? "success" : "error");
+    });
 
     void onAgentCliAsk((ask) => {
       const normal = { ...ask, kind: ask.kind ?? "ask" };
       pending = [...pending, normal];
-      fileAsk(normal);
+      fileWhenUnseen(normal);
       // A chat's own window gets a moment to take its question; if it does not, it is shown here.
       if (heldByIsland(ask, islandConversations())) {
         window.setTimeout(() => {
@@ -482,6 +535,12 @@ export const useAgentCliStore = create<AgentCliState>((set, get) => ({
     if (!pending.some((ask) => ask.id === id)) return;
     settle(id);
     void agentCliAnswer(id, yes, "", false).catch(() => undefined);
+  },
+
+  answerSecret: (id, values, keep) => {
+    if (!pending.some((ask) => ask.id === id)) return;
+    settle(id);
+    void agentCliSecretAnswer(id, values, keep).catch(() => undefined);
   },
 }));
 

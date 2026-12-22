@@ -12,7 +12,7 @@ request y mira su build; prueba el endpoint, consulta la base de datos, mira den
 entra a la máquina o al contenedor donde corre, sin salir de la ventana. **Tú decides qué modelo
 hace qué.**
 
-![versión](https://img.shields.io/badge/versión-3.0.24-6C5CE7)
+![versión](https://img.shields.io/badge/versión-3.0.25-6C5CE7)
 ![plataforma](https://img.shields.io/badge/plataforma-Windows%20%7C%20macOS-2D3436)
 ![proveedores](https://img.shields.io/badge/IA-7%20motores-00B894)
 ![idiomas](https://img.shields.io/badge/idiomas-EN%20%7C%20ES-0984E3)
@@ -410,6 +410,7 @@ cat build.log | cf llm "¿por qué falló?"   # el modelo local, para el trabajo
 cf db "Réplica prod" "select count(*) from orders"   # una conexión guardada, sin mostrar su contraseña
 cf http "Facturación/Facturas/Listar"                # una petición guardada, enviada con su entorno
 cf secret "GitHub token" -- 'gh api user -H "Authorization: token $GITHUB_TOKEN"'
+cf secret --ask API_PASSWORD -- 'curl -u "tienda:$API_PASSWORD" https://api.example.com'   # la escribes tú, el agente no la ve
 ```
 
 `cf ask` es el que cambia cómo trabaja un agente: `cf ask "¿sigo?" && rm -rf dist` es una frase que
@@ -423,6 +424,9 @@ aprobación en la ventana, mostrando el SQL, la petición o el comando exactos. 
 ejecuta por su cuenta y devuelve el resultado sin la credencial: una entrada del Llavero llega al
 entorno del comando, nunca al agente. Una lectura de base de datos o una petición concreta se pueden
 permitir por el resto de la sesión de una terminal; las escrituras y el Llavero se preguntan siempre.
+Con `--ask` el valor no tiene que estar guardado: se abre una caja para que lo escribas y eliges si se
+usa una vez, queda en memoria durante ese chat o se guarda en el Llavero. Lo que el comando haga con el
+valor depende del comando: si lo escribe en un archivo, queda donde el agente puede leerlo.
 
 **Los chats de IA reciben lo mismo, sin shell.** El modelo de un chat corre sin terminal, así que en
 vez de `cf` recibe el servidor MCP propio de la app durante su turno: el mapa del código, el

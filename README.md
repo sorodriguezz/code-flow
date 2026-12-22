@@ -12,7 +12,7 @@ and watch its build; test the endpoint, query the database, look inside the brok
 machine or the container it runs on without leaving the window. **You decide which model does
 what.**
 
-![version](https://img.shields.io/badge/version-3.0.24-6C5CE7)
+![version](https://img.shields.io/badge/version-3.0.25-6C5CE7)
 ![platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-2D3436)
 ![providers](https://img.shields.io/badge/AI-7%20engines-00B894)
 ![languages](https://img.shields.io/badge/languages-EN%20%7C%20ES-0984E3)
@@ -402,6 +402,7 @@ cat build.log | cf llm "why did this fail?"   # the local model, for cheap work;
 cf db "Prod replica" "select count(*) from orders"   # a saved connection, its password never shown
 cf http "Billing/Invoices/List"                      # a saved API request, sent with its environment
 cf secret "GitHub token" -- 'gh api user -H "Authorization: token $GITHUB_TOKEN"'
+cf secret --ask API_PASSWORD -- 'curl -u "shop:$API_PASSWORD" https://api.example.com'   # you type it, the agent never sees it
 ```
 
 `cf ask` is the one that changes how an agent works: `cf ask "go ahead?" && rm -rf dist` is a
@@ -414,7 +415,10 @@ whether or not the agent remembered to ask.
 approval in the window, showing the exact SQL, request or command. The app connects, sends or runs it
 itself and returns the result with the credential scrubbed — a Llavero entry reaches the command's
 environment, never the agent. A database read or a given request can be allowed for the rest of a
-terminal's session; writes and Llavero entries are asked every time.
+terminal's session; writes and Llavero entries are asked every time. With `--ask` the value does not
+need to be saved: a box opens for you to type it, and you choose whether it is used once, kept in
+memory for that chat, or saved to the Llavero. What the command itself does with the value is up to the
+command: one that writes it to a file leaves it where the agent can read it.
 
 **The AI chats get the same, without a shell.** A chat's model runs headless, so instead of `cf` it
 is handed the app's own MCP server for its turn: the code map, knowledge and memories, a service's
