@@ -193,6 +193,8 @@ struct Entry {
     /// Who is answering, for a skill's instruction: the provider id and the skills root its CLI reads.
     provider: String,
     skills_root: String,
+    /// Background tasks the user asks to stop, by the CLI's task id; gone with `tx`.
+    stops: Option<mpsc::UnboundedSender<String>>,
 }
 
 fn registry() -> &'static Mutex<HashMap<String, Entry>> {
@@ -212,6 +214,9 @@ pub fn eligible(engine: &dyn AiEngine, inv: &crate::ai::AiInvocation<'_>, over_a
     match engine.id() {
         "claude" => !over_acp,
         "gemini" => over_acp,
+        // Refuses a message while it answers, so it takes one only between answers — while what it
+        // left running goes on (`crate::acp`). Until then the message waits in the queue.
+        "opencode" => over_acp,
         // Over its app-server (`crate::codex_server`), which the chat turn moves to for this.
         "codex" => !over_acp,
         _ => false,
@@ -224,6 +229,8 @@ pub struct Inbox {
     app: Option<AppHandle>,
     run_id: String,
     pub rx: mpsc::UnboundedReceiver<Steer>,
+    /// Background tasks to stop, one by one, while the rest of the run goes on.
+    pub stops: mpsc::UnboundedReceiver<String>,
 }
 
 /// The mailbox of the turn `ctx` is running — or, in the live tests, of the run they name in
@@ -254,6 +261,7 @@ pub fn open(app: &AppHandle, run_id: &str, engine: &dyn AiEngine) -> Inbox {
 
 fn register(app: Option<&AppHandle>, run_id: &str, engine: &dyn AiEngine) -> Inbox {
     let (tx, rx) = mpsc::unbounded_channel();
+    let (stop, stops) = mpsc::unbounded_channel();
     if let Ok(mut map) = registry().lock() {
         map.insert(
             run_id.to_string(),
@@ -264,16 +272,22 @@ fn register(app: Option<&AppHandle>, run_id: &str, engine: &dyn AiEngine) -> Inb
                 retracted: Default::default(),
                 provider: engine.id().to_string(),
                 skills_root: engine.native_skills_dir().unwrap_or(".claude/skills").to_string(),
+                stops: Some(stop),
             },
         );
     }
     if let Some(app) = app {
         let _ = app.emit("ai:steer", SteerEvent { run_id, status: "open", id: None, text: None, uncertain: Vec::new() });
     }
-    Inbox { app: app.cloned(), run_id: run_id.to_string(), rx }
+    Inbox { app: app.cloned(), run_id: run_id.to_string(), rx, stops }
 }
 
 impl Inbox {
+    /// The stops alone, for a driver that waits on them and on the messages at once.
+    pub fn take_stops(&mut self) -> mpsc::UnboundedReceiver<String> {
+        std::mem::replace(&mut self.stops, mpsc::unbounded_channel().1)
+    }
+
     /// Right before `steer` is handed to the engine: `false` when the user took it back meanwhile,
     /// and it is not sent. Once this says `true` the message can no longer be taken back.
     pub fn claim(&self, steer: &Steer) -> bool {
@@ -315,6 +329,7 @@ impl Drop for Inbox {
             let empty = match map.get_mut(&self.run_id) {
                 Some(entry) => {
                     entry.tx = None;
+                    entry.stops = None;
                     uncertain = uncertain_ids(entry);
                     entry.absorbed.is_empty()
                 }
@@ -393,6 +408,22 @@ pub fn chat_unsteer(db: State<'_, crate::db::Db>, run_id: String, id: String) ->
         }
     }
     taken_back
+}
+
+/// Stops one background task of the turn `run_id` is running; the rest of the run goes on. `false`
+/// when that turn is not one that can (`claude::drive_steering`, `codex_server` and `acp` are what do it).
+#[tauri::command]
+pub fn chat_background_stop(run_id: String, task_id: String) -> bool {
+    let Ok(map) = registry().lock() else { return false };
+    map.get(&run_id).and_then(|entry| entry.stops.as_ref()).is_some_and(|stops| stops.send(task_id).is_ok())
+}
+
+/// How long `run_id` waits on its background work without news before it is stopped: `minutes`, or
+/// for as long as it takes with `None`. `restart` starts the count again ("wait an hour more").
+/// `false` when that run is not waiting on anything.
+#[tauri::command]
+pub fn chat_background_wait(app: AppHandle, run_id: String, minutes: Option<u32>, restart: bool) -> bool {
+    crate::ai_runs::set_background_wait(&app, &run_id, minutes, restart)
 }
 
 /// Which conversation's folder a message's files are in: the repository chat keeps its own
@@ -513,7 +544,7 @@ mod tests {
     #[test]
     fn a_closed_mailbox_refuses_and_hands_over_what_it_took_once() {
         let (tx, mut rx) = mpsc::unbounded_channel();
-        registry().lock().unwrap().insert("r1".into(), Entry { tx: Some(tx), absorbed: Vec::new(), sent: Default::default(), retracted: Default::default(), provider: String::new(), skills_root: String::new() });
+        registry().lock().unwrap().insert("r1".into(), Entry { tx: Some(tx), absorbed: Vec::new(), sent: Default::default(), retracted: Default::default(), provider: String::new(), skills_root: String::new(), stops: None });
         assert!(send("r1", Steer::new("1", "one")));
         assert_eq!(rx.try_recv().unwrap().id, "1");
         {
@@ -531,7 +562,7 @@ mod tests {
     #[test]
     fn a_message_can_be_taken_back_until_it_is_handed_over() {
         let (tx, _rx) = mpsc::unbounded_channel();
-        registry().lock().unwrap().insert("r2".into(), Entry { tx: Some(tx), absorbed: Vec::new(), sent: Default::default(), retracted: Default::default(), provider: String::new(), skills_root: String::new() });
+        registry().lock().unwrap().insert("r2".into(), Entry { tx: Some(tx), absorbed: Vec::new(), sent: Default::default(), retracted: Default::default(), provider: String::new(), skills_root: String::new(), stops: None });
         let sent = Steer::new("a", "one");
         let held = Steer::new("b", "two");
         {

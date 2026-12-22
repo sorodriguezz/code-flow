@@ -1,3 +1,4 @@
+import { plainReply } from "../lib/followUps";
 import { DEFAULT_CHAT_PERMISSIONS, permissionsArg, type ChatPermissions } from "../lib/chatPermissions";
 import { chatModeFlags, type ChatMode } from "../lib/chatMode";
 import { parseEngineCompaction, type EngineCompaction } from "../lib/engineCompaction";
@@ -1650,7 +1651,7 @@ export const useWorkspaceChatStore = create<WsChatState>((set, get) => {
             seenHere: assistantChatOnScreen("ws", conversationId, workspaceId),
           });
           resolveNotification(signInKey(conversationId));
-          speakAnswer(reply.text, workspaceId);
+          speakAnswer(plainReply(reply.text), workspaceId);
           void get().loadList(workspaceId);
           // Past the user's own line (the threshold in the meter's card), the conversation is
           // compacted now that the answer is in; `compact` drains the queue when it is done.

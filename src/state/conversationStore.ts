@@ -1,3 +1,4 @@
+import { plainReply } from "../lib/followUps";
 import { listen } from "@tauri-apps/api/event";
 import { parseEngineCompaction, type EngineCompaction } from "../lib/engineCompaction";
 import { permissionsArg } from "../lib/chatPermissions";
@@ -1734,7 +1735,7 @@ export const useConversationStore = create<ConversationState>((set, get) => ({
         });
         resolveNotification(signInKey(conversationId));
         // Read aloud when the user asked for answers to be (Settings › Voz y sonido).
-        speakAnswer(reply.text, workspaceId ?? null);
+        speakAnswer(plainReply(reply.text), workspaceId ?? null);
         const sendNowId = sendNowAfterPause.get(conversationId);
         sendNowAfterPause.delete(conversationId);
         const waiting = queuedMessages(queueOf(conversationId));

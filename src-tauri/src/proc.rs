@@ -95,6 +95,59 @@ pub fn with_flags(cmd: &mut tokio::process::Command, extra: u32) -> &mut tokio::
     cmd
 }
 
+/// The processes `pid` started, and the ones those started — not itself.
+fn descendants(system: &sysinfo::System, pid: u32) -> Vec<u32> {
+    let mut found = vec![pid];
+    let mut at = 0;
+    while at < found.len() {
+        let parent = sysinfo::Pid::from_u32(found[at]);
+        found.extend(system.processes().values().filter(|p| p.parent() == Some(parent) && p.thread_kind().is_none()).map(|p| p.pid().as_u32()).filter(|pid| !found.contains(pid)).collect::<Vec<_>>());
+        at += 1;
+    }
+    found.remove(0);
+    found
+}
+
+/// Whether a process with this pid exists right now.
+pub fn alive(pid: u32) -> bool {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate};
+    let mut system = crate::sysload::new_system();
+    let pid = Pid::from_u32(pid);
+    system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, ProcessRefreshKind::nothing());
+    // One that ended and waits for its parent to read how is over.
+    system.process(pid).is_some_and(|process| process.status() != sysinfo::ProcessStatus::Zombie)
+}
+
+/// Asks `pid` and everything it started to end.
+pub fn stop_tree(pid: u32) {
+    #[cfg(windows)]
+    let _ = std_command("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).output();
+    #[cfg(unix)]
+    {
+        use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
+        let mut system = crate::sysload::new_system();
+        system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+        for pid in descendants(&system, pid).into_iter().chain([pid]) {
+            // SAFETY: `kill` takes only integers; a process already gone answers ESRCH.
+            unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+        }
+    }
+}
+
+/// The topmost process under `parent` that runs `command` — for an engine that does not say which
+/// process its background command is.
+pub fn child_running(parent: u32, command: &str) -> Option<u32> {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
+    let mut system = crate::sysload::new_system();
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always));
+    let line = |pid: &u32| {
+        let args = system.process(sysinfo::Pid::from_u32(*pid)).map(|p| p.cmd().iter().map(|arg| arg.to_string_lossy()).collect::<Vec<_>>().join(" "));
+        args.unwrap_or_default()
+    };
+    let command = command.trim();
+    descendants(&system, parent).into_iter().find(|pid| !command.is_empty() && line(pid).contains(command))
+}
+
 #[cfg(test)]
 mod tests {
     /// `creation_flags` may only be called here.

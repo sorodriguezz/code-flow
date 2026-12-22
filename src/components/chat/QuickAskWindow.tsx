@@ -4,7 +4,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ArrowUpRight, MessagesSquare, X } from "lucide-react";
 import { ChatComposer } from "./ChatComposer";
 import { ChatMessageBubble } from "./ChatMessageBubble";
-import { AiRunLog } from "../ai/AiRunLog";
+import { LiveTurn } from "./LiveTurn";
 import { ProviderGlyph } from "../ai/ProviderGlyph";
 import { providerCapabilities } from "../../lib/aiProviders";
 import type { ChatAttachment, ChatOutput } from "../../lib/tauri/chatCommands";
@@ -17,10 +17,6 @@ import { useUiStore } from "../../state/uiStore";
 import { usePreferencesStore } from "../../state/preferencesStore";
 import { openConversationInApp } from "../../lib/chatBridge";
 import { quickAskTakeDraft } from "../../lib/tauri/windows";
-
-/** The bubble a turn-in-flight is drawn into. Module-level so the memoised bubble is not handed a
- *  fresh object on every chunk. */
-const PENDING_SHELL = { role: "assistant" as const, content: "" };
 
 /** The ask box takes no attachments on purpose: it is one question and one answer, gone a few
  *  seconds later, and a file staged in a window that hides on blur is a file the user loses track
@@ -349,19 +345,15 @@ export function QuickAskWindow() {
                 the same reason: five of the six engines produce no text at all until the turn is
                 over, and in a window this small an empty rectangle for forty seconds reads as a
                 window that failed to open. The answer streams inside it, beside the mark. */}
-            <AiRunLog
-              density="reading"
+            <LiveTurn
+              variant="reading"
               runId={session.runId ?? undefined}
-              running
               startedAt={session.runStartedAt}
+              text={pendingText ?? ""}
               thinking={pendingThinking}
-              answering={!!pendingText}
-              // The composer under it turns into Stop, and in a window this narrow a second one on
-              // the card is not a redundancy the eye can ignore — it is half the row.
-              showStop={false}
-            >
-              {pendingText && <ChatMessageBubble message={PENDING_SHELL} variant="reading" streamText={pendingText} />}
-            </AiRunLog>
+              question={session.messages[session.messages.length - 1]?.content}
+              provider={session.provider ?? undefined}
+            />
             {!streamsTokens && !pendingText && (
               <p className="pl-11 text-[10.5px] text-[var(--cf-text-muted)]">{t("chat.noStreamingNotice")}</p>
             )}
@@ -400,6 +392,7 @@ export function QuickAskWindow() {
         account={session.accountId}
         attachments={EMPTY_QUICK_ATTACHMENTS}
         sending={session.sending}
+        runId={session.runId}
         turns={session.messages.length}
         draft={draft}
         onDraftChange={setDraft}

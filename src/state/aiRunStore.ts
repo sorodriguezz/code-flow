@@ -2,6 +2,8 @@ import { create } from "zustand";
 import { cancelAiRun, pauseAiRun } from "../lib/tauri/commands";
 import { broadcast } from "../lib/windowBus";
 import {
+  onAiBackground,
+  onAiBackgroundWait,
   onAiDone,
   onAiCompacting,
   onAiEngine,
@@ -10,6 +12,7 @@ import {
   type AiOutputBatchEvent,
 } from "../lib/tauri/events";
 import { compactionSignal, trackSubagents, type SubagentState } from "../lib/agentLog";
+import { readBackground, readTail, runningTasks, type BackgroundState } from "../lib/backgroundTasks";
 import { newLaneReader, readRunLine, type LaneMark, type LaneReader } from "../lib/subagentLanes";
 // Types only, so neither of these is a module this one depends on at runtime — `notificationStore`
 // in particular reaches back into half the app, and importing it for real here would close a cycle.
@@ -124,6 +127,9 @@ interface AiRunState {
   /** Runs compacting their conversation right now — the CLI's own (`compactionSignal`) or CodeFlow's
    *  ahead of the turn (`onAiCompacting`). Gone when the run settles. */
   compactingByRun: Record<string, boolean>;
+  /** The processes each run left in the background, and whether it already answered and only waits
+   *  for them (`lib/backgroundTasks`). Gone when the run settles. */
+  backgroundByRun: Record<string, BackgroundState>;
   /** What each run is, for the status bar's list of everything in flight. Written by `start` and
    * evicted with the buffers; a run with no entry still counts as running, it is just unnamed. */
   aboutByRun: Record<string, AiRunAbout>;
@@ -212,6 +218,7 @@ export const useAiRunStore = create<AiRunState>((set, get) => ({
   engineByRun: {},
   subagentsByRun: {},
   compactingByRun: {},
+  backgroundByRun: {},
   aboutByRun: {},
   active: {},
   cancelling: {},
@@ -261,14 +268,25 @@ export const useAiRunStore = create<AiRunState>((set, get) => ({
         laneReaders.set(event.run_id, reader);
       }
       let compacting: boolean | null = null;
+      const backgroundBefore = get().backgroundByRun[event.run_id];
+      let background: BackgroundState | undefined = backgroundBefore;
       for (const entry of event.lines) {
         open = trackSubagents(open, entry.line);
+        background = readBackground(background, entry.line, stamp);
         compacting = compactionSignal(entry.line) ?? compacting;
         const line = readRunLine(reader, entry.stream, entry.line, last);
         if (line === null) continue;
         added.push({ ...line, at: stamp });
         // A line that only marks a lane's end prints nothing, and is not what the next repeats.
         if (line.text) last = line.text;
+      }
+      // Anything printed is a sign of life — kept only while a process is out, which is all it is for.
+      if (background && runningTasks(background).length > 0 && stamp - background.signalAt >= 1000) {
+        background = { ...background, signalAt: stamp };
+      }
+      if (background && background !== backgroundBefore) {
+        const next = background;
+        set((s) => ({ backgroundByRun: { ...s.backgroundByRun, [event.run_id]: next } }));
       }
       if (open !== openBefore) {
         set((s) => ({ subagentsByRun: { ...s.subagentsByRun, [event.run_id]: open } }));
@@ -354,6 +372,19 @@ export const useAiRunStore = create<AiRunState>((set, get) => ({
     }).then((off) => {
       offs.push(off);
     });
+    const onBackground = (runId: string, change: (state: BackgroundState) => BackgroundState) =>
+      set((s) => {
+        const state = s.backgroundByRun[runId];
+        return state ? { backgroundByRun: { ...s.backgroundByRun, [runId]: change(state) } } : s;
+      });
+    void onAiBackground((event) => onBackground(event.run_id, (state) => readTail(state, event.task_id, event.tail, Date.now()))).then((off) => {
+      offs.push(off);
+    });
+    void onAiBackgroundWait((event) =>
+      onBackground(event.run_id, (state) => ({ ...state, limitSecs: event.limit_secs, signalAt: event.restarted ? Date.now() : state.signalAt })),
+    ).then((off) => {
+      offs.push(off);
+    });
     void onAiCompacting(({ run_id, active }) => {
       if (Boolean(get().compactingByRun[run_id]) === active) return;
       set((s) => ({ compactingByRun: { ...s.compactingByRun, [run_id]: active } }));
@@ -408,10 +439,12 @@ export const useAiRunStore = create<AiRunState>((set, get) => ({
       // starts rather than from whenever the engine gets round to announcing itself.
       const aboutByRun = without(s.aboutByRun, gone);
       const { [runId]: _previousSubagents, ...subagentsByRun } = without(s.subagentsByRun, gone);
+      const { [runId]: _previousBackground, ...backgroundByRun } = without(s.backgroundByRun, gone);
       return {
         linesByRun: { ...without(s.linesByRun, gone), [runId]: [] },
         engineByRun,
         subagentsByRun,
+        backgroundByRun,
         aboutByRun: about ? { ...aboutByRun, [runId]: about } : aboutByRun,
         active: { ...without(s.active, gone), [runId]: true },
         cancelling: { ...without(s.cancelling, gone), [runId]: false },
@@ -429,7 +462,9 @@ export const useAiRunStore = create<AiRunState>((set, get) => ({
       // A run that is over has no sub-agent left working for it, whatever its last batch said.
       const { [runId]: _ended, ...subagentsByRun } = s.subagentsByRun;
       const { [runId]: _compacted, ...compactingByRun } = s.compactingByRun;
+      const { [runId]: _waited, ...backgroundByRun } = s.backgroundByRun;
       return {
+        backgroundByRun,
         compactingByRun,
         active: { ...s.active, [runId]: false },
         cancelling: { ...s.cancelling, [runId]: false },
@@ -471,6 +506,11 @@ export function snapshotTrace(runId: string): AiRunLine[] {
   const lines = useAiRunStore.getState().linesByRun[runId] ?? EMPTY_LINES;
   return lines.length > MAX_TRACE_LINES ? lines.slice(-MAX_TRACE_LINES) : lines.slice();
 }
+
+/** Whether a chat's turn already answered and is only kept open by the processes it left: the chat
+ *  is free to go on, so its composer sends instead of stopping. */
+export const useRunSettled = (runId: string | null | undefined): boolean =>
+  useAiRunStore((s) => (runId ? (s.backgroundByRun[runId]?.settled ?? false) : false));
 
 /** Mints an id for a run. Prefixed so a stray id is recognizable in logs. */
 export function newRunId(prefix: string): string {

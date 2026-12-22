@@ -7,6 +7,8 @@ import { useSpeechStore } from "../../state/speechStore";
 import { speakable } from "../../lib/speech/speakable";
 import { splitAttachmentNote } from "../../lib/attachmentNote";
 import { splitSteers } from "../../lib/chatSteer";
+import { hasFollowUps, plainReply, splitFollowUps } from "../../lib/followUps";
+import { FollowUpNote } from "./FollowUps";
 import { renderChatMarkdown } from "../../lib/chatMarkdown";
 import { useChatLocalFiles, type ChatFileOpener } from "./useChatLocalFiles";
 import { canOpenRepoFile, openNamedFile } from "../../lib/openRepoFile";
@@ -133,6 +135,9 @@ export interface ChatBubbleActions {
   /** Who a failed turn ran as, for a «sign in again and continue» card when the CLI's login
    *  expired (`SignInCard`). Retrying is `onRegenerate`. */
   signIn?: SignInTarget;
+  /** Leaves a message written in the composer, unsent — «Pedir que lo corrija» on a process that
+   *  failed. Only where the conversation can still go on from here. */
+  onDraft?: (text: string) => void;
 }
 
 /**
@@ -172,35 +177,7 @@ export interface CodeBlockTarget {
  *  second copy under every turn was noise there. */
 export type ChatStampDetail = "full" | "compact";
 
-/**
- * One turn in a transcript.
- *
- * Memoised on its props, which is enough because **no store here mutates a message**: a turn is
- * appended whole and its object is never touched again. So an unchanged identity really does mean
- * unchanged content, and the bubble whose content did change still re-renders on the very same
- * commit. Without this, every keystroke in the composer below re-rendered the whole transcript,
- * markdown subtrees and all.
- *
- * **A streaming turn must therefore replace the message object on every chunk, never mutate
- * `content` in place** — a mutating streamer looks frozen on screen and the bug is invisible in
- * review, because the data is correct and only the render is stale. `conversationStore` owes this
- * component that guarantee; `streamText` is the escape hatch that lets it stream without paying a
- * new message object per token, since a string prop compares by value.
- */
-export const ChatMessageBubble = memo(function ChatMessageBubble({
-  message,
-  variant = "panel",
-  stamp = "full",
-  streamText,
-  actions,
-  outputs,
-  emptyText,
-  codeTarget,
-  sessionId,
-  context,
-  turnChanges,
-  turnProjectId,
-}: {
+interface ChatMessageBubbleProps {
   message: ChatBubbleMessage;
   variant?: ChatBubbleVariant;
   stamp?: ChatStampDetail;
@@ -250,7 +227,43 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
   turnChanges?: readonly TurnChangePart[];
   /** The repository chat's project, where its files open. */
   turnProjectId?: string;
-}) {
+  /** A question's: how many of the messages it carries were answered on their own, further down
+   *  (`laterMessages`) — those are drawn there and not under it. */
+  answeredLater?: number;
+  /** An answer's: the question it answers, for the messages it answered on their own. */
+  question?: string;
+}
+
+/**
+ * One turn in a transcript.
+ *
+ * Memoised on its props, which is enough because **no store here mutates a message**: a turn is
+ * appended whole and its object is never touched again. So an unchanged identity really does mean
+ * unchanged content, and the bubble whose content did change still re-renders on the very same
+ * commit. Without this, every keystroke in the composer below re-rendered the whole transcript,
+ * markdown subtrees and all.
+ *
+ * **A streaming turn must therefore replace the message object on every chunk, never mutate
+ * `content` in place** — a mutating streamer looks frozen on screen and the bug is invisible in
+ * review, because the data is correct and only the render is stale. `conversationStore` owes this
+ * component that guarantee; `streamText` is the escape hatch that lets it stream without paying a
+ * new message object per token, since a string prop compares by value.
+ */
+const Turn = memo(function Turn({
+  message,
+  variant = "panel",
+  stamp = "full",
+  streamText,
+  actions,
+  outputs,
+  emptyText,
+  codeTarget,
+  sessionId,
+  context,
+  turnChanges,
+  turnProjectId,
+  answeredLater = 0,
+}: ChatMessageBubbleProps) {
   const t = useT();
   const [copied, copy] = useCopy();
   // This turn's own reading aloud: the id `say` answered with, and whether the voice is on it now.
@@ -295,7 +308,7 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
   );
   const sentFiles = message.role === "user" ? (message.attachments ?? noted?.files ?? []) : [];
   const copyText = noted?.text ?? message.content;
-  const steers = steered?.steers ?? [];
+  const steers = steered ? steered.steers.slice(0, Math.max(0, steered.steers.length - answeredLater)) : [];
   // The questions a finished answer ends with, drawn as a card under it instead of as code.
   // Its artifacts first (`lib/chatArtifacts`): drawn as cards, and out of the text before the
   // questions are looked for, so a block inside one stays the artifact's.
@@ -738,6 +751,51 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
     </>,
   );
 });
+
+/**
+ * One turn of a transcript — or several messages, when the turn went on after its first answer: the
+ * conversation that ran beside the processes it left in the background is one stored reply
+ * (`lib/followUps`), drawn here as what it was. The first answer keeps how it was reached; the last
+ * one, what the whole turn left (its files, its stamp, its actions).
+ */
+export const ChatMessageBubble = memo(function ChatMessageBubble(props: ChatMessageBubbleProps) {
+  const { message, streamText } = props;
+  if (streamText !== undefined) return <Turn {...props} streamText={plainReply(streamText)} />;
+  if (message.role !== "assistant" || message.isError || !hasFollowUps(message.content)) return <Turn {...props} />;
+  return <TurnWithFollowUps {...props} />;
+});
+
+function TurnWithFollowUps({ question, ...props }: ChatMessageBubbleProps) {
+  const { message, variant = "panel", actions, sessionId, codeTarget, stamp } = props;
+  const pieces = useMemo(() => {
+    const { answer, parts } = splitFollowUps(message.content);
+    const steers = question ? splitSteers(question).steers : [];
+    let next = steers.length - parts.filter((part) => part.kind === "user").length;
+    const lastAnswer = parts.map((part) => part.kind).lastIndexOf("answer");
+    const plain = { role: "assistant" as const, provider: message.provider, model: message.model };
+    const after = { ...message, trace: undefined, traceId: undefined, thinking: undefined, responseTimeMs: undefined };
+    return {
+      first: lastAnswer === -1 ? { ...message, content: answer } : { ...plain, content: answer, trace: message.trace, traceId: message.traceId, thinking: message.thinking, responseTimeMs: message.responseTimeMs },
+      whole: lastAnswer === -1,
+      rest: parts.map((part, i) => {
+        if (part.kind === "user") return { note: null, said: { role: "user" as const, content: steers[next++] ?? "" }, last: false };
+        if (part.kind === "answer") return { note: null, said: { ...(i === lastAnswer ? after : plain), content: part.text }, last: i === lastAnswer };
+        return { note: part, said: null, last: false };
+      }),
+    };
+  }, [message, question]);
+  const shared = { variant, sessionId, codeTarget, stamp };
+  return (
+    <div className={variant === "reading" ? "space-y-5" : "space-y-3"}>
+      {pieces.whole ? <Turn {...props} message={pieces.first} /> : <Turn {...shared} message={pieces.first} />}
+      {pieces.rest.map(({ note, said, last }, i) => {
+        if (note) return <FollowUpNote key={i} part={note} reading={variant === "reading"} onDraft={actions?.onDraft} />;
+        // The words of a message this transcript does not have (a shared chat's) leave no hole.
+        return said?.content ? <Turn key={i} {...(last ? props : shared)} message={said} /> : null;
+      })}
+    </div>
+  );
+}
 
 /** How recently a turn must have landed for its avatar to arrive by way of the thinking mark. */
 const SETTLE_WINDOW_MS = 4000;

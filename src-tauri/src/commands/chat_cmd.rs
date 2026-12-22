@@ -3917,7 +3917,7 @@ fn replayed_prefix_within(conn: &Connection, conversation_id: &str, budget: usiz
         }
         let who = if message.role == "user" { "User" } else { "Assistant" };
         let content = message.content.replace(crate::steer::STEER_MARK, &format!("\n{}: ", crate::steer::ADDED_LABEL));
-        lines.push(format!("{who}: {content}"));
+        lines.push(format!("{who}: {}", crate::follow_ups::plain(&content)));
     }
     // What the user added mid-turn that the replay does not carry whole — in the summary, or past the
     // budget (the tail kept below) — said again as written, so no summary is trusted with it.

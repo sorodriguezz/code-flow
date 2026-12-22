@@ -34,6 +34,8 @@ import { registerDictationSend } from "../../state/dictationStore";
 import { DictationBar, DictationMic, useDictatingHere } from "../dictation/DictationControls";
 import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import { isImeKey, isSendKey, ownsChatKey } from "./chatKeys";
+import { BackgroundDock } from "./BackgroundDock";
+import { useRunSettled } from "../../state/aiRunStore";
 
 /** How tall the box may grow before it starts scrolling instead. Roughly twelve lines — past that
  *  the composer is eating the transcript it is supposed to be a footnote to, and the text being
@@ -83,7 +85,9 @@ export function ChatComposer({
   onContinueOn,
   account,
   onPickEffort,
-  sending,
+  sending: running,
+  runId,
+  onRestartTurn,
   cancelling,
   turns,
   draft,
@@ -154,6 +158,10 @@ export function ChatComposer({
   account?: string | null;
   onPickEffort?: (effort: string) => void | Promise<void>;
   sending: boolean;
+  /** The running turn, for the processes it leaves in the background (`BackgroundDock`): once it
+   *  answered and only waits for them, the box sends again. */
+  runId?: string | null;
+  onRestartTurn?: () => void;
   cancelling?: boolean;
   /** Turns already in this conversation — the Cline cost hint reads it. */
   turns: number;
@@ -208,6 +216,8 @@ export function ChatComposer({
     remove: (id) => onRemoveAttachment?.(id),
   });
   const composerRef = useRef<HTMLDivElement>(null);
+  const settled = useRunSettled(runId);
+  const sending = running && !settled;
   const [imageNotice, setImageNotice] = useState<string | null>(null);
   const [pinsOpen, setPinsOpen] = useState(false);
   // The skill staged for the next message. Dropped when the engine changes: a skill is one CLI's,
@@ -252,7 +262,7 @@ export function ChatComposer({
     const trimmed = draft.trim();
     // A running turn stops nothing when there is a queue to put the message in — see the note on
     // the component. Commands pass through too: the view decides which ones wait their turn.
-    if (!trimmed || (sending && !queue) || disabled) return;
+    if (!trimmed || (running && !queue) || disabled) return;
     // A typed command runs instead of being sent. Until this existed, pressing Enter on `/compact`
     // sent those seven characters to the model — the menu could only be used by clicking a row,
     // which is the one way nobody uses a slash command. See `appCommandFor` for what counts as one;
@@ -268,7 +278,7 @@ export function ChatComposer({
     onSend(escaped ?? trimmed, skill);
     onDraftChange("");
     setSkill(null);
-  }, [draft, sending, queue, disabled, onSend, onDraftChange, onRunAppCommand, surface, skill]);
+  }, [draft, running, queue, disabled, onSend, onDraftChange, onRunAppCommand, surface, skill]);
 
   /** «Dictar»'s stop-and-send runs the submit of the render that already holds the transcript. */
   const submitRef = useRef(submit);
@@ -455,6 +465,8 @@ export function ChatComposer({
             </button>
           </div>
         )}
+
+        {running && <BackgroundDock runId={runId} onRestart={onRestartTurn} />}
 
         {/* Above everything that waits to be sent: what stops or threatens the next message. */}
         {provider !== "flow" && <ComposerNotice provider={provider} onPickEngine={onPickEngine} />}

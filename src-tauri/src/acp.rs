@@ -570,7 +570,7 @@ async fn turn(
     let ask = |text: &str| -> Prompt<'_> {
         Box::pin(connection.request("session/prompt", json!({"sessionId": session, "prompt": [{"type": "text", "text": text}]}), PROMPT_CEILING))
     };
-    let mut prompt = ask(&brief);
+    let mut prompt: Option<Prompt<'_>> = Some(ask(&brief));
 
     // Messages the user writes while the turn runs (`crate::steer`). agy (1.5.21, 2026-12-01) takes
     // a second `session/prompt` on a session that is answering by ending the first one (`end_turn`,
@@ -579,17 +579,39 @@ async fn turn(
     // the moment it was taken — and the newest prompt is the turn's answer. One at a time: the next
     // waits until the one before it was taken. A newer prompt refused outright (an agent that keeps
     // one prompt per session) gives the turn back to the one it replaced, and the message stays in
-    // the app's queue.
+    // the app's queue. opencode is such an agent: it is handed a message only between answers.
     let mut steering = if inv.steer { crate::steer::open_for(ctx, engine) } else { None };
     let mut listening = steering.is_some();
+    let mut stops = steering.as_mut().map(|inbox| inbox.take_stops());
     let mut superseded: Option<(Prompt<'_>, crate::steer::Steer)> = None;
     let mut waiting: std::collections::VecDeque<crate::steer::Steer> = std::collections::VecDeque::new();
     let mut earlier_usage: Vec<AiUsage> = Vec::new();
+    let one_at_a_time = engine.id() == "opencode";
+    // opencode: a message sent between answers, until its prompt says something back.
+    let mut unread: Option<crate::steer::Steer> = None;
 
     let activity = ai_runs::Activity::new();
     let idle_limit = crate::ai::idle_limit_for(engine);
     let mut translator = Translator::new(connection_servers(servers));
     let mut cancelled_at: Option<Instant> = None;
+
+    // What a chat's turn leaves running (measured 2026-12-22), told as Claude tells it
+    // (`crate::beside`). agy 1.6.2 keeps the prompt open until its commands end and then reports in
+    // the same prompt, so the answer before that is recognised by the pause after it. opencode
+    // 2.6.3 ends the prompt, and when a command ends answers again with no prompt open; how it
+    // ended is in its database only.
+    let mut beside = steering.is_some().then(|| crate::beside::Beside::new(ctx, inv.stream_deltas.as_ref(), &activity));
+    let _watch = steering.is_some().then(|| ai_runs::watch_background(&activity, ctx.clone()));
+    let mut shells = Shells::default();
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Words came since the last answer closed, and when anything last did.
+    let mut spoke = false;
+    let mut heard = Instant::now();
+    // opencode: a command ended by itself and its report is still to come.
+    let mut report_due: Option<Instant> = None;
+    let mut last: Option<Result<Value, String>> = None;
+
     let answer = loop {
         let grace = async {
             match cancelled_at {
@@ -597,50 +619,24 @@ async fn turn(
                 None => std::future::pending().await,
             }
         };
+        // In order: what the agent said is read before the end of the prompt it said it in.
         tokio::select! {
-            answer = &mut prompt => match superseded.take() {
-                Some((older, _refused)) if answer.is_err() => {
-                    prompt = older;
-                    listening = false;
+            biased;
+            _ = ai_runs::cancelled(cancel), if cancelled_at.is_none() => {
+                cancelled_at = Some(Instant::now());
+                if prompt.is_none() {
+                    break last.take();
                 }
-                Some((_older, steer)) => {
-                    if let Some(inbox) = &steering {
-                        inbox.absorbed(steer);
-                    }
-                    break Some(answer);
-                }
-                None => break Some(answer),
-            },
-            older = async { superseded.as_mut().expect("guarded by the precondition").0.as_mut().await }, if superseded.is_some() => {
-                let (_, steer) = superseded.take().expect("guarded by the precondition");
-                if let Some(usage) = older.as_ref().ok().and_then(usage_of) {
-                    earlier_usage.push(usage);
-                }
-                if let Some(inbox) = &steering {
-                    inbox.absorbed(steer);
-                }
-                while let Some(next) = waiting.pop_front() {
-                    if steering.as_ref().is_some_and(|inbox| inbox.claim(&next)) {
-                        translator.new_paragraph();
-                        let older = std::mem::replace(&mut prompt, ask(next.for_engine()));
-                        superseded = Some((older, next));
-                        break;
-                    }
-                }
+                let _ = connection.notify("session/cancel", json!({"sessionId": session})).await;
             }
-            steer = async { steering.as_mut().expect("guarded by the precondition").rx.recv().await }, if listening && cancelled_at.is_none() => {
-                match steer {
-                    Some(steer) if superseded.is_none() => {
-                        if steering.as_ref().is_some_and(|inbox| inbox.claim(&steer)) {
-                            activity.touch();
-                            translator.new_paragraph();
-                            let older = std::mem::replace(&mut prompt, ask(steer.for_engine()));
-                            superseded = Some((older, steer));
-                        }
-                    }
-                    Some(steer) => waiting.push_back(steer),
-                    None => listening = false,
+            _ = grace => {
+                // It did not stop when asked: the process goes, and the pool never sees it.
+                connection.kill();
+                if translator.looped.is_none() && beside.as_ref().is_some_and(|beside| beside.answered()) {
+                    break last.take();
                 }
+                let error = translator.looped.as_deref().map(looped_error).unwrap_or_else(|| ai_runs::CANCELLED_MARKER.to_string());
+                return Turn::Done(Err(error), false);
             }
             event = events.recv() => {
                 let Some(event) = event else { break None };
@@ -649,6 +645,31 @@ async fn turn(
                     Incoming::Notification { method, params } => {
                         #[cfg(test)]
                         trace(&format!("{method} {}", short(&params["update"].to_string(), 400)));
+                        if let Some(beside) = beside.as_mut().filter(|_| method == "session/update" && params["sessionId"].as_str().is_none_or(|id| id == session)) {
+                            let update = &params["update"];
+                            let kind = update["sessionUpdate"].as_str().unwrap_or_default();
+                            let says = kind == "agent_message_chunk" && update["content"]["text"].as_str().is_some_and(|text| !text.trim().is_empty());
+                            if beside.any() && !beside.writing() && (says || matches!(kind, "agent_thought_chunk" | "tool_call")) {
+                                let read = unread.take();
+                                beside.next(read.is_some());
+                                if let (Some(steer), Some(inbox)) = (read, &steering) {
+                                    inbox.absorbed(steer);
+                                } else {
+                                    report_due = None;
+                                }
+                                translator.new_answer();
+                            }
+                            if says {
+                                spoke = true;
+                            } else if kind == "tool_call" {
+                                // What it said led to this: not the answer yet.
+                                spoke = false;
+                            }
+                            if kind != "session_info_update" {
+                                heard = Instant::now();
+                            }
+                            shells.see(kind, update, beside, &activity);
+                        }
                         for line in translator.notification(&method, &params, &session) {
                             if let Some(ctx) = ctx {
                                 ai_runs::emit_line(ctx, "stdout", &line);
@@ -681,21 +702,145 @@ async fn turn(
                         }
                         // Waiting on the user's answer is not the agent going quiet.
                         activity.touch();
+                        heard = Instant::now();
                     }
                 }
             }
-            _ = ai_runs::cancelled(cancel), if cancelled_at.is_none() => {
-                cancelled_at = Some(Instant::now());
-                let _ = connection.notify("session/cancel", json!({"sessionId": session})).await;
+            answer = async { prompt.as_mut().expect("guarded by the precondition").as_mut().await }, if prompt.is_some() => {
+                match superseded.take() {
+                    Some((older, _refused)) if answer.is_err() => {
+                        prompt = Some(older);
+                        listening = false;
+                        continue;
+                    }
+                    Some((_older, steer)) => {
+                        if let Some(inbox) = &steering {
+                            inbox.absorbed(steer);
+                        }
+                        break Some(answer);
+                    }
+                    None => {}
+                }
+                let Some(beside) = beside.as_mut().filter(|_| one_at_a_time && cancelled_at.is_none()) else { break Some(answer) };
+                if let (Some(steer), Err(error)) = (unread.take_if(|_| answer.is_err()), &answer) {
+                    if error.contains("active prompt") {
+                        // It had just begun its report: the message goes after it.
+                        waiting.push_front(steer);
+                        prompt = None;
+                        continue;
+                    }
+                    beside.next(true);
+                    if let Some(inbox) = &steering {
+                        inbox.absorbed(steer);
+                    }
+                }
+                let ended = answer.as_ref().ok().is_some_and(|result| result["stopReason"].as_str().is_none_or(|stop| stop == "end_turn"));
+                if !ended || !beside.any() || (!beside.answered() && translator.answer.trim().is_empty()) {
+                    break Some(answer);
+                }
+                if let (Some(steer), Some(inbox)) = (unread.take(), &steering) {
+                    beside.next(true);
+                    inbox.absorbed(steer);
+                }
+                if beside.writing() {
+                    beside.answer(&std::mem::take(&mut translator.answer));
+                }
+                spoke = false;
+                prompt = None;
+                // Its count starts when it can speak again.
+                report_due = report_due.map(|_| Instant::now());
+                if let Some(Ok(earlier)) = last.replace(answer) {
+                    earlier_usage.extend(usage_of(&earlier));
+                }
             }
-            _ = grace => {
-                // It did not stop when asked: the process goes, and the pool never sees it.
-                connection.kill();
-                let error = translator.looped.as_deref().map(looped_error).unwrap_or_else(|| ai_runs::CANCELLED_MARKER.to_string());
-                return Turn::Done(Err(error), false);
+            older = async { superseded.as_mut().expect("guarded by the precondition").0.as_mut().await }, if superseded.is_some() => {
+                let (_, steer) = superseded.take().expect("guarded by the precondition");
+                if let Some(usage) = older.as_ref().ok().and_then(usage_of) {
+                    earlier_usage.push(usage);
+                }
+                if let Some(inbox) = &steering {
+                    inbox.absorbed(steer);
+                }
+                while let Some(next) = waiting.pop_front() {
+                    if steering.as_ref().is_some_and(|inbox| inbox.claim(&next)) {
+                        said_beside(&mut beside, &mut translator, &mut spoke);
+                        let older = prompt.replace(ask(next.for_engine()));
+                        superseded = older.map(|older| (older, next));
+                        break;
+                    }
+                }
+            }
+            steer = async { steering.as_mut().expect("guarded by the precondition").rx.recv().await }, if listening && cancelled_at.is_none() => {
+                match steer {
+                    Some(steer) if one_at_a_time => waiting.push_back(steer),
+                    Some(steer) if superseded.is_none() => {
+                        if steering.as_ref().is_some_and(|inbox| inbox.claim(&steer)) {
+                            activity.touch();
+                            said_beside(&mut beside, &mut translator, &mut spoke);
+                            let older = prompt.replace(ask(steer.for_engine()));
+                            superseded = older.map(|older| (older, steer));
+                        }
+                    }
+                    Some(steer) => waiting.push_back(steer),
+                    None => listening = false,
+                }
+            }
+            stop = async { stops.as_mut().expect("guarded by the precondition").recv().await }, if stops.is_some() && cancelled_at.is_none() => {
+                let Some(id) = stop else {
+                    stops = None;
+                    continue;
+                };
+                if let Some(beside) = &mut beside {
+                    beside.asked_to_stop(&id);
+                    shells.stop(&id, connection.pid());
+                }
+            }
+            _ = tick.tick(), if beside.is_some() && cancelled_at.is_none() => {
+                let Some(beside) = &mut beside else { continue };
+                shells.left_running(beside);
+                if let Some(home) = dirs::home_dir().filter(|_| !one_at_a_time) {
+                    shells.find_logs(&home.join(".gemini/antigravity-cli/brain").join(&session).join(".system_generated/tasks"), beside, &activity);
+                }
+                if shells.look(&session, beside) {
+                    report_due = Some(Instant::now());
+                }
+                if !beside.any() {
+                    continue;
+                }
+                let quiet = heard.elapsed();
+                if beside.writing() {
+                    // Nothing says «that was the answer» here, so the pause after it does.
+                    let pause = if prompt.is_some() { ANSWER_PAUSE } else { REPORT_PAUSE };
+                    let unsaid = prompt.is_some() && one_at_a_time;
+                    if spoke && !unsaid && (beside.open() || prompt.is_none()) && superseded.is_none() && !shells.busy(beside) && quiet >= pause {
+                        beside.answer(&std::mem::take(&mut translator.answer));
+                        spoke = false;
+                    }
+                    continue;
+                }
+                if prompt.is_some() {
+                    continue;
+                }
+                if let Some(steer) = waiting.pop_front() {
+                    if steering.as_ref().is_some_and(|inbox| inbox.claim(&steer)) {
+                        activity.touch();
+                        translator.new_answer();
+                        prompt = Some(ask(steer.for_engine()));
+                        unread = Some(steer);
+                    }
+                    continue;
+                }
+                if !beside.open() && report_due.is_none_or(|since| since.elapsed() >= REPORT_GRACE) {
+                    break last.take();
+                }
             }
             limit = ai_runs::gone_quiet(&activity, idle_limit), if cancelled_at.is_none() => {
                 connection.kill();
+                if let Some(beside) = beside.as_ref().filter(|beside| beside.answered()) {
+                    let text = beside.went_quiet(&translator.answer, limit);
+                    let result = last.and_then(Result::ok).unwrap_or(Value::Null);
+                    return Turn::Done(Ok(run_of(text, &result, &translator, session, model, &earlier_usage)), false);
+                }
                 return Turn::Done(Err(ai_runs::idle_error(engine.label(), limit)), false);
             }
         }
@@ -705,10 +850,32 @@ async fn turn(
             ai_runs::emit_line(ctx, "stdout", &line);
         }
     }
-    let healthy = connection.alive();
+    let left = beside.as_ref().is_some_and(|beside| beside.open());
+    let healthy = connection.alive() && !left;
+    if left {
+        // What is still running goes with its server.
+        connection.kill();
+    }
     close(connection, &session).await;
 
     let looped = translator.looped.clone();
+    if let Some(beside) = beside.as_mut().filter(|beside| beside.answered() && looped.is_none()) {
+        let unfinished = translator.answer.trim().to_string();
+        let (text, result) = match answer {
+            _ if cancelled_at.is_some() => (beside.stopped(&unfinished), Value::Null),
+            None => (beside.failed(&unfinished, &format!("{} se cerró en medio de la respuesta.", engine.label())), Value::Null),
+            Some(Err(error)) => (beside.failed(&unfinished, &failure(&error)), Value::Null),
+            Some(Ok(result)) => {
+                if beside.writing() {
+                    beside.answer(&unfinished);
+                }
+                (beside.reply(), result)
+            }
+        };
+        let run = run_of(text, &result, &translator, session, model, &earlier_usage);
+        drop(steering);
+        return Turn::Done(Ok(run), healthy);
+    }
     let result = match answer {
         _ if looped.is_some() => Err(looped_error(looped.as_deref().unwrap_or_default())),
         None => Err(format!("{} se cerró en medio de la respuesta.", engine.label())),
@@ -722,22 +889,213 @@ async fn turn(
         }
         Some(Ok(result)) => finish(engine, &result, translator, session, model, cancelled_at.is_some()).map(|mut run| {
             // What the prompts it replaced spent is this turn's too.
-            for earlier in earlier_usage {
-                let usage = run.usage.get_or_insert_with(AiUsage::default);
-                usage.input_tokens += earlier.input_tokens;
-                usage.output_tokens += earlier.output_tokens;
-                usage.cache_read_tokens += earlier.cache_read_tokens;
-                usage.cache_write_tokens += earlier.cache_write_tokens;
-                usage.cost_usd = match (usage.cost_usd, earlier.cost_usd) {
-                    (Some(a), Some(b)) => Some(a + b),
-                    (a, b) => a.or(b),
-                };
+            for earlier in &earlier_usage {
+                run.usage.get_or_insert_with(AiUsage::default).add(earlier);
             }
             run
         }),
     };
     drop(steering);
     Turn::Done(result, healthy)
+}
+
+/// How long after its words, with nothing else going on, an answer given beside running work is over:
+/// while its prompt is still open (agy), and with none open (opencode's report).
+const ANSWER_PAUSE: Duration = Duration::from_secs(3);
+const REPORT_PAUSE: Duration = Duration::from_secs(8);
+/// How long opencode is given to start reporting on a command that ended.
+const REPORT_GRACE: Duration = Duration::from_secs(30);
+
+/// A message of the user's goes to an agent that may be in the middle of something: once it has
+/// answered — or said its piece with work left running — that is a new answer in the transcript,
+/// before it only a new paragraph.
+fn said_beside(beside: &mut Option<crate::beside::Beside<'_>>, translator: &mut Translator, spoke: &mut bool) {
+    let Some(beside) = beside.as_mut().filter(|beside| beside.answered() || (*spoke && beside.open())) else {
+        translator.new_paragraph();
+        return;
+    };
+    if beside.writing() {
+        beside.answer(&std::mem::take(&mut translator.answer));
+    }
+    beside.next(true);
+    translator.new_answer();
+    *spoke = false;
+}
+
+fn run_of(text: String, result: &Value, translator: &Translator, session: String, model: Option<String>, earlier: &[AiUsage]) -> AiRun {
+    let mut usage = usage_of(result);
+    for earlier in earlier {
+        usage.get_or_insert_with(AiUsage::default).add(earlier);
+    }
+    AiRun { text, session_id: Some(session), model, usage: usage.filter(|u| !u.is_empty()), context_tokens: translator.context_used, compaction: None }
+}
+
+/// A command an agent is running, as its tool call tells it.
+struct Shell {
+    command: String,
+    began: Instant,
+    /// agy's `WaitMsBeforeAsync`: past it, a call still open was left in the background.
+    waits: Option<Duration>,
+    pid: Option<u32>,
+    /// opencode's database, where how it ended is written.
+    ledger: Option<std::path::PathBuf>,
+    /// Its process is gone; how it ended is being looked up since.
+    gone: Option<Instant>,
+}
+
+/// The commands of a chat's turn, by the id they are followed with: agy's tool call, opencode's shell.
+#[derive(Default)]
+struct Shells {
+    running: HashMap<String, Shell>,
+    /// Tool calls of any kind under way.
+    calls: std::collections::HashSet<String>,
+    /// What each call runs, said before the update that sends it to the background.
+    commands: HashMap<String, String>,
+    /// agy's logs already given to a command, and the commands that have theirs.
+    logs: HashMap<std::path::PathBuf, String>,
+}
+
+impl Shells {
+    /// agy writes what a command prints to `tasks/task-<step>.log` as it goes (1.6.2), and names it
+    /// only once it ended: each command left running gets the first log born with it.
+    fn find_logs(&mut self, tasks: &std::path::Path, beside: &crate::beside::Beside<'_>, activity: &ai_runs::Activity) {
+        let mut orphans: Vec<(&String, &Shell)> = self.running.iter().filter(|(id, _)| beside.is_open(id) && !self.logs.values().any(|owner| owner == *id)).collect();
+        if orphans.is_empty() {
+            return;
+        }
+        orphans.sort_by_key(|(_, shell)| shell.began);
+        let step = |path: &std::path::Path| path.file_stem()?.to_str()?.strip_prefix("task-")?.parse::<u64>().ok();
+        let mut logs: Vec<_> = std::fs::read_dir(tasks)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| Some((step(&entry.path())?, entry.path(), entry.metadata().ok()?.created().ok()?.elapsed().unwrap_or_default())))
+            .filter(|(_, path, _)| !self.logs.contains_key(path))
+            .collect();
+        logs.sort();
+        let mut found = Vec::new();
+        for (id, shell) in orphans {
+            let ran = shell.began.elapsed();
+            let born = |age: Duration| age <= ran + Duration::from_secs(1) && age + shell.waits.unwrap_or_default() + Duration::from_secs(3) >= ran;
+            if let Some(at) = logs.iter().position(|(_, _, age)| born(*age)) {
+                found.push((logs.remove(at).1, id.clone()));
+            }
+        }
+        for (path, id) in found {
+            activity.task_follows(&id, path.clone());
+            #[cfg(test)]
+            trace(&format!("LOG {} of {id}", path.display()));
+            self.logs.insert(path, id);
+        }
+    }
+
+    fn see(&mut self, kind: &str, update: &Value, beside: &mut crate::beside::Beside<'_>, activity: &ai_runs::Activity) {
+        if !matches!(kind, "tool_call" | "tool_call_update") {
+            return;
+        }
+        let Some(call) = update["toolCallId"].as_str().map(str::to_string) else { return };
+        let over = matches!(update["status"].as_str(), Some("completed" | "failed"));
+        if let Some(command) = command_of(&update["rawInput"]) {
+            self.commands.insert(call.clone(), command);
+        }
+        if !over {
+            self.calls.insert(call.clone());
+            if let (Some(wait), Some(command)) = (update["rawInput"]["WaitMsBeforeAsync"].as_u64(), self.commands.get(&call)) {
+                self.running.entry(call).or_insert_with(|| Shell { command: command.clone(), began: Instant::now(), waits: Some(Duration::from_millis(wait)), pid: None, ledger: None, gone: None });
+            }
+            return;
+        }
+        self.calls.remove(&call);
+        if self.running.remove(&call).is_some() && beside.is_open(&call) {
+            let output = &update["rawOutput"];
+            if let Some(text) = output["output"].as_str() {
+                activity.task_said(&call, text.split_once("Command output:\n").map_or(text, |(_, rest)| rest));
+            }
+            let code = output["exit_code"].as_i64();
+            beside.ended(&call, code.map_or(update["status"] == "completed", |code| code == 0));
+        }
+        let about = &update["rawOutput"]["metadata"];
+        if let (Some(id), Some("running")) = (about["shellID"].as_str(), about["status"].as_str()) {
+            let command = self.commands.get(&call).cloned().unwrap_or_default();
+            beside.started(id, &command, Instant::now());
+            let said = update["content"].as_array().into_iter().flatten().filter_map(|part| part["content"]["text"].as_str());
+            let file = said.flat_map(str::lines).find_map(|line| line.trim().strip_prefix("Output is streaming to: ")).map(|path| path.trim().to_string());
+            if let Some(file) = &file {
+                activity.task_output(id, file);
+            }
+            // `<data>/shell/<project>/<id>.out`, beside `<data>/opencode.db`.
+            let ledger = file.and_then(|file| std::path::Path::new(&file).ancestors().nth(3).map(|data| data.join("opencode.db")));
+            let pid = about["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok());
+            self.running.insert(id.to_string(), Shell { command, began: Instant::now(), waits: None, pid, ledger, gone: None });
+        }
+    }
+
+    /// The calls agy no longer waits for are work left running.
+    fn left_running(&self, beside: &mut crate::beside::Beside<'_>) {
+        for (id, shell) in &self.running {
+            if shell.waits.is_some_and(|wait| shell.began.elapsed() > wait + Duration::from_secs(1)) {
+                beside.started(id, &shell.command, shell.began);
+            }
+        }
+    }
+
+    /// Whether a tool is running that the answer waits for.
+    fn busy(&self, beside: &crate::beside::Beside<'_>) -> bool {
+        self.calls.iter().any(|call| !beside.is_open(call))
+    }
+
+    /// Looks at the processes opencode said it left; `true` when one ended that it will report on.
+    fn look(&mut self, session: &str, beside: &mut crate::beside::Beside<'_>) -> bool {
+        let mut over = Vec::new();
+        for (id, shell) in self.running.iter_mut() {
+            let Some(pid) = shell.pid else { continue };
+            if shell.gone.is_none() {
+                if crate::proc::alive(pid) {
+                    continue;
+                }
+                shell.gone = Some(Instant::now());
+            }
+            let clean = shell.ledger.as_deref().and_then(|ledger| ended_clean(ledger, session, id));
+            if clean.is_some() || shell.gone.is_some_and(|since| since.elapsed() > Duration::from_secs(6)) {
+                over.push((id.clone(), clean.unwrap_or(true)));
+            }
+        }
+        for (id, clean) in &over {
+            self.running.remove(id);
+            beside.ended(id, *clean);
+        }
+        !over.is_empty()
+    }
+
+    fn stop(&self, id: &str, server: Option<u32>) {
+        let Some(shell) = self.running.get(id) else { return };
+        let (pid, command) = (shell.pid, shell.command.clone());
+        tokio::task::spawn_blocking(move || {
+            if let Some(pid) = pid.or_else(|| crate::proc::child_running(server?, &command)) {
+                crate::proc::stop_tree(pid);
+            }
+        });
+    }
+}
+
+/// How a background command of opencode's ended, from the note it writes itself when one does.
+/// `None` until it is there.
+fn ended_clean(ledger: &std::path::Path, session: &str, shell: &str) -> Option<bool> {
+    let db = rusqlite::Connection::open_with_flags(ledger, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    let _ = db.busy_timeout(Duration::from_millis(200));
+    let data: String = db
+        .query_row(
+            "SELECT data FROM session_message WHERE session_id = ?1 AND type = 'synthetic' AND json_extract(data, '$.metadata.shellID') = ?2 ORDER BY seq DESC LIMIT 1",
+            [session, shell],
+            |row| row.get(0),
+        )
+        .ok()?;
+    let note: Value = serde_json::from_str(&data).ok()?;
+    let about = &note["metadata"];
+    Some(match about["exit"].as_i64() {
+        Some(code) => code == 0,
+        None => about["state"] == "completed",
+    })
 }
 
 /// What an agent does as it does it, for the live tests (`CODEFLOW_ACP_TRACE=1`).
@@ -1291,6 +1649,12 @@ impl Translator {
         self.after_tool = true;
     }
 
+    /// What it writes next is another answer, joined to the last by whoever tells them apart.
+    fn new_answer(&mut self) {
+        self.after_tool = false;
+        self.answer.clear();
+    }
+
     fn notification(&mut self, method: &str, params: &Value, session: &str) -> Vec<String> {
         // Grok's own channel: a retry while rate-limited is worth a line.
         if method == "_x.ai/session_notification" {
@@ -1516,6 +1880,74 @@ pub(crate) async fn call_once(cmd: tokio::process::Command, method: &str, params
     })
     .await
     .map_err(|_| format!("the agent server did not answer in {} s", timeout.as_secs()))?
+}
+
+#[cfg(test)]
+mod beside_tests {
+    use super::*;
+    use crate::beside::Beside;
+
+    /// The updates agy 1.6.2 sent around a background command (2026-12-22), trimmed.
+    #[test]
+    fn agy_a_call_past_its_wait_is_work_left_running() {
+        let activity = ai_runs::Activity::new();
+        let (mut shells, mut beside) = (Shells::default(), Beside::new(&None, None, &activity));
+        let raw = json!({"CommandLine": "bash run.sh", "WaitMsBeforeAsync": 500});
+        shells.see("tool_call", &json!({"toolCallId": "c1", "status": "in_progress", "rawInput": raw}), &mut beside, &activity);
+        shells.left_running(&mut beside);
+        assert!(!beside.any() && shells.busy(&beside), "still waited for");
+        shells.running.get_mut("c1").unwrap().began = Instant::now() - Duration::from_secs(2);
+        shells.left_running(&mut beside);
+        assert!(beside.is_open("c1") && !shells.busy(&beside));
+        let done = json!({"toolCallId": "c1", "status": "completed", "rawInput": raw, "rawOutput": {"output": "Duration: 2s\n\nCommand output:\ntick\r\nfinished\r\n", "exit_code": 3}});
+        beside.answer("lanzado");
+        shells.see("tool_call_update", &done, &mut beside, &activity);
+        assert!(!beside.open() && beside.reply().contains("cf:task failed"), "{}", beside.reply());
+        assert_eq!(activity.said_by("c1"), "tick\nfinished");
+    }
+
+    #[test]
+    fn agy_each_command_gets_the_log_born_with_it() {
+        let dir = std::env::temp_dir().join(format!("cf-agy-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["task-10.log", "task-2.log", "other.txt"] {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        let activity = ai_runs::Activity::new();
+        let (mut shells, mut beside) = (Shells::default(), Beside::new(&None, None, &activity));
+        for (id, ago) in [("late", 0), ("old", 60), ("early", 1)] {
+            let began = Instant::now() - Duration::from_secs(ago);
+            shells.running.insert(id.into(), Shell { command: id.into(), began, waits: Some(Duration::ZERO), pid: None, ledger: None, gone: None });
+            beside.started(id, id, began);
+        }
+        shells.find_logs(&dir, &beside, &activity);
+        let owner = |name: &str| shells.logs.get(&dir.join(name)).map(String::as_str);
+        assert_eq!((owner("task-2.log"), owner("task-10.log"), shells.logs.len()), (Some("early"), Some("late"), 2));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// opencode 2.6.3's, and the note its database gets when the command ends.
+    #[test]
+    fn opencode_a_shell_it_moved_away_is_followed_to_its_exit_code() {
+        let data = std::env::temp_dir().join(format!("cf-shells-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(data.join("shell/p")).unwrap();
+        let db = rusqlite::Connection::open(data.join("opencode.db")).unwrap();
+        db.execute_batch("CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, seq INTEGER, data TEXT)").unwrap();
+        let activity = ai_runs::Activity::new();
+        let (mut shells, mut beside) = (Shells::default(), Beside::new(&None, None, &activity));
+        shells.see("tool_call_update", &json!({"toolCallId": "c1", "status": "in_progress", "rawInput": {"command": "bash run.sh", "background": true}}), &mut beside, &activity);
+        let file = data.join("shell/p/sh_1.out");
+        let text = format!("Command moved to the background (shell ID: sh_1).\nPID: 4\nOutput is streaming to: {}", file.display());
+        let moved = json!({"toolCallId": "c1", "status": "completed", "content": [{"type": "content", "content": {"type": "text", "text": text}}], "rawOutput": {"metadata": {"status": "running", "shellID": "sh_1", "pid": u32::MAX - 1}}});
+        shells.see("tool_call_update", &moved, &mut beside, &activity);
+        assert!(beside.is_open("sh_1"));
+        beside.answer("lanzado");
+        assert!(!shells.look("s", &mut beside), "gone, and not said how yet");
+        db.execute("INSERT INTO session_message VALUES ('m', 's', 'synthetic', 1, ?1)", [json!({"metadata": {"source": "shell", "shellID": "sh_1", "state": "completed", "exit": 3}}).to_string()]).unwrap();
+        assert!(shells.look("s", &mut beside));
+        assert!(beside.reply().contains("cf:task failed 0 bash run.sh"), "{}", beside.reply());
+        let _ = std::fs::remove_dir_all(data);
+    }
 }
 
 #[cfg(test)]

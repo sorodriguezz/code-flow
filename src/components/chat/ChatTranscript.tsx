@@ -3,7 +3,8 @@ import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { flattenSteers } from "../../lib/chatSteer";
 import { ArrowDown, ArrowUpRight, ChevronDown, Eraser, Forward, MessageSquarePlus, MessageSquareShare, Quote, UsersRound } from "lucide-react";
 import { AiSparkles } from "../common/AiGlyph";
-import { AiRunLog } from "../ai/AiRunLog";
+import { LiveTurn } from "./LiveTurn";
+import { laterMessages } from "../../lib/followUps";
 import {
   ChatMessageBubble,
   dayDivider,
@@ -67,6 +68,7 @@ export function ChatTranscript({
   onQuoteReply,
   onQuoteNewChat,
   onTransform,
+  onDraft,
 }: {
   /** Puts a past user turn back in the composer for editing. Lives in `ChatView` because the
    *  composer is a sibling, not a child — the transcript knows which turn, not where the caret is. */
@@ -78,6 +80,8 @@ export function ChatTranscript({
   onQuoteNewChat: (passage: string) => void;
   /** Quotes a passage with an instruction about it, for the composer. */
   onTransform?: (kind: "explain" | "improve" | "shorten", passage: string) => void;
+  /** Leaves a message written in the composer, unsent. */
+  onDraft?: (text: string) => void;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -173,6 +177,8 @@ export function ChatTranscript({
 
   const pendingId = session.pendingMessageId;
   const pendingText = pendingId ? (streamingText[pendingId] ?? "") : "";
+  /** How many of the running turn's messages it answered on their own. */
+  const liveLater = session.sending ? laterMessages(pendingText) : 0;
   const pendingThinking = pendingId ? (streamingThinking[pendingId] ?? "") : "";
   const count = session.messages.length;
 
@@ -299,6 +305,9 @@ export function ChatTranscript({
                 onSkipReveal={onSkipReveal}
                 onEditRequest={onEditRequest}
                 latest={index === session.messages.length - 1}
+                question={message.role === "assistant" ? session.messages[index - 1]?.content : undefined}
+                answeredLater={message.role === "user" ? (index === session.messages.length - 1 ? liveLater : laterMessages(session.messages[index + 1]?.content)) : 0}
+                onDraft={onDraft}
               />
               {/* The line the engine's memory starts at. Drawn between the turns it covers and the
                   ones sent verbatim, which is the only place it means anything — a band at the top
@@ -342,18 +351,17 @@ export function ChatTranscript({
                 buttons for one action, one above the transcript and one below it, read as two
                 different actions.
               */}
-              <AiRunLog
-                density="reading"
+              <LiveTurn
+                variant="reading"
                 runId={session.runId ?? undefined}
-                running
                 startedAt={session.runStartedAt}
+                text={pendingText}
                 thinking={pendingThinking}
-                answering={!!pendingText}
-                showStop={false}
+                question={session.messages[session.messages.length - 1]?.content}
                 onRetry={activeId ? () => useConversationStore.getState().retryTurn(activeId) : undefined}
-              >
-                {pendingText && <ChatMessageBubble message={PENDING_SHELL} variant="reading" streamText={pendingText} />}
-              </AiRunLog>
+                onDraft={onDraft}
+                provider={session.provider ?? undefined}
+              />
               {/* What the log is actually saying, while it is still saying it.
                   A CLI pointed at an endpoint that is not listening retries rather than fails, so
                   without this the run spins until the user gives up and presses Stop — with the
@@ -433,11 +441,6 @@ function TurnRail({ marks, onPick }: { marks: { id: string; label: string }[]; o
   );
 }
 
-/** The bubble a turn-in-flight is drawn into. A frozen module-level constant rather than an object
- *  literal in JSX: `ChatMessageBubble` is memoised on its props, and a fresh `{}` per render would
- *  defeat that on exactly the component that re-renders sixty times a second. */
-const PENDING_SHELL = { role: "assistant" as const, content: "" };
-
 /**
  * One turn plus, when the day changes, the divider announcing it.
  *
@@ -460,6 +463,9 @@ const TranscriptTurn = memo(function TranscriptTurn({
   onSkipReveal,
   onEditRequest,
   latest,
+  question,
+  answeredLater,
+  onDraft,
 }: {
   message: ConversationMessage;
   previous: ConversationMessage | undefined;
@@ -472,6 +478,11 @@ const TranscriptTurn = memo(function TranscriptTurn({
   onEditRequest: (turn: number, content: string) => void;
   /** The last turn of the transcript: the only one whose questions can still be answered. */
   latest: boolean;
+  /** See `ChatMessageBubble`: an answer's question, and how many of a question's messages were
+   *  answered further down. */
+  question?: string;
+  answeredLater: number;
+  onDraft?: (text: string) => void;
 }) {
   const t = useT();
   const regenerate = useConversationStore((s) => s.regenerate);
@@ -555,8 +566,9 @@ const TranscriptTurn = memo(function TranscriptTurn({
         canAct && latest && message.role === "assistant"
           ? (text: string) => useConversationStore.getState().submit(conversationId, text)
           : undefined,
+      onDraft: latest ? onDraft : undefined,
     }),
-    [canAct, latest, message, conversationId, regenerate, branch, onEditRequest, setEngine, sessionProvider, sessionModel, sessionAccount],
+    [onDraft, canAct, latest, message, conversationId, regenerate, branch, onEditRequest, setEngine, sessionProvider, sessionModel, sessionAccount],
   );
 
   const day = useMemo(() => dayDivider(bubble, previous && { role: previous.role, content: "", createdAt: previous.createdAt }, locale), [bubble, previous, locale]);
@@ -583,7 +595,7 @@ const TranscriptTurn = memo(function TranscriptTurn({
         data-turn-id={message.role === "user" ? message.id : undefined}
         style={!latest && !revealing ? { contentVisibility: "auto", containIntrinsicSize: "auto 120px" } : undefined}
       >
-        <ChatMessageBubble message={bubble} variant="reading" actions={actions} outputs={produced} sessionId={engineSessionId} />
+        <ChatMessageBubble message={bubble} variant="reading" actions={actions} outputs={produced} sessionId={engineSessionId} question={question} answeredLater={answeredLater} />
         {revealing && (
           // The typewriter is a courtesy, not a rule. An answer that is already whole on disk and
           // merely being uncovered at reading speed must always be skippable, or the kindness

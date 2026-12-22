@@ -73,6 +73,7 @@ export function AiRunLog({
   density = "panel",
   showStop = true,
   onRetry,
+  processesDocked,
   children,
   defaultOpen = false,
 }: {
@@ -110,6 +111,9 @@ export function AiRunLog({
   /** Stop this run and ask the same thing again — offered when the run has gone quiet, beside Stop,
    *  by the surfaces that know what "the same thing" is (the chats). */
   onRetry?: () => void;
+  /** The surface follows the turn's background processes itself (`BackgroundDock`), limit and stop
+   *  included: the quiet bar leaves them to it. */
+  processesDocked?: boolean;
   /** Running only: drawn in the card's column under the feed — the chats put the answer being
    *  written here, so it sits beside the mark that is writing it. */
   children?: ReactNode;
@@ -161,6 +165,7 @@ export function AiRunLog({
       density={density}
       showStop={showStop}
       onRetry={onRetry}
+      processesDocked={processesDocked}
     >
       {children}
     </LiveRun>
@@ -223,6 +228,7 @@ function LiveRun({
   density,
   showStop,
   onRetry,
+  processesDocked,
   children,
 }: {
   runId?: string;
@@ -235,6 +241,9 @@ function LiveRun({
   density: "reading" | "panel";
   showStop: boolean;
   onRetry?: () => void;
+  /** The surface follows the turn's background processes itself (`BackgroundDock`), limit and stop
+   *  included: the quiet bar leaves them to it. */
+  processesDocked?: boolean;
   children?: ReactNode;
 }) {
   const t = useT();
@@ -312,7 +321,7 @@ function LiveRun({
   const hasFeed = steps.length > 0 || !!thinking?.trim() || (delegating && !!latest) || lanes.length > 0;
   const hasStepFeed = steps.length > 0 || !!thinking?.trim() || (delegating && !!latest && lanes.length === 0);
   const showFeed = hasFeed && !folded;
-  const quietBar = quiet && runId && (onRetry || !showStop || (autoStopIn !== null && autoStopIn > 0));
+  const quietBar = quiet && runId && !(processesDocked && background > 0) && (onRetry || !showStop || (autoStopIn !== null && autoStopIn > 0));
 
   // Follow the tail, the way a terminal does — reasoning and steps arrive faster than they can be
   // read, and a box pinned to the top shows the same four lines for a minute.

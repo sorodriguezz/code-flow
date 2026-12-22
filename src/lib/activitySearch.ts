@@ -1,3 +1,4 @@
+import { plainReply } from "./followUps";
 import { entryTitle, type ActivityEntry } from "./activityEntries";
 import type { AssistantChatHit } from "./tauri/commands";
 
@@ -19,7 +20,7 @@ export function activitySearchMatch(entry: ActivityEntry, query: string, hits: A
   if (!query.trim() || searchSnippet(entryTitle(entry), query) !== null) return "";
   if (entry.type === "chat") {
     for (const message of entry.live?.messages ?? []) {
-      const snippet = searchSnippet(message.content, query);
+      const snippet = searchSnippet(plainReply(message.content), query);
       if (snippet !== null) return snippet;
     }
     return hits.find((hit) => hit.projectId === entry.conv.project_id && hit.conversationId === entry.conv.session_id)?.snippet ?? null;

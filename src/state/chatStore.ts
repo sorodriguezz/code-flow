@@ -1,3 +1,4 @@
+import { plainReply } from "../lib/followUps";
 import { listen } from "@tauri-apps/api/event";
 import { chatModeFlags, type ChatMode } from "../lib/chatMode";
 import { permissionsArg, type ChatPermissions } from "../lib/chatPermissions";
@@ -1377,7 +1378,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         // An answer means the login works again.
         resolveNotification(signInKey(conversationId));
         // Read aloud when the user asked for answers to be (Settings › Voz y sonido).
-        speakAnswer(reply.text, workspaceId ?? null);
+        speakAnswer(plainReply(reply.text), workspaceId ?? null);
         const sendNow = sendNowAfterPause.get(conversationId);
         sendNowAfterPause.delete(conversationId);
         const waiting = queuedMessages(queueOf(conversationId));

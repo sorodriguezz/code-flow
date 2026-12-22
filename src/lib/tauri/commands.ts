@@ -1998,6 +1998,15 @@ export const chatSteer = (
 /** Takes back a message offered with {@link chatSteer}. `false`: it already reached the model. */
 export const chatUnsteer = (runId: string, id: string) => invoke<boolean>("chat_unsteer", { runId, id });
 
+/** Stops one of the processes a turn left in the background; the rest go on. `false`: that turn
+ *  cannot stop them one by one (it is over, or its engine does not do it). */
+export const chatBackgroundStop = (runId: string, taskId: string) => invoke<boolean>("chat_background_stop", { runId, taskId });
+
+/** How long a turn waits on its processes without news: `minutes`, or as long as it takes with
+ *  `null`. `restart` counts again from now. */
+export const chatBackgroundWait = (runId: string, minutes: number | null, restart: boolean) =>
+  invoke<boolean>("chat_background_wait", { runId, minutes, restart });
+
 
 /** A repository conversation compacted: `summary` stands in for its first `turns` turns whenever
  *  the conversation is told to an engine again. */

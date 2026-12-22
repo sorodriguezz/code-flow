@@ -1092,6 +1092,32 @@ pub struct Activity {
     /// sub-agent — by task id. Claude Code keeps its process alive after the turn's answer until
     /// these end, then answers again; the silence in between is the run waiting, not hanging.
     background: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    /// What is known of each background task, in the order they started.
+    tasks: Arc<std::sync::Mutex<Vec<BackgroundTask>>>,
+    /// How long this run waits on them without news, when the user said otherwise than the setting.
+    wait: Arc<std::sync::Mutex<Option<BackgroundWait>>>,
+}
+
+/// The user's own answer to "how long do I wait without news?" ([`set_background_wait`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BackgroundWait {
+    AsLongAsItTakes,
+    For(Duration),
+}
+
+/// One task a run left in the background. `output` is the file its shell writes, when it has one.
+#[derive(Default)]
+struct BackgroundTask {
+    id: String,
+    label: String,
+    output: Option<std::path::PathBuf>,
+    /// Bytes of `output` already looked at.
+    seen: u64,
+    /// The end of what it printed, for one whose output comes in the engine's own stream, and
+    /// whether that grew since the last look.
+    said: String,
+    fresh: bool,
+    last_line: String,
 }
 
 impl Activity {
@@ -1101,7 +1127,94 @@ impl Activity {
             last_ms: Arc::new(AtomicU64::new(0)),
             subagents: Arc::default(),
             background: Arc::default(),
+            tasks: Arc::default(),
+            wait: Arc::default(),
         }
+    }
+
+    fn with_task(&self, id: &str, change: impl FnOnce(&mut BackgroundTask)) {
+        let Ok(mut tasks) = self.tasks.lock() else { return };
+        let at = tasks.iter().position(|task| task.id == id).unwrap_or_else(|| {
+            tasks.push(BackgroundTask { id: id.to_string(), ..Default::default() });
+            tasks.len() - 1
+        });
+        change(&mut tasks[at]);
+    }
+
+    pub fn task_named(&self, id: &str, label: &str) {
+        self.with_task(id, |task| task.label = label.trim().to_string());
+    }
+
+    /// Where a background shell writes. Only the file the CLI names after the task is taken: the
+    /// path comes out of a run's output, and nothing else is read on its word.
+    pub fn task_output(&self, id: &str, path: &str) {
+        let path = std::path::PathBuf::from(path);
+        if !id.is_empty() && path.is_absolute() && path.file_name().is_some_and(|name| [format!("{id}.output"), format!("{id}.out")].contains(&name.to_string_lossy().into_owned())) {
+            self.with_task(id, |task| task.output = Some(path));
+        }
+    }
+
+    /// Where a background shell writes, found by the app itself rather than read off the output.
+    pub fn task_follows(&self, id: &str, path: std::path::PathBuf) {
+        self.with_task(id, |task| task.output = Some(path));
+    }
+
+    /// More output of a task that writes to no file.
+    pub fn task_said(&self, id: &str, text: &str) {
+        self.with_task(id, |task| {
+            task.said.push_str(text);
+            if task.said.len() > 2 * TAIL_BYTES as usize {
+                let mut cut = task.said.len() - TAIL_BYTES as usize;
+                while !task.said.is_char_boundary(cut) {
+                    cut += 1;
+                }
+                task.said.drain(..cut);
+            }
+            task.fresh = true;
+        });
+    }
+
+    /// The last lines of what a task printed ([`Activity::task_said`]).
+    pub fn said_by(&self, id: &str) -> String {
+        self.tasks.lock().ok().and_then(|tasks| tasks.iter().find(|task| task.id == id).map(|task| last_lines(&task.said, false))).unwrap_or_default()
+    }
+
+    fn wait_override(&self) -> Option<BackgroundWait> {
+        self.wait.lock().ok().and_then(|wait| *wait)
+    }
+
+    /// What each task's output gained since the last look: its id and its last lines. Growing counts
+    /// as the run being alive — a long test suite talks to its file, not to the CLI.
+    fn read_tasks(&self) -> Vec<(String, String)> {
+        let Ok(mut tasks) = self.tasks.lock() else { return Vec::new() };
+        let mut grown = Vec::new();
+        for task in tasks.iter_mut() {
+            let Some(path) = &task.output else {
+                if std::mem::take(&mut task.fresh) {
+                    let tail = last_lines(&task.said, false);
+                    if let Some(last) = tail.lines().rev().map(str::trim).find(|line| !line.is_empty()) {
+                        task.last_line = last.chars().take(200).collect();
+                    }
+                    grown.push((task.id.clone(), tail));
+                }
+                continue;
+            };
+            let Ok(size) = std::fs::metadata(path).map(|meta| meta.len()) else { continue };
+            if size == task.seen {
+                continue;
+            }
+            task.seen = size;
+            let Some(tail) = output_tail(path, size) else { continue };
+            if let Some(last) = tail.lines().rev().map(str::trim).find(|line| !line.is_empty()) {
+                task.last_line = last.chars().take(200).collect();
+            }
+            grown.push((task.id.clone(), tail));
+        }
+        drop(tasks);
+        if !grown.is_empty() {
+            self.touch();
+        }
+        grown
     }
 
     pub fn background_started(&self, task_id: &str) {
@@ -1177,7 +1290,15 @@ pub async fn gone_quiet(activity: &Activity, limit: Option<Duration>) -> Duratio
     loop {
         // Re-read each time round: a sub-agent or a background task opening or ending moves the
         // deadline both ways.
-        let allowed = if activity.waiting_on_tasks() { limit * SUBAGENT_IDLE_FACTOR } else { limit };
+        let allowed = match activity.wait_override().filter(|_| activity.waiting_on_tasks()) {
+            Some(BackgroundWait::AsLongAsItTakes) => {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                continue;
+            }
+            Some(BackgroundWait::For(time)) => time,
+            None if activity.waiting_on_tasks() => limit * SUBAGENT_IDLE_FACTOR,
+            None => limit,
+        };
         match idle_remaining(allowed, activity.quiet_for()) {
             None => return allowed,
             // Capped, so a sub-agent that ends while this sleeps toward its longer deadline is
@@ -1185,6 +1306,104 @@ pub async fn gone_quiet(activity: &Activity, limit: Option<Duration>) -> Duratio
             Some(left) => tokio::time::sleep(left.min(Duration::from_secs(30))).await,
         }
     }
+}
+
+/// How often a run's background output is looked at.
+const BACKGROUND_TICK: Duration = Duration::from_secs(2);
+const TAIL_BYTES: u64 = 8 * 1024;
+const TAIL_LINES: usize = 60;
+
+/// The last lines of a task's output as a person would read them: no escape codes, and a progress
+/// bar that rewrites its line shown once, as it stands.
+fn output_tail(path: &std::path::Path, size: u64) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    let from = size.saturating_sub(TAIL_BYTES);
+    file.seek(SeekFrom::Start(from)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(TAIL_BYTES).read_to_end(&mut bytes).ok()?;
+    Some(last_lines(&String::from_utf8_lossy(&bytes), from > 0))
+}
+
+/// `cut`: the text starts in the middle of a line, which is left out.
+fn last_lines(text: &str, cut: bool) -> String {
+    let text = crate::ai::strip_ansi(text);
+    let text = if cut { text.split_once('\n').map_or(text.as_str(), |(_, rest)| rest) } else { text.as_str() };
+    let lines: Vec<&str> = text.lines().map(|line| line.trim_end_matches('\r').rsplit('\r').next().unwrap_or_default().trim_end()).collect();
+    lines[lines.len().saturating_sub(TAIL_LINES)..].join("\n")
+}
+
+/// New output of one background task: its last lines, replacing the ones sent before.
+#[derive(Clone, Serialize)]
+struct AiBackgroundEvent<'a> {
+    run_id: &'a str,
+    task_id: &'a str,
+    tail: &'a str,
+}
+
+/// The wait on background work changed: its limit in seconds (`null`, as long as it takes), and
+/// whether the count started again.
+#[derive(Clone, Serialize)]
+struct AiBackgroundWaitEvent<'a> {
+    run_id: &'a str,
+    limit_secs: Option<u64>,
+    restarted: bool,
+}
+
+fn waiting_runs() -> &'static Mutex<HashMap<String, Activity>> {
+    static WAITING: OnceLock<Mutex<HashMap<String, Activity>>> = OnceLock::new();
+    WAITING.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Follows what a run's background tasks print for as long as this is held, and lets the user
+/// change how long they are waited for.
+pub struct BackgroundWatch {
+    run_id: Option<String>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for BackgroundWatch {
+    fn drop(&mut self) {
+        self.task.abort();
+        if let Some(run_id) = &self.run_id {
+            if let Ok(mut runs) = waiting_runs().lock() {
+                runs.remove(run_id);
+            }
+        }
+    }
+}
+
+pub fn watch_background(activity: &Activity, ctx: Option<RunCtx>) -> BackgroundWatch {
+    let run_id = ctx.as_ref().map(|ctx| ctx.run_id.clone());
+    if let (Some(run_id), Ok(mut runs)) = (&run_id, waiting_runs().lock()) {
+        runs.insert(run_id.clone(), activity.clone());
+    }
+    let activity = activity.clone();
+    let task = tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(BACKGROUND_TICK).await;
+            for (task_id, tail) in activity.read_tasks() {
+                if let Some(ctx) = &ctx {
+                    let _ = ctx.app.emit("ai:background", AiBackgroundEvent { run_id: &ctx.run_id, task_id: &task_id, tail: &tail });
+                }
+            }
+        }
+    });
+    BackgroundWatch { run_id, task }
+}
+
+/// See [`crate::steer::chat_background_wait`].
+pub fn set_background_wait(app: &AppHandle, run_id: &str, minutes: Option<u32>, restart: bool) -> bool {
+    let Some(activity) = waiting_runs().lock().ok().and_then(|runs| runs.get(run_id).cloned()) else { return false };
+    let limit = minutes.map(|minutes| Duration::from_secs(u64::from(minutes.max(1)) * 60));
+    if let Ok(mut wait) = activity.wait.lock() {
+        *wait = Some(limit.map_or(BackgroundWait::AsLongAsItTakes, BackgroundWait::For));
+    }
+    if restart {
+        activity.touch();
+    }
+    let _ = app.emit("ai:background-wait", AiBackgroundWaitEvent { run_id, limit_secs: limit.map(|limit| limit.as_secs()), restarted: restart });
+    true
 }
 
 /// How long Claude Code may wait, after a turn's answer, for the background work that turn left
@@ -1214,6 +1433,43 @@ pub fn idle_error(engine: &str, limit: Duration) -> String {
 pub fn background_stopped_note() -> String {
     let spanish = crate::ai_usage::setting("app_language").is_some_and(|language| language.starts_with("es"));
     background_stopped_message(spanish).to_string()
+}
+
+/// What a chat says when the limit on silence ended its background work: which processes, and the
+/// last thing each one printed.
+pub fn background_limit_note(activity: &Activity, limit: Duration) -> String {
+    let spanish = crate::ai_usage::setting("app_language").is_some_and(|language| language.starts_with("es"));
+    let open = activity.background.lock().map(|open| open.clone()).unwrap_or_default();
+    let tasks = activity.tasks.lock();
+    let stopped: Vec<(&str, &str)> = tasks
+        .as_ref()
+        .map(|tasks| tasks.iter().filter(|task| open.contains(&task.id)).map(|task| (task.label.as_str(), task.last_line.as_str())).collect())
+        .unwrap_or_default();
+    background_limit_message(&stopped, limit, spanish)
+}
+
+/// One line per process, its name in backquotes: `lib/followUps.ts` reads the names back.
+fn background_limit_message(stopped: &[(&str, &str)], limit: Duration, spanish: bool) -> String {
+    let minutes = (limit.as_secs() / 60).max(1);
+    let time = if minutes % 60 == 0 { format!("{} h", minutes / 60) } else { format!("{minutes} min") };
+    let quote = |text: &str| text.replace('`', "'");
+    let mut out = match (spanish, stopped.len()) {
+        (true, 1) => format!("Se detuvo porque no dio novedades en {time}:"),
+        (true, _) => format!("Se detuvo lo que seguía en segundo plano, porque no dio novedades en {time}:"),
+        (false, 1) => format!("Stopped because it gave no news for {time}:"),
+        (false, _) => format!("What was still running in the background was stopped, because it gave no news for {time}:"),
+    };
+    if stopped.is_empty() {
+        out.truncate(out.len() - 1);
+        out.push('.');
+    }
+    for (label, last) in stopped {
+        out.push_str(&format!("\n- `{}`", quote(label)));
+        if !last.is_empty() {
+            out.push_str(&format!(" — {} `{}`", if spanish { "última línea:" } else { "last line:" }, quote(last)));
+        }
+    }
+    out
 }
 
 fn background_stopped_message(spanish: bool) -> &'static str {
@@ -1311,6 +1567,51 @@ mod tests {
         assert_eq!(groups_below(table, 100, 50), vec![200]);
         assert!(groups_below(table, 400, 50).is_empty(), "a run with no children has no strays");
         assert!(groups_below("garbage\n\n", 100, 50).is_empty());
+    }
+
+    /// Output is a sign of life, read as a person would see it — and only from the task's own file.
+    #[test]
+    fn a_tasks_output_is_read_as_it_grows() {
+        let dir = std::env::temp_dir().join(format!("cf-bg-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("b1.output");
+        std::fs::write(&file, "\u{1b}[32mcompila\u{1b}[0m\n10%\r55%\n").unwrap();
+        let activity = Activity::new();
+        activity.task_named("b1", "pnpm test");
+        activity.task_output("b1", dir.join("otro.txt").to_str().unwrap());
+        assert!(activity.read_tasks().is_empty(), "a file that is not the task's is never opened");
+        activity.task_output("b1", file.to_str().unwrap());
+        assert_eq!(activity.read_tasks(), vec![("b1".to_string(), "compila\n55%".to_string())]);
+        assert!(activity.read_tasks().is_empty(), "nothing new");
+        std::fs::write(&file, format!("{}\nfin\n", "x".repeat(TAIL_BYTES as usize * 2))).unwrap();
+        assert_eq!(activity.read_tasks()[0].1, "fin", "only the tail, from a whole line on");
+        activity.background_started("b1");
+        assert!(background_limit_note(&activity, Duration::from_secs(3600)).contains("`pnpm test`"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_limit_note_names_what_it_stopped() {
+        assert_eq!(
+            background_limit_message(&[("pnpm test", "suite `a` ok"), ("build", "")], Duration::from_secs(5400), true),
+            "Se detuvo lo que seguía en segundo plano, porque no dio novedades en 90 min:\n- `pnpm test` — última línea: `suite 'a' ok`\n- `build`"
+        );
+        assert_eq!(background_limit_message(&[], Duration::from_secs(3600), false), "What was still running in the background was stopped, because it gave no news for 1 h.");
+    }
+
+    /// The user's own wait replaces the setting's, both ways, and only while something is awaited.
+    #[tokio::test]
+    async fn the_users_wait_replaces_the_limit() {
+        let limit = Some(Duration::from_millis(20));
+        let within = |ms: u64| Duration::from_millis(ms);
+        let activity = Activity::new();
+        activity.background_started("b1");
+        *activity.wait.lock().unwrap() = Some(BackgroundWait::AsLongAsItTakes);
+        assert!(tokio::time::timeout(within(200), gone_quiet(&activity, limit)).await.is_err(), "it waits as long as it takes");
+        *activity.wait.lock().unwrap() = Some(BackgroundWait::For(within(90)));
+        assert_eq!(tokio::time::timeout(within(3000), gone_quiet(&activity, limit)).await.unwrap(), within(90));
+        activity.background_ended("b1");
+        assert_eq!(tokio::time::timeout(within(3000), gone_quiet(&activity, limit)).await.unwrap(), within(20), "nothing awaited: the setting rules");
     }
 
     #[test]

@@ -379,6 +379,15 @@ export const onAiDone = (handler: (event: { run_id: string }) => void) =>
 export const onAiCompacting = (handler: (event: { run_id: string; active: boolean }) => void) =>
   listen<{ run_id: string; active: boolean }>("ai:compacting", (e) => handler(e.payload));
 
+/** New output of a process a chat's turn left in the background: its last lines. */
+export const onAiBackground = (handler: (event: { run_id: string; task_id: string; tail: string }) => void) =>
+  listen<{ run_id: string; task_id: string; tail: string }>("ai:background", (e) => handler(e.payload));
+
+/** The wait on those processes changed: its limit in seconds (`null`, as long as it takes), and
+ *  whether the count started again. */
+export const onAiBackgroundWait = (handler: (event: { run_id: string; limit_secs: number | null; restarted: boolean }) => void) =>
+  listen<{ run_id: string; limit_secs: number | null; restarted: boolean }>("ai:background-wait", (e) => handler(e.payload));
+
 /** A chat turn that takes messages while it runs (`steer.rs`): it opened its mailbox, read one
  *  (`absorbed`, with its queue id and text), or stopped listening. */
 export interface AiSteerEvent {

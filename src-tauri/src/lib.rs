@@ -79,6 +79,8 @@ mod meetings;
 mod speech;
 mod voice_fit;
 mod flows;
+mod beside;
+mod follow_ups;
 mod external_editor;
 mod fsops;
 mod explorer_bridge;
@@ -2029,6 +2031,8 @@ sharded_invoke_handler! {
         commands::claude_cmd::repo_chat_pause_clear,
         commands::claude_cmd::repo_chat_pauses_due,
         steer::chat_steer,
+        steer::chat_background_stop,
+        steer::chat_background_wait,
         steer::chat_unsteer,
         commands::claude_cmd::cancel_ai_run,
         commands::claude_cmd::pause_ai_run,

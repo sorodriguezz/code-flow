@@ -848,6 +848,18 @@ pub struct AiUsage {
 }
 
 impl AiUsage {
+    /// Adds what another part of the same turn spent.
+    pub fn add(&mut self, other: &AiUsage) {
+        self.input_tokens += other.input_tokens;
+        self.output_tokens += other.output_tokens;
+        self.cache_read_tokens += other.cache_read_tokens;
+        self.cache_write_tokens += other.cache_write_tokens;
+        self.cost_usd = match (self.cost_usd, other.cost_usd) {
+            (Some(a), Some(b)) => Some(a + b),
+            (a, b) => a.or(b),
+        };
+    }
+
     /// Whether there is anything here worth recording. An all-zero report from an engine that
     /// answered is a row that would only dilute the meter.
     pub fn is_empty(&self) -> bool {
@@ -2998,6 +3010,10 @@ struct ReplyJoin {
     streamed: bool,
     /// The next text chunk opens a new paragraph.
     break_next: bool,
+    /// The break is between two answers, not two paragraphs of one.
+    next_answer: bool,
+    /// What goes between a chat's answers while its background work runs.
+    follow: crate::follow_ups::FollowUps,
 }
 
 /// How `content_block_start` names a text block, as the CLI prints it (no spaces, `claude 2.1.266`).
@@ -3035,6 +3051,11 @@ fn emit_pumped(
     if !text.contains(STREAM_EVENT_TAG) {
         if text.contains(r#""type":"result""#) {
             join.break_next = true;
+            join.next_answer = true;
+        }
+        let between = join.follow.see(&text);
+        if !between.is_empty() && join.streamed {
+            ai_runs::emit_delta(ctx, &deltas.sink.conversation_id, &deltas.sink.message_id, AiDeltaKind::Text.as_str(), &between);
         }
         ai_runs::emit_line(ctx, stream, &strip_ansi(&text));
         return;
@@ -3054,9 +3075,11 @@ fn emit_pumped(
     for mut delta in parsed {
         if delta.kind == AiDeltaKind::Text {
             if join.break_next && join.streamed {
-                delta.text.insert_str(0, "\n\n");
+                let joint = if join.next_answer { join.follow.join() } else { "\n\n".to_string() };
+                delta.text.insert_str(0, &joint);
             }
             join.break_next = false;
+            join.next_answer = false;
             join.streamed = join.streamed || !delta.text.trim().is_empty();
         }
         ai_runs::emit_delta(
@@ -3144,10 +3167,19 @@ fn track_subagent(line: &[u8], activity: &ai_runs::Activity) {
         && !has(b"\"task_notification\"")
         && !has(b"\"task_updated\"")
         && !has(b"\"background_tasks_changed\"")
+        && !has(b"\"backgroundOutputPath\"")
     {
         return;
     }
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(line.trim_ascii()) else { return };
+    // Where a background shell writes, said with the call that started it.
+    if let Some(result) = value.get("tool_use_result").filter(|_| value.get("type").and_then(serde_json::Value::as_str) == Some("user")) {
+        let field = |key: &str| result.get(key).and_then(serde_json::Value::as_str);
+        if let (Some(task), Some(path)) = (field("backgroundTaskId"), field("backgroundOutputPath")) {
+            activity.task_output(task, path);
+        }
+        return;
+    }
     if value.get("type").and_then(serde_json::Value::as_str) != Some("system") {
         return;
     }
@@ -3172,6 +3204,7 @@ fn track_subagent(line: &[u8], activity: &ai_runs::Activity) {
             }
             if value.get("is_backgrounded").and_then(serde_json::Value::as_bool) == Some(true) {
                 activity.background_started(task);
+                activity.task_named(task, value.get("description").and_then(serde_json::Value::as_str).unwrap_or_default());
             }
         }
         Some("task_notification") if terminal(value.get("status").and_then(serde_json::Value::as_str)) => ended(),
@@ -3702,8 +3735,11 @@ async fn spawn_once(
         // How long the CLI waits, after answering, for the background work the turn left running —
         // tied to this run's watchdog rather than the CLI's own ten minutes, after which it dropped
         // that work and the report it had promised. A value the user set themselves wins.
+        // A turn that takes messages has no ceiling of the CLI's: its wait can be extended while it
+        // runs (`ai_runs::set_background_wait`), and the CLI reads this only once.
         if std::env::var_os(BACKGROUND_WAIT_VAR).is_none() {
-            cmd.env(BACKGROUND_WAIT_VAR, ai_runs::background_wait_ceiling(run_idle_limit(engine)).to_string());
+            let ceiling = if inv.steer { 0 } else { ai_runs::background_wait_ceiling(run_idle_limit(engine)) };
+            cmd.env(BACKGROUND_WAIT_VAR, ceiling.to_string());
         }
     } else {
         keep_claude_from_updating(&mut cmd, &program);
@@ -3739,6 +3775,7 @@ async fn spawn_once(
     };
     let activity = ai_runs::Activity::new();
     let driver_activity = activity.clone();
+    let _background = steering.is_some().then(|| ai_runs::watch_background(&activity, ctx.clone()));
     let writer = tokio::spawn(async move {
         if let Some(mut stdin) = stdin_handle.take() {
             let _ = stdin.write_all(stdin_content.as_bytes()).await;
@@ -3824,7 +3861,13 @@ async fn spawn_once(
             // start on work that was cut short.
             if inv.stream_deltas.is_some() && engine.id() == "claude" && crate::claude::answered(&stdout_text) {
                 if let Ok(mut run) = without_reasoning(engine.interpret(true, "stopped", &stdout_text, &stderr_text)) {
-                    run.text = format!("{}\n\n{}", run.text.trim_end(), ai_runs::background_stopped_note());
+                    let steered = inv.steer;
+                    let (mark, note) = match &stopped {
+                        Stopped::WentQuiet(limit) if steered => (crate::follow_ups::LIMIT_MARK, ai_runs::background_limit_note(&activity, *limit)),
+                        _ => (crate::follow_ups::STOPPED_MARK, ai_runs::background_stopped_note()),
+                    };
+                    let joint = if steered { crate::follow_ups::apart(mark) } else { "\n\n".to_string() };
+                    run.text = format!("{}{joint}{note}", run.text.trim_end());
                     return Ok(run);
                 }
             }
@@ -10275,6 +10318,66 @@ mod steer_live {
         assert!(offered, "the turn opened its mailbox");
         assert_eq!(absorbed.len(), 1, "the model read the message in the turn");
         assert!(run.text.to_uppercase().contains("PINEAPPLE"), "and acted on it: {}", run.text);
+    }
+
+    /// A command left running, a question asked meanwhile, and the report when it ends — or, with
+    /// `stop`, that one command stopped. One engine per process (`CODEFLOW_STEER_LIVE_ONLY`).
+    async fn beside_turn(engine: &dyn AiEngine, binary: &str, model: &str, dir: &str, stop: bool) {
+        let run_id = format!("beside-live-{}", engine.id());
+        std::env::set_var("CODEFLOW_STEER_LIVE", &run_id);
+        std::fs::write(format!("{dir}/slow.sh"), "for i in $(seq 1 30); do echo tick $i; sleep 1; done; exit 3\n").unwrap();
+        let ask = "Run the shell command `bash slow.sh` in the BACKGROUND with your shell tool's own background support (no nohup, no &), do not wait for it nor poll it. As soon as it is started, end your turn answering only LAUNCHED. When it ends and you are told, say its exit code.";
+        let mut inv = AiInvocation::new(ask, "");
+        inv.model = model;
+        inv.cwd = Some(dir);
+        inv.auto_approve_edits = true;
+        inv.task = task::CHAT;
+        inv.stream_deltas = Some(DeltaSink { conversation_id: "c".into(), message_id: "m".into() });
+        let beside = tokio::spawn({
+            let run_id = run_id.clone();
+            async move {
+                let task = loop {
+                    if let Some(task) = crate::beside::FOLLOWED.lock().unwrap().last().cloned() {
+                        break task;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                };
+                tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+                if stop {
+                    assert!(crate::steer::chat_background_stop(run_id, task));
+                } else {
+                    assert!(crate::steer::send(&run_id, crate::steer::Steer::new("s1", "What is 2+2? Answer only the number.")));
+                }
+            }
+        });
+        let started = std::time::Instant::now();
+        let outcome = run(engine, binary, inv).await;
+        beside.abort();
+        let read = crate::steer::take_absorbed(&run_id).len();
+        eprintln!("[{} stop={stop}] {:.1}s read={read} {outcome:?}", engine.id(), started.elapsed().as_secs_f32());
+        let text = outcome.expect("the turn answered").text;
+        assert!(text.split("<!--").next().unwrap().contains("LAUNCHED"), "{text}");
+        if stop {
+            assert!(text.contains("cf:task stopped") && started.elapsed().as_secs() < 60, "{text}");
+        } else {
+            assert_eq!(read, 1);
+            let at = |what: &str| text.find(what).unwrap_or_else(|| panic!("{what} in {text}"));
+            assert!(at("cf:user") < at("cf:task failed"), "{text}");
+            assert!(text[at("cf:task failed")..].split_once("-->").unwrap().1.contains('3'), "it reported: {text}");
+        }
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn beside_live() {
+        let (Ok(dir), Ok(only)) = (std::env::var("CODEFLOW_STEER_LIVE_DIR"), std::env::var("CODEFLOW_STEER_LIVE_ONLY")) else { return };
+        let stop = std::env::var("CODEFLOW_STEER_LIVE_STOP").is_ok();
+        match only.as_str() {
+            "codex" => beside_turn(&crate::codex::CodexEngine, "codex", "", &dir, stop).await,
+            "gemini" => beside_turn(&crate::gemini::GeminiEngine, "agy", "", &dir, stop).await,
+            "opencode" => beside_turn(&crate::opencode::OpenCodeEngine, "opencode", "opencode-go/glm-5.3-flash", &dir, stop).await,
+            _ => {}
+        }
     }
 
     #[tokio::test]

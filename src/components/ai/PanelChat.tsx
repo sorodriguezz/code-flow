@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChatModeBadge } from "../chat/ChatModeChip";
 import { chatModeOf, nextChatMode } from "../../lib/chatMode";
 import { flattenSteers } from "../../lib/chatSteer";
@@ -36,7 +36,8 @@ import { usePreferencesStore } from "../../state/preferencesStore";
 import { useConversationStore } from "../../state/conversationStore";
 import { exportMenuItems, exportRepoConversation } from "../chat/exportChat";
 import { ContextMenu } from "../common/ContextMenu";
-import { AiRunLog } from "./AiRunLog";
+import { LiveTurn } from "../chat/LiveTurn";
+import { laterMessages } from "../../lib/followUps";
 import { ComposerControls } from "./ComposerControls";
 import { PanelComposer, type ComposerOps } from "./PanelComposer";
 import { JumpToLatest, useChatScroll } from "./useChatScroll";
@@ -47,7 +48,7 @@ import { DEFAULT_CHAT_PERMISSIONS } from "../../lib/chatPermissions";
 import { useEffortSupported } from "../../lib/useEffortSupport";
 import { EMPTY_CHAT, engineFor, loadConversationPrefs, useChatStore, type ChatEngine } from "../../state/chatStore";
 import { EMPTY_CONVERSATIONS, useChatHistoryStore } from "../../state/activityStore";
-import { useAiRunStore } from "../../state/aiRunStore";
+import { useAiRunStore, useRunSettled } from "../../state/aiRunStore";
 import { useAiPanelStore } from "../../state/aiPanelStore";
 import { useAiProviderStore, useTaskProvider } from "../../state/aiProviderStore";
 import { useAccountName, useAiAccountsStore } from "../../state/aiAccountsStore";
@@ -94,10 +95,6 @@ const NO_FILES: ChatAttachment[] = [];
  *   `chatQueueStore`). Not the repository wait above: that one is a sent turn waiting for a lease,
  *   this is a message not sent yet.
  */
-/** The bubble the answer in flight is drawn into — module-level, because `ChatMessageBubble` is
- *  memoised on its props and a fresh object per render would defeat it on the one component that
- *  re-renders with every chunk. */
-const PENDING_SHELL = { role: "assistant" as const, content: "" };
 
 export function PanelChat({
   tabKey,
@@ -230,6 +227,16 @@ export function PanelChat({
 
   // ── Composer ──────────────────────────────────────────────────────────────────────────────
   const boxRef = useRef<HTMLTextAreaElement>(null);
+  /** A button in the transcript writes the next message; sending it is the user's. */
+  const onDraft = useCallback((text: string) => {
+    const before = (useAiPanelStore.getState().drafts[tabKey] ?? "").trimEnd();
+    useAiPanelStore.getState().setDraft(tabKey, before ? `${before}\n\n${text}` : text);
+    requestAnimationFrame(() => boxRef.current?.focus());
+  }, [tabKey, boxRef]);
+  const settled = useRunSettled(session.runId);
+  const busy = session.sending && !settled;
+  /** How many of the running turn's messages it answered on their own. */
+  const liveLater = session.sending ? laterMessages(session.streamText) : 0;
   /** Plan mode: each turn runs read-only and answers with a plan (see `ai::PLAN_MODE_NOTE`). */
   const planMode = useChatStore((s) => s.planByConversation[conversationId] ?? false);
   const guideMode = useChatStore((s) => s.guideByConversation[conversationId] ?? false);
@@ -453,11 +460,12 @@ export function PanelChat({
           onBranch: canAct && session.persisted && !message.isCancelled && at ? () => void handlers.current.branchAt(at) : undefined,
           onAnswer: index === answerable && canAct ? (text: string) => handlers.current.answerQuestion(text) : undefined,
           answeredWith: replyAfter(session.messages, index),
+          onDraft: index === session.messages.length - 1 ? onDraft : undefined,
         };
       });
     },
     // `toBottom` only touches refs and setters.
-    [session.messages, session.sending, session.persisted, projectId, conversationId, tabKey],
+    [session.messages, session.sending, session.persisted, projectId, conversationId, tabKey, onDraft],
   );
 
   // What each answer changed, as the turn-changes card takes it: built once per transcript, so the
@@ -503,12 +511,12 @@ export function PanelChat({
   // Announced politely to a screen reader: that a reply is coming and that it is in — never the
   // streamed text itself, which would be read out token by token.
   const [liveStatus, setLiveStatus] = useState("");
-  const announced = useRef(session.sending);
+  const announced = useRef(busy);
   useEffect(() => {
-    if (announced.current === session.sending) return;
-    announced.current = session.sending;
-    setLiveStatus(session.sending ? t("assistant.liveResponding") : t("assistant.liveReady"));
-  }, [session.sending, t]);
+    if (announced.current === busy) return;
+    announced.current = busy;
+    setLiveStatus(busy ? t("assistant.liveResponding") : t("assistant.liveReady"));
+  }, [busy, t]);
   const wasSending = useRef(session.sending);
   useEffect(() => {
     if (wasSending.current && !session.sending && meterModel) useConversationStore.getState().ensureContextWindow(meterModel, true);
@@ -588,7 +596,8 @@ export function PanelChat({
         runAppCommand("export");
       },
       "chat.stop": (event) => {
-        if (!mine(event) || !session.sending || !escapeIsFree(event)) return false;
+        // A turn that already answered is not stopped by a key: its processes have their own buttons.
+        if (!mine(event) || !busy || !escapeIsFree(event)) return false;
         composerOps.stop();
       },
     },
@@ -751,6 +760,8 @@ export function PanelChat({
                   context={message.role === "assistant" ? message.context : undefined}
                   turnChanges={turnParts[i]}
                   turnProjectId={projectId}
+                  question={message.role === "assistant" ? session.messages[i - 1]?.content : undefined}
+                  answeredLater={message.role === "user" ? (i === session.messages.length - 1 ? liveLater : laterMessages(session.messages[i + 1]?.content)) : 0}
                   emptyText={
                     message.role === "assistant" && isCompactCommand(session.messages[i - 1])
                       ? t("chat.compactedReply")
@@ -783,23 +794,23 @@ export function PanelChat({
           {session.sending && session.runId && !queued && (
             <>
               {/* The composer carries Stop; the card says what the engine is doing. */}
-              <AiRunLog
+              <LiveTurn
                 runId={session.runId}
-                running
                 startedAt={session.runStartedAt}
-                answering={!!session.streamText}
-                showStop={false}
+                text={session.streamText}
+                question={session.messages[session.messages.length - 1]?.content}
                 onRetry={() => useChatStore.getState().retryTurn(conversationId)}
-              >
-                {session.streamText && <ChatMessageBubble message={PENDING_SHELL} streamText={session.streamText} />}
-              </AiRunLog>
+                onDraft={onDraft}
+                codeTarget={project ? codeTarget : undefined}
+                provider={provider}
+              />
             </>
           )}
         </div>
       </div>
 
       <div className="relative shrink-0 border-t border-[var(--cf-border)] px-2.5 pb-2.5 pt-2">
-        <JumpToLatest show={showJump} newBelow={newBelow} working={session.sending} onJump={() => toBottom(true)} />
+        <JumpToLatest show={showJump} newBelow={newBelow} working={busy} onJump={() => toBottom(true)} />
         {textMenu.menu}
         {/* Not a wait any more: the repository is shared (see `ai_locks`). Said so the user knows
             two agents are in the same checkout — each is told about the other in its prompt. */}
@@ -863,6 +874,8 @@ export function PanelChat({
               model={model}
               account={account ?? null}
               sending={session.sending}
+              runId={session.runId}
+              onRestartTurn={() => useChatStore.getState().retryTurn(conversationId)}
               cancelling={cancelling}
               planMode={planMode}
               guideMode={guideMode}

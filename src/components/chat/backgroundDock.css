@@ -1,0 +1,86 @@
+/* The tray of background processes over a chat's composer (`BackgroundDock`). */
+.cf-bgdock {
+  margin-bottom: 6px;
+  overflow: hidden;
+  border: 1px solid var(--cf-border);
+  border-radius: 12px;
+  background: var(--cf-surface-raised);
+  transition: border-color 0.3s;
+}
+.cf-bgdock[data-last] {
+  border-color: color-mix(in oklab, var(--cf-warning) 60%, var(--cf-border));
+}
+.cf-bgdock-last {
+  border-top: 1px solid color-mix(in oklab, var(--cf-warning) 25%, var(--cf-border));
+  background: color-mix(in oklab, var(--cf-warning) 8%, var(--cf-surface-raised));
+}
+
+.cf-bgdock-fold {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.22s ease;
+}
+.cf-bgdock-fold[data-open] {
+  grid-template-rows: 1fr;
+}
+.cf-bgdock-fold > div {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* One dash per process: moving while it runs, then the colour of how it ended. */
+.cf-bgdock-pips {
+  display: inline-flex;
+  flex: none;
+  gap: 3px;
+}
+.cf-bgdock-pips i {
+  height: 4px;
+  width: 13px;
+  border-radius: 2px;
+  background: var(--cf-border-strong, var(--cf-border));
+}
+.cf-bgdock-pips i[data-status="ok"] {
+  background: color-mix(in oklab, var(--cf-success) 60%, var(--cf-surface));
+}
+.cf-bgdock-pips i[data-status="failed"] {
+  background: var(--cf-danger);
+}
+.cf-bgdock-pips i[data-status="running"] {
+  background: linear-gradient(
+      90deg,
+      color-mix(in oklab, var(--cf-accent) 25%, var(--cf-surface)) 30%,
+      var(--cf-accent) 50%,
+      color-mix(in oklab, var(--cf-accent) 25%, var(--cf-surface)) 70%
+    )
+    0 / 300% 100%;
+  animation: cf-bgdock-run 1.8s linear infinite;
+}
+@keyframes cf-bgdock-run {
+  from { background-position: 100% 0; }
+  to { background-position: 0 0; }
+}
+
+/* What is left of the wait: a small ring at ease, a counted one at the last call. */
+.cf-bgdock-ring {
+  height: 12px;
+  width: 12px;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, var(--cf-surface-raised) 52%, transparent 56%), conic-gradient(var(--cf-text-muted) var(--share), var(--cf-border) 0);
+}
+.cf-bgdock-count {
+  display: grid;
+  height: 42px;
+  width: 42px;
+  flex: none;
+  place-items: center;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, var(--cf-surface-raised) 83%, transparent 86%), conic-gradient(var(--cf-warning) var(--share), var(--cf-border) 0);
+  font: 600 11px var(--cf-font-mono, ui-monospace, monospace);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cf-bgdock-fold { transition: none; }
+  .cf-bgdock-pips i[data-status="running"] { animation: none; background: var(--cf-accent); }
+}

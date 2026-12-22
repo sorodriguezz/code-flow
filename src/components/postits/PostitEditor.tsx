@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
+import { Bold, Code, Heading, Italic, List, ListOrdered, ListTodo, Strikethrough, type LucideIcon } from "lucide-react";
 import { useT } from "../../state/languageStore";
 import { isMac } from "../../lib/platform";
-import { toHtml, toMarkdown } from "../../lib/postitMarkdown";
+import { codeHtml, codeText, plainLines, toHtml, toMarkdown } from "../../lib/postitMarkdown";
 
 /**
  * A pósit's text with formatting (user, 2026-12-16): bold, italic, struck, a title, lists, tasks
@@ -24,7 +25,7 @@ function blockAt(root: HTMLElement): HTMLElement | null {
   let node: Node | null = sel?.anchorNode ?? null;
   if (!node || !root.contains(node)) return null;
   while (node && node !== root) {
-    if (node instanceof HTMLElement && /^(DIV|P|H[1-6]|LI)$/.test(node.nodeName)) return node;
+    if (node instanceof HTMLElement && /^(DIV|P|H[1-6]|LI|PRE)$/.test(node.nodeName)) return node;
     node = node.parentNode;
   }
   return null;
@@ -45,6 +46,98 @@ function inside(root: HTMLElement, name: string): HTMLElement | null {
     node = node.parentNode;
   }
   return null;
+}
+
+const isLine = (node: Node) => node instanceof HTMLElement && /^(DIV|P|H[1-6]|UL|OL|PRE|BLOCKQUOTE)$/.test(node.nodeName);
+
+/** The whole lines a selection touches, as the editor's own children — the caret's one when nothing
+ *  is selected. Words straight under the editor (the browser's first line) go together. */
+function linesOf(root: HTMLElement, range: Range): ChildNode[] {
+  const all = Array.from(root.childNodes);
+  let picked = all.filter((node) => range.intersectsNode(node));
+  // A selection that ends at the very start of a line (a triple click) does not take that line.
+  const last = picked[picked.length - 1];
+  if (picked.length > 1 && isLine(last)) {
+    const lead = document.createRange();
+    lead.setStart(last, 0);
+    lead.setEnd(range.endContainer, range.endOffset);
+    if (last.contains(range.endContainer) && lead.toString() === "") picked = picked.slice(0, -1);
+  }
+  if (picked.length === 0) return [];
+  let from = all.indexOf(picked[0]);
+  let to = all.indexOf(picked[picked.length - 1]);
+  while (from > 0 && !isLine(all[from]) && !isLine(all[from - 1]) && all[from - 1].nodeName !== "BR") from -= 1;
+  while (to < all.length - 1 && !isLine(all[to]) && all[to].nodeName !== "BR" && !isLine(all[to + 1])) to += 1;
+  return all.slice(from, to + 1);
+}
+
+function caretAt(node: Node, offset: number) {
+  const range = document.createRange();
+  range.setStart(node, offset);
+  range.collapse(true);
+  const sel = window.getSelection();
+  sel?.removeAllRanges();
+  sel?.addRange(range);
+}
+
+/** Whole lines into one block of code, their breaks and indentation as they were. */
+function toCodeBlock(lines: ChildNode[], code: string) {
+  const holder = document.createElement("div");
+  holder.innerHTML = codeHtml(code);
+  const pre = holder.firstChild as HTMLElement;
+  lines[0].before(pre);
+  lines.forEach((node) => node.remove());
+  const text = pre.firstChild;
+  if (text) caretAt(text, code.length);
+}
+
+/** A block of code back into lines of the note. */
+function fromCodeBlock(pre: HTMLElement) {
+  const made = codeText(pre)
+    .split("\n")
+    .map((line) => {
+      const div = document.createElement("div");
+      if (line) div.textContent = line;
+      else div.append(document.createElement("br"));
+      return div;
+    });
+  pre.replaceWith(...made);
+  caretAt(made[made.length - 1], made[made.length - 1].childNodes.length);
+}
+
+/** Types `text` into a block of code as it is: left to the browser, a new line would split it. */
+function typeInCode(pre: HTMLElement, text: string) {
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0) return;
+  const range = sel.getRangeAt(0);
+  range.deleteContents();
+  const rest = document.createRange();
+  rest.selectNodeContents(pre);
+  rest.setStart(range.endContainer, range.endOffset);
+  // A new line at the very end is only drawn when something follows it.
+  const tail = text.endsWith("\n") && rest.toString() === "" ? "\n" : "";
+  const node = document.createTextNode(text + tail);
+  range.insertNode(node);
+  caretAt(node, text.length);
+}
+
+/** Enter on the empty last line of a block of code leaves it, for a line under it. */
+function leaveCode(pre: HTMLElement): boolean {
+  const sel = window.getSelection();
+  if (!sel?.isCollapsed || !sel.anchorNode) return false;
+  const before = document.createRange();
+  before.selectNodeContents(pre);
+  before.setEnd(sel.anchorNode, sel.anchorOffset);
+  const after = document.createRange();
+  after.selectNodeContents(pre);
+  after.setStart(sel.anchorNode, sel.anchorOffset);
+  if (!before.toString().endsWith("\n") || after.toString().replace("\n", "") !== "") return false;
+  pre.textContent = before.toString().slice(0, -1) || "\n";
+  const div = document.createElement("div");
+  div.append(document.createElement("br"));
+  pre.after(div);
+  caretAt(div, 0);
+  return true;
 }
 
 export function PostitEditor({
@@ -94,7 +187,7 @@ export function PostitEditor({
       bullet: list?.nodeName === "UL" && !list.hasAttribute("data-tasks"),
       number: list?.nodeName === "OL",
       task: !!list?.hasAttribute("data-tasks"),
-      code: !!inside(el, "CODE"),
+      code: !!inside(el, "CODE") || !!inside(el, "PRE"),
     });
   };
 
@@ -130,6 +223,8 @@ export function PostitEditor({
     el.focus();
     document.execCommand("styleWithCSS", false, "false");
     const list = listAt(el);
+    // Nothing but code goes in a block of code: the other formats would be written into it.
+    if (tool !== "code" && inside(el, "PRE")) return;
     switch (tool) {
       case "bold":
         document.execCommand("bold");
@@ -165,9 +260,30 @@ export function PostitEditor({
           code.replaceWith(...Array.from(code.childNodes));
           break;
         }
+        const block = inside(el, "PRE");
+        if (block) {
+          fromCodeBlock(block);
+          break;
+        }
         const sel = window.getSelection();
-        if (!sel || sel.rangeCount === 0 || sel.isCollapsed) break;
+        if (!sel || sel.rangeCount === 0) break;
         const range = sel.getRangeAt(0);
+        // Several lines, or a line with only the caret in it, make a block that keeps them as they
+        // are; part of a line is a mark in it. They used to be run together into one mark.
+        const lines = linesOf(el, range);
+        const holder = document.createElement("div");
+        holder.append(...lines.map((node) => node.cloneNode(true)));
+        const whole = plainLines(holder);
+        if (sel.isCollapsed || (whole.includes("\n") && (lines.length > 1 || range.toString().includes("\n") || range.cloneContents().querySelector("br, li")))) {
+          if (lines.length > 0) {
+            toCodeBlock(lines, whole);
+          } else {
+            const line = document.createElement("div");
+            el.append(line);
+            toCodeBlock([line], "");
+          }
+          break;
+        }
         const wrap = document.createElement("code");
         wrap.textContent = range.toString();
         range.deleteContents();
@@ -218,7 +334,34 @@ export function PostitEditor({
       run(tool);
       return;
     }
-    if (event.key === " " && !event.metaKey && !event.ctrlKey && !event.altKey && markdownAtLineStart(event)) return;
+    const code = event.key === "Enter" && !event.nativeEvent.isComposing && box.current ? inside(box.current, "PRE") : null;
+    if (code) {
+      event.preventDefault();
+      if (!leaveCode(code)) typeInCode(code, "\n");
+      emit();
+      return;
+    }
+    // Three backquotes and Enter open a block of code, as in any Markdown.
+    if (event.key === "Enter" && box.current && !event.nativeEvent.isComposing) {
+      const sel = window.getSelection();
+      const lines = sel?.isCollapsed && sel.rangeCount > 0 ? linesOf(box.current, sel.getRangeAt(0)) : [];
+      if (lines.length > 0 && !listAt(box.current) && lines.map((node) => node.textContent ?? "").join("").trim() === "```") {
+        event.preventDefault();
+        toCodeBlock(lines, "");
+        emit();
+        return;
+      }
+    }
+    if (event.key === " " && !inside(box.current ?? document.body, "PRE") && !event.metaKey && !event.ctrlKey && !event.altKey && markdownAtLineStart(event)) return;
+    if (event.key === "Tab" && !event.shiftKey && box.current) {
+      const pre = inside(box.current, "PRE");
+      if (pre) {
+        event.preventDefault();
+        typeInCode(pre, "  ");
+        emit();
+        return;
+      }
+    }
     // Tab nests a list item (Shift+Tab takes it out); outside a list it moves on, as it did.
     if (event.key === "Tab" && box.current && listAt(box.current)) {
       event.preventDefault();
@@ -239,15 +382,15 @@ export function PostitEditor({
   };
 
   const keys = (letter: string, shift = false) => (isMac() ? `⌘${shift ? "⇧" : ""}${letter}` : `Ctrl+${shift ? "Shift+" : ""}${letter}`);
-  const tools: { tool: Tool; glyph: string; label: string; className?: string; gap?: boolean }[] = [
-    { tool: "bold", glyph: "B", label: t("postits.fmt.bold", { key: keys("B") }), className: "font-extrabold" },
-    { tool: "italic", glyph: "I", label: t("postits.fmt.italic", { key: keys("I") }), className: "italic font-serif" },
-    { tool: "strike", glyph: "S", label: t("postits.fmt.strike", { key: keys("X", true) }), className: "line-through" },
-    { tool: "title", glyph: "H", label: t("postits.fmt.title", { key: keys("H", true) }), className: "font-bold", gap: true },
-    { tool: "bullet", glyph: "•", label: t("postits.fmt.bullet"), className: "text-[17px]" },
-    { tool: "number", glyph: "1.", label: t("postits.fmt.number"), className: "font-mono text-[11px]" },
-    { tool: "task", glyph: "☐", label: t("postits.fmt.task"), className: "text-[15px]" },
-    { tool: "code", glyph: "`", label: t("postits.fmt.code", { key: keys("E") }), className: "font-mono", gap: true },
+  const tools: { tool: Tool; icon: LucideIcon; label: string; gap?: boolean }[] = [
+    { tool: "bold", icon: Bold, label: t("postits.fmt.bold", { key: keys("B") }) },
+    { tool: "italic", icon: Italic, label: t("postits.fmt.italic", { key: keys("I") }) },
+    { tool: "strike", icon: Strikethrough, label: t("postits.fmt.strike", { key: keys("X", true) }) },
+    { tool: "title", icon: Heading, label: t("postits.fmt.title", { key: keys("H", true) }), gap: true },
+    { tool: "bullet", icon: List, label: t("postits.fmt.bullet") },
+    { tool: "number", icon: ListOrdered, label: t("postits.fmt.number") },
+    { tool: "task", icon: ListTodo, label: t("postits.fmt.task") },
+    { tool: "code", icon: Code, label: t("postits.fmt.code", { key: keys("E") }), gap: true },
   ];
 
   return (
@@ -270,12 +413,19 @@ export function PostitEditor({
         onPaste={(event) => {
           // Plain text only: a paste never brings another page's markup in.
           event.preventDefault();
-          document.execCommand("insertText", false, event.clipboardData.getData("text/plain"));
+          const text = event.clipboardData.getData("text/plain");
+          const pre = box.current ? inside(box.current, "PRE") : null;
+          if (pre) {
+            typeInCode(pre, text.replace(/\r\n?/g, "\n"));
+            emit();
+            return;
+          }
+          document.execCommand("insertText", false, text);
         }}
         onDrop={(event) => event.preventDefault()}
       />
       <div role="toolbar" aria-label={t("postits.fmt.toolbar")} className="cf-postit-bar">
-        {tools.map(({ tool, glyph, label, className, gap }) => (
+        {tools.map(({ tool, icon: Icon, label, gap }) => (
           <span key={tool} className="contents">
             {gap && <span aria-hidden className="cf-postit-bar-gap" />}
             <button
@@ -287,9 +437,9 @@ export function PostitEditor({
               // Keeps the caret and the selection in the text.
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => run(tool)}
-              className={`cf-postit-bar-btn ${className ?? ""}`}
+              className="cf-postit-bar-btn"
             >
-              {glyph}
+              <Icon size={15} strokeWidth={2.1} aria-hidden />
             </button>
           </span>
         ))}

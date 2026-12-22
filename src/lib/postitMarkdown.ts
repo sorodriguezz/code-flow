@@ -7,6 +7,8 @@
  *
  * - blocks: a paragraph, a title (`# `), a list (`- `), a numbered list (`1. `), a task (`- [ ] ` and
  *   `- [x] `), nested two spaces a level;
+ * - a block of code between two lines of three backquotes, its lines and their indentation kept as
+ *   they are — several selected lines become one, where a single piece of a line is a mark;
  * - marks: `**bold**`, `*italic*`, `~~struck~~` and `` `code` ``. A backslash keeps a character as
  *   written.
  *
@@ -37,7 +39,7 @@ export function inlineHtml(source: string): string {
   return text
     .split(/(`[^`]+`)/)
     .map((part) => {
-      if (part.length > 2 && part.startsWith("`") && part.endsWith("`")) {
+      if (/^`[^`]+`$/.test(part)) {
         return `<code>${restore(escapeHtml(part.slice(1, -1)))}</code>`;
       }
       const html = escapeHtml(part)
@@ -72,17 +74,35 @@ function readLine(raw: string): Line {
 const listOpen = (list: "ul" | "ol" | "tasks") => (list === "tasks" ? '<ul data-tasks="">' : `<${list}>`);
 const listClose = (list: "ul" | "ol" | "tasks") => (list === "ol" ? "</ol>" : "</ul>");
 
+/** A line that opens a block of code: its backquotes and the language after them, if any. */
+const FENCE = /^(`{3,})([\w+#.-]*)\s*$/;
+
+/** A block of code, as the editor holds it. The last new line gives the caret a line to stand on
+ *  when the code ends in an empty one; {@link codeText} takes it back out. */
+export const codeHtml = (code: string, lang = "") =>
+  `<pre${lang ? ` data-lang="${escapeHtml(lang)}"` : ""}>${escapeHtml(code)}${code === "" || code.endsWith("\n") ? "\n" : ""}</pre>`;
+
 /** The editor's HTML for a note's text. Empty text gives an empty editor (its placeholder shows). */
 export function toHtml(text: string): string {
   if (!text) return "";
-  const lines = text.replace(/\r\n?/g, "\n").split("\n").map(readLine);
+  const source = text.replace(/\r\n?/g, "\n").split("\n");
   let html = "";
   // The lists open at each depth, innermost last.
   const open: ("ul" | "ol" | "tasks")[] = [];
   const closeTo = (depth: number) => {
     while (open.length > depth) html += `</li>${listClose(open.pop()!)}`;
   };
-  for (const line of lines) {
+  for (let at = 0; at < source.length; at += 1) {
+    const fence = FENCE.exec(source[at]);
+    // Only one that closes is a block: a lone line of backquotes is text.
+    const end = fence ? source.findIndex((raw, i) => i > at && raw.trimEnd() === fence[1]) : -1;
+    if (fence && end !== -1) {
+      closeTo(0);
+      html += codeHtml(source.slice(at + 1, end).join("\n"), fence[2]);
+      at = end;
+      continue;
+    }
+    const line = readLine(source[at]);
     if (line.kind !== "item") {
       closeTo(0);
       html += line.kind === "h" ? `<h3>${inlineHtml(line.text) || "<br>"}</h3>` : `<div>${inlineHtml(line.text) || "<br>"}</div>`;
@@ -198,6 +218,62 @@ function listLines(list: NodeLike, depth: number, out: string[]) {
   }
 }
 
+/** What a block of code says, line by line — however the browser broke its lines. */
+export function codeText(pre: NodeLike): string {
+  const read = (node: NodeLike): string => {
+    if (node.nodeType === TEXT) return (node.textContent ?? "").replace(/\u00a0/g, " ").replace(/\u200b/g, "");
+    if (node.nodeName.toUpperCase() === "BR") return "\n";
+    return kids(node).reduce((out, kid) => {
+      const block = kid.nodeType === ELEMENT && isBlock(kid.nodeName.toUpperCase());
+      return out + (block && out && !out.endsWith("\n") ? "\n" : "") + read(kid);
+    }, "");
+  };
+  return read(pre).replace(/\n$/, "");
+}
+
+/** The lines of some of the note as plain text, for turning them into code: no marks, the lists'
+ *  own dashes and numbers kept, each line where it was. */
+export function plainLines(root: NodeLike): string {
+  const out: string[] = [];
+  let loose = "";
+  let open = false;
+  const flush = () => {
+    if (open) out.push(...loose.replace(/\n$/, "").split("\n"));
+    loose = "";
+    open = false;
+  };
+  const words = (node: NodeLike): string =>
+    node.nodeName.toUpperCase() === "BR" ? "\n" : node.nodeType === TEXT ? (node.textContent ?? "").replace(/\u00a0/g, " ").replace(/\u200b/g, "") : kids(node).map(words).join("");
+  const list = (node: NodeLike, depth: number) => {
+    let n = 0;
+    for (const child of kids(node)) {
+      const name = child.nodeName.toUpperCase();
+      if (name === "UL" || name === "OL") list(child, depth + 1);
+      if (name !== "LI") continue;
+      n += 1;
+      const nested = kids(child).filter((kid) => /^(UL|OL)$/i.test(kid.nodeName));
+      const text = kids(child).filter((kid) => !nested.includes(kid)).map(words).join("").replace(/\n$/, "");
+      out.push(`${"  ".repeat(depth)}${node.nodeName.toUpperCase() === "OL" ? `${n}. ` : "- "}${text}`);
+      nested.forEach((kid) => list(kid, depth + 1));
+    }
+  };
+  for (const node of kids(root)) {
+    const name = node.nodeType === ELEMENT ? node.nodeName.toUpperCase() : "";
+    if (!isBlock(name)) {
+      loose += words(node);
+      open = true;
+      continue;
+    }
+    flush();
+    if (name === "UL" || name === "OL") list(node, 0);
+    else if (name === "PRE") out.push(...codeText(node).split("\n"));
+    else if (kids(node).some((kid) => isBlock(kid.nodeName.toUpperCase()))) out.push(...plainLines(node).split("\n"));
+    else out.push(...words(node).replace(/\n$/, "").split("\n"));
+  }
+  flush();
+  return out.join("\n");
+}
+
 /** The note's text for the editor's DOM. */
 export function toMarkdown(root: NodeLike): string {
   const out: string[] = [];
@@ -216,7 +292,13 @@ export function toMarkdown(root: NodeLike): string {
     }
     flush();
     if (name === "UL" || name === "OL") listLines(node, 0, out);
-    else if (/^H[1-6]$/.test(name)) out.push(`# ${inline(kids(node), true).trim()}`);
+    else if (name === "PRE") {
+      const code = codeText(node);
+      // Longer than any run of backquotes inside, so the code cannot close its own block.
+      const longest = Math.max(2, ...(code.match(/`+/g) ?? []).map((run) => run.length));
+      const fence = "`".repeat(longest + 1);
+      out.push(`${fence}${node.getAttribute?.("data-lang") ?? ""}`, ...code.split("\n"), fence);
+    } else if (/^H[1-6]$/.test(name)) out.push(`# ${inline(kids(node), true).trim()}`);
     else {
       // A block can hold a list of its own (a paste, or the browser's own nesting).
       if (kids(node).some((k) => isBlock(k.nodeName.toUpperCase()))) {

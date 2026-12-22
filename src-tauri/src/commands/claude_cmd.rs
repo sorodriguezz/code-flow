@@ -1329,7 +1329,7 @@ fn panel_replay(conn: &Connection, project_id: &str, conversation_id: &str, repl
                 told.push_str(&format!("\n{}: {}", crate::steer::ADDED_LABEL, clip(added, question_chars)));
             }
             let answer = if !turn.is_error {
-                clip(&turn.answer, answer_chars)
+                clip(&crate::follow_ups::plain(&turn.answer), answer_chars)
             } else if turn.answer.starts_with(ai_runs::CANCELLED_MARKER) {
                 "[turn stopped before it was answered; the request above still stands]".to_string()
             } else {

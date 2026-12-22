@@ -1,3 +1,4 @@
+import { plainReply } from "../../lib/followUps";
 import { isMac } from "../../lib/platform";
 import { isTypingTarget } from "../../lib/keys";
 import { usePreferencesStore } from "../../state/preferencesStore";
@@ -93,7 +94,7 @@ export function escapeIsFree(event: KeyboardEvent): boolean {
 export function copyLastAnswer(messages: readonly { role: string; content: string; isError?: boolean }[]): boolean {
   const last = [...messages].reverse().find((message) => message.role === "assistant" && !message.isError && message.content.trim());
   if (!last) return false;
-  void writeClipboardText(last.content).then(
+  void writeClipboardText(plainReply(last.content)).then(
     () => useToastStore.getState().pushToast(translate("chat.copied"), "success"),
     (error: unknown) => useToastStore.getState().pushToast(String(error)),
   );

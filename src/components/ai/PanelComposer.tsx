@@ -43,6 +43,8 @@ import { cancelQuotaResume, resumeQuotaNow, useQuotaResumeAt } from "../../state
 import { EMPTY_PROMPTS, useSavedPromptsStore } from "../../state/savedPromptsStore";
 import { useToastStore } from "../../state/toastStore";
 import { useTreeDragStore } from "../../state/treeDragStore";
+import { BackgroundDock } from "../chat/BackgroundDock";
+import { useRunSettled } from "../../state/aiRunStore";
 
 /** Roughly eight lines; past it the box scrolls instead of eating the transcript. */
 const MAX_COMPOSER_HEIGHT = 180;
@@ -90,6 +92,10 @@ export interface PanelComposerProps {
   model: string;
   account: string | null;
   sending: boolean;
+  /** The running turn, for the processes it leaves in the background (`BackgroundDock`): once it
+   *  answered and only waits for them, the box sends again. */
+  runId?: string | null;
+  onRestartTurn?: () => void;
   cancelling: boolean;
   planMode: boolean;
   /** Guide mode, read with `planMode` — see `lib/chatMode`. */
@@ -133,7 +139,9 @@ const NO_REPOS: readonly PrefixRepo[] = [];
  * walk the questions already asked. What a turn *is* stays in each chat's store, behind `ops`.
  */
 export function PanelComposer(props: PanelComposerProps) {
-  const { surface, tabKey, conversationId, workspaceId, projectId, boxRef, provider, model, account, sending, cancelling, planMode, persisted, messages, askLabel, staged, editing, queueKey } = props;
+  const { surface, tabKey, conversationId, workspaceId, projectId, boxRef, provider, model, account, cancelling, planMode, persisted, messages, askLabel, staged, editing, queueKey } = props;
+  const settled = useRunSettled(props.runId);
+  const sending = props.sending && !settled;
   const t = useT();
   // The chat's pinned context (`lib/chatPins`): its chips above the box, its dialog behind the «+».
   const [pinsOpen, setPinsOpen] = useState(false);
@@ -191,7 +199,7 @@ export function PanelComposer(props: PanelComposerProps) {
     draft,
     setDraft,
     caret,
-    sending,
+    sending: props.sending,
     cancelling,
     ops,
     onSent: () => onSent.current(),
@@ -394,7 +402,7 @@ export function PanelComposer(props: PanelComposerProps) {
     () => ({
       items: queuedMessages,
       held: queueHeld,
-      busy: sending,
+      busy: props.sending,
       onRemove: (id) => ops.current.discardQueued(id),
       // Back into the box, in front of whatever is there: it was written first. Its skill comes
       // back with it — it was an ingredient of that message, not of the next one typed.
@@ -418,7 +426,7 @@ export function PanelComposer(props: PanelComposerProps) {
       autoResumeAt,
       onCancelAutoResume: () => cancelQuotaResume(queueKey),
     }),
-    [queuedMessages, queueHeld, sending, tabKey, queueKey, autoResumeAt, boxRef],
+    [queuedMessages, queueHeld, props.sending, tabKey, queueKey, autoResumeAt, boxRef],
   );
 
   // ── Saved prompts ─────────────────────────────────────────────────────────────────────────
@@ -620,7 +628,8 @@ export function PanelComposer(props: PanelComposerProps) {
         </p>
       )}
       <QueuedMessages queue={queue} />
-      <HdpTurnBanner conversationId={conversationId} sending={sending} />
+      <HdpTurnBanner conversationId={conversationId} sending={props.sending} />
+      {props.sending && <BackgroundDock runId={props.runId ?? null} onRestart={props.onRestartTurn} />}
       {textMenu.menu}
       {pinsOpen && <PinContextDialog scope={pinScope} onClose={() => setPinsOpen(false)} />}
       <div

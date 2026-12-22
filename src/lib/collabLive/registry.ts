@@ -1,3 +1,4 @@
+import { plainReply } from "../followUps";
 import type { editor as MonacoEditorNS } from "monaco-editor";
 import { bumpLiveTargets, forgetLiveSession, setOpenLive } from "../../state/liveStore";
 import { useWorkspaceChatStore } from "../../state/workspaceChatStore";
@@ -155,9 +156,9 @@ function watchTurns(): void {
       if (!chat || !live) continue;
       const before = relayed.get(chatId) ?? { sending: false, text: "" };
       if (chat.sending && chat.streamText && chat.streamText !== before.text) {
-        live.relayTurn(chat.streamText, chat.provider || null, false);
+        live.relayTurn(plainReply(chat.streamText), chat.provider || null, false);
       } else if (!chat.sending && before.sending && before.text) {
-        live.relayTurn(before.text, chat.provider || null, true);
+        live.relayTurn(plainReply(before.text), chat.provider || null, true);
       }
       relayed.set(chatId, { sending: chat.sending, text: chat.sending ? chat.streamText : "" });
     }

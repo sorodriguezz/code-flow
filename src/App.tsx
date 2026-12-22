@@ -105,6 +105,7 @@ import { confirmAction } from "./state/confirmStore";
 import type { Project } from "./types/domain";
 import { useJobsStore } from "./state/jobsStore";
 import { useAiRunStore } from "./state/aiRunStore";
+import { watchBackgroundLimits } from "./state/backgroundWatch";
 import { useChatHistoryStore } from "./state/activityStore";
 import { useChatStore } from "./state/chatStore";
 import { useGlobalShortcuts } from "./lib/useGlobalShortcuts";
@@ -1195,6 +1196,7 @@ export default function App() {
     // output and the completion event all arrived with nobody attached. That is why a phone-started
     // review showed no working row and left no trace here.
     useAiRunStore.getState().init();
+    const stopBackgroundWatch = watchBackgroundLimits();
 
     // The macOS menu bar's items — ⌘, for settings, Help, "Check for Updates". The menu itself is
     // built in Rust because AppKit resolves its key equivalents before the webview sees them; what
@@ -1356,6 +1358,7 @@ export default function App() {
     });
 
     return () => {
+      stopBackgroundWatch();
       refreshNear.cancel();
       refreshFar.cancel();
       void unlisten.then((f) => f());

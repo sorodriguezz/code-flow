@@ -1,10 +1,11 @@
-import { Fragment, Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChatModeBadge } from "../chat/ChatModeChip";
 import { chatModeOf, nextChatMode } from "../../lib/chatMode";
 import { flattenSteers } from "../../lib/chatSteer";
 import { answerableIndex, replyAfter } from "../../lib/chatQuestions";
 import { AlertCircle, Download, Eraser, History, Link2, Loader2, Play, RotateCcw, Search, Trash2, UsersRound } from "lucide-react";
-import { AiRunLog } from "./AiRunLog";
+import { LiveTurn } from "../chat/LiveTurn";
+import { laterMessages } from "../../lib/followUps";
 import { ComposerControls } from "./ComposerControls";
 import { PanelComposer, type ComposerOps } from "./PanelComposer";
 import { JumpToLatest, useChatScroll } from "./useChatScroll";
@@ -41,7 +42,7 @@ import { turnNotes } from "../../lib/wsChatTurnNotes";
 import { useAiPanelStore } from "../../state/aiPanelStore";
 import { useAiProviderStore, useTaskProvider } from "../../state/aiProviderStore";
 import { useAiAccountsStore } from "../../state/aiAccountsStore";
-import { useAiRunStore } from "../../state/aiRunStore";
+import { useAiRunStore, useRunSettled } from "../../state/aiRunStore";
 import { useChainStore } from "../../state/chainStore";
 import { useChatQueue } from "../../state/chatQueueStore";
 import { confirmAction } from "../../state/confirmStore";
@@ -57,7 +58,6 @@ import { useLiveStore } from "../../state/liveStore";
 import { interleave } from "../../lib/sharedChat";
 import { othersOf, useSharedChatStore } from "../../state/sharedChatStore";
 
-const PENDING_SHELL = { role: "assistant" as const, content: "" };
 const NO_FILES: ChatAttachment[] = [];
 const NO_SWITCHES: Record<string, boolean> = {};
 const NO_PROJECTS: { name: string; local_path: string; id: string }[] = [];
@@ -189,6 +189,16 @@ export function WorkspaceChat({
 
   // ── Composer ───────────────────────────────────────────────────────────────────────────────
   const boxRef = useRef<HTMLTextAreaElement>(null);
+  /** A button in the transcript writes the next message; sending it is the user's. */
+  const onDraft = useCallback((text: string) => {
+    const before = (useAiPanelStore.getState().drafts[tabKey] ?? "").trimEnd();
+    useAiPanelStore.getState().setDraft(tabKey, before ? `${before}\n\n${text}` : text);
+    requestAnimationFrame(() => boxRef.current?.focus());
+  }, [tabKey, boxRef]);
+  const settled = useRunSettled(session.runId);
+  const busy = session.sending && !settled;
+  /** How many of the running turn's messages it answered on their own. */
+  const liveLater = session.sending ? laterMessages(session.streamText) : 0;
   const mention = useMemo(() => ({ repos: projects.map((p) => ({ name: p.name, path: p.local_path })) }), [projects]);
   const cavemanLevels = useWorkspaceChatStore((s) => s.cavemanLevels);
   const [exportMenu, setExportMenu] = useState<{ x: number; y: number } | null>(null);
@@ -430,11 +440,12 @@ export function WorkspaceChat({
           // conversation moved past.
           onAnswer: index === answerable && canAct ? (text: string) => handlers.current.answerQuestion(text) : undefined,
           answeredWith: replyAfter(session.messages, index),
+          onDraft: index === session.messages.length - 1 ? onDraft : undefined,
         };
       });
     },
     // `toBottom` only touches refs and setters.
-    [session.messages, session.sending, conversationId, tabKey],
+    [session.messages, session.sending, conversationId, tabKey, onDraft],
   );
   const lastTurn = session.messages[session.messages.length - 1]?.turn ?? -1;
   /** Resets whose question has not been asked yet: drawn at the end. */
@@ -468,12 +479,12 @@ export function WorkspaceChat({
   // Announced politely to a screen reader, as in the repository chat: that a reply is coming and
   // that it is in — never the streamed text, which would be read out token by token.
   const [liveStatus, setLiveStatus] = useState("");
-  const announced = useRef(session.sending);
+  const announced = useRef(busy);
   useEffect(() => {
-    if (announced.current === session.sending) return;
-    announced.current = session.sending;
-    setLiveStatus(session.sending ? t("assistant.liveResponding") : t("assistant.liveReady"));
-  }, [session.sending, t]);
+    if (announced.current === busy) return;
+    announced.current = busy;
+    setLiveStatus(busy ? t("assistant.liveResponding") : t("assistant.liveReady"));
+  }, [busy, t]);
 
   // This chat's share of the chat keys — the same split as the repository chat's (`PanelChat`).
   const mine = (event: KeyboardEvent) => ownsChatKey(rootRef.current, event);
@@ -491,7 +502,8 @@ export function WorkspaceChat({
         runAppCommand("export", "");
       },
       "chat.stop": (event) => {
-        if (!mine(event) || !session.sending || !escapeIsFree(event)) return false;
+        // A turn that already answered is not stopped by a key: its processes have their own buttons.
+        if (!mine(event) || !busy || !escapeIsFree(event)) return false;
         composerOps.stop();
       },
     },
@@ -644,6 +656,8 @@ export function WorkspaceChat({
                   codeTarget={codeTarget}
                   context={message.role === "assistant" ? message.context : undefined}
                   turnChanges={message.role === "assistant" ? message.changes : undefined}
+                  question={message.role === "assistant" ? session.messages[i - 1]?.content : undefined}
+                  answeredLater={message.role === "user" ? (i === session.messages.length - 1 ? liveLater : laterMessages(session.messages[i + 1]?.content)) : 0}
                 />
                 {message.role === "assistant" && <TurnNotes message={message} />}
                 {message.role === "assistant" &&
@@ -670,22 +684,22 @@ export function WorkspaceChat({
             <ResetLine key={`${reset.reason}-${reset.turn}`} reset={reset} />
           ))}
           {session.sending && session.runId && (
-            <AiRunLog
+            <LiveTurn
               runId={session.runId}
-              running
               startedAt={session.runStartedAt}
-              answering={!!session.streamText}
-              showStop={false}
+              text={session.streamText}
+              question={session.messages[session.messages.length - 1]?.content}
               onRetry={() => useWorkspaceChatStore.getState().retryTurn(conversationId)}
-            >
-              {session.streamText && <ChatMessageBubble message={PENDING_SHELL} streamText={session.streamText} />}
-            </AiRunLog>
+              onDraft={onDraft}
+              codeTarget={codeTarget}
+              provider={provider}
+            />
           )}
         </div>
       </div>
 
       <div className="relative shrink-0 border-t border-[var(--cf-border)] px-2.5 pb-2.5 pt-2">
-        <JumpToLatest show={showJump} newBelow={newBelow} working={session.sending} onJump={() => toBottom(true)} />
+        <JumpToLatest show={showJump} newBelow={newBelow} working={busy} onJump={() => toBottom(true)} />
         {textMenu.menu}
         <PanelComposer
           surface="workspace"
@@ -698,6 +712,8 @@ export function WorkspaceChat({
           model={model}
           account={account ?? null}
           sending={session.sending}
+          runId={session.runId}
+          onRestartTurn={() => useWorkspaceChatStore.getState().retryTurn(conversationId)}
           cancelling={cancelling}
           planMode={session.plan}
           guideMode={session.guide === true}

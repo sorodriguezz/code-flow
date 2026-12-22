@@ -1,3 +1,4 @@
+import { plainReply } from "../../lib/followUps";
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, Loader2, MessageSquarePlus, MessagesSquare, SendHorizontal } from "lucide-react";
 import { t } from "../i18n";
@@ -403,7 +404,7 @@ export function ChatScreen() {
                     : "border-[var(--cf-border)] bg-[var(--cf-surface)] text-[var(--cf-text)]"
                 }`}
               >
-                {entry.answer}
+                {plainReply(entry.answer)}
               </p>
             </div>
             <p className="mt-1 text-2xs text-[var(--cf-text-faint)]">

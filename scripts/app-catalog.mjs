@@ -39,9 +39,11 @@ const INVITATION = /^collab_(?:share|invite|join|join_preview|take_join_link|liv
  *  (`team_call_*`). */
 // `chat_steer`/`chat_unsteer` (`steer.rs`): the composer handing a running turn what the user just
 // wrote. Through `app_call` a model could put words in the user's mouth in a turn in flight.
+// `chat_background_stop`/`chat_background_wait`: the user's own say on the processes a turn left
+// running and how long to wait for them.
 // `lsp_respond` (`lsp_cmd.rs`): the editor answering a language server's own request (an edit it
 // asked to apply). Through `app_call` a model could answer in the editor's name (2026-12-12).
-const SELF = /^(?:agentcli_|flows_bridge_|codi_act_result|codi_register|codi_ui_|mcp_trust|log_frontend_error|codi_confirm$|codi_act$|team_proposal_|team_call_|chat_steer$|chat_unsteer$|window_retire$|lsp_respond$)/;
+const SELF = /^(?:agentcli_|flows_bridge_|codi_act_result|codi_register|codi_ui_|mcp_trust|log_frontend_error|codi_confirm$|codi_act$|team_proposal_|team_call_|chat_steer$|chat_unsteer$|chat_background_(?:stop|wait)$|window_retire$|lsp_respond$)/;
 
 /** The browser's own plumbing (`browser_window.rs`, `preview_server.rs`): the bar reporting its
  *  height, its tabs, the editor reporting what it shows, and `preview_file_url`, which serves **any** folder

@@ -117,9 +117,35 @@ pub(crate) struct SteerDriver {
     /// so a message written now is read at once as a turn of its own — nothing to wait for, and
     /// holding it until the work ends is what left the chat stuck for hours.
     settled: bool,
+    /// A follow-up turn began (`init`) and has not spoken yet.
+    starting: bool,
+}
+
+/// How long a settled run with nothing left in the background may say nothing before its stdin is
+/// closed. When the user stops every task the CLI has nothing to report, so no `result` ever comes
+/// and the process would idle forever (2.1.355). A task that ends by itself is followed by a report
+/// within an instant; closing on one that is about to speak loses nothing — it still speaks.
+const SETTLED_GRACE: std::time::Duration = std::time::Duration::from_secs(4);
+/// The same once a follow-up turn has begun: the model may think before its first word.
+const STARTING_GRACE: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// The control request that stops one background task (2.1.355): the CLI ends it, says so with
+/// `task_notification` (`stopped`), and carries on with the others.
+fn stop_task_line(task_id: &str) -> String {
+    let line = serde_json::json!({
+        "type": "control_request",
+        "request_id": format!("stop-{}", uuid::Uuid::new_v4()),
+        "request": {"subtype": "stop_task", "task_id": task_id},
+    });
+    format!("{line}\n")
 }
 
 impl SteerDriver {
+    /// How much more silence means the run is over, when it is one that only waits to be let go.
+    fn grace(&self) -> Option<std::time::Duration> {
+        (self.settled && self.written.is_empty() && !self.waiting_on_tasks).then_some(if self.starting { STARTING_GRACE } else { SETTLED_GRACE })
+    }
+
     /// A message for the turn: written now if a tool is running or the turn has settled while its
     /// background work runs, held until one is otherwise.
     /// `claim` is asked right before it is written (`steer::Inbox::claim`) — `false`, taken back.
@@ -155,6 +181,7 @@ impl SteerDriver {
         match event.get("type").and_then(serde_json::Value::as_str) {
             Some("assistant") if top_level => {
                 self.settled = false;
+                self.starting = false;
                 let before = self.open_tools.len();
                 for block in blocks() {
                     if block.get("type").and_then(serde_json::Value::as_str) == Some("tool_use") {
@@ -188,10 +215,12 @@ impl SteerDriver {
                     }
                 }
             }
+            Some("system") if event.get("subtype").and_then(serde_json::Value::as_str) == Some("init") => self.starting = true,
             Some("result") if self.written.is_empty() && self.waiting_on_tasks => {
                 // Answered, but the CLI waits on background work: keep stdin open and hand over
                 // whatever was held, so the chat is not blocked until that work ends.
                 self.settled = true;
+                self.starting = false;
                 while let Some(steer) = self.held.pop_front() {
                     if claim(&steer) {
                         let line = self.write(steer);
@@ -218,7 +247,10 @@ pub(crate) async fn drive_steering<W: tokio::io::AsyncWrite + Unpin>(
     use tokio::io::AsyncWriteExt;
     let mut driver = SteerDriver::default();
     let mut listening = true;
+    let mut stopping = true;
     loop {
+        driver.waiting_on_tasks = activity.waiting_on_tasks();
+        let grace = driver.grace();
         tokio::select! {
             biased;
             line = lines.recv() => {
@@ -249,6 +281,17 @@ pub(crate) async fn drive_steering<W: tokio::io::AsyncWrite + Unpin>(
                     None => listening = false,
                 }
             }
+            task = inbox.stops.recv(), if stopping => {
+                match task {
+                    Some(task) => {
+                        if stdin.write_all(stop_task_line(&task).as_bytes()).await.is_err() || stdin.flush().await.is_err() {
+                            return SteerEnd::Finished;
+                        }
+                    }
+                    None => stopping = false,
+                }
+            }
+            _ = tokio::time::sleep(grace.unwrap_or_default()), if grace.is_some() => return SteerEnd::Finished,
         }
     }
 }
@@ -1385,6 +1428,10 @@ fn last_step_context(stdout: &str) -> Option<i64> {
 /// reply, so their texts are joined; each verdict's `usage` is its own turn's, so those are summed,
 /// while `total_cost_usd` and `modelUsage` are the process's running totals and are taken from the
 /// last. A follow-up that failed is the run's outcome, and is returned as it stands.
+///
+/// A chat's run may hold a whole conversation beside that work — messages of the user's, tasks that
+/// ended, more answers — and there each piece is marked for what it is (`crate::follow_ups`). In one
+/// of those a later answer that failed is told as such and does not take the earlier ones with it.
 fn result_payload(stdout: &str) -> Option<ClaudeCliResult> {
     let mut verdicts: Vec<ClaudeCliResult> = stdout
         .lines()
@@ -1397,9 +1444,14 @@ fn result_payload(stdout: &str) -> Option<ClaudeCliResult> {
     let Some(mut last) = verdicts.pop() else {
         return serde_json::from_str::<ClaudeCliResult>(stdout).ok();
     };
-    if verdicts.is_empty() || last.is_error {
+    let conversation = crate::follow_ups::reply_of(stdout);
+    if verdicts.is_empty() || (last.is_error && conversation.is_none()) {
+        if !last.is_error && conversation.is_some() {
+            last.result = conversation;
+        }
         return Some(last);
     }
+    last.is_error = false;
     let texts: Vec<String> = verdicts
         .iter()
         .filter(|verdict| !verdict.is_error)
@@ -1407,7 +1459,9 @@ fn result_payload(stdout: &str) -> Option<ClaudeCliResult> {
         .filter_map(|verdict| verdict.result.as_deref().map(str::trim).filter(|text| !text.is_empty()))
         .map(str::to_string)
         .collect();
-    if !texts.is_empty() {
+    if conversation.is_some() {
+        last.result = conversation;
+    } else if !texts.is_empty() {
         last.result = Some(texts.join("\n\n"));
     }
     let turns: Vec<&ClaudeUsage> = verdicts.iter().chain(std::iter::once(&last)).filter_map(|v| v.usage.as_ref()).collect();
@@ -1453,6 +1507,8 @@ fn interpret_output(
         crate::context::said::note_compaction(session);
     }
     let parsed = result_payload(stdout);
+    // The CLI exits with an error when its last verdict was one, whatever it had answered before.
+    let success = success || parsed.as_ref().is_some_and(|p| !p.is_error && p.result.as_deref().is_some_and(|text| text.contains(crate::follow_ups::FAILED_MARK)));
     // A schema-constrained run's answer is the object, not the prose beside it. Only on a clean
     // verdict: a failed run's `result` is its reason, and that is what has to be reported.
     let structured = parsed

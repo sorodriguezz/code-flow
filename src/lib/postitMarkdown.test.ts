@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { inlineHtml, toHtml, toMarkdown, type NodeLike } from "./postitMarkdown";
+import { codeText, inlineHtml, plainLines, toHtml, toMarkdown, type NodeLike } from "./postitMarkdown";
 
 /** A tiny stand-in for the editor's DOM. */
 const txt = (text: string): NodeLike => ({ nodeType: 3, nodeName: "#text", textContent: text, childNodes: [] });
@@ -60,6 +60,34 @@ describe("postitMarkdown", () => {
   it("reads bold and struck spans the browser may write with styles", () => {
     const root = el("div", [el("div", [el("span", [txt("a")], {}, { fontWeight: "700" }), el("span", [txt("b")], {}, { textDecorationLine: "line-through" })])]);
     expect(toMarkdown(root)).toBe("**a**~~b~~");
+  });
+
+  it("keeps a block of code's lines and indentation, both ways", () => {
+    const text = "antes\n```\nif (a < b) {\n  *no* es cursiva\n\n}\n```\ndespués";
+    expect(toHtml(text)).toBe("<div>antes</div><pre>if (a &lt; b) {\n  *no* es cursiva\n\n}</pre><div>después</div>");
+    const root = el("div", [el("div", [txt("antes")]), el("pre", [txt("if (a < b) {\n  *no* es cursiva\n\n}")]), el("div", [txt("después")])]);
+    expect(toMarkdown(root)).toBe(text);
+    expect(toHtml("```ts\nx\n```")).toBe('<pre data-lang="ts">x</pre>');
+    expect(toMarkdown(el("div", [el("pre", [txt("x")], { "data-lang": "ts" })]))).toBe("```ts\nx\n```");
+    // A lone line of backquotes is text, and code with backquotes of its own does not close early.
+    expect(toHtml("```\nsin cierre")).toBe("<div>```</div><div>sin cierre</div>");
+    expect(toMarkdown(el("div", [el("pre", [txt("```\na\n```")])]))).toBe("````\n```\na\n```\n````");
+  });
+
+  it("reads code however the browser broke its lines", () => {
+    expect(codeText(el("pre", [txt("a"), el("br"), txt("\u00a0 b\n")]))).toBe("a\n  b");
+    expect(codeText(el("pre", [txt("a"), el("div", [txt("b")]), el("div", [txt("c")])]))).toBe("a\nb\nc");
+  });
+
+  it("turns lines into code without running them together", () => {
+    const root = el("div", [
+      txt("HOST = x"),
+      el("div", [el("b", [txt("PORT")]), txt(" = 1")]),
+      el("div", [el("br")]),
+      el("ul", [el("li", [txt("uno"), el("ul", [el("li", [txt("dos")])])])]),
+      el("div", [txt("a"), el("br"), txt("b")]),
+    ]);
+    expect(plainLines(root)).toBe("HOST = x\nPORT = 1\n\n- uno\n  - dos\na\nb");
   });
 
   it("round-trips its own output", () => {

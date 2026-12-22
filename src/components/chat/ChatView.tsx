@@ -1,3 +1,4 @@
+import { plainReply } from "../../lib/followUps";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { FolderGit2, MessagesSquare, Pencil, ShieldCheck } from "lucide-react";
@@ -15,6 +16,7 @@ import { ResizeHandle } from "../common/ResizeHandle";
 import { openTerminal, writeFileBytes } from "../../lib/tauri/commands";
 import { chatAttachBytes, chatAttachFile, type ChatAttachment, type SkillPick } from "../../lib/tauri/chatCommands";
 import { EMPTY_CONVERSATION, effortKey, useConversationStore } from "../../state/conversationStore";
+import { useRunSettled } from "../../state/aiRunStore";
 import { useContinueThreadStore } from "../../state/continueThreadStore";
 import { chatQueueKey, useChatQueue, useChatQueueHold } from "../../state/chatQueueStore";
 import type { ComposerQueue } from "./QueuedMessages";
@@ -406,6 +408,7 @@ export function ChatView() {
   // And again when a turn ends: the CLI reports the window it actually ran with (Claude's
   // `modelUsage.contextWindow`), which beats the family table the first answer came from.
   const sending = session.sending;
+  const answered = useRunSettled(session.runId);
   const wasSending = useRef(sending);
   useEffect(() => {
     if (wasSending.current && !sending && model) ensureContextWindow(model, true);
@@ -673,6 +676,15 @@ export function ChatView() {
     [setDraft],
   );
 
+  /** A button in the transcript writes the next message; sending it is the user's. */
+  const onDraftNext = useCallback(
+    (text: string) => {
+      setDraft((current) => (current.trim() ? `${current.trimEnd()}\n\n${text}` : text));
+      useUiStore.setState((s) => ({ chatComposerFocus: s.chatComposerFocus + 1 }));
+    },
+    [setDraft],
+  );
+
   /** Opens the provider's own CLI where the conversation is anchored. Only offered when there is a
    *  repository behind the chat: the terminal dock is keyed by project, and a shell opened for a
    *  conversation about nothing has nowhere to be filed and no directory to start in. */
@@ -698,7 +710,7 @@ export function ChatView() {
           // The role verbatim, not a translated label: the export is a file that leaves the app,
           // and `user` / the model id are what make it legible to whatever reads it next.
           const who = message.role === "user" ? "user" : (message.model ?? message.provider ?? "assistant");
-          return `### ${who}\n\n${message.content}\n`;
+          return `### ${who}\n\n${plainReply(message.content)}\n`;
         })
         .join("\n");
       const heading = conversation.title || t("chat.untitled");
@@ -829,7 +841,8 @@ export function ChatView() {
         void exportTranscript();
       },
       "chat.stop": (event) => {
-        if (!mine(event) || !activeId || !session.sending || !escapeIsFree(event)) return false;
+        // A turn that already answered is not stopped by a key: its processes have their own buttons.
+        if (!mine(event) || !activeId || !session.sending || answered || !escapeIsFree(event)) return false;
         stopTurn(activeId);
       },
     },
@@ -971,6 +984,7 @@ export function ChatView() {
               onQuoteReply={onQuoteReply}
               onQuoteNewChat={onQuoteNewChat}
               onTransform={onTransform}
+              onDraft={onDraftNext}
             />
             {editingTurn !== null && (
               // Said out loud, because the composer looks identical either way and what is about
@@ -1056,6 +1070,8 @@ export function ChatView() {
               onRemoveAttachment={activeId ? (id) => void removeAttachment(activeId, id) : undefined}
               pinScope={pinScope}
               sending={session.sending}
+              runId={session.runId}
+              onRestartTurn={activeId ? () => useConversationStore.getState().retryTurn(activeId) : undefined}
               turns={session.messages.length}
               draft={draft}
               onDraftChange={setDraft}

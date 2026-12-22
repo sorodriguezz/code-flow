@@ -16,6 +16,25 @@ Cómo usarlo:
   y el workflow deja un aviso.
 -->
 
+## 3.0.24
+
+### ✨ Nuevo
+
+- **Los procesos que el chat deja corriendo tienen su propia bandeja, sobre la caja de texto.** Cuando la IA lanza pruebas, compilaciones u otros comandos en segundo plano, la bandeja muestra cuántos van, cuánto llevan y la última línea que escribió el que sigue corriendo. Empieza plegada en dos líneas. Al abrirla, cada proceso muestra su comando, su salida y un botón para detener solo ese. Está en el chat del repositorio, en el del espacio de trabajo, en la app Chat y en la pregunta rápida, con Claude, Codex, Gemini y OpenCode.
+- **Puedes seguir conversando mientras los procesos corren.** Cuando la IA ya respondió y solo espera a sus procesos, la caja vuelve a «Enviar» y lo que escribas se responde en el momento. Cada proceso que termina deja una línea en la conversación, y el informe final llega como un mensaje aparte. Si uno falla, «Pedir que lo corrija» deja escrito el mensaje para que lo revises y lo envíes tú. Codex no se entera solo de que un proceso terminó: CodeFlow le pide el informe cuando terminan todos, y eso usa un turno corto más.
+- **Tú decides cuánto se espera a un proceso que no da novedades.** Después de cuatro minutos en silencio, la bandeja muestra cuánto falta para que se detenga. Ahí puedes dejar el límite de siempre, duplicarlo o quitarlo. En los últimos minutos pregunta «¿Sigo esperando?», con «Detener» y «Esperar 1 h más», y te llega una notificación por si estás en otra parte de la app. Si el límite se cumple, el chat dice qué proceso se detuvo y te ofrece pedir que lo corra de nuevo.
+
+### 🚀 Mejorado
+
+- **Un proceso que sigue escribiendo ya no cuenta como inactivo.** Antes, unas pruebas largas podían detenerse por falta de actividad aunque estuvieran avanzando. Ahora cada línea que escriben reinicia la espera.
+- **Botones de formato más claros en los pósits.** La barra inferior usa íconos parejos y más fáciles de distinguir para negrita, cursiva, tachado, título, listas, tareas y código.
+
+### 🐛 Corregido
+
+- **Lo que Codex deja corriendo ya no se corta al terminar su respuesta.** Antes, si Codex decía que dejaba unas pruebas en segundo plano, el proceso se detenía junto con el turno. Ahora sigue hasta el final y Codex cuenta cómo terminó.
+- **El informe de OpenCode sobre un proceso en segundo plano ya llega al chat.** OpenCode lo escribía después de cerrar su respuesta y se perdía.
+- **El código de varias líneas ya no se deforma en los pósits.** Antes, al marcar varias líneas como código, cada una quedaba en su propia caja y se perdían los espacios. Ahora forman un solo bloque que conserva los saltos de línea y la sangría. También puedes abrir un bloque escribiendo ``` y Enter, y salir con Enter en una última línea vacía. Dentro de una línea, el botón sigue marcando solo lo seleccionado.
+
 ## 3.0.23
 
 ### 🐛 Corregido

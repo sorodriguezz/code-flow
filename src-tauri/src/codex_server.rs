@@ -20,6 +20,7 @@
 //! the code that reads `exec` (`CodexEngine::interpret`). A server that will not start or answer
 //! leaves the turn to `codex exec`, without steering.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -283,7 +284,14 @@ pub(crate) async fn run(
         ai_runs::tag_process(pid, Some(&ctx.run_id));
     }
     let initialized = connection
-        .request("initialize", json!({"clientInfo": {"name": "CodeFlow", "version": env!("CODEFLOW_VERSION")}}), Duration::from_secs(60))
+        .request("initialize", {
+            let mut hello = json!({"clientInfo": {"name": "CodeFlow", "version": env!("CODEFLOW_VERSION")}});
+            // What stopping one background command takes (`thread/backgroundTerminals/terminate`).
+            if inv.steer {
+                hello["capabilities"] = json!({"experimentalApi": true});
+            }
+            hello
+        }, Duration::from_secs(60))
         .await;
     if let Err(error) = initialized {
         let tail = connection.stderr_tail();
@@ -294,6 +302,82 @@ pub(crate) async fn run(
     let result = turn(engine, &connection, inv, &shape, ctx, cancel).await;
     connection.kill();
     result
+}
+
+/// A command Codex runs, for as long as it runs.
+struct Shell {
+    command: String,
+    /// Codex's own id for it (not the system's), which is what stops it.
+    process: String,
+    began: std::time::Instant,
+}
+
+/// Keeps `shells` — the commands running now — from one notification, whichever turn it is of, and
+/// tells the end of the ones already left in the background.
+fn follow_shell(method: &str, params: &Value, shells: &mut HashMap<String, Shell>, activity: &ai_runs::Activity, beside: &mut crate::beside::Beside<'_>, ended: &mut Vec<String>) {
+    if method == "item/commandExecution/outputDelta" {
+        if let (Some(id), Some(delta)) = (params["itemId"].as_str().filter(|id| shells.contains_key(*id)), params["delta"].as_str()) {
+            activity.task_said(id, delta);
+        }
+        return;
+    }
+    let item = &params["item"];
+    let (Some("commandExecution"), Some(id)) = (item["type"].as_str(), item["id"].as_str()) else { return };
+    match method {
+        "item/started" => {
+            // The line itself, without the shell it is handed to, when Codex reads it as one.
+            let line = item["commandActions"].as_array().filter(|parts| parts.len() == 1).and_then(|parts| parts[0]["command"].as_str());
+            let command = line.or(item["command"].as_str()).unwrap_or_default().to_string();
+            shells.insert(id.to_string(), Shell { command, process: item["processId"].as_str().unwrap_or_default().to_string(), began: std::time::Instant::now() });
+        }
+        "item/completed" => {
+            let Some(shell) = shells.remove(id) else { return };
+            let code = item["exitCode"].as_i64();
+            if beside.is_open(id) && beside.ended(id, code == Some(0)) {
+                let code = code.map(|code| code.to_string()).unwrap_or_else(|| "unknown".into());
+                let output = activity.said_by(id);
+                let tail: Vec<&str> = output.lines().rev().take(REPORT_LINES).collect();
+                let tail = tail.into_iter().rev().collect::<Vec<_>>().join("\n");
+                ended.push(format!("- `{}` — exit code {code}, after {} s. Last output:\n```\n{tail}\n```", shell.command, shell.began.elapsed().as_secs()));
+            }
+        }
+        _ => {}
+    }
+}
+
+const REPORT_LINES: usize = 40;
+
+fn report_request(ended: &[String]) -> String {
+    format!(
+        "[CodeFlow: automatic notice, not written by the user] The commands you left running in the background have ended:\n{}\n\nReport the outcome to the user briefly, in the language of the conversation. Do not run them again or change files unless the user had already asked for it.",
+        ended.join("\n")
+    )
+}
+
+async fn start_turn(connection: &Connection, params: Value) -> Result<String, String> {
+    let started = connection.request("turn/start", params, Duration::from_secs(120)).await?;
+    started.pointer("/turn/id").and_then(Value::as_str).map(str::to_string).ok_or_else(|| "turn/start answered no turn id".to_string())
+}
+
+/// What the turn under way has said so far.
+fn said(engine: &dyn AiEngine, stdout: &str) -> String {
+    engine.interpret(true, "turn", stdout, "").map(|run| run.text).unwrap_or_default()
+}
+
+fn blank(thread: &str, model: &Option<String>) -> AiRun {
+    AiRun { text: String::new(), session_id: Some(thread.to_string()), model: model.clone(), usage: None, context_tokens: None, compaction: None }
+}
+
+/// Adds one more turn of the run to what it spent.
+fn fold(before: &mut Option<AiRun>, run: AiRun) {
+    match before {
+        Some(before) => {
+            if let Some(usage) = &run.usage {
+                before.usage.get_or_insert_with(Default::default).add(usage);
+            }
+        }
+        None => *before = Some(run),
+    }
 }
 
 async fn turn(
@@ -361,12 +445,13 @@ async fn turn(
         Ok(started) => started,
         Err(error) => return Outcome::Ran(Err(format!("codex exited with an error (turn/start): {error}"))),
     };
-    let Some(turn_id) = started.pointer("/turn/id").and_then(Value::as_str).map(str::to_string) else {
+    let Some(mut turn_id) = started.pointer("/turn/id").and_then(Value::as_str).map(str::to_string) else {
         return Outcome::Ran(Err("codex exited with an error (turn/start): no turn id".into()));
     };
 
     let mut steering = if inv.steer { crate::steer::open_for(ctx, engine) } else { None };
     let mut listening = steering.is_some();
+    let mut stops = steering.as_mut().map(|inbox| inbox.take_stops());
 
     let emit = |line: &Value, stdout: &mut String| {
         let text = line.to_string();
@@ -394,7 +479,37 @@ async fn turn(
         .then(|| engine.account().map(|env| env.key()).unwrap_or_else(|| "codex".to_string()));
     let mut limits_tick = tokio::time::interval(Duration::from_secs(20));
     limits_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // What a chat's turn leaves running (measured on 0.179.0, 2026-12-22): the turn completes, the
+    // command goes on for as long as this server lives, and nobody tells the model when it ends. So
+    // the server is kept, the chat goes on beside it (`crate::beside`), and once the last command
+    // has ended Codex is asked to report — a short turn of its own.
+    let mut beside = steering.is_some().then(|| crate::beside::Beside::new(ctx, inv.stream_deltas.as_ref(), &activity));
+    let _watch = steering.is_some().then(|| ai_runs::watch_background(&activity, ctx.clone()));
+    let mut shells: HashMap<String, Shell> = HashMap::new();
+    let mut ended: Vec<String> = Vec::new();
+    // `None` while it only waits for them.
+    let mut active = true;
+    let mut before: Option<AiRun> = None;
     let status = loop {
+        if !active && !beside.as_ref().is_some_and(|beside| beside.open()) {
+            if ended.is_empty() {
+                break "completed".to_string();
+            }
+            let ask = json!({"threadId": thread, "input": [{"type": "text", "text": report_request(&std::mem::take(&mut ended))}]});
+            match start_turn(connection, ask).await {
+                Ok(id) => turn_id = id,
+                Err(error) => {
+                    failure = Some(error);
+                    break "failed".to_string();
+                }
+            }
+            active = true;
+            stdout.clear();
+            live = LiveReply::default();
+            if let Some(beside) = &mut beside {
+                beside.next(false);
+            }
+        }
         let grace = async {
             match interrupted_at {
                 Some(at) => tokio::time::sleep(Duration::from_secs(10).saturating_sub(at.elapsed())).await,
@@ -404,9 +519,20 @@ async fn turn(
         tokio::select! {
             event = events.recv() => {
                 let Some(event) = event else { break "closed".to_string() };
-                activity.touch();
+                // While it only waits, the account's own notices are not the commands giving news.
+                let news = active || matches!(&event, Incoming::Notification { method, .. } if method.starts_with("item/"));
+                if news {
+                    activity.touch();
+                }
                 match event {
                     Incoming::Notification { method, params } => {
+                        // A command's own news come under the turn that started it, long after it.
+                        if let Some(beside) = &mut beside {
+                            follow_shell(&method, &params, &mut shells, &activity, beside, &mut ended);
+                        }
+                        if !active {
+                            continue;
+                        }
                         if params.get("turnId").and_then(Value::as_str).is_some_and(|id| id != turn_id) {
                             continue;
                         }
@@ -452,7 +578,22 @@ async fn turn(
                                 if let Some(message) = params.pointer("/turn/error/message").and_then(Value::as_str) {
                                     failure = Some(message.to_string());
                                 }
-                                break params.pointer("/turn/status").and_then(Value::as_str).unwrap_or("completed").to_string();
+                                let status = params.pointer("/turn/status").and_then(Value::as_str).unwrap_or("completed").to_string();
+                                let Some(beside) = beside.as_mut().filter(|_| status == "completed" && interrupted_at.is_none()) else { break status };
+                                for (id, shell) in &shells {
+                                    beside.started(id, &shell.command, shell.began);
+                                }
+                                if !beside.any() || (!beside.open() && ended.is_empty()) {
+                                    break status;
+                                }
+                                // Answered, with work still out — or ended and not reported yet.
+                                emit(&spent.line(), &mut stdout);
+                                let Ok(run) = engine.interpret(true, "turn completed", &stdout, "") else { break status };
+                                beside.answer(&run.text);
+                                fold(&mut before, run);
+                                spent = Spent { last_input: spent.last_input, ..Spent::default() };
+                                stdout.clear();
+                                active = false;
                             }
                             _ => {}
                         }
@@ -472,6 +613,21 @@ async fn turn(
                 if !inbox.claim(&steer) {
                     continue;
                 }
+                if !active {
+                    let ask = json!({"threadId": thread, "input": [{"type": "text", "text": steer.for_engine()}]});
+                    if let Ok(id) = start_turn(connection, ask).await {
+                        turn_id = id;
+                        active = true;
+                        activity.touch();
+                        stdout.clear();
+                        live = LiveReply::default();
+                        if let Some(beside) = &mut beside {
+                            beside.next(true);
+                        }
+                        inbox.absorbed(steer);
+                    }
+                    continue;
+                }
                 let steered = connection
                     .request(
                         "turn/steer",
@@ -486,7 +642,26 @@ async fn turn(
                     .await;
                 // Taken, or refused because the turn just ended — then it is still in the queue.
                 if steered.is_ok() {
+                    // Read in the middle of a later answer: told where it was read.
+                    if let Some(beside) = beside.as_mut().filter(|beside| beside.answered()) {
+                        if let Ok(run) = engine.interpret(true, "turn", &stdout, "") {
+                            beside.answer(&run.text);
+                        }
+                        beside.next(true);
+                        stdout.clear();
+                        live = LiveReply::default();
+                    }
                     inbox.absorbed(steer);
+                }
+            }
+            stop = async { stops.as_mut().expect("guarded by the precondition").recv().await }, if stops.is_some() && interrupted_at.is_none() => {
+                let Some(id) = stop else {
+                    stops = None;
+                    continue;
+                };
+                if let (Some(shell), Some(beside)) = (shells.get(&id), &mut beside) {
+                    beside.asked_to_stop(&id);
+                    let _ = connection.request("thread/backgroundTerminals/terminate", json!({"threadId": thread, "processId": shell.process}), Duration::from_secs(10)).await;
                 }
             }
             _ = limits_tick.tick(), if guard_account.is_some() && interrupted_at.is_none() => {
@@ -497,20 +672,57 @@ async fn turn(
                 }
             }
             _ = ai_runs::cancelled(cancel), if interrupted_at.is_none() => {
+                if !active {
+                    connection.kill();
+                    let text = beside.as_ref().map(|beside| beside.stopped("")).unwrap_or_default();
+                    return Outcome::Ran(Ok(AiRun { text, ..before.unwrap_or_else(|| blank(&thread, &model)) }));
+                }
                 interrupted_at = Some(std::time::Instant::now());
                 let _ = connection.request("turn/interrupt", json!({"threadId": thread, "turnId": turn_id}), Duration::from_secs(10)).await;
             }
             _ = grace => {
                 connection.kill();
+                if let Some(beside) = beside.as_ref().filter(|beside| beside.answered()) {
+                    let text = beside.stopped(&said(engine, &stdout));
+                    return Outcome::Ran(Ok(AiRun { text, ..before.unwrap_or_else(|| blank(&thread, &model)) }));
+                }
                 return Outcome::Ran(Err(ai_runs::CANCELLED_MARKER.to_string()));
             }
             limit = ai_runs::gone_quiet(&activity, idle_limit), if interrupted_at.is_none() => {
                 connection.kill();
+                if let Some(beside) = beside.as_ref().filter(|beside| beside.answered()) {
+                    let text = beside.went_quiet(&said(engine, &stdout), limit);
+                    return Outcome::Ran(Ok(AiRun { text, ..before.unwrap_or_else(|| blank(&thread, &model)) }));
+                }
                 return Outcome::Ran(Err(ai_runs::idle_error(engine.label(), limit)));
             }
         }
     };
     drop(steering);
+    if let Some(mut beside) = beside.filter(|beside| beside.answered()) {
+        let unfinished = if active { said(engine, &stdout) } else { String::new() };
+        let text = if interrupted_at.is_some() {
+            beside.stopped(&unfinished)
+        } else if status != "completed" {
+            beside.failed(&unfinished, failure.as_deref().unwrap_or("Codex se cerró antes de terminar."))
+        } else {
+            if active {
+                emit(&spent.line(), &mut stdout);
+                beside.answer(&unfinished);
+            }
+            beside.reply()
+        };
+        if active {
+            if let Ok(run) = engine.interpret(true, "turn", &stdout, "") {
+                fold(&mut before, run);
+            }
+        }
+        let mut run = AiRun { text, ..before.unwrap_or_else(|| blank(&thread, &model)) };
+        run.session_id = Some(thread);
+        run.model = run.model.or(model);
+        run.context_tokens = (spent.last_input > 0).then_some(spent.last_input);
+        return Outcome::Ran(Ok(run));
+    }
     if interrupted_at.is_some() {
         return Outcome::Ran(Err(ai_runs::CANCELLED_MARKER.to_string()));
     }
@@ -532,6 +744,28 @@ async fn turn(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The notifications Codex 0.179.0 sent around a command it left running (2026-12-22), trimmed.
+    #[test]
+    fn a_command_is_followed_past_its_turn() {
+        let activity = ai_runs::Activity::new();
+        let mut beside = crate::beside::Beside::new(&None, None, &activity);
+        let (mut shells, mut ended) = (HashMap::new(), Vec::new());
+        let item = |more: Value| {
+            let mut item = json!({"type": "commandExecution", "id": "e1", "command": "/bin/zsh -lc 'bash run.sh'", "processId": "37774", "commandActions": [{"type": "unknown", "command": "bash run.sh"}]});
+            item.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            json!({"turnId": "t1", "item": item})
+        };
+        follow_shell("item/started", &item(json!({"status": "inProgress"})), &mut shells, &activity, &mut beside, &mut ended);
+        assert_eq!((shells["e1"].command.as_str(), shells["e1"].process.as_str()), ("bash run.sh", "37774"));
+        beside.started("e1", &shells["e1"].command, shells["e1"].began);
+        beside.answer("lanzado");
+        follow_shell("item/commandExecution/outputDelta", &json!({"itemId": "e1", "delta": "tick 1\n"}), &mut shells, &activity, &mut beside, &mut ended);
+        follow_shell("item/completed", &item(json!({"status": "failed", "exitCode": 3})), &mut shells, &activity, &mut beside, &mut ended);
+        assert!(shells.is_empty() && !beside.open() && beside.reply().contains("cf:task failed"));
+        let request = report_request(&ended);
+        assert!(request.contains("`bash run.sh` — exit code 3") && request.contains("tick 1"), "{request}");
+    }
 
     fn strings(args: &[&str]) -> Vec<String> {
         args.iter().map(|a| a.to_string()).collect()
