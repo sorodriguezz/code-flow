@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Gauge, Loader2, Play, Square } from "lucide-react";
+import { confirmProtectedWrite } from "./protectedEnv";
+import { writes } from "../../lib/api/preflight";
 import { ApiModal } from "./ApiModal";
 import { buttonClass } from "../common/Button";
 import { fieldClass } from "../common/recipes";
@@ -78,6 +80,10 @@ export function LoadTestModal({ tabId, onClose }: { tabId: string; onClose: () =
     } catch (e) {
       pushErrorToast(String(e));
       return;
+    }
+    if (writes(tab.draft, tab.draft.method)) {
+      const what = t("api.load.writes", { method: tab.draft.protocol === "graphql" ? "mutation" : tab.draft.method, users: plan.users });
+      if (!(await confirmProtectedWrite(what))) return;
     }
     const id = `load-${Date.now().toString(36)}`;
     runId.current = id;

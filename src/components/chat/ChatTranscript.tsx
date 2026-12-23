@@ -426,7 +426,7 @@ function TurnRail({ marks, onPick }: { marks: { id: string; label: string }[]; o
   if (marks.length < 5) return null;
   const shown = marks.length > 40 ? marks.filter((_, i) => i % Math.ceil(marks.length / 40) === 0) : marks;
   return (
-    <div className="pointer-events-none absolute right-1 top-1/2 hidden max-h-[60%] -translate-y-1/2 flex-col justify-center gap-1.5 overflow-hidden md:flex">
+    <div className="pointer-events-none absolute right-1 top-1/2 hidden max-h-[60%] -translate-y-1/2 flex-col justify-center gap-1.5 overflow-hidden fit-md:flex">
       {shown.map((mark) => (
         <button
           key={mark.id}

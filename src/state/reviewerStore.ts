@@ -33,7 +33,7 @@ import {
 import { getSetting, setSetting } from "../lib/tauri/commands";
 import { isMainWindow } from "../lib/windowIdentity";
 import type { Project } from "../types/domain";
-import { useUiStore } from "./uiStore";
+import { useUiStore, viewShown } from "./uiStore";
 import { notify } from "./notificationStore";
 import { useWorkspaceStore } from "./workspaceStore";
 
@@ -401,5 +401,5 @@ function announce(summary: ReviewerRunSummary): void {
 function reviewerOnScreen(projectId: string): boolean {
   if (typeof document === "undefined" || document.visibilityState !== "visible") return false;
   const ui = useUiStore.getState();
-  return !ui.settingsOpen && ui.activeView === "reviewer" && useWorkspaceStore.getState().activeProjectId === projectId;
+  return !ui.settingsOpen && viewShown(ui, "reviewer") && useWorkspaceStore.getState().activeProjectId === projectId;
 }

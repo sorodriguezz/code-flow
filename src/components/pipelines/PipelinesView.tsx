@@ -5,10 +5,10 @@ import { selectedDetail, selectedDetailBusy, selectedDetailError, useCiStore } f
 import { useT } from "../../state/languageStore";
 import { useLayoutStore } from "../../state/layoutStore";
 import { useRepoStore } from "../../state/repoStore";
-import { useUiStore } from "../../state/uiStore";
+import { useViewShown } from "../../state/uiStore";
 import { useWorkspaceStore } from "../../state/workspaceStore";
 import { EmptyState } from "../common/EmptyState";
-import { CollapsedPanelBar, useCollapsiblePanel } from "../common/CollapsedPanelBar";
+import { CollapsedPanelBar, PanelSeam, useCollapsiblePanel } from "../common/CollapsedPanelBar";
 import { ResizeHandle } from "../common/ResizeHandle";
 import { JobLogPane } from "./JobLogPane";
 import { RunActions } from "./RunActions";
@@ -48,12 +48,12 @@ const EMPTY_RUNS: PipelineRun[] = [];
  */
 export function PipelinesView() {
   const project = useWorkspaceStore((s) => s.activeProject());
-  const activeView = useUiStore((s) => s.activeView);
+  const onScreen = useViewShown("pipelines");
   const branch = useRepoStore((s) => s.status?.current_branch ?? null);
-  const listWidth = useLayoutStore((s) => s.sizes.pipelinesListWidth);
   // Dragged well past its minimum the runs list folds to a bar, as the API client's and the
   // database's sidebars do; a click on the bar brings it back (user ask, 2026-11-23).
   const listFold = useCollapsiblePanel("pipelinesListWidth");
+  const listWidth = listFold.width;
   const graphHeight = useLayoutStore((s) => s.sizes.pipelinesGraphHeight);
   const setSize = useLayoutStore((s) => s.setSize);
   const commitSize = useLayoutStore((s) => s.commitSize);
@@ -109,9 +109,9 @@ export function PipelinesView() {
   // once visited (`App.tsx` hides it instead) — an effect keyed only on the project would never
   // run again after the first visit.
   useEffect(() => {
-    if (activeView !== "pipelines" || !projectId || fetched) return;
+    if (!onScreen || !projectId || fetched) return;
     void load(projectId);
-  }, [activeView, projectId, fetched, load]);
+  }, [onScreen, projectId, fetched, load]);
 
   // Started on the first visit and never stopped, because leaving the tab is exactly when the poll
   // earns its keep: it is what notices a run finishing and files the notification. `watch` decides
@@ -169,20 +169,19 @@ export function PipelinesView() {
           <>
             <div
               data-tour="pipelines-list"
-              style={{ width: listWidth }}
+              {...listFold.panelProps}
               className="flex h-full min-h-0 shrink-0 flex-col overflow-hidden bg-[var(--cf-surface)]"
             >
               <RunList projectId={project.id} localPath={project.local_path} currentBranch={branch} provider={availability?.provider} />
             </div>
 
-            <ResizeHandle
+            <PanelSeam fold={listFold}
               axis="x"
               value={listWidth}
               min={220}
               max={460}
               onChange={(value) => setSize("pipelinesListWidth", value)}
               onCommit={(value) => commitSize("pipelinesListWidth", value)}
-              {...listFold.handleProps}
             />
           </>
         )}

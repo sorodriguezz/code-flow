@@ -1306,6 +1306,13 @@ fn branch_conversation(conn: &Connection, conversation_id: &str, at_turn: i64) -
         chat_queries::append_message(conn, &copy).map_err(|e| e.to_string())?;
     }
 
+    let last: Option<String> = conn
+        .query_row("SELECT MAX(created_at) FROM chat_messages WHERE conversation_id = ?1", [&fork.id], |row| row.get(0))
+        .map_err(|e| e.to_string())?;
+    if let Some(last) = last {
+        crate::chat_iteration::branch(conn, &parent.id, &fork.id, &last).map_err(|e| e.to_string())?;
+    }
+
     // A fork of a workspace chat is its subchat in the assistant (`chat_lineage`). The Chat app's
     // own threads are told apart by `parent_conversation_id` above and are not nested.
     if parent.workspace_scope {
@@ -2402,6 +2409,12 @@ pub async fn chat_send(
     }
     if plan {
         compiler.add(Piece::new("plan", Origin::UserInstruction, Tier::Mandatory, if guide { ai::GUIDE_MODE_NOTE } else { ai::PLAN_MODE_NOTE }).permission(Permission::Any));
+    }
+    // How to write the plan and the alternatives, and what was decided here (`chat_iteration`).
+    if let Ok(conn) = db.0.lock() {
+        for piece in crate::chat_iteration::pieces(&conn, &conversation_id, &asked, plan && !guide) {
+            compiler.add(piece);
+        }
     }
     let hdp_path = editor.as_ref().and_then(|editor| editor.context.active_path.as_deref());
     let local_hdp = config.provider == crate::local_agent::PROVIDER_ID;

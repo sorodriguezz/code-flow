@@ -1,3 +1,5 @@
+import { readableBlocks } from "../chatBlocks";
+
 /**
  * Markdown as it is said aloud: what a reader sees, without what only a screen can show.
  *
@@ -8,7 +10,8 @@
  * breathless run.
  */
 export function speakable(markdown: string): string {
-  const lines = markdown
+  // A plan or a set of alternatives is read as its words, not dropped as the code it is written in.
+  const lines = readableBlocks(markdown)
     .replace(/\r\n?/g, "\n")
     // Fenced code, closed or still open at the end of a streamed answer.
     .replace(/```[\s\S]*?(```|$)/g, "\n")

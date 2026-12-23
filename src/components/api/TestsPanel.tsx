@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { CheckCircle2, Plus, Trash2, XCircle } from "lucide-react";
 import { ScriptsPanel } from "./ScriptsPanel";
 import { buttonClass, iconButtonClass } from "../common/Button";
@@ -16,6 +16,8 @@ import { useT } from "../../state/languageStore";
 import { pushErrorToast, pushSuccessToast } from "../../state/toastStore";
 import { ASSERTION_OPERATORS, ASSERTION_SOURCES, evaluateAssertions, newAssertion, UNARY_OPERATORS } from "../../lib/api/assertions";
 import { exchangeForAi, secretValues, stripFence } from "../../lib/api/aiPayload";
+import { jsonPathsOf, responseHeaderNames, responseHeaderValues } from "../../lib/api/suggestions";
+import { queryJsonPath } from "../../lib/api/jsonPath";
 import type { TranslationKey } from "../../lib/i18n/translations";
 import type { ApiAssertion, AssertionOperator, AssertionSource } from "../../types/api";
 
@@ -141,6 +143,36 @@ function AssertionsTable({ tabId }: { tabId: string }) {
   const response = useApiRuntimeStore((s) => s.responses[tabId] ?? null);
   const live = response && response.error === null ? response : null;
 
+  // What the last response offers: its own headers and paths, plus the headers any answer can carry.
+  const listId = useId();
+  const received = live?.headers;
+  const bodyText = live?.body_text ?? "";
+  const headerNames = useMemo(() => responseHeaderNames(received ?? []), [received]);
+  const wantsPaths = rows.some((row) => row.source === "jsonpath");
+  const paths = useMemo(() => (wantsPaths ? jsonPathsOf(bodyText) : []), [wantsPaths, bodyText]);
+  const parsed = useMemo<unknown>(() => {
+    if (paths.length === 0) return undefined;
+    try {
+      return JSON.parse(bodyText);
+    } catch {
+      return undefined;
+    }
+  }, [paths, bodyText]);
+
+  /** The values worth comparing against: the one the response has, and the usual ones. */
+  const expectedFor = (row: ApiAssertion): string[] => {
+    if (row.operator === "isType") return ["string", "number", "boolean", "array", "object", "null"];
+    if (row.source === "header") return responseHeaderValues(row.property, received ?? []);
+    if (row.source === "status") return [...new Set([...(live ? [String(live.status)] : []), "200", "201", "204", "400", "401", "403", "404", "409", "422", "500"])];
+    if (row.source !== "jsonpath" || parsed === undefined) return [];
+    try {
+      const [value] = queryJsonPath(parsed, row.property);
+      return value === undefined || (value !== null && typeof value === "object") ? [] : [JSON.stringify(value)];
+    } catch {
+      return [];
+    }
+  };
+
   const write = (next: ApiAssertion[]) => useApiStore.getState().updateDraft(tabId, { assertions: next });
   const patch = (id: string, change: Partial<ApiAssertion>) => write(rows.map((row) => (row.id === id ? { ...row, ...change } : row)));
   const add = (source: AssertionSource = "status") => write([...rows, newAssertion(newId(), source)]);
@@ -161,6 +193,16 @@ function AssertionsTable({ tabId }: { tabId: string }) {
         </div>
       ) : (
         <div className="flex flex-col gap-1">
+          <datalist id={`${listId}-header`}>
+            {headerNames.map((name) => (
+              <option key={name} value={name} />
+            ))}
+          </datalist>
+          <datalist id={`${listId}-jsonpath`}>
+            {paths.map((path) => (
+              <option key={path} value={path} />
+            ))}
+          </datalist>
           {rows.map((row) => {
             const result = live && row.enabled ? evaluateAssertions([row], live)[0] : undefined;
             const needsProperty = row.source === "header" || row.source === "jsonpath";
@@ -182,6 +224,7 @@ function AssertionsTable({ tabId }: { tabId: string }) {
                 {needsProperty && (
                   <input
                     value={row.property}
+                    list={`${listId}-${row.source}`}
                     spellCheck={false}
                     onChange={(e) => patch(row.id, { property: e.target.value })}
                     placeholder={row.source === "header" ? "Content-Type" : "$.data.id"}
@@ -201,6 +244,7 @@ function AssertionsTable({ tabId }: { tabId: string }) {
                 {!unary && (
                   <input
                     value={row.expected}
+                    list={`${listId}-${row.id}`}
                     spellCheck={false}
                     onChange={(e) => patch(row.id, { expected: e.target.value })}
                     placeholder={row.operator === "isType" ? "string · number · array…" : t("api.assert.expected")}
@@ -208,6 +252,11 @@ function AssertionsTable({ tabId }: { tabId: string }) {
                     className={fieldClass({ size: "sm", className: "min-w-0 flex-1 font-mono" })}
                   />
                 )}
+                <datalist id={`${listId}-${row.id}`}>
+                  {expectedFor(row).map((value) => (
+                    <option key={value} value={value} />
+                  ))}
+                </datalist>
                 {unary && <div className="flex-1" />}
                 <span className="flex w-5 shrink-0 justify-center" title={result ? (result.passed ? t("api.assert.passing") : (result.error ?? "")) : t("api.assert.noResponse")}>
                   {result &&

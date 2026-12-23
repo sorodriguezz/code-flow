@@ -3,6 +3,8 @@ import type { AgentDraft, WorkspaceAgent } from "../../types/domain";
 import type { BacklogItem, BacklogLink, BacklogLinkKind, BacklogStatus, DecisionRow, LibraryItem, TicketImport } from "../../types/crew";
 
 export const saveWorkspaceAgent = (draft: AgentDraft) => invoke<WorkspaceAgent>("save_workspace_agent", { draft });
+/** The face an agent has in calls — the one going on included; `""` is «Automático». */
+export const setAgentFace = (agentId: string, face: string) => invoke<WorkspaceAgent>("set_agent_face", { agentId, face });
 export const reorderWorkspaceAgents = (workspaceId: string, ids: string[]) =>
   invoke<void>("reorder_workspace_agents", { workspaceId, ids });
 

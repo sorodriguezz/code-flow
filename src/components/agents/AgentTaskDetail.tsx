@@ -52,7 +52,7 @@ import { useAgentsStore } from "../../state/agentsStore";
 import { useAiRunStore } from "../../state/aiRunStore";
 import { reviewOf, useTaskReviewStore, type TaskTab } from "../../state/taskReviewStore";
 import { useTerminalStore } from "../../state/terminalStore";
-import { useUiStore } from "../../state/uiStore";
+import { useUiStore, useViewShown } from "../../state/uiStore";
 import { useActiveProjects, useWorkspaceStore } from "../../state/workspaceStore";
 import { confirmAction } from "../../state/confirmStore";
 import { useLanguageStore, useT } from "../../state/languageStore";
@@ -87,7 +87,7 @@ export function AgentTaskDetail({ taskId }: { taskId: string }) {
   const live = useAgentsStore((s) => s.live[taskId]);
   const projects = useActiveProjects();
   const setActiveView = useUiStore((s) => s.setActiveView);
-  const activeView = useUiStore((s) => s.activeView);
+  const onScreen = useViewShown("agents");
   const focusProject = useWorkspaceStore((s) => s.focusProject);
 
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
@@ -128,8 +128,8 @@ export function AgentTaskDetail({ taskId }: { taskId: string }) {
   // The overflow menu portals to `document.body`, and this view is hidden rather than unmounted —
   // left open, it would float over whatever the user switched to.
   useEffect(() => {
-    if (activeView !== "agents") setMenu(null);
-  }, [activeView]);
+    if (!onScreen) setMenu(null);
+  }, [onScreen]);
 
   if (!task) return null;
 

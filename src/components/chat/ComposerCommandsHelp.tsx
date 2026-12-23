@@ -71,7 +71,7 @@ export function helpCommands<T extends { name: string }>(commands: readonly T[],
 }
 
 /**
- * The «/» beside the composer's «+»: every command this chat answers and every way a message can
+ * The «/» among the composer's buttons: every command this chat answers and every way a message can
  * start — what the `/` menu shows only once you know to type `/`, and what the other prefixes never
  * show at all. A search on top, the commands by group with what each expects and, beside them, the
  * active one in full with an example; the prefixes on their own tab. A row is written into the box,

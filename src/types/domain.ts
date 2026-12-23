@@ -588,6 +588,8 @@ export interface WorkspaceAgent {
   voice?: AgentVoice | null;
   /** The model it talks with in a call; `""` follows the call's own choice. */
   call_model?: string;
+  /** The face it has in a call, `<head>/<body>` (`lib/visi/cast`); `""` is «Automático». */
+  face?: string;
 }
 
 /** `speech::Voice`: whose voice, how high and how fast. */
@@ -628,6 +630,8 @@ export interface AgentDraft {
   voice?: AgentVoice | null;
   /** The model it talks with in a call; `""` follows the call's own choice. */
   call_model?: string;
+  /** The face it has in a call, `<head>/<body>` (`lib/visi/cast`); `""` is «Automático». */
+  face?: string;
 }
 
 /** A folder for agent work. Not a repository: `AgentTask.project_id` is still the git working copy
@@ -1663,6 +1667,8 @@ export interface AdoWikiPageDetail {
   revisions: number;
   /** Whether there is more history than was read — with it, the creation is genuinely unknown. */
   history_truncated: boolean;
+  /** The version of exactly this content. */
+  etag: string;
 }
 
 /** One page of a wiki, flattened out of the tree the API answers with — `depth` is what lets the
@@ -1876,6 +1882,18 @@ export interface StoryDraft {
   /** The published item's state on its board, as last read back; `""` until read. */
   board_state?: string;
   board_state_at?: string;
+  /** `""` for a story the model proposed, `hand` for one a person added. */
+  origin?: string;
+  /** When a person last changed it; `""` while it says what the model wrote. */
+  edited_at?: string;
+}
+
+/** How many stories a set has, how many are on the board and how many failed to get there. */
+export interface StoryBatchCounts {
+  batch_id: string;
+  stories: number;
+  published: number;
+  failed: number;
 }
 
 export interface StoryBatchDetail {
@@ -2078,6 +2096,9 @@ export interface DocPage {
   wiki_id: string;
   wiki_name: string;
   page_path: string;
+  /** Whether that page holds this body: `current`, `behind`, or `""` when it was never read from it
+   *  nor written to it. */
+  wiki_state: "" | "current" | "behind";
   published_at: string;
   published_url: string;
   engine: string;

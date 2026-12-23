@@ -36,6 +36,7 @@ import { PortsPanel } from "./PortsPanel";
 import { HeaderButton, PortsRow, SectionHeader, ServiceActions, ServiceList } from "./ServiceList";
 import { MockServiceRows } from "../api/MockServiceRows";
 import { useLayoutStore } from "../../state/layoutStore";
+import { useDockBeside, useDockMaxHeight, useShellFitStore } from "../../state/shellFitStore";
 import { useT } from "../../state/languageStore";
 import { STATUS_TONE, useServicesStore } from "../../state/servicesStore";
 import {
@@ -63,6 +64,8 @@ const NO_PROJECTS: Project[] = [];
 
 const MIN_HEIGHT = 140;
 const MAX_HEIGHT = 720;
+/** Beside the apps: the narrowest a shell is worth, and never more than half of the column. */
+const MIN_SIDE_WIDTH = 420;
 
 /**
  * The bottom panel: the shells of the repository on screen, and the services of the workspace —
@@ -198,6 +201,12 @@ export function ServicesDock() {
   const open = useTerminalStore((s) => s.panelOpen);
   const toggleMaximized = useTerminalStore((s) => s.toggleDockMaximized);
   const height = useLayoutStore((s) => s.sizes.terminalPanelHeight);
+  // Beside the apps where the window is wide enough and the user asked for it; under them, never
+  // more than a third of a short window.
+  const beside = useDockBeside();
+  const tallest = useDockMaxHeight();
+  const maxSide = useShellFitStore((s) => Math.max(MIN_SIDE_WIDTH, Math.round(s.column / 2)));
+  const sideWidth = Math.min(maxSide, Math.max(MIN_SIDE_WIDTH, useLayoutStore((s) => s.sizes.terminalPanelWidth)));
   const servicesListWidth = useLayoutStore((s) => s.sizes.servicesListWidth);
   const setSize = useLayoutStore((s) => s.setSize);
   const commitSize = useLayoutStore((s) => s.commitSize);
@@ -550,20 +559,35 @@ export function ServicesDock() {
       // The second sheet of the work column, under the view. It opens at its height with its
       // contents fading in — not by animating `height`, which relaid out the window every frame.
       // Maximized, it grows a hundred times faster than the view above, which keeps only its floor.
-      style={maximized ? { flex: "100 1 0%" } : { height }}
+      style={maximized ? { flex: "100 1 0%" } : beside ? { width: sideWidth } : { height: Math.min(height, tallest) }}
       data-tour="terminal-dock"
       // Shrinkable, and `min-h-0` with it: at `shrink-0` a panel taller than the room left in the
       // column overflows under the status bar, which paints on top — taking the prompt with it.
       // Hidden rather than unmounted when closed — see `open`. Shown again, `cf-panel-in` replays.
-      className={`cf-sheet cf-panel-in min-h-0 flex-col ${open ? "flex" : "hidden"}`}
+      className={`cf-sheet cf-panel-in relative min-h-0 flex-col ${beside && !maximized ? "shrink-0" : ""} ${open ? "flex" : "hidden"}`}
     >
       {/* No handle while maximized: dragging a height the dock is not using would do nothing. */}
-      {!maximized && (
+      {!maximized && beside && (
+        // Over the sheet's left edge: beside the apps the panel is a column, and its seam is upright.
+        <div className="absolute inset-y-0 left-0 z-10 flex">
+          <ResizeHandle
+            axis="x"
+            value={sideWidth}
+            min={MIN_SIDE_WIDTH}
+            max={maxSide}
+            invert
+            onChange={(w) => setSize("terminalPanelWidth", w)}
+            onCommit={(w) => commitSize("terminalPanelWidth", w)}
+            seamless
+          />
+        </div>
+      )}
+      {!maximized && !beside && (
         <ResizeHandle
           axis="y"
-          value={height}
+          value={Math.min(height, tallest)}
           min={MIN_HEIGHT}
-          max={MAX_HEIGHT}
+          max={Math.min(MAX_HEIGHT, tallest)}
           invert
           onChange={(h) => setSize("terminalPanelHeight", h)}
           onCommit={(h) => commitSize("terminalPanelHeight", h)}

@@ -1,8 +1,7 @@
 import { FailuresView } from "./FailuresView";
 import { lazy, Suspense, useEffect, useRef } from "react";
 import { useShortcutHandlers } from "../../lib/shortcutHandlers";
-import { ResizeHandle } from "../common/ResizeHandle";
-import { CollapsedPanelBar, useCollapsiblePanel } from "../common/CollapsedPanelBar";
+import { CollapsedPanelBar, PanelSeam, useCollapsiblePanel } from "../common/CollapsedPanelBar";
 import { ViewSkeleton } from "../common/ViewSkeleton";
 import { explorerClass } from "../common/recipes";
 import { FlowExplorer } from "./FlowExplorer";
@@ -36,10 +35,10 @@ export function FlowsView() {
   const loading = useFlowsStore((s) => s.loading);
   const activeId = useFlowsStore((s) => s.activeId);
   const pane = useFlowRunsStore((s) => s.pane);
-  const sidebarWidth = useLayoutStore((s) => s.sizes.flowsSidebarWidth);
   const setSize = useLayoutStore((s) => s.setSize);
   const commitSize = useLayoutStore((s) => s.commitSize);
   const sidebarFold = useCollapsiblePanel("flowsSidebarWidth");
+  const sidebarWidth = sidebarFold.width;
   const t = useT();
 
   const workspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
@@ -77,17 +76,16 @@ export function FlowsView() {
         <CollapsedPanelBar label={t("flows.title")} title={t("common.expandPanel")} onExpand={sidebarFold.expand} />
       ) : (
         <>
-          <div style={{ width: sidebarWidth }} className={explorerClass}>
+          <div {...sidebarFold.panelProps} className={explorerClass}>
             {loading ? <ViewSkeleton /> : <FlowExplorer />}
           </div>
-          <ResizeHandle
+          <PanelSeam fold={sidebarFold}
             axis="x"
             value={sidebarWidth}
             min={200}
             max={460}
             onChange={(value) => setSize("flowsSidebarWidth", value)}
             onCommit={(value) => commitSize("flowsSidebarWidth", value)}
-            {...sidebarFold.handleProps}
           />
         </>
       )}

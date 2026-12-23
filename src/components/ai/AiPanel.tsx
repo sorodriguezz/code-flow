@@ -4,7 +4,7 @@ import { AssistantInbox } from "./AssistantInbox";
 import { AnalysisDocument } from "./AnalysisDocument";
 import { CheckpointsModal } from "./CheckpointsModal";
 import { PanelChat } from "./PanelChat";
-import { PanelTabStrip } from "./PanelTabStrip";
+import { BesideHeader, PanelTabStrip } from "./PanelTabStrip";
 import { PrDocument } from "./PrDocument";
 import { WorkspaceChat } from "./WorkspaceChat";
 import { useHeldChatTabKeys } from "../../lib/chatIslands";
@@ -14,7 +14,7 @@ import { EMPTY_TABS, INBOX_KEY, NO_WORKSPACE, useAiPanelStore, type PanelTab } f
 import { useLayoutStore } from "../../state/layoutStore";
 import { useUiStore } from "../../state/uiStore";
 import { useWorkspaceStore } from "../../state/workspaceStore";
-import { PANEL_COLLAPSE_BEYOND, PANEL_MIN, reachesMax, restoreWidth, useMaxPanelWidth } from "./panelSize";
+import { PANEL_COLLAPSE_BEYOND, PANEL_MIN, reachesMax, restoreWidth, SPLIT_MIN, splitFits, useMaxPanelWidth } from "./panelSize";
 import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import { newAssistantChat } from "../../lib/assistantKeys";
 import { ownsChatKey } from "../chat/chatKeys";
@@ -55,6 +55,11 @@ export function AiPanel({ hidden = false }: { hidden?: boolean } = {}) {
   const held = useHeldChatTabKeys();
   const tabs = useMemo(() => (held.size === 0 ? allTabs : allTabs.filter((tab) => !held.has(tab.key))), [allTabs, held]);
   const activeKey = held.has(storedActive) ? INBOX_KEY : storedActive;
+  // A second tab beside it, while the panel may be wide enough for two.
+  const storedBeside = useAiPanelStore((s) => s.besideByWorkspace[workspaceId]);
+  const roomForTwo = splitFits(useMaxPanelWidth());
+  const besideTab = roomForTwo && storedBeside !== activeKey ? (tabs.find((tab) => tab.key === storedBeside) ?? null) : null;
+  const besideKey = besideTab?.key ?? null;
   useEffect(() => {
     if (workspaceId !== NO_WORKSPACE) void useChatLineageStore.getState().load(workspaceId);
   }, [workspaceId]);
@@ -87,8 +92,8 @@ export function AiPanel({ hidden = false }: { hidden?: boolean } = {}) {
       .filter((entry) => entry.startsWith(`${workspaceId}|`))
       .map((entry) => entry.slice(workspaceId.length + 1))
       .filter((key) => open.has(key));
-    return keys.includes(activeKey) ? keys : [activeKey, ...keys];
-  }, [recent, workspaceId, open, activeKey]);
+    return [...new Set([activeKey, ...(besideKey ? [besideKey] : []), ...keys])];
+  }, [recent, workspaceId, open, activeKey, besideKey]);
 
   // The easing that opens and closes the panel is off while dragging, or the edge would swim after
   // the pointer instead of tracking it.
@@ -150,7 +155,7 @@ export function AiPanel({ hidden = false }: { hidden?: boolean } = {}) {
       data-shortcut-scope="chat"
       data-chat-surface="panel"
     >
-      <SizedSheet anchored={!hidden}>
+      <SizedSheet anchored={!hidden} split={besideKey !== null}>
         <PanelTabStrip
           workspaceId={workspaceId}
           tabs={tabs}
@@ -159,15 +164,22 @@ export function AiPanel({ hidden = false }: { hidden?: boolean } = {}) {
         />
         <div className="relative min-h-0 flex-1">
           {mounted.map((key) => (
-            <div key={`${workspaceId}|${key}`} hidden={key !== activeKey} className="absolute inset-0 flex flex-col">
+            <div
+              key={`${workspaceId}|${key}`}
+              hidden={key !== activeKey && key !== besideKey}
+              className={`absolute flex flex-col ${
+                besideKey === null ? "inset-0" : key === besideKey ? "bottom-0 left-1/2 right-0 top-8 border-l border-[var(--cf-border)]" : "inset-y-0 left-0 right-1/2"
+              }`}
+            >
               <TabBody
                 tabKey={key}
                 tab={tabs.find((tab) => tab.key === key) ?? null}
                 workspaceId={workspaceId}
-                active={key === activeKey}
+                active={key === activeKey || key === besideKey}
               />
             </div>
           ))}
+          {besideTab && <BesideHeader tab={besideTab} workspaceId={workspaceId} />}
         </div>
       </SizedSheet>
       {checkpointsOpen && activeProject && (
@@ -188,14 +200,17 @@ export function AiPanel({ hidden = false }: { hidden?: boolean } = {}) {
  * contents arrive as `children`, elements `AiPanel` built, so re-rendering here hands React the very
  * same elements and it skips them.
  */
-function SizedSheet({ children, anchored }: { children: ReactNode; anchored: boolean }) {
+function SizedSheet({ children, anchored, split }: { children: ReactNode; anchored: boolean; split: boolean }) {
+  // With two tabs side by side it is another panel, with a width of its own to come back to.
+  const sizeKey = split ? "aiPanelSplitWidth" : "aiPanelWidth";
+  const least = split ? SPLIT_MIN : PANEL_MIN;
   const wide = useAiPanelStore((s) => s.wide);
-  const storedWidth = useLayoutStore((s) => s.sizes.aiPanelWidth);
+  const storedWidth = useLayoutStore((s) => s.sizes[sizeKey]);
   const maxWidth = useMaxPanelWidth();
   // Wide is half the window — the most a panel may take. Otherwise what was chosen, clamped only
   // while the window is too small to honour it — and never under the floor, for a width saved
   // before the floor was raised.
-  const width = wide ? maxWidth : Math.min(Math.max(storedWidth, PANEL_MIN), maxWidth);
+  const width = wide ? maxWidth : Math.min(Math.max(storedWidth, least), maxWidth);
   const setSize = useLayoutStore((s) => s.setSize);
   const commitSize = useLayoutStore((s) => s.commitSize);
   /** The width on record when the drag began: where the header's restore button goes back to if
@@ -206,11 +221,11 @@ function SizedSheet({ children, anchored }: { children: ReactNode; anchored: boo
       <ResizeHandle
         axis="x"
         value={width}
-        min={PANEL_MIN}
+        min={least}
         max={maxWidth}
         invert
         onDragChange={(dragging) => {
-          if (dragging) dragFrom.current = useLayoutStore.getState().sizes.aiPanelWidth;
+          if (dragging) dragFrom.current = useLayoutStore.getState().sizes[sizeKey];
         }}
         onChange={(w) => {
           // A drag to the edge is the same as the header's maximize: the panel goes wide, and the
@@ -220,20 +235,20 @@ function SizedSheet({ children, anchored }: { children: ReactNode; anchored: boo
           if (reachesMax(w, maxWidth)) {
             if (!panel.wide) panel.toggleWide();
             const back = reachesMax(dragFrom.current, maxWidth) ? restoreWidth(maxWidth) : dragFrom.current;
-            setSize("aiPanelWidth", back);
+            setSize(sizeKey, back);
             return;
           }
           if (panel.wide) panel.toggleWide();
-          setSize("aiPanelWidth", w);
+          setSize(sizeKey, w);
         }}
-        onCommit={() => commitSize("aiPanelWidth", useLayoutStore.getState().sizes.aiPanelWidth)}
+        onCommit={() => commitSize(sizeKey, useLayoutStore.getState().sizes[sizeKey])}
         // Past the floor the panel shuts, as the rail's assistant button does, rather than holding
         // a width its contents fold up in. It reopens at the width it had when the drag began.
         collapseBeyond={PANEL_COLLAPSE_BEYOND}
         onCollapse={() => {
-          const back = Math.max(PANEL_MIN, dragFrom.current);
-          setSize("aiPanelWidth", back);
-          commitSize("aiPanelWidth", back);
+          const back = Math.max(least, dragFrom.current);
+          setSize(sizeKey, back);
+          commitSize(sizeKey, back);
           if (useUiStore.getState().aiPanelOpen) useUiStore.getState().toggleAiPanel();
         }}
         seamless

@@ -43,6 +43,8 @@ export interface CallSeat {
   ownModel: string;
   /** The account it runs as, by its name; `""` is the provider's own login. */
   account: string;
+  /** The face chosen for it, `<head>/<body>`; `""` is «Automático». */
+  face: string;
 }
 
 export interface CallTask {

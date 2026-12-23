@@ -2,8 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react
 import { AlertTriangle, ExternalLink, Loader2, RefreshCw, X } from "lucide-react";
 import { Checkbox } from "../common/Checkbox";
 import { Button } from "../common/Button";
-import { ResizeHandle } from "../common/ResizeHandle";
-import { CollapsedPanelBar, useCollapsiblePanel } from "../common/CollapsedPanelBar";
+import { CollapsedPanelBar, PanelSeam, useCollapsiblePanel } from "../common/CollapsedPanelBar";
 import { useLayoutStore } from "../../state/layoutStore";
 import { RowAction, StateDot, useInterval } from "./containerBits";
 import { EmptyLine, LoadingLine, PageHead, PageToolbar, SearchField } from "./ui";
@@ -79,7 +78,6 @@ export function KubeTopologyPage() {
   const [picked, setPicked] = useState<string | null>(null);
   // The side panel — the problems, or the node picked on the canvas — folds to a bar by dragging its
   // seam past the minimum, like every other side panel (user, 2026-11-19).
-  const sideWidth = useLayoutStore((s) => s.sizes.kubeTopologySideWidth);
   const setSize = useLayoutStore((s) => s.setSize);
   const commitSize = useLayoutStore((s) => s.commitSize);
   const side = useCollapsiblePanel("kubeTopologySideWidth");
@@ -200,19 +198,18 @@ export function KubeTopologyPage() {
             />
           )}
           {(node || issues.length > 0) && !side.collapsed && (
-            <ResizeHandle
+            <PanelSeam fold={side}
               axis="x"
               invert
-              value={sideWidth}
+              value={side.width}
               min={200}
               max={520}
               onChange={(value) => setSize("kubeTopologySideWidth", value)}
               onCommit={(value) => commitSize("kubeTopologySideWidth", value)}
-              {...side.handleProps}
             />
           )}
           {(node || issues.length > 0) && !side.collapsed && (
-            <aside style={{ width: sideWidth }} className="flex shrink-0 flex-col overflow-y-auto border-l border-[var(--cf-border)] bg-[var(--cf-surface)] p-3 text-[12px]">
+            <aside {...side.panelProps} className="flex shrink-0 flex-col overflow-y-auto border-l border-[var(--cf-border)] bg-[var(--cf-surface)] p-3 text-[12px]">
               {node ? (
                 <NodeInfo topo={topo} node={node} onPick={setPicked} onOpen={open} onClose={() => setPicked(null)} />
               ) : (

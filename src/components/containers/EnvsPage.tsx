@@ -40,7 +40,7 @@ import { confirmAction, useConfirmStore } from "../../state/confirmStore";
 import { useContainersJobsStore } from "../../state/containersJobsStore";
 import { useContainersStore } from "../../state/containersStore";
 import { useTerminalStore } from "../../state/terminalStore";
-import { useUiStore } from "../../state/uiStore";
+import { useViewShown } from "../../state/uiStore";
 import { pushErrorToast, pushSuccessToast } from "../../state/toastStore";
 import { useT } from "../../state/languageStore";
 import type { TranslationKey } from "../../lib/i18n/translations";
@@ -97,7 +97,7 @@ export function EnvsPage({ runtime }: { runtime: RuntimeInfo }) {
   const t = useT();
   const context = useContainersStore((s) => s.contextOf(runtime.id));
   const refreshList = useContainersStore((s) => s.refreshList);
-  const visible = useUiStore((s) => s.activeView === "containers");
+  const visible = useViewShown("containers");
   const startJob = useContainersJobsStore((s) => s.start);
   const [envs, setEnvs] = useState<EnvView[] | null>(null);
   const [error, setError] = useState<string | null>(null);

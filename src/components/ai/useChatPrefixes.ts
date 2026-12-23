@@ -36,7 +36,8 @@ import { quickAskAsk } from "../../lib/tauri/chatShell";
 import { chatMcpServers, chatMcpSet, type McpServerView } from "../../lib/tauri/chatCommands";
 import { mcpCall, mcpTools, type McpProbe } from "../../lib/tauri/mcpCommands";
 import { argTemplate, callFileName, directTool, parseToolArgs, splitMcpArgs } from "../../lib/chatMcp";
-import { suggestPromptName } from "../../lib/savedPrompts";
+import { MAX_SAVED_PROMPTS, suggestPromptName } from "../../lib/savedPrompts";
+import { PROMPT_ERROR } from "../chat/PromptsButton";
 import type { NoteTemplate } from "../../types/notes";
 import { useChatPinsStore, NO_PINS } from "../../state/chatPinsStore";
 import { useChatShellStore } from "../../state/chatShellStore";
@@ -270,8 +271,9 @@ export function useChatPrefixes(args: Args) {
     }
     if (what === "prompt") {
       if (!workspaceId) return;
-      const name = suggestPromptName(body);
-      if (useSavedPromptsStore.getState().save(workspaceId, name, body)) toast(t("chat.promptSaved", { name }), "success");
+      const { outcome, name } = await useSavedPromptsStore.getState().saveNew(workspaceId, suggestPromptName(body), body);
+      if (outcome === "ok") toast(t("chat.promptSaved", { name }), "success");
+      else pushErrorToast(t(PROMPT_ERROR[outcome], { max: MAX_SAVED_PROMPTS }));
       return;
     }
     if (!workspaceId) return;
@@ -643,6 +645,12 @@ export function useChatPrefixes(args: Args) {
     }
     setDraft("");
     switch (id) {
+      case "alternatives":
+        // The words after the question are what the backend reads (`chat_iteration::ASK_ALTERNATIVES`):
+        // part of the message, so one that waits in the queue or is asked again asks for the same.
+        live.current.ops.current.send(`${a}\n\n${t("iterate.alt.ask")}`, null);
+        live.current.onSent();
+        return;
       case "goal": {
         if (!a) {
           if (goal) toast(t("chat.cmd.goalIs", { goal: goal.text }));

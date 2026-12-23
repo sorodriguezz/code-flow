@@ -287,6 +287,11 @@ pub struct ReviewMeta {
     /// which files changed since. Empty for runs recorded before this was tracked.
     #[serde(default)]
     pub head_sha: String,
+    /// A link review's head commit as the host named it. Kept apart from `head_sha`: that one decides
+    /// whether a review from a clone has anything to do, and a link review — which never saw the
+    /// repository — must not answer "nothing changed" for it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub host_head_sha: String,
     /// What this run actually looked at: files touched and lines added/removed in the reviewed
     /// diff. Zero on runs recorded before this was tracked, which is why the summary that prints
     /// it treats an all-zero scope as "unknown" rather than as an empty change.

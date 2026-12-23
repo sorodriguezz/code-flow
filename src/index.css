@@ -1,6 +1,13 @@
 @import "tailwindcss";
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+/* The breakpoints of the *app* a thing is in rather than of the window: `FitArea` writes the ones it
+   reaches on its element. Inside a view use these — it may be one of three side by side. */
+@custom-variant fit-sm (&:where([data-fit~="sm"] *));
+@custom-variant fit-md (&:where([data-fit~="md"] *));
+@custom-variant fit-lg (&:where([data-fit~="lg"] *));
+@custom-variant fit-xl (&:where([data-fit~="xl"] *));
+@custom-variant fit-2xl (&:where([data-fit~="2xl"] *));
 
 @theme {
   /* Instrument Sans for the interface and JetBrains Mono for code, hashes and paths — both variable,
@@ -4183,6 +4190,24 @@ body.cf-dragging * {
 .cf-sheet:has(.fixed.inset-0, [aria-modal="true"]) {
   position: relative;
   z-index: 35;
+}
+
+/* A shell panel opened over the work for want of room beside it (`shellFitStore`). Solid even with a
+   see-through window: what is under it is the work, not the desktop. */
+.cf-panel-over {
+  background: var(--cf-bg-solid, var(--cf-bg));
+  border-right: 1px solid var(--cf-border);
+  box-shadow: var(--cf-shadow);
+}
+[data-assistant-float] > [data-chat-surface="panel"] {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 100%;
+}
+[data-assistant-float] > [data-chat-surface="panel"] > .cf-sheet {
+  background: var(--cf-surface-solid, var(--cf-surface));
+  box-shadow: 0 0 0 1px var(--cf-border), var(--cf-shadow);
 }
 
 /* The frame, as a class rather than `bg-[var(--cf-bg)]` on each window's root, so the see-through

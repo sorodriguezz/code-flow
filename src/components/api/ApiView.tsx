@@ -11,6 +11,7 @@ import { EnvironmentModal } from "./EnvironmentModal";
 import { ImportModal } from "./ImportModal";
 import { ExportModal } from "./ExportModal";
 import { DocsModal } from "./DocsModal";
+import { RunBar } from "./RunBar";
 import { RunnerModal } from "./RunnerModal";
 import { CookieModal } from "./CookieModal";
 import { CollabModal } from "./CollabModal";
@@ -41,8 +42,8 @@ import { cycleId, inMonaco } from "../db/shortcutTargets";
  * shortcut registry's `apiCommandStore` — including ⌘Enter and ⌘W, which used to be on a
  * listener of its own.
  *
- * There is deliberately no toolbar row of its own: the environment picker sits at the foot of the
- * explorer and every action it used to hold lives in the explorer's tool row or its overflow menu,
+ * There is deliberately no toolbar row of its own: the environment picker sits at the end of the tab
+ * strip and every action it used to hold lives in the explorer's tool row or its overflow menu,
  * so the request builder starts at the top of the window.
  */
 
@@ -96,13 +97,25 @@ function ApiEmptyState() {
 
 // ---------------------------------------------------------------------------
 
-export function ApiView() {
+/** «Bases de datos» on its own, for a window that may show it beside the API client. */
+export function ApiDatabaseView() {
+  const databasePart = useUiStore((s) => s.databasePart);
+  return (
+    <div className="flex h-full min-h-0 overflow-hidden bg-[var(--cf-surface)]">
+      {databasePart === "messaging" ? <MessagingView /> : <DatabaseView />}
+    </div>
+  );
+}
+
+/** `requestsOnly`: the main window draws the databases half apart (`ApiDatabaseView`), since both can
+ *  be on screen at once there. An island holds one of the two and draws whichever it is. */
+export function ApiView({ requestsOnly = false }: { requestsOnly?: boolean } = {}) {
   const t = useT();
   const openTabs = useApiStore((s) => s.openTabs);
   const entityTabs = useApiStore((s) => s.entityTabs);
-  const tabOrder = useApiStore((s) => s.tabOrder);
   const activeTabId = useApiStore((s) => s.activeTabId);
-  const apiWorkspace = useUiStore((s) => s.apiWorkspace);
+  const chosen = useUiStore((s) => s.apiWorkspace);
+  const apiWorkspace = requestsOnly ? "requests" : chosen;
   const databasePart = useUiStore((s) => s.databasePart);
   const modal = useApiModalStore((s) => s.modal);
   const closeModal = useApiModalStore((s) => s.closeApiModal);
@@ -191,6 +204,11 @@ export function ApiView() {
         if (!store.activeTabId || !store.openTabs.some((tab) => tab.id === store.activeTabId)) return false;
         store.cloneTab(store.activeTabId);
       },
+      // Declined with nothing to bring back, so the key falls through to whoever else has it.
+      "api.reopenTab": () => {
+        if (useApiModalStore.getState().modal !== null) return false;
+        return useApiStore.getState().reopenClosedTab();
+      },
       "api.nextTab": () => cycleTab(1),
       "api.prevTab": () => cycleTab(-1),
     },
@@ -220,7 +238,7 @@ export function ApiView() {
             <ApiSidebar />
 
             <div className={`flex min-w-0 flex-1 flex-col overflow-hidden ${CARD}`}>
-              {tabOrder.length > 0 && <RequestTabs />}
+              <RequestTabs />
               <div className="min-h-0 flex-1">
                 {activeTab ? (
                   <RequestBuilder tabId={activeTab.id} />
@@ -230,6 +248,7 @@ export function ApiView() {
                   <ApiEmptyState />
                 )}
               </div>
+              <RunBar />
             </div>
 
             {/* The snippet mirrors one request, so it has nothing to show without an open tab. */}
@@ -246,7 +265,7 @@ export function ApiView() {
       {modal?.kind === "import" && <ImportModal onClose={closeModal} />}
       {modal?.kind === "cookies" && <CookieModal onClose={closeModal} />}
       {modal?.kind === "export" && (
-        <ExportModal collectionId={modal.collectionId} onClose={closeModal} />
+        <ExportModal collectionId={modal.collectionId} format={modal.format} onClose={closeModal} />
       )}
       {modal?.kind === "docs" && <DocsModal collectionId={modal.collectionId} onClose={closeModal} />}
       {modal?.kind === "runner" && (

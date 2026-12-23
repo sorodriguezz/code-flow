@@ -7,7 +7,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {}, emit: as
 const { clock, engineTitle, enteredSeats, seatStatus, shortModel, transcriptText } = await import("./CallRoom");
 const { nearestPitch, voiceGroups } = await import("../roster/VoiceField");
 const en = (_es: string, text: string) => text;
-const seat = (state: CallSeat["state"]): CallSeat => ({ memberId: "dba", agentId: "a", name: "DBA", role: "", icon: "", color: "", lead: false, state, note: "", hand: 0, voice: { id: "", pitch: 1, rate: 1 }, voiceLabel: "", provider: "claude", model: "claude-haiku-5-5", ownModel: "claude-opus-5-5", account: "Trabajo" });
+const seat = (state: CallSeat["state"]): CallSeat => ({ memberId: "dba", agentId: "a", name: "DBA", role: "", icon: "", color: "", lead: false, state, note: "", hand: 0, voice: { id: "", pitch: 1, rate: 1 }, voiceLabel: "", provider: "claude", model: "claude-haiku-5-5", ownModel: "claude-opus-5-5", account: "Trabajo", face: "" });
 
 describe("call room", () => {
   it("counts the call in minutes and seconds", () => {

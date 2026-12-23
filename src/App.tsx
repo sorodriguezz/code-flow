@@ -1,4 +1,4 @@
-import { Suspense, lazy, memo, useEffect, useRef, useState, type ReactElement } from "react";
+import { Suspense, lazy, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement } from "react";
 import { ShortcutSequenceOverlay } from "./components/layout/ShortcutSequenceOverlay";
 import type { ApiSettingsTab } from "./state/apiModalStore";
 import { useObserveStore } from "./state/observeStore";
@@ -71,6 +71,12 @@ import { showNoteHere } from "./lib/notesBridge";
 import { showChatHere } from "./lib/chatBridge";
 import { WINDOW } from "./lib/windowIdentity";
 import { useLayoutStore } from "./state/layoutStore";
+import { usePanesStore, paneTarget } from "./state/panesStore";
+import { startShellFit, useDockBeside, useShellFitStore } from "./state/shellFitStore";
+import { layoutPanes, PANE_HEADER } from "./lib/panes";
+import { CENTER_MIN } from "./lib/panelFit";
+import { FitArea } from "./components/common/FitArea";
+import { PaneBorders, PaneHeader } from "./components/layout/Panes";
 import { useRepoStore } from "./state/repoStore";
 import { usePreferencesStore } from "./state/preferencesStore";
 import { useAiProviderStore } from "./state/aiProviderStore";
@@ -157,6 +163,7 @@ const ReviewerView = lazy(() =>
 );
 const CodeMapView = lazy(() => import("./components/codemap/CodeMapView").then((m) => ({ default: m.CodeMapView })));
 const EnvView = lazy(() => import("./components/env/EnvView").then((m) => ({ default: m.EnvView })));
+const ApiDatabaseView = lazy(() => import("./components/api/ApiView").then((m) => ({ default: m.ApiDatabaseView })));
 const ApiView = lazy(() => import("./components/api/ApiView").then((m) => ({ default: m.ApiView })));
 const AgentsView = lazy(() => import("./components/crew/CrewView").then((m) => ({ default: m.CrewView })));
 const StoriesView = lazy(() => import("./components/stories/StoriesView").then((m) => ({ default: m.StoriesView })));
@@ -281,7 +288,16 @@ function trailingDebounce(fn: () => void, waitMs: number, maxWaitMs: number): De
   );
 }
 
-const PROJECT_VIEWS: { id: MainView; render: () => ReactElement }[] = [
+interface ShellView {
+  id: MainView;
+  /** The rail's key, where it is not the view's own name: the API tab holds two apps. */
+  key?: string;
+  /** Built only while it is on screen — it keeps nothing that its store does not. */
+  onlyShown?: boolean;
+  render: () => ReactElement;
+}
+
+const PROJECT_VIEWS: ShellView[] = [
   { id: "graph", render: () => <GraphView /> },
   { id: "changes", render: () => <ChangesPanel /> },
   { id: "editor", render: () => <EditorView /> },
@@ -316,9 +332,10 @@ const PROJECT_VIEWS: { id: MainView; render: () => ReactElement }[] = [
  * is not a degraded feature but the absence of the feature. It is here on the same footing as the
  * vault below it — membership buys the exemption from the empty state, not a claim about scoping —
  * and its own scoping is stranger than the vault's: see the note on `MainView` in `uiStore`. */
-const WORKSPACE_VIEWS: { id: MainView; render: () => ReactElement }[] = [
+const WORKSPACE_VIEWS: ShellView[] = [
   // The workspace read across its repositories — by definition not about the selected one.
-  { id: "api", render: () => <ApiView /> },
+  { id: "api", key: "api:requests", render: () => <ApiView requestsOnly /> },
+  { id: "api", key: "api:database", onlyShown: true, render: () => <ApiDatabaseView /> },
   { id: "agents", render: () => <AgentsView /> },
   { id: "stories", render: () => <StoriesView /> },
   { id: "remote", render: () => <RemoteView /> },
@@ -479,8 +496,26 @@ function remoteActionTarget(e: StateInvalidateEvent): NotificationTarget | undef
 /** Whether the view on screen is the repository's rather than the workspace's — `SwitchMotion` brings
  *  the view into focus on a repository switch only when the switch changed what it shows. */
 function repoViewShown(): boolean {
-  const view = useUiStore.getState().activeView;
-  return !WORKSPACE_VIEWS.some((v) => v.id === view);
+  return usePanesStore.getState().shown.some((key) => PROJECT_VIEWS.some(({ id }) => id === key));
+}
+
+/**
+ * A view with its boundaries, built once and handed back the same: dragging a border between two apps
+ * re-renders this level on every frame, and the very same element is what tells React that nothing
+ * under it changed.
+ */
+const viewBodies = new Map<string, ReactElement>();
+function viewBody(key: string, id: MainView, render: () => ReactElement): ReactElement {
+  let body = viewBodies.get(key);
+  if (!body) {
+    body = (
+      <ErrorBoundary resetKey={id}>
+        <Suspense fallback={<ViewSkeleton />}>{render()}</Suspense>
+      </ErrorBoundary>
+    );
+    viewBodies.set(key, body);
+  }
+  return body;
 }
 
 function MainContent() {
@@ -488,12 +523,33 @@ function MainContent() {
   const project = useWorkspaceStore((s) => s.activeProject());
   const workspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
   const connections = useVcsConnectionsStore();
+  // What is on screen: one app, or the ones of the arrangement that fit (`panesStore`).
+  const shown = usePanesStore((s) => s.shown);
+  const mode = usePanesStore((s) => s.mode);
+  const area = usePanesStore((s) => s.area);
+  const shares = usePanesStore((s) => s.shares);
+  const views = useMemo(() => [...new Set(shown.map((key) => paneTarget(key).view))], [shown]);
   const [visited, setVisited] = useState<Set<MainView>>(new Set());
   const t = useT();
 
+  const boardRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = boardRef.current;
+    if (!el) return;
+    const { setArea } = usePanesStore.getState();
+    const box = el.getBoundingClientRect();
+    setArea(Math.round(box.width), Math.round(box.height));
+    const observer = new ResizeObserver((entries) => {
+      const { width, height } = entries[entries.length - 1].contentRect;
+      setArea(Math.round(width), Math.round(height));
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
   useEffect(() => {
-    setVisited((prev) => (prev.has(activeView) ? prev : new Set(prev).add(activeView)));
-  }, [activeView]);
+    setVisited((prev) => (views.every((view) => prev.has(view)) ? prev : new Set([...prev, ...views])));
+  }, [views]);
 
   // The views that hold nothing alive are put away once they have been out of sight a good while
   // (`lib/viewLifetime`): when each was last on screen, and a look once a minute — only while one
@@ -502,16 +558,16 @@ function MainContent() {
   useEffect(() => {
     const seen = lastSeen.current;
     return () => {
-      seen.set(activeView, Date.now());
+      for (const view of views) seen.set(view, Date.now());
     };
-  }, [activeView]);
-  const anyToPutAway = [...visited].some((view) => view !== activeView && PUT_AWAY_VIEWS.has(view));
+  }, [views]);
+  const anyToPutAway = [...visited].some((view) => !views.includes(view) && PUT_AWAY_VIEWS.has(view));
   useEffect(() => {
     if (!anyToPutAway) return;
     const timer = window.setInterval(() => {
-      const active = useUiStore.getState().activeView;
+      const onScreen = usePanesStore.getState().shown.map((key) => paneTarget(key).view);
       setVisited((prev) => {
-        const gone = viewsToPutAway(prev, active, lastSeen.current, Date.now());
+        const gone = viewsToPutAway(prev, onScreen, lastSeen.current, Date.now());
         if (gone.length === 0) return prev;
         const next = new Set(prev);
         for (const view of gone) next.delete(view);
@@ -558,9 +614,11 @@ function MainContent() {
   useEffect(() => {
     if (activeView === "reviewer" && !reviewerEnabled) useUiStore.setState({ activeView: "graph" });
   }, [activeView, reviewerEnabled]);
+  // The same two, for an arrangement they are part of: they leave their place while they are gone.
+  useEffect(() => {
+    usePanesStore.getState().setUnavailable([...(pipelinesOpen ? [] : ["pipelines"]), ...(reviewerEnabled ? [] : ["reviewer"])]);
+  }, [pipelinesOpen, reviewerEnabled]);
 
-  const workspaceViewOpen =
-    workspaceId !== null && WORKSPACE_VIEWS.some((v) => v.id === activeView);
   // Scroll offsets are remembered per workspace and repository — see `KeepScroll`.
   const scrollScope = `${workspaceId ?? "-"}:${project?.id ?? "-"}`;
 
@@ -568,18 +626,24 @@ function MainContent() {
   // behind the early returns below, and `""` is in no verdict, so it answers `false`.
   const openProjectNotARepo = useProjectNotARepo(project?.local_path ?? "");
 
-  if (!project && !workspaceViewOpen) {
-    return (
-      <EmptyState icon={FolderGit2} title={t("common.noProjectOpen")} subtitle={t("common.openProjectHint")} />
-    );
-  }
+  // What stands in for the repository's views when there is none to show, or when the open one has
+  // lost its `.git` (`NotARepoPanel`). It takes their place rather than covering them, and only
+  // theirs: an app of the workspace beside it is not about the repository.
+  const repoStandIn = !project ? (
+    <EmptyState icon={FolderGit2} title={t("common.noProjectOpen")} subtitle={t("common.openProjectHint")} />
+  ) : openProjectNotARepo ? (
+    <NotARepoPanel project={project} />
+  ) : null;
 
-  // After the "no project" state and before the views: the repository is open, and its `.git` has
-  // gone. `!workspaceViewOpen` because the API client and the rest are not about a repository —
-  // being in one of those is not a reason to be shown a repair screen. See `NotARepoPanel`.
-  if (project && openProjectNotARepo && !workspaceViewOpen) {
-    return <NotARepoPanel project={project} />;
-  }
+  const several = shown.length > 1;
+  const { rects, dividers } = layoutPanes(mode, shown.length, area.width, area.height, shares);
+  /** Where an app is drawn: the whole sheet, or its part of it under a header of its own. */
+  const place = (key: string): CSSProperties | undefined => {
+    if (!several) return undefined;
+    const rect = rects[shown.indexOf(key)];
+    return rect && { position: "absolute", left: rect.x, top: rect.y + PANE_HEADER, width: rect.w, height: Math.max(0, rect.h - PANE_HEADER) };
+  };
+  const firstRepoPane = shown.find((key) => PROJECT_VIEWS.some(({ id }) => id === key));
 
   // Once a view has been opened it stays mounted (just hidden) so switching tabs doesn't kill
   // in-progress state — the Terminal's shell session, and now also the API client's live
@@ -594,30 +658,43 @@ function MainContent() {
   // boundary hoisted up here would cover every mounted view at once, so the first open of any
   // lazy view would replace all of them with a fallback — unmounting exactly the sessions and
   // sockets the paragraph above exists to keep alive.
+  const draw = ({ id, key = id, onlyShown, render }: ShellView) => {
+    const visible = shown.includes(key);
+    if (onlyShown && !visible) return null;
+    return (
+      <KeepScroll
+        key={key}
+        active={visible}
+        scope={scrollScope}
+        className={visible ? "h-full overflow-hidden cf-panel-in" : "hidden"}
+        style={visible ? place(key) : undefined}
+        onEnter={several ? () => usePanesStore.getState().focusPane(key) : undefined}
+      >
+        <FitArea center={CENTER_MIN[id]}>
+          {viewBody(key, id, render)}
+        </FitArea>
+      </KeepScroll>
+    );
+  };
+
   return (
-    <>
+    <div ref={boardRef} data-pane-board className="relative h-full min-h-0">
       {/* One boundary per view, inside the loop rather than around it — the same reasoning as the
           `Suspense` it wraps. Hoisted out, a throw in any view would replace *every* mounted view
           with one fallback, unmounting the terminals and sockets these stay-mounted divs exist to
           keep alive. Here, a broken screen is a recoverable panel and the shell around it — the
           sidebar, the tab bar, the status bar — keeps working, so there is somewhere to walk to. */}
-      {project &&
-        PROJECT_VIEWS.filter(({ id }) => visited.has(id)).map(({ id, render }) => (
-          <KeepScroll key={id} active={activeView === id} scope={scrollScope} className={activeView === id ? "h-full cf-panel-in" : "hidden"}>
-            <ErrorBoundary resetKey={id}>
-              <Suspense fallback={<ViewSkeleton />}>{render()}</Suspense>
-            </ErrorBoundary>
-          </KeepScroll>
-        ))}
-      {workspaceId !== null &&
-        WORKSPACE_VIEWS.filter(({ id }) => visited.has(id)).map(({ id, render }) => (
-          <KeepScroll key={id} active={activeView === id} scope={scrollScope} className={activeView === id ? "h-full cf-panel-in" : "hidden"}>
-            <ErrorBoundary resetKey={id}>
-              <Suspense fallback={<ViewSkeleton />}>{render()}</Suspense>
-            </ErrorBoundary>
-          </KeepScroll>
-        ))}
-    </>
+      {repoStandIn
+        ? firstRepoPane && (
+            <div className="h-full" style={place(firstRepoPane)}>
+              {repoStandIn}
+            </div>
+          )
+        : PROJECT_VIEWS.filter(({ id }) => visited.has(id)).map(draw)}
+      {workspaceId !== null && WORKSPACE_VIEWS.filter(({ id }) => visited.has(id)).map(draw)}
+      {several && shown.map((key, index) => <PaneHeader key={key} paneKey={key} index={index} rect={rects[index]} />)}
+      {several && <PaneBorders mode={mode} count={shown.length} dividers={dividers} />}
+    </div>
   );
 }
 
@@ -719,8 +796,18 @@ function AiEdge() {
     const timer = window.setTimeout(() => setBuilt(true), 2500);
     return () => window.clearTimeout(timer);
   }, [built]);
+  // No room beside the work: it opens over it, and a press on the work puts it away.
+  const float = useShellFitStore((s) => s.floatAssistant);
+  useEffect(() => {
+    if (!open || !float) return;
+    const onPress = (event: PointerEvent) => {
+      if (event.target instanceof Element && event.target.closest("[data-shell-work]")) useUiStore.setState({ aiPanelOpen: false });
+    };
+    window.addEventListener("pointerdown", onPress, true);
+    return () => window.removeEventListener("pointerdown", onPress, true);
+  }, [open, float]);
   return (
-    <div ref={edgeRef} className="flex shrink-0">
+    <div ref={edgeRef} data-assistant-float={float || undefined} className={`flex shrink-0 ${float ? "relative z-20" : ""}`}>
       <ShellAppRail />
       {(built || phase !== "closed") && <ShellAiPanel key="ai-panel" hidden={phase === "closed"} />}
     </div>
@@ -775,6 +862,18 @@ export default function App() {
 
   useGlobalShortcuts();
 
+  // A narrow window: what the shell gives up so the work is not squeezed (`shellFitStore`).
+  useEffect(() => startShellFit(), []);
+  const maxWidth = usePanesStore((s) => s.maxWidth);
+  const dockBeside = useDockBeside();
+  useLayoutEffect(() => {
+    const el = columnRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver((entries) => useShellFitStore.getState().setColumn(Math.round(entries[entries.length - 1].contentRect.width)));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
   useEffect(() => {
     (async () => {
       // What `initRequirements` decides: whether the guided tour is allowed to open itself.
@@ -808,7 +907,8 @@ export default function App() {
             if (status && !status.ok) clearToTour = false;
           }),
         initTheme(),
-        initLayout(),
+        // What it shows at once, right after the layout it is part of.
+        initLayout().then(() => usePanesStore.getState().load()),
         initPreferences(),
         initLanguage(),
         initAccent(),
@@ -1463,7 +1563,11 @@ export default function App() {
           it plus the dock's own height can exceed the row, and the excess was painted below the
           row's bottom edge — straight under the status bar, which is a later sibling and therefore
           paints on top. The symptom was the shell's last line disappearing behind the bar. */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div
+        className="mx-auto flex min-h-0 w-full flex-1 overflow-hidden"
+        // On a very wide monitor the user may keep everything together in the middle.
+        style={maxWidth ? { maxWidth } : undefined}
+      >
         <ShellSidebar />
         {/* The work column: the view is a sheet, and the dock under it is a second one, 6px apart —
             the frame shows between them. See the note atop `index.css`.
@@ -1473,13 +1577,13 @@ export default function App() {
             that line, the ring's top edge was cut away: the two rounded corners still curved down
             into view and then stopped dead, so the sheet looked tucked under the title bar with its
             top edge missing in the middle (user report). The AI panel's wrapper does the same. */}
-        <div ref={columnRef} className="flex min-w-0 flex-1 flex-col gap-1.5 pb-1.5 pt-px">
+        <div ref={columnRef} data-shell-work className={`flex min-w-0 flex-1 gap-1.5 pb-1.5 pt-px ${dockBeside ? "flex-row" : "flex-col"}`}>
           {/* A floor, not `min-h-0`, now that the terminal dock below yields space instead of
               overflowing: without one, a dock taller than the window would win the whole column
               and leave the view it docks *into* at zero height. This is the point past which the
               dock shrinks instead. Still far below the content's own height, so the item shrinks
               freely — which is all `min-h-0` was ever here for. */}
-          <div ref={sheetRef} data-tour="main-content" className="cf-sheet cf-ambient-bg min-h-[120px] flex-1">
+          <div ref={sheetRef} data-tour="main-content" className="cf-sheet cf-ambient-bg min-h-[120px] min-w-0 flex-1">
             <ShellMainContent />
             {/* Over whichever view is showing, and no view's own: a chat with a team or an agent, or
                 a call, started from the assistant's panel floats here, and one started in Agents is
@@ -1512,7 +1616,9 @@ export default function App() {
       <ClipboardTray />
       <div className="relative shrink-0">
         <UpdateAlert />
-        <ShellStatusBar />
+        <div className="mx-auto w-full" style={maxWidth ? { maxWidth } : undefined}>
+          <ShellStatusBar />
+        </div>
       </div>
       {/* Mounted at the top rather than inside the editor: the request comes from a CodeLens, which
           reaches React through a Monaco command id rather than through the component tree, and the

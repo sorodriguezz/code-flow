@@ -1,5 +1,5 @@
 import { REPO_VIEWS, useUiStore, type MainView, type PaletteScope, type SettingsSectionId } from "../../../state/uiStore";
-import { useLayoutStore } from "../../../state/layoutStore";
+import { projectsFolded } from "../../../state/shellFitStore";
 import { useTerminalStore, type DockView } from "../../../state/terminalStore";
 import { useWorkspaceStore } from "../../../state/workspaceStore";
 import { usePreferencesStore } from "../../../state/preferencesStore";
@@ -293,7 +293,7 @@ export function navigationActions(): CodiAction[] {
       risk: "navigate",
       where: "main",
       run: async ({ state }) => {
-        const collapsed = useLayoutStore.getState().flags.sidebarCollapsed;
+        const collapsed = projectsFolded();
         const want = state === "collapse" ? true : state === "expand" ? false : !collapsed;
         if (want !== collapsed) runShortcut("panel.sidebar");
         return {

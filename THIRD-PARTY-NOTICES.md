@@ -17,10 +17,10 @@ component's own licence wins — which is what section 6 says.
 
 | What ships | Count |
 |---|---|
-| npm packages (production tree) | 406 resolved versions of 369 packages |
+| npm packages (production tree) | 407 resolved versions of 370 packages |
 | Rust crates (resolved for macOS on Apple Silicon, macOS on Intel and Windows) | 860 resolved versions of 779 crates |
 | C libraries compiled into the app | 5, plus 4 bundled inside them |
-| Runtimes, drivers and web apps bundled with it | 3 |
+| Runtimes, drivers and web apps bundled with it | 4 |
 | Fonts | 25 |
 | Icon sets | 2 |
 
@@ -160,6 +160,7 @@ the script that fetches it. (The Java runtime and the JDBC drivers are not among
 | llama.cpp (with ggml) | `b10587` | MIT | <https://github.com/ggml-org/llama.cpp> | `resources/llama/` — `llama-server` and the ggml libraries it resolves | `scripts/build-llama-runtime.mjs` |
 | draw.io | `31.1.8` | Apache-2.0 | <https://github.com/jgraph/drawio> | `public/drawio/` — vendored into the frontend bundle | `scripts/build-drawio-webapp.mjs` |
 | Luxon | `3.7.2` | MIT | <https://github.com/moment/luxon> | `src-tauri/src/flows/js/luxon.min.js` — embedded in the app binary for Flujos expressions | `vendored from npm luxon` |
+| visi | `0.2.0` | MIT | <https://github.com/joshkim456/visi> | `src/lib/visi/core/` — compiled into the frontend bundle, for the agents' faces on a call | `vendored from its repository` |
 
 llama.cpp's `LICENSE` is copied next to its binaries by its build script, so it travels inside
 the installer as well as being listed here. draw.io and llama.cpp both carry third-party code of
@@ -324,7 +325,7 @@ dropped, and the branches of an `OR` are sorted, so that one licence gets one he
 four spellings. Expressions containing `AND` are left exactly as their manifest declares them,
 because there the order carries meaning.
 
-### MIT — 261 packages
+### MIT — 262 packages
 
 | Component | Version | Licence (SPDX) | Project |
 |---|---|---|---|
@@ -479,6 +480,7 @@ because there the order carries meaning.
 | `fill-range` | 7.1.1 | MIT | <https://github.com/jonschlinkert/fill-range> |
 | `fontkit` | 3.0.0 | MIT | <https://github.com/foliojs/fontkit> |
 | `framer-motion` | 14.14.0 | MIT | <https://github.com/motiondivision/motion> |
+| `fsevents` | 2.3.3 | MIT | <https://github.com/fsevents/fsevents> |
 | `fuzzy` | 0.1.3 | MIT | <https://github.com/mattyork/fuzzy> |
 | `get-nonce` | 1.0.1 | MIT | <https://github.com/theKashey/get-nonce> |
 | `glur` | 1.1.2 | MIT | <https://github.com/andr83/glur/issues> |

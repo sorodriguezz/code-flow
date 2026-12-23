@@ -232,9 +232,18 @@ pub fn dictation_mic_settings() -> Result<(), String> {
     permission::open_settings()
 }
 
-/// The recording under way, app-wide, under the id the window that started it gave it.
+/// A recording: the id the window that started it gave it, the microphone, and — after a change of
+/// microphone — what the ones before it heard, at whisper's rate.
 #[cfg(any(target_os = "macos", windows))]
-static RECORDING: Mutex<Option<(String, dictation::capture::Capture)>> = Mutex::new(None);
+struct Take {
+    session: String,
+    heard: Vec<f32>,
+    capture: dictation::capture::Capture,
+}
+
+/// The recording under way, app-wide.
+#[cfg(any(target_os = "macos", windows))]
+static RECORDING: Mutex<Option<Take>> = Mutex::new(None);
 
 /// The microphone is open for a dictation — when a voice the user did not ask for keeps quiet
 /// (`speech.say`): it would be written down.
@@ -247,12 +256,28 @@ pub fn dictating() -> bool {
 
 /// Takes the recording — only `session`'s, when one is named.
 #[cfg(any(target_os = "macos", windows))]
-fn take_recording(session: Option<&str>) -> Option<dictation::capture::Capture> {
+fn take_recording(session: Option<&str>) -> Option<Take> {
     let mut slot = RECORDING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     match (&*slot, session) {
-        (Some((current, _)), Some(wanted)) if current != wanted => None,
-        _ => slot.take().map(|(_, capture)| capture),
+        (Some(current), Some(wanted)) if current.session != wanted => None,
+        _ => slot.take(),
     }
+}
+
+/// Opens `device`, its levels and its limit told to the window under `session`.
+#[cfg(any(target_os = "macos", windows))]
+fn open_mic(app: &AppHandle, session: &str, device: &str) -> Result<dictation::capture::Capture, String> {
+    let (levels, limit) = (app.clone(), app.clone());
+    let (level_session, limit_session) = (session.to_string(), session.to_string());
+    dictation::capture::start(
+        device,
+        move |level| {
+            let _ = levels.emit(LEVEL_EVENT, Level { session: level_session.clone(), level });
+        },
+        move || {
+            let _ = limit.emit(LIMIT_EVENT, limit_session);
+        },
+    )
 }
 
 #[derive(Clone, Serialize)]
@@ -273,18 +298,32 @@ pub async fn dictation_record_start(app: AppHandle, session: String, device: Str
         if permission::request() == permission::Permission::Denied {
             return Err(dictation::capture::DENIED.to_string());
         }
-        let (levels, limit) = (app.clone(), app);
-        let (level_session, limit_session) = (session.clone(), session.clone());
-        let capture = dictation::capture::start(
-            &device,
-            move |level| {
-                let _ = levels.emit(LEVEL_EVENT, Level { session: level_session.clone(), level });
-            },
-            move || {
-                let _ = limit.emit(LIMIT_EVENT, limit_session);
-            },
-        )?;
-        *RECORDING.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((session, capture));
+        let capture = open_mic(&app, &session, &device)?;
+        *RECORDING.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Take { session, heard: Vec::new(), capture });
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = (app, session, device);
+        Err("Dictation is not available on this platform".into())
+    }
+}
+
+/// Goes on recording `session` with another microphone (`""` = the system's default), keeping what was
+/// heard so far. The new one opens before the old one closes, so one that does not open leaves the
+/// recording as it was, and says why.
+#[tauri::command]
+pub async fn dictation_record_switch(app: AppHandle, session: String, device: String) -> Result<(), String> {
+    #[cfg(any(target_os = "macos", windows))]
+    return tokio::task::spawn_blocking(move || {
+        let capture = open_mic(&app, &session, &device)?;
+        let mut slot = RECORDING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        // Finished or discarded while the new one opened: it is let go again.
+        let take = slot.as_mut().filter(|take| take.session == session).ok_or("The recording is no longer under way")?;
+        let before = std::mem::replace(&mut take.capture, capture);
+        take.heard.extend(before.stop());
         Ok(())
     })
     .await
@@ -302,8 +341,13 @@ pub async fn dictation_record_start(app: AppHandle, session: String, device: Str
 pub async fn dictation_record_finish(session: String, model_id: String, language: String) -> Result<String, String> {
     #[cfg(any(target_os = "macos", windows))]
     {
-        let capture = take_recording(Some(&session)).ok_or("The recording is no longer under way")?;
-        let samples = tokio::task::spawn_blocking(move || capture.stop()).await.map_err(|e| e.to_string())?;
+        let take = take_recording(Some(&session)).ok_or("The recording is no longer under way")?;
+        let samples = tokio::task::spawn_blocking(move || {
+            let mut samples = take.heard;
+            samples.extend(take.capture.stop());
+            samples
+        })
+        .await.map_err(|e| e.to_string())?;
         let listener = dictation::listener(&model_id).ok_or_else(|| format!("Unknown dictation model: {model_id}"))?;
         if !listener.usable() {
             return Err("The dictation model is not downloaded — Settings › Voice & sound › Models".into());

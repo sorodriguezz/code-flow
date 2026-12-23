@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Boxes, ChevronDown, Copy, Folder, LocateFixed, Plus, ShieldAlert, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Boxes, ChevronDown, Copy, Folder, List, LocateFixed, Pin, Plus, RotateCcw, Save, ShieldAlert, X } from "lucide-react";
 import { createPortal } from "react-dom";
 import { badgeColor, badgeLabel, protocolIcon } from "./methodStyle";
-import { preventMiddleClickAutoscroll } from "../../lib/pointerDrag";
+import { DRAG_THRESHOLD, preventMiddleClickAutoscroll, setDragCursor } from "../../lib/pointerDrag";
 import { ContextMenu, type MenuItem} from "../common/ContextMenu";
 import { Tooltip } from "../common/Tooltip";
 import { Kbd, iconButtonClass } from "../common/Button";
@@ -12,6 +12,8 @@ import { useApiStore, type ApiEntityTab, type ApiTab } from "../../state/apiStor
 import { useApiModalStore } from "../../state/apiModalStore";
 import { useApiTreeStore, type ApiTreeNodeKind } from "../../state/apiTreeStore";
 import { useCollabStore } from "../../state/collabStore";
+import { useToastStore } from "../../state/toastStore";
+import { EnvironmentBar } from "./EnvironmentBar";
 import { useRowHoverStore } from "../../state/rowHoverStore";
 import { confirmAction } from "../../state/confirmStore";
 import { useT } from "../../state/languageStore";
@@ -38,14 +40,7 @@ const TAB_W = 220;
 
 const REQUEST_NODE_KIND = "request";
 
-/**
- * The request tabs across the top of the builder.
- *
- * Deliberately *not* draggable: `apiStore` has no action that reorders `openTabs`, and a gesture
- * that rearranged them only in this component would be forgotten the moment the tab list is
- * persisted (which happens on every draft keystroke). Reordering belongs behind a store action,
- * not behind local state pretending to be one.
- */
+/** The request tabs across the top of the builder, with the environment at their end. */
 export function RequestTabs() {
   const t = useT();
   const openTabs = useApiStore((s) => s.openTabs);
@@ -59,6 +54,8 @@ export function RequestTabs() {
   const conflicts = useCollabStore((s) => s.conflicts);
   const openModal = useApiModalStore((s) => s.openApiModal);
   const chord = useShortcutChord();
+  const canReopen = useApiStore((s) => s.closedTabs.length > 0);
+  const [listMenu, setListMenu] = useState<DOMRect | null>(null);
 
   // Only requests can be open in a tab, so only those conflicts can be painted on one.
   const conflicted = useMemo(
@@ -89,6 +86,71 @@ export function RequestTabs() {
     el.scrollLeft += e.deltaY;
   };
 
+  /** Where the tab being dragged would land, as a slot of the strip. */
+  const [drag, setDrag] = useState<{ id: string; slot: number | null } | null>(null);
+  /** The click that ends a drag is not a click on the tab. */
+  const dragged = useRef(false);
+
+  const beginDrag = useCallback((e: React.PointerEvent<HTMLElement>, id: string) => {
+    dragged.current = false;
+    if (e.button !== 0) return;
+    const from = { x: e.clientX, y: e.clientY };
+    let started = false;
+
+    const slotAt = (x: number): number | null => {
+      const strip = stripRef.current;
+      if (!strip) return null;
+      const tabs = Array.from(strip.querySelectorAll<HTMLElement>("[data-cf-apitab]"));
+      if (tabs.length === 0) return null;
+      const past = tabs.findIndex((el) => {
+        const rect = el.getBoundingClientRect();
+        return x < rect.left + rect.width / 2;
+      });
+      return past < 0 ? tabs.length : past;
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      if (!started) {
+        if (Math.hypot(ev.clientX - from.x, ev.clientY - from.y) < DRAG_THRESHOLD) return;
+        started = true;
+        dragged.current = true;
+        setDragCursor(true);
+      }
+      // Near an end of a strip that scrolls, it scrolls: the slot wanted may be past the edge.
+      const strip = stripRef.current;
+      if (strip) {
+        const rect = strip.getBoundingClientRect();
+        if (ev.clientX < rect.left + 24) strip.scrollLeft -= 12;
+        else if (ev.clientX > rect.right - 24) strip.scrollLeft += 12;
+      }
+      setDrag({ id, slot: slotAt(ev.clientX) });
+    };
+    const finish = (ev: PointerEvent, drop: boolean) => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      if (!started) return;
+      setDragCursor(false);
+      setDrag(null);
+      const slot = slotAt(ev.clientX);
+      if (drop && slot !== null) useApiStore.getState().moveTab(id, slot);
+    };
+    const onUp = (ev: PointerEvent) => finish(ev, true);
+    const onCancel = (ev: PointerEvent) => finish(ev, false);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+  }, []);
+
+  /** Closes the tabs with nothing unsaved among `ids`, and says how many stayed for having some. */
+  const closeSaved = (ids: string[]) => {
+    const { openTabs: requests, entityTabs: entities, closeTabs } = useApiStore.getState();
+    const unsaved = new Set([...requests, ...entities].filter((tab) => tab.dirty).map((tab) => tab.id));
+    closeTabs(ids.filter((id) => !unsaved.has(id)));
+    const kept = ids.filter((id) => unsaved.has(id)).length;
+    if (kept > 0) useToastStore.getState().pushToast(t("api.tabs.keptUnsaved", { n: kept }), "info");
+  };
+
   const requestClose = async (tab: ApiTab | ApiEntityTab) => {
     if (tab.dirty) {
       const name = tab.name || t("api.untitledRequest");
@@ -103,6 +165,11 @@ export function RequestTabs() {
    * it was opened rather than being herded to one end.
    */
   type StripEntry = { kind: "request"; tab: ApiTab } | { kind: "entity"; tab: ApiEntityTab };
+
+  const keep = (entry: StripEntry) => {
+    if (entry.kind === "entity") useApiStore.getState().keepEntityTab(entry.tab.id);
+    else useApiStore.getState().keepTab(entry.tab.id);
+  };
 
   const treeNodeOf = (entry: StripEntry): { kind: ApiTreeNodeKind; id: string } | null => {
     if (entry.kind === "entity") return { kind: entry.tab.kind, id: entry.tab.entityId };
@@ -119,11 +186,6 @@ export function RequestTabs() {
 
   /**
    * The right-click menu on a tab.
-   *
-   * Only two entries, and both already exist elsewhere in the strip — the point of the menu is
-   * that Clone has nowhere else to live, since a duplicate is a gesture on the tab rather than on
-   * the row behind it (a scratch tab has no row at all). Close is here because a menu with a
-   * single item reads as an accident.
    *
    * Clone is offered for request tabs only: a collection's or folder's settings tab edits a row,
    * so "duplicate" there would mean duplicating the row — which is what the tree's own Duplicate
@@ -153,13 +215,27 @@ export function RequestTabs() {
         onClick: () => useApiStore.getState().cloneTab(id),
       });
     }
-    const hasItemsBeforeClose = items.length > 0;
+    if (entry.tab.preview) {
+      items.push({ label: t("api.tabs.keep"), icon: Pin, onClick: () => keep(entry) });
+    }
     items.push({
       label: t("common.close"),
       icon: X,
-      separated: hasItemsBeforeClose,
+      separated: items.length > 0,
       onClick: () => void requestClose(entry.tab),
     });
+    if (tabOrder.length > 1) {
+      items.push({ label: t("api.tabs.closeOthers"), icon: X, onClick: () => closeSaved(tabOrder.filter((other) => other !== id)) });
+    }
+    items.push({ label: t("api.tabs.closeSaved"), icon: Save, onClick: () => closeSaved(tabOrder) });
+    if (canReopen) {
+      items.push({
+        label: t("api.tabs.reopen"),
+        icon: RotateCcw,
+        separated: true,
+        onClick: () => useApiStore.getState().reopenClosedTab(),
+      });
+    }
     return items;
   };
 
@@ -176,7 +252,8 @@ export function RequestTabs() {
         role="tablist"
         className="flex min-w-0 flex-1 items-stretch overflow-x-auto pb-px [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
-        {strip.map(({ kind, tab }) => {
+        {strip.map((entry, at) => {
+          const { kind, tab } = entry;
           const active = tab.id === activeTabId;
           const hoverKey = `apitab:${tab.id}`;
           // A frozen record is the one thing on this strip that is not about the tab's own state:
@@ -193,7 +270,8 @@ export function RequestTabs() {
             (tab.staleAgainst !== undefined ||
               (tab.requestId !== null && conflicted.has(tab.requestId)));
           // A settings tab opened by walking the tree: the next folder clicked takes its place.
-          const preview = kind === "entity" && tab.preview === true;
+          // A past send opened from the history gives its place up the same way.
+          const preview = tab.preview === true;
           return (
             <div
               key={tab.id}
@@ -202,7 +280,9 @@ export function RequestTabs() {
                 else tabRefs.current.delete(tab.id);
               }}
               role="tab"
+              data-cf-apitab={tab.id}
               aria-selected={active}
+              onPointerDown={(e) => beginDrag(e, tab.id)}
               onPointerEnter={() => useRowHoverStore.getState().enter(hoverKey)}
               onPointerLeave={() => useRowHoverStore.getState().leave(hoverKey)}
               // Kills press-and-sweep text selection without costing the `click` that follows.
@@ -217,9 +297,11 @@ export function RequestTabs() {
                 e.preventDefault();
                 setTabMenu({ x: e.clientX, y: e.clientY, id: tab.id });
               }}
-              onClick={() => setActiveTab(tab.id)}
-              onDoubleClick={preview ? () => useApiStore.getState().keepEntityTab(tab.id) : undefined}
-              title={preview ? t("api.entity.previewHint") : undefined}
+              onClick={() => {
+                if (!dragged.current) setActiveTab(tab.id);
+              }}
+              onDoubleClick={preview ? () => keep(entry) : undefined}
+              title={preview ? t(kind === "entity" ? "api.entity.previewHint" : "api.history.previewHint") : undefined}
               onAuxClick={(e) => {
                 if (e.button !== 1) return;
                 e.preventDefault();
@@ -234,9 +316,17 @@ export function RequestTabs() {
                 active,
                 `cursor-pointer select-none ${
                   !active && hoverKey === hoveredKey ? "cf-row-hover" : ""
-                } ${inConflict && !active ? "bg-[color-mix(in_oklab,var(--cf-warning)_10%,transparent)]" : ""}`,
+                } ${drag?.id === tab.id ? "opacity-50" : ""} ${inConflict && !active ? "bg-[color-mix(in_oklab,var(--cf-warning)_10%,transparent)]" : ""}`,
               )}
             >
+              {drag !== null && (drag.slot === at || (drag.slot === strip.length && at === strip.length - 1)) && (
+                <span
+                  aria-hidden
+                  className={`absolute inset-y-1 z-10 w-[2px] rounded bg-[var(--cf-accent-fill)] ${
+                    drag.slot === at ? "left-0" : "right-0"
+                  }`}
+                />
+              )}
               {active && inConflict && (
                 <span aria-hidden className="absolute inset-x-0 top-0 h-[2px] bg-[var(--cf-warning)]" />
               )}
@@ -342,7 +432,57 @@ export function RequestTabs() {
             <ChevronDown size={13} />
           </button>
         </Tooltip>
+        {(strip.length > 1 || canReopen) && (
+          <Tooltip label={t("api.tabs.list")} side="bottom">
+            <button
+              type="button"
+              onClick={(e) => setListMenu(e.currentTarget.getBoundingClientRect())}
+              aria-label={t("api.tabs.list")}
+              aria-haspopup="menu"
+              aria-expanded={listMenu !== null}
+              className={iconButtonClass({ size: "sm", active: listMenu !== null })}
+            >
+              <List size={15} />
+            </button>
+          </Tooltip>
+        )}
       </div>
+
+      <EnvironmentBar />
+
+      {listMenu && (
+        <ContextMenu
+          x={listMenu.left}
+          y={listMenu.bottom}
+          anchor={{ top: listMenu.top, bottom: listMenu.bottom, left: listMenu.left, right: listMenu.right, align: "end" }}
+          heading={t("api.tabs.open", { n: strip.length })}
+          searchPlaceholder={strip.length > 8 ? t("api.tabs.search") : undefined}
+          onClose={() => setListMenu(null)}
+          items={[
+            ...strip.map<MenuItem>((entry) => ({
+              label: `${entry.tab.name || t(entry.kind === "request" ? "api.untitledRequest" : "api.untitledCollection")}${entry.tab.dirty ? " •" : ""}`,
+              leading:
+                entry.kind === "request" ? (
+                  <span
+                    className="mt-[2px] w-10 shrink-0 font-mono text-[10.5px] font-bold"
+                    style={{ color: badgeColor(entry.tab.draft.protocol, entry.tab.draft.method) }}
+                  >
+                    {badgeLabel(entry.tab.draft.protocol, entry.tab.draft.method)}
+                  </span>
+                ) : (
+                  <span className="mt-[2px] flex w-10 shrink-0 text-[var(--cf-text-muted)]">
+                    {entry.tab.kind === "collection" ? <Boxes size={14} /> : <Folder size={14} />}
+                  </span>
+                ),
+              onClick: () => setActiveTab(entry.tab.id),
+            })),
+            { label: t("api.tabs.closeSaved"), icon: Save, separated: true, pinned: true, onClick: () => closeSaved(tabOrder) },
+            ...(canReopen
+              ? [{ label: t("api.tabs.reopen"), icon: RotateCcw, pinned: true, onClick: () => void useApiStore.getState().reopenClosedTab() }]
+              : []),
+          ]}
+        />
+      )}
 
       {tabMenu && (
         <ContextMenu

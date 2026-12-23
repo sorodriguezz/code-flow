@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useAiPanelStore } from "../../state/aiPanelStore";
 import { useLayoutStore } from "../../state/layoutStore";
+import { useShellFitStore } from "../../state/shellFitStore";
 
 /**
  * The narrowest the assistant panel may be dragged. Below this the header strip (chips, badge,
@@ -29,7 +30,10 @@ export const MAX_SNAP = 12;
  * and the thing the user came to look at is the one that gets squeezed. The floor keeps the ceiling
  * above `PANEL_MIN` on a window too narrow for both.
  */
-export const maxPanelWidth = () => Math.max(PANEL_MIN, Math.round(window.innerWidth / 2));
+export const maxPanelWidth = () => {
+  const { width, assistantMax } = useShellFitStore.getState();
+  return Math.max(PANEL_MIN, Math.min(Math.round((width || window.innerWidth) / 2), assistantMax));
+};
 
 /** That ceiling, kept current as the window is resized. The clamp is applied to what is rendered,
  * never written back: plug the large display in again and the width chosen there comes back. */
@@ -37,11 +41,15 @@ export function useMaxPanelWidth(): number {
   const [max, setMax] = useState(maxPanelWidth);
   useEffect(() => {
     const onResize = () => setMax(maxPanelWidth());
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
+    onResize();
+    return useShellFitStore.subscribe(onResize);
   }, []);
   return max;
 }
+
+/** Two tabs side by side: the panel's floor doubles, and there is a split only where it fits. */
+export const SPLIT_MIN = PANEL_MIN * 2;
+export const splitFits = (max: number) => max >= SPLIT_MIN;
 
 /** Whether a width is, for the user's purposes, the ceiling. */
 export const reachesMax = (width: number, max: number) => width >= max - MAX_SNAP;
@@ -67,8 +75,7 @@ export function usePanelAtMax(): boolean {
   useEffect(() => {
     const check = () => setClamped(reachesMax(stored, maxPanelWidth()));
     check();
-    window.addEventListener("resize", check);
-    return () => window.removeEventListener("resize", check);
+    return useShellFitStore.subscribe(check);
   }, [stored]);
   return wide || clamped;
 }

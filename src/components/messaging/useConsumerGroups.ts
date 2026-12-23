@@ -8,7 +8,7 @@
  * growing lag from a large one (`lib/messaging/lag`).
  */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useUiStore } from "../../state/uiStore";
+import { useViewShown } from "../../state/uiStore";
 import { GROUP_POLL_MS, LIST_POLL_MS, mergeGroup, remember, type LagHistory } from "../../lib/messaging/lag";
 import { messagingGetConsumerGroup, messagingListConsumerGroups, type MessagingConsumerGroups } from "../../lib/tauri/messagingCommands";
 
@@ -52,7 +52,7 @@ export interface ConsumerGroupsState {
  * `openGroup`: the group whose detail is on screen, re-read on its own, more often.
  */
 export function useConsumerGroups(connectionId: string, listed: boolean, openGroup: string): ConsumerGroupsState {
-  const onScreen = useUiStore((s) => s.activeView === "api");
+  const onScreen = useViewShown("api", "database");
   const [reading, setReading] = useState<MessagingConsumerGroups | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);

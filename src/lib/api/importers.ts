@@ -1,6 +1,7 @@
 import {
   defaultAuth,
   defaultRequestSpec,
+  type ApiAssertion,
   type ApiProtocol,
   type ApiRequestSpec,
   type ApiVariable,
@@ -16,6 +17,8 @@ import {
   type RawLanguage,
   type SavedExample,
 } from "../../types/api";
+import { bruToAssertion } from "./bruno";
+import { importDatadog, looksLikeDatadog } from "./datadog";
 import type { NativeExport } from "./exporters";
 
 /**
@@ -221,6 +224,7 @@ export function detectFormat(text: string): ImportFormat | null {
   if (looksLikeHttpFile(trimmed)) return "http";
 
   const doc = parseJsonSafe(trimmed);
+  if (looksLikeDatadog(doc)) return "datadog";
   if (!isObj(doc)) {
     // A YAML spec is still recognizably OpenAPI; `importAny` explains why it can't read it.
     if (/^\s*(?:openapi|swagger)\s*:\s*["']?\d/m.test(trimmed)) return "openapi";
@@ -334,7 +338,7 @@ async function runImport(
       return empty("codeflow");
     }
     warnings.push(
-      "Unrecognized format — expected a Postman, OpenAPI/Swagger, HAR, Insomnia, Bruno or CodeFlow export, or a cURL command.",
+      "Unrecognized format — expected a Postman, OpenAPI/Swagger, HAR, Insomnia, Bruno, Datadog or CodeFlow export, or a cURL command.",
     );
     return empty("codeflow");
   }
@@ -347,6 +351,15 @@ async function runImport(
   }
 
   const doc = await parseDocument(text);
+  // Its list comes wrapped or as a bare array, which the check below would turn away.
+  if (format === "datadog") {
+    try {
+      return importDatadog(doc, warnings);
+    } catch (e) {
+      warnings.push(`Import stopped early: ${e instanceof Error ? e.message : String(e)}`);
+      return empty(format);
+    }
+  }
   if (!isObj(doc)) {
     warnings.push("The document isn't valid JSON or YAML.");
     return empty(format);
@@ -3166,6 +3179,7 @@ interface BrunoRequestInput {
   preScript: string;
   postScript: string;
   docs: string;
+  assertions: ApiAssertion[];
 }
 
 function brunoRequest(input: BrunoRequestInput, inherited: KeyValue[]): ImportedItem {
@@ -3181,6 +3195,7 @@ function brunoRequest(input: BrunoRequestInput, inherited: KeyValue[]): Imported
   spec.preScript = input.preScript;
   spec.postScript = input.postScript;
   spec.description = input.docs;
+  if (input.assertions.length > 0) spec.assertions = input.assertions;
   const body = input.body;
   switch (input.bodyMode) {
     case "json":
@@ -3231,11 +3246,20 @@ function sortBruno<T extends { folder: boolean; seq: number; name: string }>(ent
 }
 
 /** What a Bruno request can carry that has no place here — said, not dropped silently. */
-function noteBrunoExtras(name: string, hasVars: boolean, hasAssertions: boolean, warnings: string[]): void {
+function noteBrunoExtras(name: string, hasVars: boolean, warnings: string[]): void {
   if (hasVars) warnings.push(`Request variables on "${name}" aren't supported; they were not imported.`);
-  if (hasAssertions) {
-    warnings.push(`Assertions on "${name}" were not imported; write them as pm.test in its tests.`);
-  }
+}
+
+/** Bruno's no-code assertions as ours; the ones with no equivalent are counted out loud. */
+function brunoAssertions(
+  name: string,
+  rows: { name: string; value: string; enabled: boolean }[],
+  warnings: string[],
+): ApiAssertion[] {
+  const mapped = rows.map((row) => bruToAssertion(row.name, row.value, row.enabled));
+  const lost = mapped.filter((row) => row === null).length;
+  if (lost > 0) warnings.push(`${lost} assertion(s) on "${name}" were not imported; write them as pm.test in its tests.`);
+  return mapped.filter((row) => row !== null);
 }
 
 // ----- the JSON export -----
@@ -3312,7 +3336,6 @@ function brunoJsonItems(
     noteBrunoExtras(
       name,
       objs(vars.req).length > 0 || objs(vars.res).length > 0,
-      objs(request.assertions).length > 0,
       warnings,
     );
     return [
@@ -3348,6 +3371,11 @@ function brunoJsonItems(
           preScript: scripts.pre,
           postScript: scripts.post,
           docs: str(request.docs),
+          assertions: brunoAssertions(
+            name,
+            objs(request.assertions).map((a) => ({ name: str(a.name), value: str(a.value), enabled: a.enabled !== false })),
+            warnings,
+          ),
         },
         inherited,
       ),
@@ -3411,7 +3439,6 @@ function bruRequestFrom(
   noteBrunoExtras(
     name,
     bruDict(blocks, "vars:pre-request").length > 0 || bruDict(blocks, "vars:post-response").length > 0,
-    bruDict(blocks, "assert").length > 0,
     warnings,
   );
   const item = brunoRequest(
@@ -3445,6 +3472,11 @@ function bruRequestFrom(
       preScript,
       postScript,
       docs: bruText(blocks, "docs"),
+      assertions: brunoAssertions(
+        name,
+        bruDict(blocks, "assert").map((entry) => ({ name: entry.key, value: entry.value, enabled: entry.enabled })),
+        warnings,
+      ),
     },
     [],
   );
@@ -3636,7 +3668,7 @@ function ocRequest(doc: Json, fallbackName: string, warnings: string[]): OcReque
   const bodyType = str(body.type);
   const scripts = ocScripts(isObj(doc.runtime) ? doc.runtime : undefined);
   const runtime = isObj(doc.runtime) ? doc.runtime : {};
-  noteBrunoExtras(name, objs(runtime.vars).length > 0, objs(runtime.assertions).length > 0, warnings);
+  noteBrunoExtras(name, objs(runtime.vars).length > 0, warnings);
   const item = brunoRequest(
     {
       name,
@@ -3669,6 +3701,15 @@ function ocRequest(doc: Json, fallbackName: string, warnings: string[]): OcReque
       preScript: scripts.pre,
       postScript: scripts.post,
       docs: typeof doc.docs === "string" ? doc.docs : str(isObj(doc.docs) ? doc.docs.content : ""),
+      assertions: brunoAssertions(
+        name,
+        objs(runtime.assertions).map((a) => ({
+          name: str(a.expression) || str(a.name),
+          value: a.operator === undefined ? str(a.value) : `${str(a.operator)} ${scalarText(a.value)}`.trim(),
+          enabled: a.disabled !== true && a.enabled !== false,
+        })),
+        warnings,
+      ),
     },
     [],
   );

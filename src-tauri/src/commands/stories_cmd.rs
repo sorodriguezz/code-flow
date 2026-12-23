@@ -28,7 +28,7 @@ use crate::secrets;
 use crate::commands::claude_cmd::{load_ai_config_as, load_ai_config_in, AiTask};
 use crate::commands::skills_cmd::sync_skills_into_project;
 use crate::db::{
-    models::{Project, StoryBatch, StoryBatchDetail, StoryDraft},
+    models::{Project, StoryBatch, StoryBatchCounts, StoryBatchDetail, StoryDraft},
     queries::{self, NewStoryDraft},
     Db,
 };
@@ -1395,6 +1395,7 @@ pub async fn import_wiki_page(
     // The version this copy is of. It is what makes publishing back safe: the write names it, and a
     // page somebody edited in the meantime refuses instead of losing their edit.
     queries::set_doc_page_etag(&conn, &page.id, &detail.etag).map_err(|e| e.to_string())?;
+    queries::set_doc_page_wiki_body(&conn, &page.id, &detail.content).map_err(|e| e.to_string())?;
     queries::get_doc_page(&conn, &page.id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "El documento importado desapareció al crearlo".to_string())
@@ -1423,6 +1424,7 @@ pub async fn reload_doc_page_from_wiki(
     let conn = db.0.lock().map_err(|e| e.to_string())?;
     queries::set_doc_page_content(&conn, &id, &detail.content, "ready", "").map_err(|e| e.to_string())?;
     queries::set_doc_page_etag(&conn, &id, &detail.etag).map_err(|e| e.to_string())?;
+    queries::set_doc_page_wiki_body(&conn, &id, &detail.content).map_err(|e| e.to_string())?;
     queries::get_doc_page(&conn, &id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "Ese documento ya no existe".to_string())
@@ -1436,8 +1438,12 @@ pub fn set_doc_page_content(db: State<Db>, id: String, content: String) -> Resul
 
 #[tauri::command]
 pub fn set_doc_page_title(db: State<Db>, id: String, title: String) -> Result<(), String> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err("El título no puede estar vacío".to_string());
+    }
     let conn = db.0.lock().map_err(|e| e.to_string())?;
-    queries::set_doc_page_title(&conn, &id, &title).map_err(|e| e.to_string())
+    queries::set_doc_page_title(&conn, &id, title).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1450,10 +1456,21 @@ pub fn set_doc_page_target(
     wiki_id: String,
     wiki_name: String,
     page_path: String,
-) -> Result<(), String> {
+    seen_etag: Option<String>,
+) -> Result<crate::db::models::DocPage, String> {
     let conn = db.0.lock().map_err(|e| e.to_string())?;
     queries::set_doc_page_target(&conn, &id, &org, &project, &wiki_id, &wiki_name, &page_path)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    // The page was picked from the list to be replaced, and this is the version the person was shown:
+    // publishing over it needs no second question, and over a later one still asks.
+    if let Some(etag) = seen_etag.filter(|etag| !etag.trim().is_empty()) {
+        if queries::doc_page_etag(&conn, &id).map_err(|e| e.to_string())?.is_empty() {
+            queries::set_doc_page_etag(&conn, &id, &etag).map_err(|e| e.to_string())?;
+        }
+    }
+    queries::get_doc_page(&conn, &id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "Ese documento ya no existe".to_string())
 }
 
 #[tauri::command]
@@ -1516,6 +1533,7 @@ pub async fn publish_doc_page(
     let conn = db.0.lock().map_err(|e| e.to_string())?;
     queries::mark_doc_page_published(&conn, &id, &published.url).map_err(|e| e.to_string())?;
     queries::set_doc_page_etag(&conn, &id, &published.etag).map_err(|e| e.to_string())?;
+    queries::set_doc_page_wiki_body(&conn, &id, &page.content).map_err(|e| e.to_string())?;
     Ok(published)
 }
 
@@ -1700,10 +1718,18 @@ pub async fn generate_doc_page(
             // the document already said is still what it says. Only the status moves.
             let cancelled = e.starts_with(crate::ai_runs::CANCELLED_MARKER);
             let conn = db.0.lock().map_err(|err| err.to_string())?;
+            let written = queries::get_doc_page(&conn, &doc_id)
+                .ok()
+                .flatten()
+                .is_some_and(|page| !page.content.trim().is_empty());
             let _ = queries::set_doc_page_status(
                 &conn,
                 &doc_id,
-                if cancelled { "draft" } else { "error" },
+                match (cancelled, written) {
+                    (true, true) => "ready",
+                    (true, false) => "draft",
+                    (false, _) => "error",
+                },
                 if cancelled { "" } else { &e },
             );
             Err(e)
@@ -1817,7 +1843,26 @@ fn task_kind_fields(kind: &str) -> (&'static str, &'static str) {
     }
 }
 
+/// What a batch of child tasks came to: the ones that exist now, in the order they were asked for,
+/// and why it stopped when it did not get through all of them.
+#[derive(Debug, Clone, Serialize)]
+pub struct ChildTasksOutcome {
+    pub created: Vec<boards::ItemRef>,
+    /// The failure of the task right after the last created one. The rest were not attempted.
+    pub error: Option<String>,
+}
+
+/// A batch that created nothing is an error. One that created some is not: the caller has to know
+/// which, or trying again would create those twice.
+fn child_tasks_outcome(created: Vec<boards::ItemRef>, error: Option<String>) -> Result<ChildTasksOutcome, String> {
+    match error {
+        Some(e) if created.is_empty() => Err(e),
+        error => Ok(ChildTasksOutcome { created, error }),
+    }
+}
+
 /// Creates the accepted tasks as children of the story, in the order the user arranged them.
+/// Check `error` in the answer: set, only the tasks in `created` exist.
 ///
 /// Sequential rather than concurrent, and it stops at the first failure reporting what did land.
 /// Both hosts rate-limit per account and a burst of twelve creates is exactly the shape that trips
@@ -1834,7 +1879,7 @@ pub async fn board_create_child_tasks(
     parent_key: Option<String>,
     work_item_type: String,
     tasks: Vec<NewChildTask>,
-) -> Result<Vec<boards::ItemRef>, String> {
+) -> Result<ChildTasksOutcome, String> {
     if tasks.is_empty() {
         return Err("No hay tareas que publicar".to_string());
     }
@@ -1893,18 +1938,10 @@ pub async fn board_create_child_tasks(
         .await
         {
             Ok(reference) => created.push(reference),
-            Err(e) => {
-                return Err(match created.len() {
-                    0 => e,
-                    done => format!(
-                        "Se crearon {done} tarea(s) y la siguiente falló: {e}. Quita las que ya \
-                         están y vuelve a publicar el resto."
-                    ),
-                })
-            }
+            Err(e) => return child_tasks_outcome(created, Some(e)),
         }
     }
-    Ok(created)
+    child_tasks_outcome(created, None)
 }
 
 // ---------- review history ----------
@@ -2046,6 +2083,20 @@ pub fn set_story_batch_target(
         tags.trim(),
     )
     .map_err(|e| e.to_string())
+}
+
+/// Saves the text a set's stories come from, corrected by hand. It is what the next generation reads.
+#[tauri::command]
+pub fn set_story_batch_source(db: State<Db>, id: String, source_text: String) -> Result<(), String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    queries::set_story_batch_source(&conn, &id, &source_text).map_err(|e| e.to_string())
+}
+
+/// How many stories each set of the workspace has, how many are on the board and how many failed.
+#[tauri::command]
+pub fn count_story_drafts(db: State<Db>, workspace_id: String) -> Result<Vec<StoryBatchCounts>, String> {
+    let conn = db.0.lock().map_err(|e| e.to_string())?;
+    queries::count_story_drafts(&conn, &workspace_id).map_err(|e| e.to_string())
 }
 
 /// The extra instructions the *next* generation runs with — "más detalle en los errores", "sepáralo
@@ -2264,8 +2315,10 @@ pub async fn generate_stories(
     run_id: Option<String>,
     agent_provider: Option<String>,
     agent_model: Option<String>,
+    keep: Option<Vec<String>>,
 ) -> Result<StoryBatchDetail, String> {
-    let (batch, config, template) = {
+    let keep = keep.unwrap_or_default();
+    let (batch, had_stories, config, template) = {
         let conn = db.0.lock().map_err(|e| e.to_string())?;
         let detail = queries::get_story_batch(&conn, &batch_id)
             .map_err(|e| e.to_string())?
@@ -2278,7 +2331,7 @@ pub async fn generate_stories(
         };
         let template = queries::get_workspace_prompt(&conn, &detail.batch.workspace_id, "user_stories")
             .map_err(|e| e.to_string())?;
-        (detail.batch, config, template)
+        (detail.batch, !detail.stories.is_empty(), config, template)
     };
 
     {
@@ -2310,7 +2363,9 @@ pub async fn generate_stories(
     if let Err(stopped) = &result {
         if stopped.starts_with(crate::ai_runs::CANCELLED_MARKER) {
             let conn = db.0.lock().map_err(|e| e.to_string())?;
-            queries::set_story_batch_status(&conn, &batch_id, "draft", "").map_err(|e| e.to_string())?;
+            // Including what it was: a set that already had its stories is still a finished one.
+            let before = if had_stories || !batch.generated_at.is_empty() { "ready" } else { "draft" };
+            queries::set_story_batch_status(&conn, &batch_id, before, "").map_err(|e| e.to_string())?;
             return Err(stopped.clone());
         }
     }
@@ -2319,7 +2374,7 @@ pub async fn generate_stories(
     let conn = db.0.lock().map_err(|e| e.to_string())?;
     match parsed {
         Ok((stories, questions)) => {
-            queries::replace_story_drafts(&conn, &batch_id, &stories).map_err(|e| e.to_string())?;
+            queries::replace_story_drafts(&conn, &batch_id, &stories, &keep).map_err(|e| e.to_string())?;
             let questions_json = serde_json::to_string(&questions).unwrap_or_else(|_| "[]".to_string());
             // The prompt is frozen alongside the answer, and the *resolved* template is what gets
             // stored: a workspace whose override is blank runs on the built-in one, and recording
@@ -3448,6 +3503,8 @@ mod tests {
             updated_at: String::new(),
             board_state: String::new(),
             board_state_at: String::new(),
+            origin: String::new(),
+            edited_at: String::new(),
         };
         let payload = build_verification_payload(&[&story]);
         assert!(payload.contains("HISTORIA 1: Pagar"));
@@ -3455,6 +3512,16 @@ mod tests {
         assert!(payload.contains("Criterio 2:"));
         // A story with no description contributes no empty label to confuse the numbering.
         assert!(!payload.contains("Contexto:"));
+    }
+
+    /// A batch cut short says what it created; one that created nothing is a plain failure.
+    #[test]
+    fn a_partial_batch_of_tasks_reports_the_ones_that_exist() {
+        let one = boards::ItemRef { id: 9, url: String::new(), key: String::new() };
+        let partial = child_tasks_outcome(vec![one.clone()], Some("sin permiso".into())).unwrap();
+        assert_eq!((partial.created.len(), partial.error.as_deref()), (1, Some("sin permiso")));
+        assert_eq!(child_tasks_outcome(Vec::new(), Some("sin permiso".into())).unwrap_err(), "sin permiso");
+        assert!(child_tasks_outcome(vec![one], None).unwrap().error.is_none());
     }
 
     fn finding(issue: &str) -> ReviewFinding {

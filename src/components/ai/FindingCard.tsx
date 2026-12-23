@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Ban,
   Check,
@@ -9,14 +9,12 @@ import {
   CircleX,
   EyeOff,
   Info,
-  Lightbulb,
   ListChecks,
   Loader2,
   MapPin,
   MessagesSquare,
   PencilLine,
   Receipt,
-  MessageCircleQuestionMark,
   MessageSquarePlus,
   OctagonAlert,
   TriangleAlert,
@@ -26,9 +24,9 @@ import {
 } from "lucide-react";
 import { AiWand } from "../common/AiGlyph";
 import { buttonClass, iconButtonClass } from "../common/Button";
-import { chipClass, type ChipTone } from "../common/recipes";
+import { chipClass, popoverClass, type ChipTone } from "../common/recipes";
 import { Tooltip } from "../common/Tooltip";
-import { textAreaClass } from "./docParts";
+import { menuRowClass, textAreaClass, useDismiss } from "./docParts";
 import type { TranslationKey } from "../../lib/i18n/translations";
 import type { PrVerdict } from "../../types/domain";
 import {
@@ -58,7 +56,6 @@ import { aiTargetOnScreen } from "../../lib/aiPanelOnScreen";
 import { useT } from "../../state/languageStore";
 import { useTaskProvider } from "../../state/aiProviderStore";
 import { isAgenticProvider } from "../../lib/aiProviders";
-import { riseDelay } from "../../lib/rise";
 
 // Above this length a summary with no parsed findings is treated as an unparsed raw
 // response (the model didn't follow the expected "### finding" format) rather than a short
@@ -85,13 +82,22 @@ export const SEVERITY_STYLE: Record<
 };
 
 /** A severity as its chip: the shape, and the word — or, given `count`, how many of them. */
-export function SeverityChip({ severity, count }: { severity: AnalysisFinding["severity"]; count?: number }) {
+export function SeverityChip({
+  severity,
+  count,
+  label,
+}: {
+  severity: AnalysisFinding["severity"];
+  count?: number;
+  /** The fine severity ("Mayor"), where one finding is read rather than counted. */
+  label?: string;
+}) {
   const t = useT();
   const { icon: Icon, tone, labelKey } = SEVERITY_STYLE[severity];
   return (
     <span className={chipClass(tone)}>
       <Icon size={12} className="shrink-0" aria-hidden />
-      {count === undefined ? <span className="capitalize">{t(labelKey)}</span> : `${count} ${t(labelKey)}`}
+      {count === undefined ? <span className="capitalize">{label ?? t(labelKey)}</span> : `${count} ${t(labelKey)}`}
     </span>
   );
 }
@@ -180,17 +186,64 @@ async function runFix({
 }
 
 /**
+ * Makes sure the checkout a pull request's fix writes to is on that pull request's branch, asking
+ * before it switches. `false` when it is not and will not be — already said to the user.
+ *
+ * The document can show a pull request of a repository other than the one open in the app, and the
+ * branch and pending changes read here are the open one's: that repository is opened first, so the
+ * check — and the checkout — are never made against the wrong one.
+ */
+async function ensureOnBranch(projectId: string, branch: string, t: ReturnType<typeof useT>): Promise<boolean> {
+  const workspace = useWorkspaceStore.getState();
+  const project = Object.values(workspace.projectsByWorkspace)
+    .flat()
+    .find((p) => p.id === projectId);
+  if (project && useRepoStore.getState().repoPath !== project.local_path) {
+    workspace.setActiveProject(projectId);
+    await useRepoStore.getState().setRepoPath(project.local_path);
+  }
+  const { status, branches, checkoutBranch, checkoutRemoteBranch } = useRepoStore.getState();
+  if (status?.current_branch === branch) return true;
+  const dirty =
+    !!status &&
+    (status.staged.length > 0 || status.unstaged.length > 0 || status.untracked.length > 0 || status.conflicted.length > 0);
+  if (dirty) {
+    pushErrorToast(t("finding.dirtyBranchSwitch"));
+    return false;
+  }
+  if (!(await confirmAction(t("finding.confirmBranchSwitch", { branch }), false))) return false;
+  try {
+    const hasLocal = branches.some((b) => b.name === branch && !b.is_remote);
+    if (hasLocal) await checkoutBranch(branch);
+    // Already confirmed just above, in terms of the finding being fixed — don't ask the generic
+    // branch question on top of it.
+    else await checkoutRemoteBranch(`origin/${branch}`, true);
+  } catch (e) {
+    pushErrorToast(t("finding.branchSwitchFailed", { error: String(e) }));
+    return false;
+  }
+  return true;
+}
+
+/**
  * "Fix the selected findings" — several findings of one analysis in a single run.
  *
  * Each finding's card is told it is being fixed (its `resolutionKey` is marked running with the
  * shared run id) and is handed the run's reply as its result, so the cards look exactly as if each
  * had been fixed on its own: spinner and live log while it runs, the "resolved" note afterwards.
  */
-export function useResolveFindingsTogether(projectId: string) {
+export function useResolveFindingsTogether(projectId: string | undefined, prSourceBranch?: string) {
   const t = useT();
-  const workspaceId = useWorkspaceStore((s) => s.workspaceOfProject(projectId));
-  return async (items: { finding: AnalysisFinding; resolutionKey: string }[], verifyCommand: string | null) => {
-    if (items.length === 0) return;
+  const workspaceId = useWorkspaceStore((s) => (projectId ? s.workspaceOfProject(projectId) : null));
+  return async (
+    items: { finding: AnalysisFinding; resolutionKey: string }[],
+    verifyCommand: string | null,
+    extraInstructions = "",
+    onUnderWay?: () => void,
+  ) => {
+    if (items.length === 0 || !projectId) return;
+    if (prSourceBranch && !(await ensureOnBranch(projectId, prSourceBranch, t))) return;
+    onUnderWay?.();
     const store = useResolutionsStore.getState;
     const runKeys = items.map((i) => resolutionRunKey(projectId, i.resolutionKey));
     await runFix({
@@ -198,7 +251,7 @@ export function useResolveFindingsTogether(projectId: string) {
       workspaceId,
       target: fixTarget(projectId, items[0].resolutionKey),
       label: items.length === 1 ? items[0].finding.subtitle : t("analyze.fixManyLabel", { n: items.length }),
-      prompt: formatFindingsAsFixPrompt(items.map((i) => i.finding)),
+      prompt: withExtraInstructions(formatFindingsAsFixPrompt(items.map((i) => i.finding)), extraInstructions),
       verifyCommand,
       onStart: (run) => runKeys.forEach((key) => store().startRun(key, run)),
       onDone: (text) => items.forEach((i) => store().save(projectId, i.resolutionKey, text)),
@@ -207,7 +260,7 @@ export function useResolveFindingsTogether(projectId: string) {
   };
 }
 
-/** Shared by `FindingCard` and `PrCommentCard` — applies a fix via Claude for whatever
+/** Shared by `FindingDetail` and `PrCommentCard` — applies a fix via Claude for whatever
  * instruction text `resolve()` is given. For a PR finding/comment (`prSourceBranch` set),
  * makes sure the local checkout is actually on the PR's branch first: blocks with an error if
  * there are uncommitted changes (switching branches would risk them), otherwise confirms and
@@ -268,31 +321,8 @@ export function useResolveWithAi(
 
   /** `verifyCommand`: the project's check to run after the fix — see `fix_verify` on the backend. */
   const resolve = async (promptText: string, verifyCommand?: string | null) => {
-    if (prSourceBranch) {
-      const { status, branches, checkoutBranch, checkoutRemoteBranch } = useRepoStore.getState();
-      if (status?.current_branch !== prSourceBranch) {
-        const dirty =
-          !!status &&
-          (status.staged.length > 0 || status.unstaged.length > 0 || status.untracked.length > 0 || status.conflicted.length > 0);
-        if (dirty) {
-          pushErrorToast(t("finding.dirtyBranchSwitch"));
-          return;
-        }
-        if (!(await confirmAction(t("finding.confirmBranchSwitch", { branch: prSourceBranch }), false))) return;
-        try {
-          const hasLocal = branches.some((b) => b.name === prSourceBranch && !b.is_remote);
-          if (hasLocal) await checkoutBranch(prSourceBranch);
-          // Already confirmed just above, in terms of the finding being fixed — don't ask the
-          // generic branch question on top of it.
-          else await checkoutRemoteBranch(`origin/${prSourceBranch}`, true);
-        } catch (e) {
-          pushErrorToast(t("finding.branchSwitchFailed", { error: String(e) }));
-          return;
-        }
-      }
-    }
-
     if (!projectId) return;
+    if (prSourceBranch && !(await ensureOnBranch(projectId, prSourceBranch, t))) return;
     await runFix({
       projectId,
       workspaceId,
@@ -348,7 +378,7 @@ export function useFixVerifyCommand(projectId: string | undefined) {
   return { command, edit, persist };
 }
 
-/** The button + result text for `useResolveWithAi` — identical markup in `FindingCard` and
+/** The button + result text for `useResolveWithAi` — identical markup in `FindingDetail` and
  * `PrCommentCard`, just pulled out so the two don't drift. Once resolved the button flips to
  * "resolve again" and the outcome is shown in a persistent, dismissable "resolved" card.
  *
@@ -367,6 +397,7 @@ export function ResolveWithAiButton({
   showAi = true,
   noteKey,
   verifyProjectId,
+  primary = false,
 }: {
   resolving: boolean;
   resolution: string | null;
@@ -388,6 +419,8 @@ export function ResolveWithAiButton({
   noteKey?: string;
   /** The project whose check runs after the fix — offers the "verify with" field. */
   verifyProjectId?: string;
+  /** The fix as the main action of what it sits in, rather than one more button. */
+  primary?: boolean;
 }) {
   const t = useT();
   /** Extra instructions for the fix, kept whether the field is open or shut — collapsing it is
@@ -419,7 +452,7 @@ export function ResolveWithAiButton({
             <button
               onClick={() => onClick(extra.trim(), verifyCommand)}
               disabled={resolving}
-              className={buttonClass({ variant: "secondary", size: "sm" })}
+              className={buttonClass({ variant: primary ? "primary" : "secondary", size: "sm" })}
             >
               {resolving ? <Loader2 size={13} className="animate-spin" /> : <AiWand size={13} />}
               {queued
@@ -660,7 +693,7 @@ function DiscardControls({
   if (drafting === null) {
     return (
       <div className="flex justify-end">
-        <DiscardButtons onPick={onDrafting} />
+        <DiscardMenu onPick={onDrafting} />
       </div>
     );
   }
@@ -770,23 +803,55 @@ function PrVerdictOffer({
   );
 }
 
-/** "False positive" and "Ignore", at rest — the doors into the composer above. */
-function DiscardButtons({ onPick }: { onPick: (kind: DiscardKind) => void }) {
+const DISCARD_HINT: Record<DiscardKind, TranslationKey> = {
+  falso_positivo: "finding.markFalseHint",
+  ignorado: "finding.markIgnoredHint",
+  deuda_tecnica: "finding.markDebtHint",
+};
+
+/** The three ways to rule a finding out, behind one button, each with what it means — the doors into
+ * the composer above. */
+function DiscardMenu({ onPick }: { onPick: (kind: DiscardKind) => void }) {
   const t = useT();
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLSpanElement>(null);
+  const close = useCallback(() => setOpen(false), []);
+  useDismiss(ref, open, close);
   return (
-    <span className="ml-auto flex shrink-0 items-center gap-0.5">
-      <button onClick={() => onPick("falso_positivo")} className={buttonClass({ variant: "ghost", size: "sm" })}>
-        <Ban size={13} />
-        {t("finding.markFalsePositive")}
+    <span ref={ref} className="relative ml-auto flex shrink-0">
+      <button
+        onClick={() => setOpen((v) => !v)}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        className={buttonClass({ variant: "ghost", size: "sm" })}
+      >
+        {t("finding.discardMenu")}
+        <ChevronDown size={12} />
       </button>
-      <button onClick={() => onPick("ignorado")} className={buttonClass({ variant: "ghost", size: "sm" })}>
-        <EyeOff size={13} />
-        {t("finding.markIgnored")}
-      </button>
-      <button onClick={() => onPick("deuda_tecnica")} className={buttonClass({ variant: "ghost", size: "sm" })}>
-        <Receipt size={13} />
-        {t("finding.markDebt")}
-      </button>
+      {open && (
+        <span role="menu" className={`absolute bottom-full right-0 z-30 mb-1 block w-64 ${popoverClass}`}>
+          {(["falso_positivo", "ignorado", "deuda_tecnica"] as const).map((kind) => {
+            const Icon = DISCARD_ICON[kind];
+            return (
+              <button
+                key={kind}
+                role="menuitem"
+                onClick={() => {
+                  setOpen(false);
+                  onPick(kind);
+                }}
+                className={menuRowClass()}
+              >
+                <Icon size={13} className="mt-[3px] shrink-0 text-[var(--cf-text-muted)]" />
+                <span className="min-w-0">
+                  <span className="block">{t(MARK_LABEL[kind])}</span>
+                  <span className="block text-[11px] text-[var(--cf-text-muted)]">{t(DISCARD_HINT[kind])}</span>
+                </span>
+              </button>
+            );
+          })}
+        </span>
+      )}
     </span>
   );
 }
@@ -867,15 +932,13 @@ export function QualityGateBadges({
   );
 }
 
-export function FindingCard({
+/**
+ * One finding, read in full: what it is, where, why it matters, what to do about it — and the two
+ * answers to it, fixing it and ruling it out. The list beside it is `FindingsPane`'s.
+ */
+export function FindingDetail({
   finding,
-  at = 0,
-  defaultOpen,
-  open: openProp,
-  onToggle,
   onOpenLocation,
-  highlighted = false,
-  stale = false,
   projectId,
   prSourceBranch,
   resolutionKey,
@@ -884,20 +947,9 @@ export function FindingCard({
   discarding = false,
 }: {
   finding: AnalysisFinding;
-  /** Place in the list it arrives with, which is all the entry animation needs to stagger. */
-  at?: number;
-  defaultOpen: boolean;
-  /** Controlled open state — the assistant keeps it per tab, so a card is still open when you come
-   *  back to the review. Uncontrolled (starting at `defaultOpen`) when omitted. */
-  open?: boolean;
-  onToggle?: () => void;
   /** Makes the location a link: opens the file at that line. Omitted where there is no working copy
    *  to open it in (a PR reviewed from its link). */
   onOpenLocation?: (file: string, line: number) => void;
-  /** Marks the card the detail column is showing, in the wide layout's list. */
-  highlighted?: boolean;
-  /** An earlier run's finding, shown while a new one runs — readable, visibly not current. */
-  stale?: boolean;
   /** Omit for a pre-commit finding (there's no PR/branch involved, no fix button shown
    * without a project to apply it to). */
   projectId?: string;
@@ -916,9 +968,6 @@ export function FindingCard({
   discarding?: boolean;
 }) {
   const t = useT();
-  const [localOpen, setLocalOpen] = useState(defaultOpen);
-  const open = openProp ?? localOpen;
-  const toggle = onToggle ?? (() => setLocalOpen((v) => !v));
   const { resolving, resolution, resolve, clearResolution, runId, runStartedAt } = useResolveWithAi(
     projectId,
     prSourceBranch,
@@ -934,140 +983,100 @@ export function FindingCard({
   const rulingsInRow = fixRow && Boolean(onDiscard) && drafting === null;
 
   return (
-    // Dimmed rather than hidden: a rejected finding is still part of what the review said, and
-    // hiding it would make the ruling impossible to revisit from the list it was made in.
-    <div
-      style={riseDelay(at)}
-      className={`cf-rise overflow-hidden rounded-lg border bg-[var(--cf-surface)] transition-opacity ${
-        highlighted ? "border-[var(--cf-accent-line)]" : "border-[var(--cf-border)]"
-      } ${discarded || stale ? "opacity-55" : ""}`}
-    >
-      <div
-        role="button"
-        tabIndex={0}
-        aria-expanded={open}
-        onClick={toggle}
-        onKeyDown={(e) => {
-          if (e.target !== e.currentTarget) return;
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            toggle();
-          }
-        }}
-        className={`flex w-full cursor-pointer items-start gap-2 px-3 py-2.5 text-left transition-colors duration-100 ${
-          highlighted ? "bg-[var(--cf-accent-soft)]" : "hover:bg-[var(--cf-hover)]"
-        }`}
-      >
-        <div className="min-w-0 flex-1">
-          {/* The severity leads the card as a chip with a shape — see `SEVERITY_STYLE` — in the
-              line that says what kind of finding it is, so the title below keeps the full width
-              of a narrow panel. */}
-          <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] text-[var(--cf-text-faint)]">
-            <SeverityChip severity={finding.severity} />
-            <span className="min-w-0 truncate">
-              <span className="font-medium text-[var(--cf-text-muted)]">{finding.type}</span>
-              {" · "}
-              {finding.category}
-              {" · "}
-              <span className="font-mono">{finding.id}</span>
-            </span>
-          </div>
-          <p className="mt-1.5 text-[13px] font-semibold leading-snug text-[var(--cf-text)]">
-            <InlineMarkdown text={finding.subtitle} className="cf-markdown-inline" />
-          </p>
-          {/* A new finding on code the latest push did not touch: real, but one the review before
-              should have caught. */}
-          {finding.late && (
-            <p className="mt-1 flex items-center gap-1 text-[11px] text-[var(--cf-text-muted)]">
-              <Clock size={11} />
-              {t("finding.lateLabel", { n: finding.late.match(/\d+/)?.[0] ?? "?" })}
-            </p>
-          )}
-          {finding.location &&
-            (onOpenLocation ? (
-              <button
-                type="button"
-                onClick={(e) => {
-                  // The card's own toggle is the row; the location is its one link.
-                  e.stopPropagation();
-                  if (finding.location) onOpenLocation(finding.location.file, finding.location.startLine);
-                }}
-                title={t("finding.openLocation")}
-                className="mt-1 flex max-w-full items-center gap-1 truncate font-mono text-[11px] text-[var(--cf-accent)] underline decoration-[color-mix(in_oklab,var(--cf-accent)_35%,transparent)] underline-offset-2 hover:decoration-[var(--cf-accent)]"
-              >
-                <MapPin size={12} className="shrink-0" />
-                <span className="truncate">{locationLabel(finding.location)}</span>
-              </button>
-            ) : (
-              <p className="mt-1 flex items-center gap-1 truncate font-mono text-[11px] text-[var(--cf-text-faint)]">
-                <MapPin size={12} className="shrink-0" />
-                {locationLabel(finding.location)}
-              </p>
-            ))}
-        </div>
+    // The substance of the finding is the part worth quoting into a commit message or a reply, so
+    // the whole of it is selectable.
+    <div className="select-text space-y-3 px-4 py-3 text-[13px] leading-relaxed">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] text-[var(--cf-text-faint)]">
+        <SeverityChip severity={finding.severity} label={finding.severityLabel} />
+        <span className="min-w-0 truncate">
+          <span className="font-medium text-[var(--cf-text-muted)]">{finding.type}</span>
+          {" · "}
+          {finding.category}
+          {" · "}
+          <span className="font-mono">{finding.id}</span>
+        </span>
         {discarded && <DiscardedChip estado={mark?.estado ?? ""} />}
         {resolution && <ResolvedChip />}
         {finding.confidence !== null && (
-          <span className={chipClass("neutral", "tabular-nums")}>{finding.confidence}%</span>
-        )}
-        {open ? (
-          <ChevronDown size={14} className="mt-0.5 shrink-0 text-[var(--cf-text-muted)]" />
-        ) : (
-          <ChevronRight size={14} className="mt-0.5 shrink-0 text-[var(--cf-text-muted)]" />
+          <span className="ml-auto shrink-0 tabular-nums">{t("finding.confidence", { n: finding.confidence })}</span>
         )}
       </div>
-
-      {open && (
-        // The substance of the finding — the reasoning, the suggestion, the example — is the part
-        // worth quoting into a commit message or a reply, so the whole body is selectable rather
-        // than just the fields that happen to render through the markdown class.
-        <div className="select-text space-y-2 px-3 pb-3 pt-0.5 text-[12px] leading-relaxed">
-          {/* Why and Suggestion are told apart by their icon as well as their word: a question
-              for the reasoning, a light bulb — in the accent — for what to do about it. */}
-          {finding.why && (
-            <p className="flex items-start gap-2">
-              <MessageCircleQuestionMark size={14} className="mt-[3px] shrink-0 text-[var(--cf-text-faint)]" />
-              <span className="min-w-0">
-                <span className="font-semibold text-[var(--cf-text)]">{t("analyze.why")}: </span>
-                <InlineMarkdown text={finding.why} className="cf-markdown-inline text-[var(--cf-text-muted)]" />
-              </span>
+      <div>
+        <h3 className="text-[15px] font-semibold leading-snug text-[var(--cf-text)]">
+          <InlineMarkdown text={finding.subtitle} className="cf-markdown-inline" />
+        </h3>
+        {finding.location &&
+          (onOpenLocation ? (
+            <button
+              type="button"
+              onClick={() => finding.location && onOpenLocation(finding.location.file, finding.location.startLine)}
+              title={t("finding.openLocation")}
+              className="mt-1 flex max-w-full items-start gap-1 text-left font-mono text-[11px] text-[var(--cf-accent)] underline decoration-[color-mix(in_oklab,var(--cf-accent)_35%,transparent)] underline-offset-2 hover:decoration-[var(--cf-accent)]"
+            >
+              <MapPin size={12} className="mt-[3px] shrink-0" />
+              <span className="min-w-0 break-all">{locationLabel(finding.location)}</span>
+            </button>
+          ) : (
+            <p className="mt-1 flex items-start gap-1 font-mono text-[11px] text-[var(--cf-text-faint)]">
+              <MapPin size={12} className="mt-[3px] shrink-0" />
+              <span className="min-w-0 break-all">{locationLabel(finding.location)}</span>
             </p>
-          )}
-          {finding.suggestion && (
-            <p className="flex items-start gap-2">
-              <Lightbulb size={14} className="mt-[3px] shrink-0 text-[var(--cf-accent)]" />
-              <span className="min-w-0">
-                <span className="font-semibold text-[var(--cf-text)]">{t("analyze.suggestion")}: </span>
-                <InlineMarkdown text={finding.suggestion} className="cf-markdown-inline text-[var(--cf-text-muted)]" />
-              </span>
-            </p>
-          )}
-          {finding.exampleCode && (
-            <pre className="overflow-x-auto rounded-md border border-[var(--cf-border)] bg-[var(--cf-sunken)] px-2.5 py-2 font-mono text-[11px] leading-relaxed">
-              {finding.exampleCode}
-            </pre>
-          )}
-          {finding.replacement && (
-            <div className="space-y-1">
-              <p className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--cf-text)]">
-                <PencilLine size={12} className="text-[var(--cf-accent)]" />
-                {t("finding.replacement", {
-                  lines:
-                    finding.replacement.end > finding.replacement.start
-                      ? `${finding.replacement.start}-${finding.replacement.end}`
-                      : `${finding.replacement.start}`,
-                })}
-              </p>
-              <pre className="overflow-x-auto rounded-md border border-[color-mix(in_oklab,var(--cf-accent)_30%,var(--cf-border))] bg-[var(--cf-sunken)] px-2.5 py-2 font-mono text-[11px] leading-relaxed">
-                {finding.replacement.code}
-              </pre>
-            </div>
-          )}
-
-          {/* Except once rejected, where offering to fix what was just called a non-defect would
-              be the panel arguing with itself. */}
+          ))}
+        {/* A new finding on code the latest push did not touch: real, but one the review before
+            should have caught. */}
+        {finding.late && (
+          <p className="mt-1 flex items-center gap-1 text-[11px] text-[var(--cf-text-muted)]">
+            <Clock size={11} />
+            {t("finding.lateLabel", { n: finding.late.match(/\d+/)?.[0] ?? "?" })}
+          </p>
+        )}
+      </div>
+      {finding.why && (
+        <section>
+          <h4 className="text-[12px] font-semibold text-[var(--cf-text-muted)]">{t("analyze.why")}</h4>
+          <InlineMarkdown text={finding.why} className="cf-markdown-inline" />
+        </section>
+      )}
+      {finding.suggestion && (
+        <section>
+          <h4 className="text-[12px] font-semibold text-[var(--cf-text-muted)]">{t("analyze.suggestion")}</h4>
+          <InlineMarkdown text={finding.suggestion} className="cf-markdown-inline" />
+        </section>
+      )}
+      {finding.exampleCode && (
+        <details open className="group/example">
+          <summary className="flex w-fit cursor-pointer list-none items-center gap-1 text-[12px] font-semibold text-[var(--cf-text-muted)] [&::-webkit-details-marker]:hidden">
+            <ChevronRight size={12} className="shrink-0 transition-transform group-open/example:rotate-90" />
+            {t("finding.example")}
+          </summary>
+          <pre className="mt-1.5 overflow-x-auto rounded-md border border-[var(--cf-border)] bg-[var(--cf-sunken)] px-2.5 py-2 font-mono text-[11px] leading-relaxed">
+            {finding.exampleCode}
+          </pre>
+        </details>
+      )}
+      {finding.replacement && (
+        <section className="space-y-1">
+          <h4 className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--cf-text-muted)]">
+            <PencilLine size={12} className="text-[var(--cf-accent)]" />
+            {t("finding.replacement", {
+              lines:
+                finding.replacement.end > finding.replacement.start
+                  ? `${finding.replacement.start}-${finding.replacement.end}`
+                  : `${finding.replacement.start}`,
+            })}
+          </h4>
+          <pre className="overflow-x-auto rounded-md border border-[color-mix(in_oklab,var(--cf-accent)_30%,var(--cf-border))] bg-[var(--cf-sunken)] px-2.5 py-2 font-mono text-[11px] leading-relaxed">
+            {finding.replacement.code}
+          </pre>
+        </section>
+      )}
+      {(fixRow || onDiscard) && (
+        <div className="space-y-2 border-t border-[var(--cf-border)] pt-2">
+          {/* Except once rejected, where offering to fix what was just called a non-defect would be
+              the panel arguing with itself. */}
           {fixRow && (
             <ResolveWithAiButton
+              primary
               resolving={resolving}
               resolution={resolution}
               runId={runId}
@@ -1076,7 +1085,7 @@ export function FindingCard({
               onClear={clearResolution}
               noteKey={resolutionKey ? `note:${resolutionKey}` : undefined}
               verifyProjectId={projectId}
-              trailing={rulingsInRow ? <DiscardButtons onPick={setDrafting} /> : undefined}
+              trailing={rulingsInRow ? <DiscardMenu onPick={setDrafting} /> : undefined}
             />
           )}
           {onDiscard && !discarded && drafting === null && mark?.prVerdict && (

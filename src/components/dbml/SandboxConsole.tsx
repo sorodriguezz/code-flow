@@ -74,7 +74,7 @@ export function SandboxConsole({
         </span>
         {/* The chord, written down. It is the difference between a console you use with two hands
             on the keyboard and one you drive by aiming at a button. */}
-        <span className="hidden font-mono text-[10.5px] text-[var(--cf-text-muted)] sm:inline">
+        <span className="hidden font-mono text-[10.5px] text-[var(--cf-text-muted)] fit-sm:inline">
           {t("dbml.sandbox.consoleRunHint")}
         </span>
         <span className="flex-1" />

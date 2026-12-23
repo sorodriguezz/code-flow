@@ -864,6 +864,12 @@ impl IrisSession {
             .unwrap_or_default())
     }
 
+    /// The statements [`Self::apply_edits`] would run for these edits, without running any — what
+    /// the confirmation shows before anything is written.
+    pub fn edit_statements(&self, node: &DbNodeRef, edits: &[DbRowEdit]) -> Result<Vec<String>, String> {
+        edits.iter().map(|edit| sqlgen::edit_statement(node, DIALECT, edit)).collect()
+    }
+
     /// Applies the grid's edits as one transaction.
     ///
     /// The REST driver this replaced could not do that — a stateless request has no session to hold
@@ -878,10 +884,7 @@ impl IrisSession {
         if self.read_only {
             return Err(read_only_refusal());
         }
-        let statements = edits
-            .iter()
-            .map(|edit| sqlgen::edit_statement(node, DIALECT, edit))
-            .collect::<Result<Vec<String>, String>>()?;
+        let statements = self.edit_statements(node, edits)?;
 
         // Each UPDATE and DELETE must affect exactly one row, or the bridge rolls the batch back —
         // see `edit_expects_one_row`.

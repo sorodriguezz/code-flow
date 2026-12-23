@@ -151,21 +151,21 @@ export const DOCS_SHORTCUTS = defineShortcuts([
     id: "stories.nextMode",
     group: "stories",
     scope: "stories",
-    label: { es: "Siguiente modo (Lotes, Revisión, Wiki)", en: "Next mode (Batches, Review, Wiki)" },
+    label: { es: "Siguiente filtro de la lista (Todo, Redactar, Revisar, Wiki)", en: "Next list filter (All, Write, Review, Wiki)" },
     defaultChord: { mac: "Ctrl+Tab", win: "Mod+Tab" },
   },
   {
     id: "stories.prevMode",
     group: "stories",
     scope: "stories",
-    label: { es: "Modo anterior", en: "Previous mode" },
+    label: { es: "Filtro anterior de la lista", en: "Previous list filter" },
     defaultChord: { mac: "Ctrl+Shift+Tab", win: "Mod+Shift+Tab" },
   },
   {
     id: "stories.new",
     group: "stories",
     scope: "stories",
-    label: { es: "Nuevo (lote, revisión o página)", en: "New (batch, review or page)" },
+    label: { es: "Nuevo (historias, revisión o documento)", en: "New (stories, review or document)" },
     defaultChord: "Mod+N",
   },
   {
@@ -186,7 +186,7 @@ export const DOCS_SHORTCUTS = defineShortcuts([
     id: "stories.export",
     group: "stories",
     scope: "stories",
-    label: { es: "Exportar el lote", en: "Export the batch" },
+    label: { es: "Exportar el conjunto", en: "Export the set" },
     defaultChord: "Mod+Shift+S",
   },
   {
@@ -197,12 +197,12 @@ export const DOCS_SHORTCUTS = defineShortcuts([
     defaultChord: "Mod+Shift+C",
   },
   {
-    // The wiki's page. In the other modes it is taken and does nothing, rather than reaching the
-    // global ⌘S and saving a file the Editor has open behind this view.
+    // What is still being typed. With nothing open it is taken and does nothing, rather than
+    // reaching the global ⌘S and saving a file the Editor has open behind this view.
     id: "stories.save",
     group: "stories",
     scope: "stories",
-    label: { es: "Guardar la página (wiki)", en: "Save the page (wiki)" },
+    label: { es: "Guardar ahora", en: "Save now" },
     defaultChord: "Mod+S",
   },
 

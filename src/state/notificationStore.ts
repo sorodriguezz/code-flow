@@ -8,7 +8,7 @@ import { remotectlPublishNotifications } from "../lib/tauri/commands";
 import { isMainWindow, MAIN_LABEL } from "../lib/windowIdentity";
 import { onWindowMessage, sendTo } from "../lib/windowBus";
 import type { HostingProvider } from "../lib/vcsProviders";
-import { useUiStore, type MainView, type StoriesMode } from "./uiStore";
+import { useUiStore, type MainView, type StoriesMode, viewShown } from "./uiStore";
 import { useWorkspaceStore } from "./workspaceStore";
 import type { TranslationKey } from "../lib/i18n/translations";
 import { teamChatIdOf } from "../types/team";
@@ -431,7 +431,7 @@ function lookingAtTarget(input: NotificationInput, appVisible: boolean): boolean
   const target = input.target;
   if (!target?.view || target.openAiPanel) return false;
   const ui = useUiStore.getState();
-  return !ui.settingsOpen && ui.activeView === target.view;
+  return !ui.settingsOpen && target.view !== undefined && viewShown(ui, target.view);
 }
 
 function fileRow(input: NotificationInput): void {

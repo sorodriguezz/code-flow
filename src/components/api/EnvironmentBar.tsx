@@ -1,26 +1,41 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Eye, Layers, RotateCcw, Settings2 } from "lucide-react";
-import { Select } from "../common/Select";
+import { Eye, Lock, RotateCcw, Settings2, ShieldCheck, ShieldOff } from "lucide-react";
+import { Select, type SelectGroup } from "../common/Select";
 import { Tooltip } from "../common/Tooltip";
-import { iconButtonClass } from "../common/Button";
+import { Kbd, iconButtonClass } from "../common/Button";
 import { useApiStore } from "../../state/apiStore";
 import { useApiModalStore } from "../../state/apiModalStore";
 import { useT } from "../../state/languageStore";
 import { useShortcutHandlers } from "../../lib/shortcutHandlers";
+import { useShortcutChord } from "../../lib/useShortcutHint";
 import { inMonaco } from "../db/shortcutTargets";
 import { lookupVariable } from "../../lib/api/variables";
 import type { VariableContext } from "../../lib/api/variables";
 import { VARIABLE_SCOPE_ORDER } from "../../types/api";
-import type { VariableScope } from "../../types/api";
+import type { ApiEnvironment, VariableScope } from "../../types/api";
 import type { TranslationKey } from "../../lib/i18n/translations";
 
 /**
- * The environment picker and its variable quick look, docked to the foot of the explorer — the same
- * corner Postman puts them in, and close to the collections they resolve against.
+ * The environment picker and its variable quick look, at the end of the tab strip: over the address
+ * they change, and on screen whether the explorer is folded or not.
  */
 
 const NO_ENVIRONMENT = "";
+/** Entries of the picker that do something instead of choosing an environment. */
+const MANAGE = "action:manage";
+const TOGGLE_PROTECTION = "action:protect";
+
+/** One colour per environment, by its place in the list, so which one is on is seen before it is
+ *  read. A protected one is always the danger colour. */
+const ENVIRONMENT_HUES = ["#3fb68b", "#5b8def", "#d99a2b", "#a66be0", "#39a9c0", "#d9608f"];
+
+export function environmentHue(environments: ApiEnvironment[], id: string): string {
+  const list = environments.filter((environment) => !environment.is_global);
+  const index = list.findIndex((environment) => environment.id === id);
+  if (list[index]?.protected) return "var(--cf-danger)";
+  return ENVIRONMENT_HUES[Math.max(0, index) % ENVIRONMENT_HUES.length];
+}
 
 /** How far the quick look panel keeps from the viewport edges when it can't sit flush left. */
 const PANEL_WIDTH = 340;
@@ -168,8 +183,8 @@ function QuickLookValue({
  * Postman's eye icon: every variable currently in scope, in the precedence order a send resolves
  * them, so "why is `{{baseUrl}}` still the staging host" is one click to answer.
  *
- * The panel is portalled and opens upward: its host card clips its overflow, and the trigger now
- * sits at the bottom of the window with nothing below it to open into.
+ * The panel is portalled and hangs under its button, ending at the button's right edge: the strip it
+ * sits in is the top of the page and close to the window's right.
  */
 function VariableQuickLook({ collectionId }: { collectionId: string | null }) {
   const t = useT();
@@ -177,7 +192,7 @@ function VariableQuickLook({ collectionId }: { collectionId: string | null }) {
   const collections = useApiStore((s) => s.collections);
   const environments = useApiStore((s) => s.environments);
   const activeEnvironmentId = useApiStore((s) => s.activeEnvironmentId);
-  const [pos, setPos] = useState<{ left: number; bottom: number; maxHeight: number } | null>(null);
+  const [pos, setPos] = useState<{ left: number; top: number; maxHeight: number } | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
 
@@ -187,9 +202,9 @@ function VariableQuickLook({ collectionId }: { collectionId: string | null }) {
     const rect = triggerRef.current?.getBoundingClientRect();
     if (!rect) return;
     setPos({
-      left: Math.max(VIEWPORT_MARGIN, Math.min(rect.left, window.innerWidth - PANEL_WIDTH - VIEWPORT_MARGIN)),
-      bottom: window.innerHeight - rect.top + 4,
-      maxHeight: Math.max(160, rect.top - 12),
+      left: Math.max(VIEWPORT_MARGIN, Math.min(rect.right - PANEL_WIDTH, window.innerWidth - PANEL_WIDTH - VIEWPORT_MARGIN)),
+      top: rect.bottom + 4,
+      maxHeight: Math.max(160, window.innerHeight - rect.bottom - 12),
     });
   };
 
@@ -241,7 +256,7 @@ function VariableQuickLook({ collectionId }: { collectionId: string | null }) {
             style={{
               position: "fixed",
               left: pos.left,
-              bottom: pos.bottom,
+              top: pos.top,
               width: PANEL_WIDTH,
               maxHeight: Math.min(420, pos.maxHeight),
             }}
@@ -307,20 +322,65 @@ export function EnvironmentBar() {
   const environments = useApiStore((s) => s.environments);
   const activeEnvironmentId = useApiStore((s) => s.activeEnvironmentId);
   const setActiveEnvironment = useApiStore((s) => s.setActiveEnvironment);
+  const setEnvironmentProtected = useApiStore((s) => s.setEnvironmentProtected);
+  const chord = useShortcutChord();
   const openTabs = useApiStore((s) => s.openTabs);
   const entityTabs = useApiStore((s) => s.entityTabs);
   const activeTabId = useApiStore((s) => s.activeTabId);
 
-  // The layers glyph marks the picker as the environment one at a glance, closed as well as open.
-  const options = useMemo(
-    () => [
-      { value: NO_ENVIRONMENT, label: t("api.env.noEnvironment"), icon: Layers },
-      ...environments
-        .filter((environment) => !environment.is_global)
-        .map((environment) => ({ value: environment.id, label: environment.name, icon: Layers })),
-    ],
-    [environments, t],
-  );
+  const openModal = useApiModalStore((s) => s.openApiModal);
+  const active = environments.find((environment) => environment.id === activeEnvironmentId && !environment.is_global) ?? null;
+  const hue = active ? environmentHue(environments, active.id) : null;
+
+  const groups = useMemo<SelectGroup[]>(() => {
+    const mark = (environment: ApiEnvironment) =>
+      environment.protected ? (
+        <Lock size={12} className="shrink-0 text-[var(--cf-danger)]" />
+      ) : (
+        <span
+          aria-hidden
+          className="mx-[2px] h-2 w-2 shrink-0 rounded-full"
+          style={{ background: environmentHue(environments, environment.id) }}
+        />
+      );
+    return [
+      {
+        label: t("api.environments"),
+        options: [
+          {
+            value: NO_ENVIRONMENT,
+            label: t("api.env.noEnvironment"),
+            leading: <span aria-hidden className="mx-[2px] h-2 w-2 shrink-0 rounded-full border border-[var(--cf-text-faint)]" />,
+          },
+          ...environments
+            .filter((environment) => !environment.is_global)
+            .map((environment) => ({ value: environment.id, label: environment.name, leading: mark(environment) })),
+        ],
+      },
+      {
+        label: t("api.env.actions"),
+        options: [
+          ...(active
+            ? [
+                {
+                  value: TOGGLE_PROTECTION,
+                  label: t(active.protected ? "api.env.unprotect" : "api.env.protect", { name: active.name }),
+                  icon: active.protected ? ShieldOff : ShieldCheck,
+                },
+              ]
+            : []),
+          { value: MANAGE, label: t("api.env.manage"), icon: Settings2 },
+        ],
+      },
+    ];
+  }, [active, environments, t]);
+
+  const pick = (value: string) => {
+    if (value === MANAGE) openModal({ kind: "environments" });
+    else if (value === TOGGLE_PROTECTION) {
+      if (active) void setEnvironmentProtected(active.id, !active.protected);
+    } else setActiveEnvironment(value === NO_ENVIRONMENT ? null : value);
+  };
 
   // A settings tab counts too: with a collection open, its own variables are the collection scope
   // the picker should be showing.
@@ -349,17 +409,32 @@ export function EnvironmentBar() {
     <div
       ref={barRef}
       data-tour="api-env"
-      className="flex shrink-0 items-center gap-1.5 border-t border-[var(--cf-border)] p-2"
+      className="flex min-w-0 shrink-0 items-center gap-1 border-l border-[var(--cf-border)] px-1.5"
     >
-      <div className="min-w-0 flex-1">
-        <Select
-          size="compact"
-          value={activeEnvironmentId ?? NO_ENVIRONMENT}
-          onChange={(value) => setActiveEnvironment(value === NO_ENVIRONMENT ? null : value)}
-          options={options}
-          ariaLabel={t("api.env.select")}
-        />
-      </div>
+      <Tooltip
+        label={active?.protected ? t("api.env.protectedOne", { name: active.name }) : t("api.env.select")}
+        description={active?.protected ? t("api.env.protectedHint") : undefined}
+        trailing={chord("api.environment") ? <Kbd>{chord("api.environment")}</Kbd> : undefined}
+        side="bottom"
+      >
+        <div className="w-[clamp(110px,14vw,170px)] min-w-0">
+          <Select
+            size="sm"
+            value={active?.id ?? NO_ENVIRONMENT}
+            onChange={pick}
+            options={groups}
+            ariaLabel={t("api.env.select")}
+            style={
+              hue
+                ? {
+                    borderColor: `color-mix(in oklab, ${hue} 45%, transparent)`,
+                    backgroundColor: `color-mix(in oklab, ${hue} 12%, transparent)`,
+                  }
+                : undefined
+            }
+          />
+        </div>
+      </Tooltip>
       <VariableQuickLook collectionId={collectionId} />
     </div>
   );

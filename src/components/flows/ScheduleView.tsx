@@ -592,7 +592,7 @@ export function ScheduleView() {
         </div>
 
         {(hooks.length > 0 || listeners.length > 0) && (
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 fit-lg:grid-cols-2">
             {hooks.length > 0 && (
               <section className="rounded-xl border border-[var(--cf-border)] bg-[var(--cf-surface)] p-3">
                 <h3 className="mb-2 flex items-center gap-2 text-[12.5px] font-semibold">

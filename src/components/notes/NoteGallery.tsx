@@ -583,7 +583,7 @@ const NoteListRow = memo(function NoteListRow({
         {snippet || note.excerpt}
       </span>
       {note.tags.length > 0 && (
-        <span className="hidden shrink-0 items-center gap-1 sm:flex">
+        <span className="hidden shrink-0 items-center gap-1 fit-sm:flex">
           {/* The row is itself a button, so a tag click has to be stopped from reaching it —
               otherwise filtering by a tag also opens the note you filtered from. */}
           {note.tags.slice(0, 2).map((tag) => (
@@ -593,7 +593,7 @@ const NoteListRow = memo(function NoteListRow({
           ))}
         </span>
       )}
-      <span className="hidden shrink-0 items-center gap-2 text-[10.5px] tabular-nums text-[var(--cf-text-muted)] md:flex">
+      <span className="hidden shrink-0 items-center gap-2 text-[10.5px] tabular-nums text-[var(--cf-text-muted)] fit-md:flex">
         <span>{relativeTime(note.updated_at, locale)}</span>
         <span aria-hidden>·</span>
         <span>{readingLabel}</span>

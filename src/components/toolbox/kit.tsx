@@ -465,7 +465,7 @@ export function Labeled({ label, children }: { label: ReactNode; children: React
  */
 export function Split({ children, rows = false }: { children: ReactNode; rows?: boolean }) {
   return (
-    <div className={`grid flex-1 gap-3 ${rows ? "min-h-[22rem] grid-rows-2" : "min-h-[22rem] grid-cols-1 grid-rows-2 xl:min-h-[11rem] xl:grid-cols-2 xl:grid-rows-1"}`}>{children}</div>
+    <div className={`grid flex-1 gap-3 ${rows ? "min-h-[22rem] grid-rows-2" : "min-h-[22rem] grid-cols-1 grid-rows-2 fit-xl:min-h-[11rem] fit-xl:grid-cols-2 fit-xl:grid-rows-1"}`}>{children}</div>
   );
 }
 

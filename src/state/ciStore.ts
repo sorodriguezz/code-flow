@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import * as api from "../lib/tauri/commands";
 import { notify } from "./notificationStore";
 import { usePreferencesStore } from "./preferencesStore";
-import { useUiStore } from "./uiStore";
+import { useUiStore, viewShown } from "./uiStore";
 import { useWorkspaceStore } from "./workspaceStore";
 import type {
   ArtifactDownloadEvent,
@@ -441,7 +441,7 @@ function announceTransitions(projectId: string, runs: PipelineRun[], workspaceId
 function runOnScreen(projectId: string, run: PipelineRun, failed: boolean): boolean {
   if (typeof document === "undefined" || document.visibilityState !== "visible") return false;
   const ui = useUiStore.getState();
-  if (ui.settingsOpen || ui.activeView !== "pipelines") return false;
+  if (ui.settingsOpen || !viewShown(ui, "pipelines")) return false;
   if (useWorkspaceStore.getState().activeProjectId !== projectId) return false;
   if (!failed) return true;
   const selection = useCiStore.getState().selection;
@@ -838,7 +838,7 @@ export const useCiStore = create<CiState>((set, get) => ({
       const hidden = document.visibilityState !== "visible";
       // The view is never unmounted, only hidden (`App.tsx` keeps visited views mounted), so
       // "am I on screen" has to be asked rather than assumed from being mounted.
-      const onTab = !hidden && useUiStore.getState().activeView === "pipelines";
+      const onTab = !hidden && viewShown(useUiStore.getState(), "pipelines");
 
       const projectId = useWorkspaceStore.getState().activeProjectId;
       if (!projectId) return;

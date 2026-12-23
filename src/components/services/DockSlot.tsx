@@ -1,6 +1,7 @@
 import { Suspense, useState, type ReactNode } from "react";
 import { DockSkeleton } from "../common/ViewSkeleton";
 import { useLayoutStore } from "../../state/layoutStore";
+import { useDockBeside, useDockMaxHeight } from "../../state/shellFitStore";
 import { useTerminalStore } from "../../state/terminalStore";
 
 /**
@@ -15,7 +16,10 @@ import { useTerminalStore } from "../../state/terminalStore";
 export function DockSlot({ children }: { children: ReactNode }) {
   const open = useTerminalStore((s) => s.panelOpen);
   const maximized = useTerminalStore((s) => s.dockMaximized);
-  const height = useLayoutStore((s) => s.sizes.terminalPanelHeight);
+  const beside = useDockBeside();
+  const tallest = useDockMaxHeight();
+  const stored = useLayoutStore((s) => s.sizes.terminalPanelHeight);
+  const height = Math.min(stored, tallest);
   const listWidth = useLayoutStore((s) => s.sizes.servicesListWidth);
   const [mounted, setMounted] = useState(open);
   if (open && !mounted) setMounted(true);
@@ -23,7 +27,7 @@ export function DockSlot({ children }: { children: ReactNode }) {
   return (
     <Suspense
       key="terminal-dock"
-      fallback={open ? <DockSkeleton height={height} maximized={maximized} listWidth={listWidth} /> : null}
+      fallback={open && !beside ? <DockSkeleton height={height} maximized={maximized} listWidth={listWidth} /> : null}
     >
       {children}
     </Suspense>

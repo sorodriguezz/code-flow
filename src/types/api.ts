@@ -595,6 +595,8 @@ export interface ApiEnvironment {
   sort_order: number;
   created_at: string;
   updated_at: string;
+  /** «Proteger»: a request that writes asks before it is sent with this one active. */
+  protected?: boolean | null;
 }
 
 /** Precedence, most specific first — matches Postman's resolution order. */
@@ -1157,7 +1159,7 @@ export interface RunnerReport {
 // Import / export
 // ---------------------------------------------------------------------------
 
-export type ImportFormat = "postman" | "openapi" | "curl" | "har" | "insomnia" | "bruno" | "http" | "codeflow";
+export type ImportFormat = "postman" | "openapi" | "curl" | "har" | "insomnia" | "bruno" | "http" | "codeflow" | "datadog";
 
 export interface ImportResult {
   format: ImportFormat;

@@ -37,7 +37,7 @@ import {
   useRemoteStore,
   type RemoteTab,
 } from "../../state/remoteStore";
-import { useUiStore } from "../../state/uiStore";
+import { useViewShown } from "../../state/uiStore";
 import { preventMiddleClickAutoscroll } from "../../lib/pointerDrag";
 import { parseHostSpec, type RemoteAuth } from "../../types/remote";
 import { onTerminalExit } from "../../lib/tauri/events";
@@ -68,7 +68,7 @@ export function RemoteView() {
   const recordCommand = useRemoteStore((s) => s.recordCommand);
   const closeTab = useRemoteStore((s) => s.closeTab);
   const reconnect = useRemoteStore((s) => s.reconnect);
-  const activeView = useUiStore((s) => s.activeView);
+  const onScreen = useViewShown("remote");
   const t = useT();
 
   const [importing, setImporting] = useState(false);
@@ -91,7 +91,7 @@ export function RemoteView() {
   // Only while this view is on screen. The list is advisory and re-read on every action that could
   // change it, so polling behind a workspace the user isn't looking at buys nothing.
   useEffect(() => {
-    if (activeView !== "remote") return;
+    if (!onScreen) return;
     // Once immediately, then on the interval. `setInterval` waits a full period for its first tick,
     // and the moment this view comes back is exactly when the answer is oldest — the dots and the
     // Disconnect entry are read from this data, so four seconds of stale dots is four seconds of a
@@ -99,7 +99,7 @@ export function RemoteView() {
     void pollForwards();
     const timer = window.setInterval(() => void pollForwards(), FORWARD_POLL_MS);
     return () => window.clearInterval(timer);
-  }, [activeView, pollForwards]);
+  }, [onScreen, pollForwards]);
 
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null;
 
@@ -282,7 +282,7 @@ export function RemoteView() {
           `known_hosts` has never seen. Only while this view is on screen: the database view mounts
           one too, and two kept-mounted copies would both answer the same store — the hidden one
           taking the focus trap's top layer from the one being looked at. */}
-      {activeView === "remote" && <HostKeyDialog />}
+      {onScreen && <HostKeyDialog />}
     </>
   );
 }

@@ -159,7 +159,7 @@ fn call() -> Shared {
         created_at: String::new(),
         member_repos: HashMap::from([("dba".to_string(), RepoRef { id: "repo2".into(), name: "agenda".into(), scope: String::new() })]),
     };
-    let seats = members.into_iter().map(|member| Seat { lead: member.member.id == "lead", voice: Voice::default(), voice_label: String::new(), talk_model: "haiku".into(), account: String::new(), member, state: "listening", note: String::new() }).collect();
+    let seats = members.into_iter().map(|member| Seat { lead: member.member.id == "lead", voice: Voice::default(), face: String::new(), voice_label: String::new(), talk_model: "haiku".into(), account: String::new(), member, state: "listening", note: String::new() }).collect();
     Arc::new(Mutex::new(Call {
         id: "call".into(),
         chat,

@@ -79,7 +79,7 @@ import { followNotification, notify, registerNotificationAction, resolveNotifica
 import { chatReplyKey, isSignInFailure, sessionPauseKey, signInKey, windowOnScreen } from "../lib/chatTurnNotice";
 import { guardModelLabel, isGuardProvider, isHeavyModel, useSessionGuardStore } from "./sessionGuardStore";
 import { WINDOW } from "../lib/windowIdentity";
-import { useUiStore } from "./uiStore";
+import { useUiStore, viewShown } from "./uiStore";
 import { useWorkspaceStore } from "./workspaceStore";
 import type { ThreadEngine } from "./continueThreadStore";
 import {
@@ -2832,7 +2832,7 @@ function conversationOnScreen(conversationId: string): boolean {
   if (useConversationStore.getState().activeId !== conversationId) return false;
   if (satellite) return satellite.kind === "app" && satellite.refId === "chat";
   const ui = useUiStore.getState();
-  return ui.activeView === "chat" && !ui.settingsOpen;
+  return viewShown(ui, "chat") && !ui.settingsOpen;
 }
 
 /** «Continuar con Sonnet» on a session-limit pause's row — the banner's lighter-model path. */

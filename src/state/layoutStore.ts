@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { getSettings, setSetting } from "../lib/tauri/commands";
 import { translate } from "./languageStore";
 import { pushErrorToast } from "./toastStore";
+import type { KeepFirst } from "../lib/panelFit";
 import { arrangeProfile, profileById, type WorkProfileId } from "../lib/workProfiles";
 
 export type LayoutKey =
@@ -18,24 +19,21 @@ export type LayoutKey =
   | "graphColDate"
   | "graphColMessage"
   | "aiPanelWidth"
+  /** The assistant with two of its tabs side by side. */
+  | "aiPanelSplitWidth"
   | "terminalPanelHeight"
+  | "terminalPanelWidth"
   | "apiSidebarWidth"
   | "apiSnippetWidth"
   | "apiResponseHeight"
+  | "apiResponseWidth"
   | "dbSidebarWidth"
   | "dbResultHeight"
+  | "dbResultWidth"
   | "dbAiWidth"
   | "agentsListWidth"
   | "agentsRosterWidth"
   | "storiesListWidth"
-  | "storiesRailWidth"
-  | "wikiListWidth"
-  | "wikiPublishWidth"
-  | "huReviewSourceWidth"
-  | "huReviewStoryHeight"
-  | "huReviewPublishWidth"
-  | "huReviewDraftDescWidth"
-  | "huReviewDraftCriteriaWidth"
   | "remoteSidebarWidth"
   | "remoteDetailsWidth"
   | "remoteSftpLocalWidth"
@@ -74,24 +72,20 @@ const STORAGE_KEYS: Record<LayoutKey, string> = {
   graphColDate: "layout_graph_col_date",
   graphColMessage: "layout_graph_col_message",
   aiPanelWidth: "layout_ai_panel_width",
+  aiPanelSplitWidth: "layout_ai_panel_split_width",
   terminalPanelHeight: "layout_terminal_panel_height",
+  terminalPanelWidth: "layout_terminal_panel_width",
   apiSidebarWidth: "layout_api_sidebar_width",
   apiSnippetWidth: "layout_api_snippet_width",
   apiResponseHeight: "layout_api_response_height",
+  apiResponseWidth: "layout_api_response_width",
   dbSidebarWidth: "layout_db_sidebar_width",
   dbResultHeight: "layout_db_result_height",
+  dbResultWidth: "layout_db_result_width",
   dbAiWidth: "layout_db_ai_width",
   agentsListWidth: "layout_agents_list_width",
   agentsRosterWidth: "layout_agents_roster_width",
   storiesListWidth: "layout_stories_list_width",
-  storiesRailWidth: "layout_stories_rail_width",
-  wikiListWidth: "layout_wiki_list_width",
-  wikiPublishWidth: "layout_wiki_publish_width",
-  huReviewSourceWidth: "layout_hu_review_source_width",
-  huReviewStoryHeight: "layout_hu_review_story_height",
-  huReviewPublishWidth: "layout_hu_review_publish_width",
-  huReviewDraftDescWidth: "layout_hu_review_draft_desc_width",
-  huReviewDraftCriteriaWidth: "layout_hu_review_draft_criteria_width",
   remoteSidebarWidth: "layout_remote_sidebar_width",
   remoteDetailsWidth: "layout_remote_details_width",
   remoteSftpLocalWidth: "layout_remote_sftp_local_width",
@@ -134,11 +128,16 @@ export const LAYOUT_DEFAULTS: Record<LayoutKey, number> = {
   // A findings document needs the room: at 340 its header and action bar left the findings a sliver.
   aiPanelWidth: 440,
   terminalPanelHeight: 260,
+  // Beside the apps, on a wide window («Disposición › Terminal»).
+  terminalPanelWidth: 620,
+  aiPanelSplitWidth: 920,
   apiSidebarWidth: 288,
   apiSnippetWidth: 420,
   apiResponseHeight: 320,
+  apiResponseWidth: 460,
   dbSidebarWidth: 300,
   dbResultHeight: 340,
+  dbResultWidth: 700,
   // The console assistant, which is a column beside the query rather than a bar above it. Wider
   // than the AI panel's 340 because what it holds is a conversation *and* the SQL it proposes:
   // a statement wrapped at 340px is unreadable, and reading the statement is the point.
@@ -146,25 +145,6 @@ export const LAYOUT_DEFAULTS: Record<LayoutKey, number> = {
   agentsListWidth: 320,
   agentsRosterWidth: 300,
   storiesListWidth: 300,
-  // Wider than the agent roster: this rail holds four dependent dropdowns whose values are Azure
-  // paths ("Proyecto\Área\Subárea"), which are unreadable truncated.
-  storiesRailWidth: 320,
-  wikiListWidth: 260,
-  wikiPublishWidth: 280,
-  // The review board's outer columns. Only these two are stored: the middle one is what the other
-  // two leave, so giving it a width of its own would mean three numbers that have to keep adding
-  // up to the window — and a window resize would have to arbitrate between them.
-  huReviewSourceWidth: 360,
-  // How far the Story tab's read-only blocks scroll before the pane does. Stored because how much
-  // of a description is worth seeing at once is a property of the descriptions a team writes, not
-  // of the app — and re-dragging it on every work item would make it worth nothing.
-  huReviewStoryHeight: 288,
-  huReviewPublishWidth: 304,
-  // The draft board's first two columns; the tasks pane takes whatever is left, for the same
-  // reason the review's middle pane does — three stored widths would have to keep adding up to
-  // the window, and a window resize would have to arbitrate between them.
-  huReviewDraftDescWidth: 420,
-  huReviewDraftCriteriaWidth: 460,
   // Wider than the database explorer's: a host row carries three hover actions to the right of
   // its name, and at 300 the name is what gets truncated to make room for them.
   remoteSidebarWidth: 260,
@@ -287,6 +267,10 @@ const RAIL_HIDDEN_KEY = "layout_app_rail_hidden";
  * list rather than a flag per panel: folding is the same gesture on every explorer that has it.
  */
 const COLLAPSED_PANELS_KEY = "layout_collapsed_panels";
+/** Panels kept beside the content while others give way to them (`PanelSeam`'s pin). */
+const PINNED_PANELS_KEY = "layout_pinned_panels";
+/** Which of the two gives way first in a narrow window — see `fitShell`. */
+const KEEP_FIRST_KEY = "layout_keep_first";
 const REPO_TAB_ORDER_KEY = "layout_repo_tab_order";
 
 /** Tolerant on purpose: a corrupt or hand-edited row means "no preference", not a rail that fails
@@ -352,6 +336,12 @@ interface LayoutState {
   /** Panels folded to a bar, by the `LayoutKey` of their width. */
   collapsedPanels: LayoutKey[];
   setPanelCollapsed: (key: LayoutKey, collapsed: boolean) => void;
+  /** Panels that fold last when the app they are in runs out of room. */
+  pinnedPanels: LayoutKey[];
+  setPanelPinned: (key: LayoutKey, pinned: boolean) => void;
+  /** In a narrow window: the app's own list, or the assistant beside it. */
+  keepFirst: KeepFirst;
+  setKeepFirst: (keep: KeepFirst) => void;
   /** Repository navigation order, including temporarily hidden tabs. */
   repoTabOrder: string[];
   init: () => Promise<void>;
@@ -380,6 +370,8 @@ export const useLayoutStore = create<LayoutState>((set) => ({
   railHidden: [],
   repoTabOrder: [],
   collapsedPanels: [],
+  pinnedPanels: [],
+  keepFirst: "list",
 
   // Every stored size and flag in ONE round-trip. This used to be 33 `getSetting` calls plus 2 more
   // for the flags, wrapped in `Promise.all` — which bought nothing: `get_setting` takes the database
@@ -403,6 +395,8 @@ export const useLayoutStore = create<LayoutState>((set) => ({
       RAIL_HIDDEN_KEY,
       REPO_TAB_ORDER_KEY,
       COLLAPSED_PANELS_KEY,
+      PINNED_PANELS_KEY,
+      KEEP_FIRST_KEY,
     ]).catch(() => ({}) as Record<string, string>);
 
     const sizes = {} as Record<LayoutKey, number>;
@@ -424,6 +418,8 @@ export const useLayoutStore = create<LayoutState>((set) => ({
       collapsedPanels: parseOrder(stored[COLLAPSED_PANELS_KEY] ?? null).filter(
         (key): key is LayoutKey => key in STORAGE_KEYS,
       ),
+      pinnedPanels: parseOrder(stored[PINNED_PANELS_KEY] ?? null).filter((key): key is LayoutKey => key in STORAGE_KEYS),
+      keepFirst: stored[KEEP_FIRST_KEY] === "assistant" ? "assistant" : "list",
       repoTabOrder: parseOrder(stored[REPO_TAB_ORDER_KEY] ?? null),
     });
   },
@@ -447,8 +443,26 @@ export const useLayoutStore = create<LayoutState>((set) => ({
       if (has === collapsed) return {};
       const next = collapsed ? [...s.collapsedPanels, key] : s.collapsedPanels.filter((entry) => entry !== key);
       persist(COLLAPSED_PANELS_KEY, JSON.stringify(next));
-      return { collapsedPanels: next };
+      // Shut by hand, it is no longer one to keep.
+      const pinned = collapsed ? s.pinnedPanels.filter((entry) => entry !== key) : s.pinnedPanels;
+      if (pinned.length !== s.pinnedPanels.length) persist(PINNED_PANELS_KEY, JSON.stringify(pinned));
+      return { collapsedPanels: next, pinnedPanels: pinned };
     }),
+
+  // The last one pinned is the one kept: two panels that cannot both fit would otherwise leave the
+  // second pin doing nothing.
+  setPanelPinned: (key, pinned) =>
+    set((s) => {
+      const rest = s.pinnedPanels.filter((entry) => entry !== key);
+      const next = pinned ? [key, ...rest] : rest;
+      persist(PINNED_PANELS_KEY, JSON.stringify(next));
+      return { pinnedPanels: next };
+    }),
+
+  setKeepFirst: (keepFirst) => {
+    persist(KEEP_FIRST_KEY, keepFirst);
+    set({ keepFirst });
+  },
 
   setRailOrder: (order) => {
     persist(RAIL_ORDER_KEY, JSON.stringify(order));

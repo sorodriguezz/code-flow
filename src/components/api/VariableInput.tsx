@@ -180,6 +180,8 @@ export interface VariableInputProps {
    * ordinary input. */
   variableContext?: VariableContext | null;
   placeholder?: string;
+  /** The id of a `<datalist>` with what this field usually holds; it stays free text. */
+  list?: string;
   disabled?: boolean;
   /** Wrapper classes — border, background, width. */
   className?: string;
@@ -199,6 +201,7 @@ export function VariableInput({
   onChange,
   variableContext = null,
   placeholder,
+  list,
   disabled = false,
   className = "",
   fieldClassName = "px-2 py-1.5 text-[12px]",
@@ -581,6 +584,7 @@ export function VariableInput({
       <input
         ref={inputRef}
         type="text"
+        list={list}
         value={value}
         disabled={disabled}
         placeholder={placeholder}

@@ -247,3 +247,55 @@ describe("a settings tab opened from the tree", () => {
     expect(names()).toEqual(["f-1", "f-2", "f-3", "c-1"]);
   });
 });
+
+describe("the tab strip", () => {
+  const order = () => useApiStore.getState().tabOrder;
+  const three = async () => {
+    await useApiStore.getState().setWorkspace("tabs");
+    const store = useApiStore.getState();
+    return [store.openScratchTab(), store.openScratchTab(), store.openScratchTab()];
+  };
+
+  it("moves a tab to a slot counted before the move", async () => {
+    const [a, b, c] = await three();
+    useApiStore.getState().moveTab(a, 3);
+    expect(order()).toEqual([b, c, a]);
+    useApiStore.getState().moveTab(a, 0);
+    expect(order()).toEqual([a, b, c]);
+    useApiStore.getState().moveTab(b, 2);
+    expect(order()).toEqual([a, b, c]);
+  });
+
+  it("closes several and keeps the focus on one that stays", async () => {
+    const [a, b, c] = await three();
+    useApiStore.getState().closeTabs([b, c]);
+    expect(order()).toEqual([a]);
+    expect(useApiStore.getState().activeTabId).toBe(a);
+  });
+
+  it("reopens the last one closed, with its draft, where it was", async () => {
+    const [a, b, c] = await three();
+    useApiStore.getState().updateDraft(b, { url: "https://x" });
+    useApiStore.getState().closeTab(b);
+    expect(useApiStore.getState().reopenClosedTab()).toBe(true);
+    const back = order()[1];
+    expect(order()).toEqual([a, back, c]);
+    expect(useApiStore.getState().openTabs.find((tab) => tab.id === back)?.draft.url).toBe("https://x");
+    expect(useApiStore.getState().activeTabId).toBe(back);
+    expect(useApiStore.getState().reopenClosedTab()).toBe(false);
+  });
+
+  it("shows past sends in one tab until something is edited in it", async () => {
+    await three();
+    const { openHistoryTab, updateDraft } = useApiStore.getState();
+    const spec = useApiStore.getState().openTabs[0].draft;
+    const entry = (name: string) => ({ name, at: "2026-12-22T10:00:00Z", requestId: null });
+    openHistoryTab(entry("one"), spec);
+    const second = openHistoryTab(entry("two"), spec);
+    expect(order()).toHaveLength(4);
+    updateDraft(second, { url: "https://edited" });
+    openHistoryTab(entry("three"), spec);
+    expect(order()).toHaveLength(5);
+    expect(useApiStore.getState().openTabs.map((tab) => tab.name)).toContain("two");
+  });
+});

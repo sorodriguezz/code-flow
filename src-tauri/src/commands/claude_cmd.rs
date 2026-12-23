@@ -2173,6 +2173,17 @@ pub async fn send_chat_message(
         if plan {
             compiler.add(Piece::new("plan", Origin::UserInstruction, Tier::Mandatory, if guide { ai::GUIDE_MODE_NOTE } else { ai::PLAN_MODE_NOTE }).permission(crate::context::compiler::Permission::Any));
         }
+        // How to write the plan and the alternatives, and what was decided here (`chat_iteration`).
+        // Not a team member's turn: it speaks the team's own protocol.
+        if let Some(id) = conversation_id.as_deref() {
+            if let Ok(conn) = db.0.lock() {
+                if !crate::team::is_team_conversation(&conn, id) {
+                    for piece in crate::chat_iteration::pieces(&conn, id, &asked, plan && !guide) {
+                        compiler.add(piece);
+                    }
+                }
+            }
+        }
         if !scope_lines.is_empty() {
             compiler.add(Piece::new("scope_repos", Origin::Workspace, Tier::Essential, scope_note(&project.name, &scope_lines)).said(Scope::Workspace));
         }

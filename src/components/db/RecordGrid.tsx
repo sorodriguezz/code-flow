@@ -399,6 +399,7 @@ export function RecordGrid({
                             openModal({
                               kind: "cell",
                               column: column.name,
+                              type: column.type_name,
                               value,
                               editable,
                               onSave: editable

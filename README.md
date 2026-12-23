@@ -12,7 +12,7 @@ and watch its build; test the endpoint, query the database, look inside the brok
 machine or the container it runs on without leaving the window. **You decide which model does
 what.**
 
-![version](https://img.shields.io/badge/version-3.0.25-6C5CE7)
+![version](https://img.shields.io/badge/version-3.0.26-6C5CE7)
 ![platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-2D3436)
 ![providers](https://img.shields.io/badge/AI-7%20engines-00B894)
 ![languages](https://img.shields.io/badge/languages-EN%20%7C%20ES-0984E3)
@@ -146,6 +146,10 @@ on another, the repository you're actually editing in the middle.
   four windows don't mean four of everything.
 - **No cap on how many**: open as many as your machine can take. On macOS, the CPU and memory panel
   in the status bar lists the open windows with what each one takes.
+
+**Several apps in one window.** "Layout" shows up to four apps at once: side by side, stacked, one
+large with the rest beside or below it, or in a grid. Arrangements can be saved by name. It follows
+the size of the window, not the monitor: apps that don't fit wait at the top and return when it grows.
 
 ## ✨ At a glance
 
@@ -746,15 +750,15 @@ workspace, your board connection and your repositories.
 
 ### Write
 
-Point it at a wiki page, a folder of Markdown files or text you paste, and get a set of user stories
-back — narrative, acceptance criteria in **Gherkin** ready for Cucumber, an estimate, tags, and the
+Paste a text or a link, drop a file, or choose wiki pages or repository files, and get a set of user
+stories back — narrative, acceptance criteria in **Gherkin** ready for Cucumber, an estimate, tags, and the
 questions the documentation left unanswered.
 
 - **Every story is scored locally, with no model involved.** The narrative has its three parts, no
   scenario has two "When", every criterion is testable, the estimate is on the Fibonacci scale. It's
   a check worth trusting precisely because it's the same every time — not an opinion that changes on
   the next run.
-- **Verify against your code.** Each criterion gets a verdict — met, not met, partial, unknown —
+- **Verify against your code.** Each criterion gets a verdict — already there, half done, missing, undetermined —
   backed by the file and line that proves it. That's how you find out what's already built before
   planning it a second time.
 - **Export a `.feature` file** into the repository, so QA runs the criteria instead of reading them.
@@ -763,24 +767,22 @@ questions the documentation left unanswered.
   their labels and estimate; on monday, whichever columns your board actually has, and the panel
   tells you which ones it matched before you publish.
 - Everything is editable before any of that: fix a title, rewrite a scenario, drop a story. Edits
-  save as you leave the field. And publishing doesn't freeze a story: one already on the board is
+  save themselves, and generating again keeps the ones you choose. And publishing doesn't freeze a story: one already on the board is
   updated there from its draft, after a before-and-after of what will change.
 
 ### Review
 
 For a story, bug or item that **already exists** on the board. Paste its link — an Azure work item,
-a Jira `PROJ-123`, a monday item — pick the repositories it touches, and find out what's missing, in
-three passes you launch yourself:
+a Jira `PROJ-123`, a monday item — or search for it, pick the repositories it touches, and ask for
+proposals:
 
-1. **Analyse** — what the story lacks, judged on INVEST and testability. For a bug the bar is
-   different: reproducible, expected, actual, scope.
-2. **Criteria** — the Gherkin scenarios nobody wrote, based on the story *as it stands right now*,
-   including your edits from the previous step.
+1. **Description** — rewritten with what it lacks, or the steps to reproduce for a bug.
+2. **Criteria** — the scenarios nobody wrote, or a better version of the ones it has.
 3. **Tasks** — the breakdown into development and QA work, aware of the tasks it already has so it
    doesn't propose them twice.
 
-Nothing reaches the board on its own. What you want to send goes into a publish column and you
-confirm it field by field, seeing exactly what will change before it changes.
+The left side is what the board has and the right side is the proposal. You accept, edit or discard
+each one. Nothing reaches the board on its own: before publishing you see exactly what will change.
 
 ### Build
 
@@ -812,7 +814,7 @@ Every story carries its **test cases** under the criteria, and the evidence come
 ### Wiki
 
 The opposite direction: it reads the code and writes the technical documentation the other three
-tabs assume somebody wrote.
+parts assume somebody wrote.
 
 - **Per repository** — how it's built, configured, run locally and deployed, including its
   environment variables, integrations and database.
@@ -870,8 +872,9 @@ changed it.
   **client certificates** for mTLS, `.p12` or PEM, encrypted keys included.
 - **Pre-request scripts and tests** in JavaScript, so a login can feed the call after it. A script
   that arrives in an import or a shared collection waits for your approval before it first runs.
-- **Bring what you already have**: import from Postman, OpenAPI/Swagger, Insomnia (v4 and v5), Bruno,
-  HAR or a raw cURL command. Export back to Postman, OpenAPI or CodeFlow's own format.
+- **Bring what you already have**: import from Postman, Bruno, Insomnia (v4 and v5), Datadog (API tests),
+  OpenAPI/Swagger, HAR, .http files or a raw cURL command. Export back to Postman, Bruno, Datadog, OpenAPI or
+  CodeFlow's own format.
 - **Run a whole collection** and read the result as a report.
 - **Compare two versions of a contract.** «Compare contract…» reads OpenAPI or Swagger 2, GraphQL
   and Protobuf, and sorts each change into «Breaking», «Worth knowing» or «Safe», by who sends and
@@ -909,10 +912,13 @@ The query you need to check is one tab away from the migration you just wrote.
 - **Browse the tree** — schemas, tables, views, routines, sequences, columns, indexes and keys.
 - **SQL console** with history, `EXPLAIN`, a formatter (⇧⌥F) and results you can export — the page on
   screen or every row. Each console is a session of its own, and says so when it's inside a
-  transaction.
+  transaction. Results go below or beside the editor, and can be pinned to compare.
+- **Search everything connected**: tables, views, columns and routines, without opening the tree.
+- **Production asks before writing**: how many rows change and whether a WHERE is missing. On engines
+  that allow it, you can run now and confirm afterwards.
 - **Import a CSV** into a table, all in one transaction — or keep what goes in and list what didn't.
 - **Edit rows in a grid**: changes stage locally and you see the exact statements before anything
-  runs.
+  runs. Filter from a column or a cell, without writing SQL.
 - **Read the DDL** of any object, and the **schema diagram** with its foreign keys.
 - **Read-only connections** for the ones you must not touch by accident — refused before anything is
   sent on every SQL engine, and enforced by the server too on PostgreSQL — and an **SSH tunnel** when

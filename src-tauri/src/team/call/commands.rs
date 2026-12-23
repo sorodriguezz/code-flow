@@ -57,6 +57,20 @@ fn send(event: Event) -> Result<(), String> {
     held().as_ref().ok_or("No hay ninguna llamada en curso.")?.events.send(event).map_err(|_| "La llamada ya terminó.".to_string())
 }
 
+/// An agent was given another face: one that is on the call has it from now on.
+pub fn wear(agent_id: &str, face: &str) {
+    let held = held();
+    let Some(handle) = held.as_ref() else { return };
+    let mut changed = false;
+    for seat in super::lock(&handle.call).seats.iter_mut().filter(|seat| seat.member.member.agent_id == agent_id && seat.face != face) {
+        seat.face = face.to_string();
+        changed = true;
+    }
+    if changed {
+        let _ = handle.events.send(Event::Changed);
+    }
+}
+
 fn view() -> Option<CallState> {
     held().as_ref().map(|handle| super::lock(&handle.call).view())
 }
@@ -137,8 +151,9 @@ pub async fn team_call_start(app: AppHandle, db: State<'_, Db>, team_id: String,
         .into_iter()
         .zip(given)
         .map(|(member, voice)| {
+            let face = agents.iter().find(|agent| agent.id == member.member.agent_id).map(|agent| agent.face.clone()).unwrap_or_default();
             let (talk_model, account) = engines.get(&member.member.id).cloned().unwrap_or_default();
-            Seat { lead: member.member.id == chat.lead_id, voice_label: label(&voice), voice, talk_model, account, member, state: "listening", note: String::new() }
+            Seat { lead: member.member.id == chat.lead_id, voice_label: label(&voice), voice, talk_model, account, face, member, state: "listening", note: String::new() }
         })
         .collect();
     let names: Vec<String> = seats.iter().map(|seat| team::member_name(&seat.member)).collect();

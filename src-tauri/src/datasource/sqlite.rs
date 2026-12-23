@@ -617,15 +617,18 @@ impl SqliteSession {
         Ok(self.scalar(sql).await?.and_then(|value| value.parse().ok()).unwrap_or_default())
     }
 
+    /// The statements [`Self::apply_edits`] would run for these edits, without running any — what
+    /// the confirmation shows before anything is written.
+    pub fn edit_statements(&self, node: &DbNodeRef, edits: &[DbRowEdit]) -> Result<Vec<String>, String> {
+        edits.iter().map(|edit| sqlgen::edit_statement(node, DIALECT, edit)).collect()
+    }
+
     /// Applies the grid's edits as one transaction: every statement commits together or none do.
     pub async fn apply_edits(&self, node: &DbNodeRef, edits: &[DbRowEdit]) -> Result<DbEditResult, String> {
         if self.read_only {
             return Err(read_only_refusal());
         }
-        let statements = edits
-            .iter()
-            .map(|edit| sqlgen::edit_statement(node, DIALECT, edit))
-            .collect::<Result<Vec<String>, String>>()?;
+        let statements = self.edit_statements(node, edits)?;
         let batch = statements.clone();
         let one_row: Vec<bool> = edits.iter().map(super::edit_expects_one_row).collect();
         let (applied, error) = self
@@ -1077,6 +1080,22 @@ mod tests {
         assert_eq!(diagram.edges.len(), 1);
         assert_eq!(diagram.edges[0].to_column, "id");
         assert_eq!(diagram.tables.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn the_preview_is_what_apply_runs_and_writes_nothing() {
+        let (_dir, path) = fixture();
+        let session = SqliteSession::open(&config(&path, false), None).await.unwrap();
+        let cell = |column: &str, value: &str| DbCell { column: column.into(), value: Some(value.into()), type_name: "TEXT".into() };
+        let edits = [
+            DbRowEdit { kind: DbRowEditKind::Update, values: vec![cell("name", "O'Hara")], keys: vec![cell("id", "1")], document: None },
+            DbRowEdit { kind: DbRowEditKind::Insert, values: vec![cell("name", "Grace")], keys: vec![], document: None },
+        ];
+        let before = session.row_count(&table("customers"), "").await.unwrap();
+        let shown = session.edit_statements(&table("customers"), &edits).unwrap();
+        assert!(shown[0].contains("'O''Hara'") && shown[0].contains("WHERE"), "{shown:?}");
+        assert_eq!(session.row_count(&table("customers"), "").await.unwrap(), before);
+        assert_eq!(session.apply_edits(&table("customers"), &edits).await.unwrap().statements, shown);
     }
 
     #[tokio::test]

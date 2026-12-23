@@ -17,6 +17,7 @@ import { useT } from "../../../state/languageStore";
 import { confirmAction } from "../../../state/confirmStore";
 import { buttonClass } from "../../common/Button";
 import { fieldClass, popoverClass } from "../../common/recipes";
+import { Select } from "../../common/Select";
 import { addComponent, addConnection, removeComponent, removeConnection, setComponentField, setSimField, setValue, zonePathOf } from "../edits";
 import { EntityHead, Field, Ref, SectionTitle, panelBodyClass } from "./bits";
 import { ComponentImpact } from "./ComponentImpact";
@@ -146,10 +147,15 @@ export function DiagramPanel({ doc, comps, tab }: { doc: ArchDoc; comps: Resolve
         <Field label={t("arch.insp.protocol")} value={e.protocol ?? ""} onCommit={(v) => setValue(["connections", i, "protocol"], v)} placeholder="https" />
         <label className="grid gap-1 text-[11px] font-medium text-[var(--cf-text-muted)]">
           {t("arch.insp.kind")}
-          <select value={e.kind ?? "sync"} onChange={(ev) => setValue(["connections", i, "kind"], ev.target.value === "sync" ? undefined : (ev.target.value as ConnectionKind))} className={fieldClass({ size: "sm", className: "w-full" })}>
-            <option value="sync">{t("arch.legend.sync")}</option>
-            <option value="async">{t("arch.legend.async")}</option>
-          </select>
+          <Select
+            size="compact"
+            value={e.kind ?? "sync"}
+            onChange={(kind) => setValue(["connections", i, "kind"], kind === "sync" ? undefined : (kind as ConnectionKind))}
+            options={[
+              { value: "sync", label: t("arch.legend.sync") },
+              { value: "async", label: t("arch.legend.async") },
+            ]}
+          />
         </label>
         <div className="grid grid-cols-2 gap-2">
           <Field label={t("arch.insp.step")} type="number" value={e.step != null ? String(e.step) : ""} onCommit={(v) => setValue(["connections", i, "step"], v ? Number(v) : undefined)} />
@@ -173,16 +179,24 @@ export function DiagramPanel({ doc, comps, tab }: { doc: ArchDoc; comps: Resolve
           <Field label={t("arch.insp.subtitle")} value={zone.subtitle ?? ""} onCommit={(v) => setValue([...path, "subtitle"], v)} />
           <label className="grid gap-1 text-[11px] font-medium text-[var(--cf-text-muted)]">
             {t("arch.insp.style")}
-            <select value={zone.style ?? "cluster"} onChange={(ev) => setValue([...path, "style"], ev.target.value)} className={fieldClass({ size: "sm", className: "w-full" })}>
-              {ZONE_STYLES.map((s) => <option key={s} value={s}>{t(`arch.zoneStyle.${s}` as TranslationKey)}</option>)}
-            </select>
+            <Select
+              size="compact"
+              value={zone.style ?? "cluster"}
+              onChange={(style) => setValue([...path, "style"], style)}
+              options={ZONE_STYLES.map((s) => ({ value: s, label: t(`arch.zoneStyle.${s}` as TranslationKey) }))}
+            />
           </label>
           <label className="grid gap-1 text-[11px] font-medium text-[var(--cf-text-muted)]">
             {t("arch.insp.direction")}
-            <select value={zone.direction ?? "column"} onChange={(ev) => setValue([...path, "direction"], ev.target.value === "column" ? undefined : ev.target.value)} className={fieldClass({ size: "sm", className: "w-full" })}>
-              <option value="column">{t("arch.insp.column")}</option>
-              <option value="row">{t("arch.insp.row")}</option>
-            </select>
+            <Select
+              size="compact"
+              value={zone.direction ?? "column"}
+              onChange={(direction) => setValue([...path, "direction"], direction === "column" ? undefined : direction)}
+              options={[
+                { value: "column", label: t("arch.insp.column") },
+                { value: "row", label: t("arch.insp.row") },
+              ]}
+            />
           </label>
           <IconPicker label={t("arch.insp.icon")} value={zone.icon ?? ""} onPick={(id) => setValue([...path, "icon"], id)} />
           <button type="button" className={buttonClass({ size: "sm", className: "justify-self-start" })} onClick={() => { const id = addComponent({ name: t("arch.insp.newComponent"), category: "compute", icon: "container" }, zone.id); if (id) select({ kind: "card", id }, { reveal: true }); }}>
@@ -215,9 +229,12 @@ export function DiagramPanel({ doc, comps, tab }: { doc: ArchDoc; comps: Resolve
         <Field label={t("arch.insp.type")} value={c.type ?? ""} onCommit={(v) => setComponentField(id, "type", v)} />
         <label className="grid gap-1 text-[11px] font-medium text-[var(--cf-text-muted)]">
           {t("arch.insp.category")}
-          <select value={c.category ?? "external"} onChange={(ev) => setComponentField(id, "category", ev.target.value)} className={fieldClass({ size: "sm", className: "w-full" })}>
-            {CATEGORIES.map((cat) => <option key={cat} value={cat}>{t(`arch.cat.${cat}` as TranslationKey)}</option>)}
-          </select>
+          <Select
+            size="compact"
+            value={c.category ?? "external"}
+            onChange={(category) => setComponentField(id, "category", category)}
+            options={CATEGORIES.map((cat) => ({ value: cat, label: t(`arch.cat.${cat}` as TranslationKey) }))}
+          />
         </label>
         <div className="grid grid-cols-2 gap-2">
           <IconPicker label={t("arch.insp.icon")} value={c.icon ?? ""} onPick={(v) => setComponentField(id, "icon", v)} />
@@ -256,10 +273,17 @@ export function DiagramPanel({ doc, comps, tab }: { doc: ArchDoc; comps: Resolve
           ))}
         </div>
         <div className="flex items-center gap-1.5">
-          <select value={connectTo} onChange={(ev) => setConnectTo(ev.target.value)} className={fieldClass({ size: "sm", className: "min-w-0 flex-1" })}>
-            <option value="">{t("arch.insp.connectTo")}</option>
-            {Object.values(comps).filter((x) => x.id !== id).map((x) => <option key={x.id} value={x.id}>{x.name ?? x.id}</option>)}
-          </select>
+          <Select
+            size="compact"
+            className="min-w-0 flex-1"
+            value={connectTo}
+            onChange={setConnectTo}
+            ariaLabel={t("arch.insp.connectTo")}
+            options={[
+              { value: "", label: t("arch.insp.connectTo") },
+              ...Object.values(comps).filter((x) => x.id !== id).map((x) => ({ value: x.id, label: x.name ?? x.id })),
+            ]}
+          />
           <button type="button" disabled={!connectTo} className={buttonClass({ size: "sm" })} onClick={() => { addConnection({ from: id, to: connectTo, protocol: "https" }); setConnectTo(""); }}>
             <Link2 size={13} />{t("arch.insp.connect")}
           </button>

@@ -252,6 +252,10 @@ export const dbRowCount = (
   runId: string,
 ) => invoke<number>("db_row_count", { connectionId, node, filter, options, runId });
 
+/** The exact statements `dbApplyEdits` would run for these edits. Runs none of them. */
+export const dbPreviewEdits = (connectionId: string, node: DbNodeRef, edits: DbRowEdit[]) =>
+  invoke<string[]>("db_preview_edits", { connectionId, node, edits });
+
 export const dbApplyEdits = (connectionId: string, node: DbNodeRef, edits: DbRowEdit[]) =>
   invoke<DbEditResult>("db_apply_edits", { connectionId, node, edits });
 

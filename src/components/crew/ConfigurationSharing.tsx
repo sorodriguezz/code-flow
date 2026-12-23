@@ -8,8 +8,9 @@ import { configurationName, exportConfiguration, importConfiguration, openConfig
 import { CONFIGURATION_ERRORS, ConfigurationError, EMPTY_TEXT, ZERO, prepareConfigurationImport, type ConfigurationFile, type SharingProject } from "../../lib/agents/shareConfiguration";
 import type { WorkspaceAgent } from "../../types/domain";
 import type { Team } from "../../types/team";
-import { Btn, IconBtn, Modal, field } from "./kit/ui";
+import { Btn, IconBtn, Modal } from "./kit/ui";
 import { useL } from "./state";
+import { Select } from "../common/Select";
 
 const COPY = {
   import: ["Importar", "Import"],
@@ -60,7 +61,7 @@ const BLOCK_CLASS = "rounded-[10px] border border-[var(--cf-border)] p-3";
 const STACK_CLASS = "flex flex-col gap-2";
 const REPOSITORY_ROW_CLASS = "flex items-center gap-3 text-[12px]";
 const REPOSITORY_NAME_CLASS = "min-w-0 flex-1 truncate";
-const REPOSITORY_SELECT_CLASS = `${field} max-w-[300px]`;
+const REPOSITORY_SELECT_CLASS = "max-w-[300px]";
 const DETAILS_CLASS = "mt-2 text-[12px]";
 const DETAILS_SUMMARY_CLASS = "cursor-pointer";
 const ALERT_ROLE = "alert";
@@ -210,10 +211,18 @@ function ConfigurationImportDialog({ file, workspaceId, onClose }: { file: Confi
       <span className={LABEL_CLASS}>{repositoryLabel}</span>
       {file.repositories.map((repository) => <label key={repository.key} className={REPOSITORY_ROW_CLASS}>
         <span className={REPOSITORY_NAME_CLASS}>{repository.name}</span>
-        <select className={REPOSITORY_SELECT_CLASS} value={mapping[repository.key] ?? EMPTY_TEXT} disabled={busy} onChange={(event) => setMapping({ ...mapping, [repository.key]: event.target.value })}>
-          <option value={EMPTY_TEXT}>{chooseRepository}</option>
-          {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
-        </select>
+        <Select
+          size="field"
+          className={REPOSITORY_SELECT_CLASS}
+          value={mapping[repository.key] ?? EMPTY_TEXT}
+          disabled={busy}
+          onChange={(id) => setMapping({ ...mapping, [repository.key]: id })}
+          ariaLabel={repository.name}
+          options={[
+            { value: EMPTY_TEXT, label: chooseRepository },
+            ...projects.map((project) => ({ value: project.id, label: project.name })),
+          ]}
+        />
       </label>)}
     </div>}
     <div className={STACK_CLASS}>

@@ -235,8 +235,8 @@ export function CrewView() {
               style={{ ["--cf-crew-c" as string]: "var(--cf-warning)" }}
             >
               <Hand className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">{l(`Te necesitan ${needsYou}`, `${needsYou} need you`)}</span>
-              <span className="sm:hidden">{needsYou}</span>
+              <span className="hidden fit-sm:inline">{l(`Te necesitan ${needsYou}`, `${needsYou} need you`)}</span>
+              <span className="fit-sm:hidden">{needsYou}</span>
             </motion.button>
           )}
         </AnimatePresence>

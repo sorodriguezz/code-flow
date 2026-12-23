@@ -24,6 +24,8 @@ import { notify } from "./notificationStore";
 import { useUiStore } from "./uiStore";
 import { viewOnScreen } from "../lib/notifyOnScreen";
 import { useWorkspaceStore } from "./workspaceStore";
+import { offerUndo, removeWithUndo } from "../components/stories/shared/undo";
+import type { SaveState } from "../components/stories/shared/SaveStatus";
 import type { DocPage, DocScope } from "../types/domain";
 
 /**
@@ -88,7 +90,7 @@ interface DocsState {
    * draft against it.
    *
    * And a hydrate-after-select would not be enough on its own, which is the part that is easy to
-   * get wrong: `WikiView` renders `bodyOf(page, draft)` — i.e. `page.content` — straight into
+   * get wrong: `WikiDetail` renders `draft ?? page.content`, straight into
    * `MarkdownEditor` with no loading state, and the editor keeps an undo history keyed by
    * `page.id`. A body that arrives as `""` and is replaced a tick later is an *edit* as far as that
    * history is concerned, so the user could undo back to an empty document and save it over their
@@ -98,6 +100,8 @@ interface DocsState {
   pages: DocPage[];
   selectedId: string | null;
   loading: boolean;
+  /** Why the list could not be read; `""` when it was. An empty list only means "none" without it. */
+  loadError: string;
 
   /**
    * What each document's composer holds, keyed by document id.
@@ -128,8 +132,8 @@ interface DocsState {
   publishing: boolean;
 
   /**
-   * The open document's body as it is being typed, before it is saved. `null` when there is
-   * nothing unsaved, and the editor then shows what the row holds.
+   * The open document's body as it is being typed, until it is written a moment later. `null` when
+   * there is nothing unsaved, and the editor then shows what the row holds.
    *
    * Always about `selectedId` — closing a document or opening another writes it first and then
    * drops it (see `select`), so there is never a draft floating about that belongs to a page
@@ -137,18 +141,30 @@ interface DocsState {
    */
   draft: string | null;
   saving: boolean;
+  /** The last write did not land: the text is still here, and only here. */
+  saveError: boolean;
+  /** Titles changed on screen and not written yet, by document. */
+  pendingTitles: Record<string, string>;
+  /**
+   * What a document said before it was replaced whole — written by the AI, or brought from the wiki.
+   * What «Volver al mío» goes back to. In memory: it is an undo, not a version history.
+   */
+  previousByDoc: Record<string, string>;
 
   /** The workspace whose pages are loaded. Held so a switch can be told from a remount: the view
    *  calls `setWorkspace` every time it mounts, and only a real change should close what is open. */
   workspaceId: string | null;
   setWorkspace: (workspaceId: string | null) => Promise<void>;
+  /** Reads the list again, keeping what is open and what is being typed. */
+  reload: () => Promise<void>;
   /** Saves whatever is unsaved in the document being left, then opens the other one. */
   select: (id: string | null) => Promise<void>;
   toggleProject: (docId: string, projectId: string) => void;
   setInstructions: (docId: string, instructions: string) => void;
   setUseContext: (docId: string, useContext: boolean) => void;
 
-  create: (scope: DocScope, title: string, projectId?: string) => Promise<void>;
+  /** Resolves to the new document, or `null` when it could not be created — already said. */
+  create: (scope: DocScope, title: string, projectId?: string) => Promise<string | null>;
   /** Brings a page that already exists in the wiki in as a document, target included. Throws on a
    *  path that does not resolve — the caller is a form and shows it in place. */
   importFromWiki: (input: {
@@ -160,22 +176,25 @@ interface DocsState {
     wikiName: string;
     path: string;
     title?: string;
-  }) => Promise<void>;
-  rename: (id: string, title: string) => Promise<void>;
+  }) => Promise<string>;
+  /** Changes the title at once and writes it when the typing stops. A blank one is not a title and
+   *  changes nothing. */
+  rename: (id: string, title: string) => void;
   editDraft: (content: string) => void;
   /**
-   * Writes the open document's draft.
+   * Writes everything not written yet — the open document's text, any title — and waits for it.
    *
-   * `silent` for the save that publishing does on the user's behalf — one "saved" toast in front of
-   * the "published" one only reports plumbing.
+   * Answers **whether the buffer is safe to leave behind**: `false` only when the host refused and
+   * the text is still only in memory, which is what lets `select` stay where it is instead of
+   * dropping it. Writes go one after another, so a call during another's write waits its turn.
    *
-   * Answers **whether the buffer is safe to leave behind**: `true` when there was nothing unsaved
-   * or the write landed, `false` when the write failed and the text is still only in memory. That
-   * is what lets `select` refuse to move off a document whose save did not go through — without it
-   * a host error meant the draft was reported in a toast and then dropped anyway.
+   * `quiet` for the autosave: the header already says it failed and offers to try again, and a
+   * card per pause in the typing would say it again and again.
    */
-  save: (options?: { silent?: boolean }) => Promise<boolean>;
+  save: (options?: { quiet?: boolean }) => Promise<boolean>;
+  /** Removes a document, offering it back. */
   remove: (id: string) => Promise<void>;
+  /** Points a document at a wiki page. Resolves to whether it was stored. */
   setTarget: (input: {
     id: string;
     org: string;
@@ -183,7 +202,8 @@ interface DocsState {
     wikiId: string;
     wikiName: string;
     pagePath: string;
-  }) => Promise<void>;
+    seenEtag?: string;
+  }) => Promise<boolean>;
 
   /** Writes one document, named by id rather than "the open one": the run outlives the selection
    *  and, more to the point, the workspace the selection lives in. */
@@ -194,9 +214,28 @@ interface DocsState {
    * changed since (`WIKI_CONFLICT_MARKER`), the user picks: keep editing, reload the page as the wiki
    * holds it now (their local edits go), or overwrite it (`overwrite`, the second call).
    */
-  publish: (options?: { overwrite?: boolean }) => Promise<void>;
+  publish: (options?: { id?: string; overwrite?: boolean }) => Promise<void>;
   /** Replaces a document's body with the wiki's current page — the "reload" answer to a conflict. */
   reloadFromWiki: (docId: string) => Promise<void>;
+  /** «Volver al mío»: back to what the document said before it was replaced whole. */
+  restorePrevious: (docId: string) => Promise<void>;
+  dismissPrevious: (docId: string) => void;
+}
+
+/** How long after the last keystroke it is written. */
+export const DOC_SAVE_MS = 800;
+
+let bodyTimer: ReturnType<typeof setTimeout> | undefined;
+let titleTimer: ReturnType<typeof setTimeout> | undefined;
+/** The write in flight, if any. One at a time: two bodies racing could land in the wrong order. */
+let writing: Promise<unknown> | null = null;
+
+/** What the header says about the open document. */
+export function docSaveState(state: DocsState): SaveState {
+  if (state.saveError) return "error";
+  const page = state.pages.find((p) => p.id === state.selectedId);
+  const dirty = Boolean(page && ((state.draft !== null && state.draft !== page.content) || page.id in state.pendingTitles));
+  return dirty || state.saving ? "saving" : "saved";
 }
 
 export const useDocsStore = create<DocsState>((set, get) => ({
@@ -204,20 +243,31 @@ export const useDocsStore = create<DocsState>((set, get) => ({
   workspaceId: null,
   selectedId: null,
   loading: false,
+  loadError: "",
   paramsByDoc: {},
   runByDoc: {},
   publishing: false,
   draft: null,
   saving: false,
+  saveError: false,
+  pendingTitles: {},
+  previousByDoc: {},
 
   setWorkspace: async (workspaceId) => {
-    if (get().workspaceId === workspaceId) return;
+    if (get().workspaceId === workspaceId) {
+      // Coming back to a list that failed to load is asking for it again.
+      if (workspaceId && get().loadError) await get().reload();
+      return;
+    }
 
     // What is being left, read while the store still points at it. Both are needed after the swap
     // below, and neither can be looked up afterwards — that is the whole reason they are captured.
     const leaving = get();
     const openPage = leaving.pages.find((p) => p.id === leaving.selectedId);
     const openDraft = leaving.draft;
+    const openTitles = leaving.pendingTitles;
+    clearTimeout(bodyTimer);
+    clearTimeout(titleTimer);
 
     // The swap is committed *synchronously*, before either await, and the ordering is the point.
     // The old shape wrote `workspaceId` only after the save, so between the two the store said
@@ -236,6 +286,10 @@ export const useDocsStore = create<DocsState>((set, get) => ({
       selectedId: null,
       draft: null,
       paramsByDoc: {},
+      pendingTitles: {},
+      previousByDoc: {},
+      saveError: false,
+      loadError: "",
       loading: Boolean(workspaceId),
     });
 
@@ -244,7 +298,7 @@ export const useDocsStore = create<DocsState>((set, get) => ({
     // into rather than through `save()`, which would look the page up through a `selectedId` that
     // no longer exists. Silent because the user did not press save — they changed workspace, and a
     // toast about a page they are no longer looking at is noise.
-    await persistDraft(openPage, openDraft);
+    await persistDraft(openPage, openDraft, openTitles);
 
     if (!workspaceId) return;
     try {
@@ -257,10 +311,31 @@ export const useDocsStore = create<DocsState>((set, get) => ({
       // have it come back the next time this view was mounted.
       set((s) => (s.workspaceId === workspaceId ? { pages, loading: false } : {}));
     } catch (e: unknown) {
-      pushErrorToast(String(e));
       // Guarded like the success arm: another switch may have overtaken this load, and clearing
-      // its `loading` would draw an empty list as if it had finished.
-      set((s) => (s.workspaceId === workspaceId ? { loading: false } : {}));
+      // its `loading` would draw an empty list as if it had finished. Said where the list is, with
+      // a way to try again, rather than in a card that goes away.
+      set((s) => (s.workspaceId === workspaceId ? { loading: false, loadError: String(e) } : {}));
+    }
+  },
+
+  reload: async () => {
+    const { workspaceId } = get();
+    if (!workspaceId) return;
+    try {
+      const pages = await listDocPages(workspaceId);
+      set((s) => {
+        if (s.workspaceId !== workspaceId) return {};
+        const gone = s.selectedId !== null && !pages.some((p) => p.id === s.selectedId);
+        return {
+          // A title still on its way out is newer than the row that was just read.
+          pages: pages.map((p) => (p.id in s.pendingTitles ? { ...p, title: s.pendingTitles[p.id] } : p)),
+          loading: false,
+          loadError: "",
+          ...(gone ? { selectedId: null, draft: null } : {}),
+        };
+      });
+    } catch (e: unknown) {
+      set((s) => (s.workspaceId === workspaceId ? { loading: false, loadError: String(e) } : {}));
     }
   },
 
@@ -276,13 +351,16 @@ export const useDocsStore = create<DocsState>((set, get) => ({
     // automatic save only improves on it while the save actually happens — silently discarding the
     // text because the host refused the write is the one outcome the dialog could never produce.
     // The failure has already been said in a toast; the document simply does not change.
-    if (!(await get().save({ silent: true }))) return;
+    if (!(await get().save())) return;
+    // Written by somebody else since the list was read — the chat, another window — and opened from
+    // a link or a notification.
+    if (id && !get().loading && !get().pages.some((p) => p.id === id)) await get().reload();
     // Rule B, and the reason `select` had to grow an await to obey it: the save is a round trip to
     // the host, and a workspace switch landing inside it has already emptied `pages` and cleared
     // the selection. Writing this id on top of that would leave the store pointing at a document
     // the new workspace does not hold — no editor, no publish panel, and a `save` that silently
     // finds nothing the next time the user presses Mod+S.
-    set((s) => (s.workspaceId === workspaceId ? { selectedId: id, draft: null } : {}));
+    set((s) => (s.workspaceId === workspaceId ? { selectedId: id, draft: null, saveError: false } : {}));
   },
   setInstructions: (docId, instructions) => set((s) => patchParams(s, docId, { instructions })),
   setUseContext: (docId, useContext) => set((s) => patchParams(s, docId, { useContext })),
@@ -303,8 +381,10 @@ export const useDocsStore = create<DocsState>((set, get) => ({
     const workspaceId = get().workspaceId;
     if (!workspaceId) {
       pushErrorToast(translate("docs.noWorkspace"));
-      return;
+      return null;
     }
+    // The new document opens over the current one, so what is being typed there goes first.
+    if (!(await get().save())) return null;
     try {
       const page = await createDocPage({ workspaceId, projectId, scope, title });
       // Only into the list it was created for. A row prepended after a switch would sit in another
@@ -312,14 +392,17 @@ export const useDocsStore = create<DocsState>((set, get) => ({
       set((s) =>
         s.workspaceId !== workspaceId ? {} : { pages: [page, ...s.pages], selectedId: page.id, draft: null },
       );
+      return page.id;
     } catch (e: unknown) {
       pushErrorToast(String(e));
+      return null;
     }
   },
 
   importFromWiki: async (input) => {
     const workspaceId = get().workspaceId;
     if (!workspaceId) throw new Error(translate("docs.noWorkspace"));
+    if (!(await get().save())) throw new Error(translate("spec.saveFailed"));
     // Not caught here on purpose: the failures worth reporting — a path that is not a page, a wiki
     // the PAT cannot read — are answers to what the user just typed, and belong in the form that
     // asked rather than in a toast that outlives it.
@@ -327,76 +410,120 @@ export const useDocsStore = create<DocsState>((set, get) => ({
     set((s) =>
       s.workspaceId !== workspaceId ? {} : { pages: [page, ...s.pages], selectedId: page.id, draft: null },
     );
+    return page.id;
   },
 
-  rename: async (id, title) => {
-    set((s) => ({ pages: s.pages.map((p) => (p.id === id ? { ...p, title } : p)) }));
-    await setDocPageTitle(id, title).catch((e: unknown) => pushErrorToast(String(e)));
+  rename: (id, title) => {
+    const next = title.trim();
+    if (!next || !get().pages.some((p) => p.id === id && p.title !== next)) return;
+    set((s) => ({
+      pages: s.pages.map((p) => (p.id === id ? { ...p, title: next } : p)),
+      pendingTitles: { ...s.pendingTitles, [id]: next },
+    }));
+    clearTimeout(titleTimer);
+    titleTimer = setTimeout(() => void get().save({ quiet: true }), DOC_SAVE_MS);
   },
 
-  // Typing is not saving. The body is what gets published, and what gets published is what the
-  // row holds — so an edit stays local until Save, and the screen can say which of the two the
-  // user is looking at.
-  editDraft: (content) => set({ draft: content }),
+  editDraft: (content) => {
+    set({ draft: content });
+    clearTimeout(bodyTimer);
+    bodyTimer = setTimeout(() => void get().save({ quiet: true }), DOC_SAVE_MS);
+  },
 
   save: async (options) => {
-    const s = get();
-    const page = s.pages.find((p) => p.id === s.selectedId);
-    // Nothing to write is the same answer as "written" to every caller: there is no unsaved text
-    // left behind either way. A save already in flight is the one honest `false` here — its own
-    // caller is about to settle it, and reporting success for a write somebody else is doing would
-    // let this one move off the document underneath it.
-    if (!page || s.draft === null) return true;
-    if (s.saving) return false;
-    const content = s.draft;
-    if (content === page.content) {
-      set({ draft: null });
-      return true;
-    }
-    set({ saving: true });
-    try {
-      await setDocPageContent(page.id, content);
-      set((state) => ({
-        pages: state.pages.map((p) => (p.id === page.id ? { ...p, content, status: "ready" } : p)),
-        // Only when the draft is still what was written: a keystroke that landed while the write
-        // was in flight is unsaved work, and clearing it here would show it as saved.
-        draft: state.draft === content ? null : state.draft,
-      }));
-      if (!options?.silent) useToastStore.getState().pushToast(translate("docs.saved"), "success");
-      return true;
-    } catch (e: unknown) {
-      pushErrorToast(String(e));
-      return false;
-    } finally {
-      set({ saving: false });
+    clearTimeout(bodyTimer);
+    clearTimeout(titleTimer);
+    // Around again after each write: what was typed while one was in flight is unsaved too, and the
+    // caller may be about to drop the buffer.
+    for (;;) {
+      while (writing) await writing.catch(() => {});
+      const s = get();
+      const page = s.pages.find((p) => p.id === s.selectedId);
+      const content = page && s.draft !== null && s.draft !== page.content ? s.draft : null;
+      const [titled, title] = Object.entries(s.pendingTitles)[0] ?? [];
+      if (content === null && titled === undefined) {
+        set({ saving: false, saveError: false, ...(s.draft !== null && page ? { draft: null } : {}) });
+        return true;
+      }
+      set({ saving: true });
+      const write = titled !== undefined ? setDocPageTitle(titled, title) : setDocPageContent(page!.id, content!);
+      writing = write;
+      try {
+        await write;
+      } catch (e: unknown) {
+        set({ saving: false, saveError: true });
+        if (!options?.quiet) pushErrorToast(String(e));
+        return false;
+      } finally {
+        writing = null;
+      }
+      set((state) => {
+        if (titled !== undefined) {
+          // Unless it was typed over while this one was being written.
+          if (state.pendingTitles[titled] !== title) return {};
+          const { [titled]: _written, ...pendingTitles } = state.pendingTitles;
+          return { pendingTitles };
+        }
+        return {
+          pages: state.pages.map((p) => (p.id === page!.id ? withBody(p, content!) : p)),
+          draft: state.draft === content ? null : state.draft,
+        };
+      });
     }
   },
 
   remove: async (id) => {
-    await deleteDocPage(id).catch((e: unknown) => pushErrorToast(String(e)));
-    set((s) => {
-      const pages = s.pages.filter((p) => p.id !== id);
-      const open = s.selectedId === id;
-      return { pages, selectedId: open ? null : s.selectedId, draft: open ? null : s.draft };
+    const page = get().pages.find((p) => p.id === id);
+    if (!page) return;
+    // First, so the copy that is offered back has the last paragraph in it.
+    if (!(await get().save())) return;
+    await get().stop(id);
+    const wasOpen = get().selectedId === id;
+    await removeWithUndo({
+      kind: "doc",
+      id,
+      message: translate("wiki.removed", { title: page.title }),
+      remove: async () => {
+        await deleteDocPage(id);
+        set((s) => {
+          const open = s.selectedId === id;
+          return {
+            pages: s.pages.filter((p) => p.id !== id),
+            selectedId: open ? null : s.selectedId,
+            draft: open ? null : s.draft,
+          };
+        });
+      },
+      restored: async () => {
+        await get().reload();
+        if (wasOpen && get().selectedId === null) await get().select(id);
+      },
     });
   },
 
   setTarget: async (input) => {
-    set((s) => ({
-      pages: s.pages.map((p) =>
-        p.id === input.id
-          ? {
-              ...p,
-              ado_org: input.org,
-              ado_project: input.project,
-              wiki_id: input.wikiId,
-              wiki_name: input.wikiName,
-              page_path: input.pagePath,
-            }
-          : p,
-      ),
-    }));
-    await setDocPageTarget(input).catch((e: unknown) => pushErrorToast(String(e)));
+    try {
+      const row = await setDocPageTarget(input);
+      set((s) => ({
+        pages: s.pages.map((p) =>
+          p.id === input.id
+            ? {
+                ...p,
+                ado_org: input.org,
+                ado_project: input.project,
+                wiki_id: input.wikiId,
+                wiki_name: input.wikiName,
+                page_path: input.pagePath,
+                wiki_state: row.wiki_state,
+              }
+            : p,
+        ),
+      }));
+      return true;
+    } catch (e: unknown) {
+      pushErrorToast(String(e));
+      return false;
+    }
   },
 
   generate: async (docId) => {
@@ -452,14 +579,16 @@ export const useDocsStore = create<DocsState>((set, get) => ({
     });
     set((state) => ({
       runByDoc: { ...state.runByDoc, [docId]: { runId, workspaceId: runWorkspaceId, startedAt: Date.now() } },
-      // The run replaces the body outright — the user was warned and said yes — so an unsaved draft
-      // of the text being replaced goes with it rather than reappearing over the new document. Only
-      // when the draft is this document's: another document's unsaved work is not part of the deal.
-      draft: state.selectedId === docId ? null : state.draft,
       pages: state.pages.map((p) => (p.id === docId ? { ...p, status: "generating" } : p)),
     }));
 
     try {
+      // Written before the run starts, never dropped: a run that is stopped or fails leaves the
+      // document as it was, and what was just typed is part of how it was.
+      if (get().selectedId === docId && !(await get().save({ quiet: true }))) {
+        throw new Error(translate("spec.saveFailed"));
+      }
+      const before = get().pages.find((p) => p.id === docId)?.content ?? page.content;
       const result = await generateDocPage({
         workspaceId: runWorkspaceId,
         docId,
@@ -477,12 +606,12 @@ export const useDocsStore = create<DocsState>((set, get) => ({
         state.workspaceId !== runWorkspaceId || !state.pages.some((p) => p.id === docId)
           ? {}
           : {
+              draft: state.selectedId === docId ? null : state.draft,
+              previousByDoc: before.trim() ? { ...state.previousByDoc, [docId]: before } : state.previousByDoc,
               pages: state.pages.map((p) =>
                 p.id === docId
                   ? {
-                      ...p,
-                      content: result.content,
-                      status: "ready",
+                      ...withBody(p, result.content),
                       last_error: "",
                       engine: result.engine,
                       model: result.model,
@@ -583,14 +712,14 @@ export const useDocsStore = create<DocsState>((set, get) => ({
   },
 
   publish: async (options) => {
+    const id = options?.id ?? get().selectedId;
     // What travels to the wiki is the stored body, read back in Rust from the row — so an unsaved
     // draft has to land first, or the user watches their newest paragraph not arrive. A save that
     // failed already said so; publishing the older text over it would be the wrong repair.
-    await get().save({ silent: true });
+    if (!(await get().save())) return;
     const s = get();
-    const page = s.pages.find((p) => p.id === s.selectedId);
+    const page = s.pages.find((p) => p.id === id);
     if (!page || s.publishing) return;
-    if (s.draft !== null && s.draft !== page.content) return;
     set({ publishing: true });
     let conflict = false;
     try {
@@ -598,7 +727,15 @@ export const useDocsStore = create<DocsState>((set, get) => ({
       set((state) => ({
         pages: state.pages.map((p) =>
           p.id === page.id
-            ? { ...p, published_at: new Date().toISOString(), published_url: published.url }
+            ? {
+                ...p,
+                published_at: new Date().toISOString(),
+                published_url: published.url,
+                // Not when it was typed into while it travelled.
+                wiki_state: p.content === page.content ? "current" : "behind",
+                last_error: "",
+                status: "ready",
+              }
             : p,
         ),
       }));
@@ -625,21 +762,26 @@ export const useDocsStore = create<DocsState>((set, get) => ({
       ],
       danger: true,
     });
-    if (choice === "overwrite") await get().publish({ overwrite: true });
+    if (choice === "overwrite") await get().publish({ id: page.id, overwrite: true });
     else if (choice === "reload") await get().reloadFromWiki(page.id);
   },
 
   reloadFromWiki: async (docId) => {
     const workspaceId = get().workspaceId;
     try {
+      if (get().selectedId === docId && !(await get().save())) return;
+      const before = get().pages.find((p) => p.id === docId)?.content ?? "";
       const row = await reloadDocPageFromWiki(docId);
       set((state) =>
         state.workspaceId !== workspaceId
           ? {}
           : {
               pages: state.pages.map((p) => (p.id === docId ? row : p)),
-              // The unsaved copy of the text just replaced goes with it — that was the choice.
               draft: state.selectedId === docId ? null : state.draft,
+              previousByDoc:
+                before.trim() && before !== row.content
+                  ? { ...state.previousByDoc, [docId]: before }
+                  : state.previousByDoc,
             },
       );
       useToastStore.getState().pushToast(translate("docs.reloadedFromWiki"), "success");
@@ -647,7 +789,44 @@ export const useDocsStore = create<DocsState>((set, get) => ({
       pushErrorToast(String(e));
     }
   },
+
+  restorePrevious: async (docId) => {
+    const previous = get().previousByDoc[docId];
+    if (previous === undefined || !(await get().save())) return;
+    const put = async (content: string) => {
+      await setDocPageContent(docId, content);
+      set((s) => ({
+        pages: s.pages.map((p) => (p.id === docId ? withBody(p, content) : p)),
+        draft: s.selectedId === docId ? null : s.draft,
+      }));
+    };
+    const replaced = get().pages.find((p) => p.id === docId)?.content ?? "";
+    try {
+      await put(previous);
+      get().dismissPrevious(docId);
+      offerUndo(translate("wiki.backToMine"), () => put(replaced));
+    } catch (e: unknown) {
+      pushErrorToast(String(e));
+    }
+  },
+  dismissPrevious: (docId) =>
+    set((s) => {
+      const { [docId]: _gone, ...previousByDoc } = s.previousByDoc;
+      return { previousByDoc };
+    }),
 }));
+
+/** A row whose body was just written: what the wiki has is no longer what it says. */
+function withBody(page: DocPage, content: string): DocPage {
+  if (page.content === content) return { ...page, status: "ready" };
+  return {
+    ...page,
+    content,
+    status: "ready",
+    wiki_state: page.wiki_state && "behind",
+    updated_at: new Date().toISOString(),
+  };
+}
 
 /** One document's composer, changed a field at a time and defaulted on first touch. */
 function patchParams(
@@ -667,9 +846,13 @@ function patchParams(
  * writes them through here instead. Failures are reported and swallowed: the switch is already
  * happening, and there is no screen left to retry on.
  */
-async function persistDraft(page: DocPage | undefined, draft: string | null): Promise<void> {
+async function persistDraft(page: DocPage | undefined, draft: string | null, titles: Record<string, string>): Promise<void> {
+  // After the write in flight, if there is one, or the older text could land last.
+  while (writing) await writing.catch(() => {});
+  const report = (e: unknown) => pushErrorToast(String(e));
+  for (const [id, title] of Object.entries(titles)) await setDocPageTitle(id, title).catch(report);
   if (!page || draft === null || draft === page.content) return;
-  await setDocPageContent(page.id, draft).catch((e: unknown) => pushErrorToast(String(e)));
+  await setDocPageContent(page.id, draft).catch(report);
 }
 
 /** The repository named in the backend's busy marker — `REPO_BUSY::api-gateway`, occasionally with

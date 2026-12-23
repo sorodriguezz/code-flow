@@ -343,7 +343,7 @@ function ScanHistory({ history, current, onOpen, onForget }: { history: ScanSumm
           </div>
           {error && <p className="text-[12px] text-[var(--cf-danger)]">{error}</p>}
           {diff && (diff.fixed.length > 0 || diff.added.length > 0) && (
-            <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+            <div className="grid grid-cols-1 gap-2 fit-md:grid-cols-2">
               <CompareList title={t("containers.m.scan.fixedSince", { count: diff.fixed.length })} tone="text-[var(--cf-success)]" findings={diff.fixed} />
               <CompareList title={t("containers.m.scan.addedSince", { count: diff.added.length })} tone="text-[var(--cf-danger)]" findings={diff.added} />
             </div>

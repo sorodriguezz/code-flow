@@ -55,7 +55,7 @@ export function JwtTool() {
           <Select size="compact" value="" placeholder={t("toolbox.jwt.pickAlg")} onChange={(v) => void example(v)} options={ALG_OPTIONS} />
         </Labeled>
       </OptionsRow>
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 xl:grid-cols-2">
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 fit-xl:grid-cols-2">
         <div className="flex min-h-0 flex-col gap-3">
           <TextPane label={t("toolbox.jwt.token")} value={token} onChange={setToken} placeholder="eyJhbGciOi…" error={decoded.error} />
           <div className={`${paneClass} shrink-0`}>
@@ -178,7 +178,7 @@ export function JwtSignTool() {
           </button>
         ) : null}
       </OptionsRow>
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 xl:grid-cols-2">
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 fit-xl:grid-cols-2">
         <div className="flex min-h-0 flex-col gap-3">
           <TextPane label={t("toolbox.jwt.payload")} value={payload} onChange={setPayload} />
           <TextPane compact className="max-h-36" label={t("toolbox.jwt.extraHeader")} value={header} onChange={setHeader} />

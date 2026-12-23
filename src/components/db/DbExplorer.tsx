@@ -47,8 +47,7 @@ import {
   FileSpreadsheet,
 } from "lucide-react";
 import { ContextMenu, type MenuItem } from "../common/ContextMenu";
-import { ResizeHandle } from "../common/ResizeHandle";
-import { CollapsedPanelBar, useCollapsiblePanel } from "../common/CollapsedPanelBar";
+import { CollapsedPanelBar, PanelSeam, useCollapsiblePanel } from "../common/CollapsedPanelBar";
 import { Segmented } from "../common/Segmented";
 import { iconButtonClass } from "../common/Button";
 import { Tooltip } from "../common/Tooltip";
@@ -63,6 +62,7 @@ import {
 import { ConnectionDot, ToolbarButton, nodeIcon } from "./dbChrome";
 import { EngineBadge } from "./DbLogo";
 import { DbHistoryList } from "./DbHistoryList";
+import { ExplorerSearch } from "./ExplorerSearch";
 import { DriverMenu, menuAnchor } from "./DriverMenu";
 import { DataFilesSidebar, pickDataFile, pickDataFolder } from "./datafiles/DataFilesSidebar";
 import { ensureDataFilesLoaded, useDataFilesStore } from "../../state/dataFilesStore";
@@ -145,9 +145,6 @@ const FOLDER_FILTER_KINDS = new Set<DbNodeKind>([
 
 const WIDTH_MIN = 220;
 const WIDTH_MAX = 520;
-
-/** Beyond this the result list stops being a list; the query wants narrowing, not more scrolling. */
-const MAX_RESULTS = 200;
 
 /**
  * The database explorer: connections, and lazily what is inside them.
@@ -1977,120 +1974,6 @@ function SavedConsoleRow({
  * honest than a search box that silently misses half the schema — and the count says how much was
  * looked at.
  */
-/** The heading over one connection's hits: the same engine tile and environment chip as its row in
- * the tree, so a result under PROD looks like it belongs to PROD. A component of its own because
- * both come from per-connection hooks. */
-function SearchConnectionHeading({ connection, count }: { connection: DbConnectionRow; count: number }) {
-  const driverSettings = useDriverStore((s) => s.settings);
-  const driver = effectiveDriver(rowDriverId(connection), driverSettings);
-  const environment = useConnectionEnvironment(connection.id);
-  const engineLabel = driverEngineInfo(driver, connection.kind).label;
-  return (
-    <div className={`${sectionLabelClass} normal-case tracking-normal`}>
-      <EngineBadge kind={connection.kind} driver={driver} label={engineLabel} size={14} />
-      <span className="min-w-0 flex-1 truncate text-[12px] text-[var(--cf-text-muted)]">{connection.name}</span>
-      <EnvironmentChip environment={environment} />
-      <span className="shrink-0 font-medium tabular-nums">{count}</span>
-    </div>
-  );
-}
-
-function SearchResults({ query }: { query: string }) {
-  const t = useT();
-  const children = useDbStore((s) => s.children);
-  const connections = useDbStore((s) => s.connections);
-  const store = useDbStore.getState();
-
-  const hits = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    const out: { connectionId: string; node: DbNode }[] = [];
-    let scanned = 0;
-    for (const [key, nodes] of Object.entries(children)) {
-      const connectionId = key.split("|")[0];
-      for (const node of nodes) {
-        scanned += 1;
-        if (
-          (node.kind === "table" || node.kind === "view" || node.kind === "collection") &&
-          node.name.toLowerCase().includes(needle)
-        ) {
-          out.push({ connectionId, node });
-        }
-      }
-    }
-    // Grouped by connection, in the order the tree lists them. A flat list repeated
-    // `TrakCare QA DB2 / UAT-ACHS / SQLUser` under every hit — the one fact you need to tell two
-    // `PA_Person` tables apart was buried in the same line as the parts that never change. The cap
-    // applies before grouping, so it still bounds the rows drawn, not the groups.
-    const capped = out.slice(0, MAX_RESULTS);
-    const byConnection = new Map<string, DbNode[]>();
-    for (const { connectionId, node } of capped) {
-      const list = byConnection.get(connectionId);
-      if (list) list.push(node);
-      else byConnection.set(connectionId, [node]);
-    }
-    const order = new Map(connections.map((c, i) => [c.id, i]));
-    const groups = [...byConnection.entries()]
-      .map(([connectionId, nodes]) => ({ connectionId, nodes }))
-      .sort(
-        (a, b) =>
-          (order.get(a.connectionId) ?? Number.MAX_SAFE_INTEGER) -
-          (order.get(b.connectionId) ?? Number.MAX_SAFE_INTEGER),
-      );
-    return { out: capped, groups, scanned };
-  }, [children, connections, query]);
-
-  if (hits.out.length === 0) {
-    return (
-      <p className="px-4 py-4 text-center text-[12px] text-[var(--cf-text-faint)]">
-        {t("db.searchNoResults", { query: query.trim() })}
-      </p>
-    );
-  }
-
-  return (
-    <div className="min-h-0 flex-1 overflow-auto px-2 pb-2.5">
-      {hits.groups.map(({ connectionId, nodes }) => {
-        const connection = connections.find((c) => c.id === connectionId);
-        return (
-          <div key={connectionId} role="group" aria-label={connection?.name ?? connectionId}>
-            {connection ? (
-              <SearchConnectionHeading connection={connection} count={nodes.length} />
-            ) : (
-              <div className={sectionLabelClass}>
-                <span className="min-w-0 flex-1 truncate">{connectionId}</span>
-              </div>
-            )}
-            {nodes.map((node) => {
-              const Icon = nodeIcon(node.kind);
-              // The connection is in the heading now; what is left to say is where inside it.
-              const path = [node.database, node.schema].filter(Boolean).join(" / ");
-              return (
-                <button
-                  key={`${connectionId}|${node.id}`}
-                  onClick={() => store.openData(connectionId, nodeRefOf(node), node.name)}
-                  title={[connection?.name, path, node.name].filter(Boolean).join(" / ")}
-                  className={rowClass(false, "py-1.5")}
-                >
-                  <Icon size={14} className="shrink-0 text-[var(--cf-text-faint)]" />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[13px] text-[var(--cf-text)]">{node.name}</span>
-                    {path && (
-                      <span className="block truncate text-[11px] text-[var(--cf-text-faint)]">{path}</span>
-                    )}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        );
-      })}
-      <p className="px-2 py-2 text-[11px] text-[var(--cf-text-faint)]">
-        {t("db.searchScope", { n: String(hits.scanned) })}
-      </p>
-    </div>
-  );
-}
-
 // ---------------------------------------------------------------------------
 // The sidebar
 // ---------------------------------------------------------------------------
@@ -2154,8 +2037,8 @@ const MARK_ENVIRONMENT_COLUMN = "flex w-[46px] shrink-0 items-center [&>span]:w-
 export function DbExplorer() {
   const t = useT();
   const chord = useShortcutChord();
-  const width = useLayoutStore((s) => s.sizes.dbSidebarWidth);
   const fold = useCollapsiblePanel("dbSidebarWidth");
+  const width = fold.width;
   const setSize = useLayoutStore((s) => s.setSize);
   const commitSize = useLayoutStore((s) => s.commitSize);
   const connections = useDbStore((s) => s.connections);
@@ -2167,6 +2050,7 @@ export function DbExplorer() {
   const setSection = useDbStore((s) => s.setSection);
   const openModal = useDbModalStore((s) => s.openDbModal);
   const [query, setQuery] = useState("");
+  const searchKeys = useRef<((e: React.KeyboardEvent) => void) | null>(null);
   /** Where the "which engine?" menu is anchored, when the `+` has expanded it. */
   const [driverMenu, setDriverMenu] = useState<{ x: number; y: number } | null>(null);
   /** The unnamed folder being typed into, if the user just asked for one. */
@@ -2264,7 +2148,7 @@ export function DbExplorer() {
         ref={explorerRef}
         data-tour="db-explorer"
         data-shortcut-scope="db.explorer"
-        style={{ width }}
+        {...fold.panelProps}
         // `select-none` across the whole panel. Nothing in here is text you read *out of*: a row is
         // a thing you point at, its name is one "Copy the name" away in the context menu, and a
         // history entry is opened by clicking it rather than by being retyped. What the selection
@@ -2342,6 +2226,12 @@ export function DbExplorer() {
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && query) {
+                  e.preventDefault();
+                  setQuery("");
+                } else if (query.trim()) searchKeys.current?.(e);
+              }}
               placeholder={t("db.searchPlaceholder")}
               aria-label={t("db.searchPlaceholder")}
               className={fieldClass({ size: "sm", className: "w-full select-text pl-7 pr-7" })}
@@ -2365,7 +2255,7 @@ export function DbExplorer() {
           ) : section === "history" ? (
             <DbHistoryList />
           ) : query.trim() ? (
-            <SearchResults query={query} />
+            <ExplorerSearch query={query} keys={searchKeys} />
           ) : connections.length === 0 && !foldered && !creatingGroup ? (
             // Just the state, in one faint line, and no call to action: the "+" in the header is
             // already the one way to add a connection, and repeating it here as a second button
@@ -2440,7 +2330,7 @@ export function DbExplorer() {
         <DataFilesEntry active={section === "files"} onToggle={() => setSection(section === "files" ? "explorer" : "files")} />
       </div>
 
-      <ResizeHandle
+      <PanelSeam fold={fold}
         axis="x"
         // The explorer draws its own hairline; a seam line beside it would double the edge.
         seamless
@@ -2449,7 +2339,6 @@ export function DbExplorer() {
         max={WIDTH_MAX}
         onChange={(value) => setSize("dbSidebarWidth", value)}
         onCommit={(value) => commitSize("dbSidebarWidth", value)}
-        {...fold.handleProps}
       />
 
       {treeMenu && (

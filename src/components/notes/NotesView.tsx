@@ -2,8 +2,7 @@ import { useEffect, useRef } from "react";
 import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import { NotebookPen } from "lucide-react";
 import { EmptyState } from "../common/EmptyState";
-import { ResizeHandle } from "../common/ResizeHandle";
-import { CollapsedPanelBar, useCollapsiblePanel } from "../common/CollapsedPanelBar";
+import { CollapsedPanelBar, PanelSeam, useCollapsiblePanel } from "../common/CollapsedPanelBar";
 import { ViewSkeleton } from "../common/ViewSkeleton";
 import { NoteExplorer } from "./NoteExplorer";
 import { NoteEditor } from "./NoteEditor";
@@ -46,9 +45,8 @@ export function NotesView() {
   // arrived yet, and `Object.is` on a boolean is stable across every edit.
   const hasDraft = useNotesStore((s) => s.draft !== null);
 
-  const sidebarWidth = useLayoutStore((s) => s.sizes.notesSidebarWidth);
-
   const sidebarFold = useCollapsiblePanel("notesSidebarWidth");
+  const sidebarWidth = sidebarFold.width;
   const setSize = useLayoutStore((s) => s.setSize);
   const commitSize = useLayoutStore((s) => s.commitSize);
   const t = useT();
@@ -113,20 +111,19 @@ export function NotesView() {
       ) : (
         <>
           <div
-            style={{ width: sidebarWidth }}
+            {...sidebarFold.panelProps}
             className="flex shrink-0 flex-col border-r border-[var(--cf-border)]"
           >
             {loading ? <ViewSkeleton /> : <NoteExplorer />}
           </div>
 
-          <ResizeHandle
+          <PanelSeam fold={sidebarFold}
             axis="x"
             value={sidebarWidth}
             min={200}
             max={480}
             onChange={(value) => setSize("notesSidebarWidth", value)}
             onCommit={(value) => commitSize("notesSidebarWidth", value)}
-            {...sidebarFold.handleProps}
           />
         </>
       )}

@@ -937,7 +937,12 @@ pub async fn api_save_file(app: AppHandle, default_name: String, contents: Strin
 /// that string straight out would leave a file named `.png` that no viewer can open. Decoded before
 /// the dialog opens, so a malformed payload fails without first making the user pick a destination.
 #[tauri::command]
-pub async fn api_save_binary_file(app: AppHandle, default_name: String, base64: String) -> Result<Option<String>, String> {
+pub async fn api_save_binary_file(
+    app: AppHandle,
+    default_name: String,
+    base64: String,
+    open_after: Option<bool>,
+) -> Result<Option<String>, String> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(base64.as_bytes())
         .map_err(|e| format!("not valid Base64: {e}"))?;
@@ -952,7 +957,25 @@ pub async fn api_save_binary_file(app: AppHandle, default_name: String, base64: 
         return Ok(None);
     };
     std::fs::write(&path, bytes).map_err(|e| format!("{path}: {e}"))?;
+    if open_after == Some(true) && opens_as_document(&path) {
+        // The file is saved either way; a machine with no program for it is not a failed download.
+        let _ = open::that(&path);
+    }
     Ok(Some(path))
+}
+
+/// What «Guardar y abrir» may hand to the system: documents, images, sound and video. The bytes came
+/// from a server, so anything the system would *run* — an installer, a script, an app — is saved and
+/// left for the user to open.
+fn opens_as_document(path: &str) -> bool {
+    const DOCUMENTS: &[&str] = &[
+        "pdf", "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "ico", "heic", "avif", "csv", "txt", "xlsx", "docx",
+        "pptx", "odt", "ods", "odp", "rtf", "epub", "mp3", "wav", "ogg", "m4a", "flac", "mp4", "mov", "webm",
+    ];
+    std::path::Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| DOCUMENTS.contains(&ext.to_ascii_lowercase().as_str()))
 }
 
 #[tauri::command]
@@ -1558,4 +1581,18 @@ pub fn api_save_settings(webview: tauri::Webview, db: State<Db>, value: String) 
     api_secrets::save_settings(&db, &value, &api_secrets::os_store())?;
     let _ = webview.emit("settings:changed", SettingChanged { key: "api_settings", origin: webview.label() });
     Ok(())
+}
+
+#[cfg(test)]
+mod open_tests {
+    use super::opens_as_document;
+
+    #[test]
+    fn a_download_is_opened_only_when_the_system_shows_it_rather_than_runs_it() {
+        assert!(opens_as_document("/tmp/factura.PDF"));
+        assert!(opens_as_document("C:\\Users\\a\\logo.png"));
+        for path in ["/tmp/setup.exe", "/tmp/run.sh", "/tmp/App.app", "/tmp/x.pdf.command", "/tmp/page.html", "/tmp/none"] {
+            assert!(!opens_as_document(path), "{path}");
+        }
+    }
 }

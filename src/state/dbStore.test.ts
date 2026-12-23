@@ -20,7 +20,10 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {}, emit: async () => {} }));
 
-const { useDbStore, DEFAULT_DATA_UI, byEnvironment } = await import("./dbStore");
+const dbStoreModule = await import("./dbStore");
+const modalStore = await import("./dbModalStore");
+const confirmStore = await import("./confirmStore");
+const { useDbStore, DEFAULT_DATA_UI, byEnvironment } = dbStoreModule;
 const { EMPTY_QUERY_OPTIONS } = await import("../types/database");
 
 const FK = { column: "profesional_id", ref_schema: "public", ref_table: "profesionales", ref_column: "id" };
@@ -268,5 +271,92 @@ describe("connections by environment", () => {
     useDbStore.setState({ workspaceId: "w1", connections: [row("d1", "dev"), row("p1", "prod")] });
     await useDbStore.getState().moveConnection("p1", -1);
     expect(ids(useDbStore.getState().connections)).toEqual(["d1", "p1"]);
+  });
+});
+
+describe("running, waiting and leaving", () => {
+  const { useDbModalStore, registerDbModalHost } = modalStore;
+  const CONSOLE = {
+    id: "k1", kind: "console" as const, connectionId: "c1", consoleId: null, name: "Console 1", body: "", database: "", schema: "",
+    maxRows: 500, dirty: false, running: false, runId: null, result: null, activeResult: 0, plan: null, ai: null, ui: {},
+  };
+  const answer = (statement: string, rows: string[][] = [["1"]], extra = {}) => ({
+    results: [{ statement, columns: [{ name: "id", type_name: "int4" }], rows, documents: [], rows_affected: null, duration_ms: 1, truncated: false, messages: [], error: null, ...extra }],
+    duration_ms: 1,
+    transaction: "none",
+  });
+  const console1 = () => useDbStore.getState().tabs.find((entry) => entry.id === "k1") as unknown as Omit<typeof CONSOLE, "result"> & { result: ReturnType<typeof answer>; heldRows?: number };
+  const connection = (environment: string) => ({
+    id: "c1", workspace_id: "w", name: "Tienda", group_name: "", kind: "postgres", spec: JSON.stringify({ kind: "postgres", environment }),
+    color: "", sort_order: 0, created_at: "", updated_at: "", scope: { global: false, workspaces: [] },
+  });
+  let ran: string[];
+  let execute: (sql: string) => unknown;
+
+  beforeEach(() => {
+    ran = [];
+    execute = (sql) => answer(sql);
+    handlers.db_execute = ({ sql }) => {
+      ran.push(sql as string);
+      return execute(sql as string);
+    };
+    handlers.db_statement_writes = ({ sql }) => /update/i.test(sql as string);
+    useDbStore.setState({ connections: [connection("prod")], tabs: [CONSOLE], activeTabId: "k1", workspaceId: null, transactions: {} } as never);
+  });
+
+  it("keeps the previous result while the next one runs, and when it is cancelled", async () => {
+    await useDbStore.getState().runConsole("k1", "SELECT 1");
+    let stop: (reason: string) => void = () => {};
+    execute = () => new Promise((_, reject) => (stop = reject));
+    const second = useDbStore.getState().runConsole("k1", "SELECT 2");
+    await vi.waitFor(() => expect(ran).toHaveLength(2));
+    expect(console1().running).toBe(true);
+    expect(console1().result.results[0].statement).toBe("SELECT 1");
+    stop("Query cancelled");
+    await second;
+    expect(console1().running).toBe(false);
+    expect(console1().result.results[0].statement).toBe("SELECT 1");
+  });
+
+  /** Runs a write on production and answers the question with «confirmar después». */
+  async function hold(sql: string) {
+    const release = registerDbModalHost();
+    const running = useDbStore.getState().runConsole("k1", sql);
+    await vi.waitFor(() => expect(useDbModalStore.getState().modal?.kind).toBe("confirmRun"));
+    const modal = useDbModalStore.getState().modal as unknown as { onAnswer: (answer: string | null) => void };
+    modal.onAnswer("hold");
+    useDbModalStore.setState({ modal: null });
+    await running;
+    release();
+  }
+
+  it("leaves a held write in its transaction", async () => {
+    execute = (sql) => answer(sql, [], { rows_affected: 3 });
+    await hold("UPDATE t SET a = 1 WHERE id = 1");
+    expect(ran.filter((sql) => /^(begin|update|rollback)/i.test(sql)).map((sql) => sql.split(" ")[0].toUpperCase())).toEqual(["BEGIN", "UPDATE"]);
+    expect(console1().heldRows).toBe(3);
+  });
+
+  it("rolls back a held write that failed, whether the server answered or the call broke", async () => {
+    execute = (sql) => (/^update/i.test(sql) ? answer(sql, [], { error: "no" }) : answer(sql));
+    await hold("UPDATE t SET a = 1 WHERE id = 1");
+    expect(ran[ran.length - 1]).toBe("ROLLBACK");
+    execute = (sql) => (/^update/i.test(sql) ? Promise.reject("connection reset") : answer(sql));
+    ran = [];
+    await hold("UPDATE t SET a = 1 WHERE id = 1");
+    expect(ran[ran.length - 1]).toBe("ROLLBACK");
+  });
+
+  it("asks before a re-read throws staged edits away", async () => {
+    const { leaveStaged } = dbStoreModule;
+    useDbStore.setState({ tabs: [{ ...restoredTab("d1"), pending: { "0": { a: "x" } } }] } as never);
+    const asking = leaveStaged("d1", "sort");
+    confirmStore.useConfirmStore.getState().respond(false);
+    expect(await asking).toBe(false);
+    expect(Object.keys(tab("d1").pending)).toHaveLength(1);
+    const again = leaveStaged("d1", "sort");
+    confirmStore.useConfirmStore.getState().pick("discard");
+    expect(await again).toBe(true);
+    expect(tab("d1").pending).toEqual({});
   });
 });

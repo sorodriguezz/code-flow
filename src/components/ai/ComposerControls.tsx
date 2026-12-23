@@ -36,6 +36,7 @@ export function ComposerControls({
   onPermissions,
   subagents,
   onSubagents,
+  iterate,
   contextReading,
   extra,
 }: {
@@ -59,6 +60,8 @@ export function ComposerControls({
   onPermissions: (next: ChatPermissions) => void;
   subagents: ChatSubagents | undefined;
   onSubagents: (next: ChatSubagents) => void;
+  /** «Iterar» (`iterate/IteratePicker`): the plan in steps, alternatives, the decisions told. */
+  iterate?: ReactNode;
   contextReading?: ContextReading;
   /** Chips only one of the chats has (the workspace chat's `/caveman` level), after the answer length. */
   extra?: ReactNode;
@@ -88,6 +91,7 @@ export function ComposerControls({
         <PermissionsPicker value={permissions} planMode={planMode} onPick={onPermissions} />
         {/* The engine's sub-agents for this conversation, where it lets them be chosen. */}
         <SubagentsPicker provider={provider} value={subagents} onPick={onSubagents} />
+        {iterate}
       </div>
       {contextReading && (
         <span className="flex shrink-0 items-center pl-1">

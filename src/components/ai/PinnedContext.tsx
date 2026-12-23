@@ -44,7 +44,7 @@ function describe(pin: ChatPin, scope: PinScope): string {
 
 /**
  * The pins of a chat, as chips inside its composer: what the conversation keeps in mind without
- * being told again. Not drawn while there are none — the way in is the composer's «+».
+ * being told again. Not drawn while there are none — the way in is the composer's pin button.
  */
 export function PinnedChips({ scope, onOpen }: { scope: PinScope; onOpen: () => void }) {
   const t = useT();

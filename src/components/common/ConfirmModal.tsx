@@ -105,7 +105,7 @@ export function ConfirmModal() {
             autoFocus={request.danger && !request.choices}
             className={buttonClass({ variant: "ghost" })}
           >
-            {t("common.cancel")}
+            {request.cancelLabel ?? t("common.cancel")}
           </button>
           {request.choices ? (
             request.choices.map((choice, i) => (

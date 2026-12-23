@@ -1937,6 +1937,22 @@ impl Session {
         }
     }
 
+    /// What [`Self::apply_edits`] would run for these edits, written by the same code and run by
+    /// nobody — so the confirmation can show the exact statements first.
+    pub async fn edit_statements(&self, node: &DbNodeRef, edits: &[DbRowEdit]) -> Result<Vec<String>, String> {
+        match self {
+            Session::Postgres(s) => s.edit_statements(node, edits),
+            Session::Mssql(s) => s.edit_statements(node, edits),
+            Session::Mongo(s) => s.edit_statements(node, edits),
+            Session::Iris(s) => s.edit_statements(node, edits),
+            Session::Redis(s) => s.edit_statements(node, edits).await,
+            Session::Mysql(s) => s.edit_statements(node, edits),
+            Session::Sqlite(s) => s.edit_statements(node, edits),
+            Session::Oracle(s) => s.edit_statements(node, edits),
+            Session::Jdbc(s) => s.edit_statements(node, edits),
+        }
+    }
+
     pub async fn apply_edits(
         &self,
         node: &DbNodeRef,

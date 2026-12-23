@@ -2,6 +2,7 @@ import {
   dictationRecordCancel,
   dictationRecordFinish,
   dictationRecordStart,
+  dictationRecordSwitch,
   onDictationLevel,
   onDictationLimit,
 } from "../tauri/dictationCommands";
@@ -22,6 +23,9 @@ import {
 export interface Recording {
   /** Releases the microphone and transcribes what was heard. `language`: a code, or `"auto"`. */
   finish: (modelId: string, language: string) => Promise<string>;
+  /** Goes on with another microphone, keeping what was heard. Rejects — still on the old one — when
+   *  the new one does not open. */
+  switchTo: (device: string) => Promise<void>;
   /** Releases the microphone and drops the audio. */
   cancel: () => void;
 }
@@ -54,6 +58,7 @@ export async function startRecording(device: string, onLevel: (level: number) =>
       release();
       return dictationRecordFinish(session, modelId, language);
     },
+    switchTo: (next) => dictationRecordSwitch(session, next),
     cancel: () => {
       if (settled) return;
       release();

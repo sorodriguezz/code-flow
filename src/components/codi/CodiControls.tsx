@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Download, Mic, MicOff, Volume2, VolumeX } from "lucide-react";
+import { MicPicker } from "../notes/meetings/MicPicker";
 import { formatBytes } from "../settings/localModelRow";
 import { dictationStatus, type DictationStatus } from "../../lib/tauri/dictationCommands";
 import type { CodiState } from "../../lib/tauri/codiCommands";
@@ -182,6 +183,7 @@ export function CodiSwitches() {
   }
 
   return (
+    <div className="flex flex-col items-center gap-3">
     <div className="flex items-start justify-center gap-10">
       <RoundSwitch
         on={mic}
@@ -193,6 +195,9 @@ export function CodiSwitches() {
         {mic ? <Mic size={22} /> : <MicOff size={22} />}
       </RoundSwitch>
       {soundSwitch}
+    </div>
+      {/* While it listens too: the backend goes on with the one chosen (`codi::listen`). */}
+      <MicPicker />
     </div>
   );
 }

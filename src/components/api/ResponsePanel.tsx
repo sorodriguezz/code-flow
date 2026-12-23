@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Editor, { type OnMount } from "@monaco-editor/react";
 import { OVERFLOW_SAFE_OPTIONS } from "../../lib/monacoSetup";
 import { useShortcutHandlers } from "../../lib/shortcutHandlers";
@@ -6,6 +6,11 @@ import { inMonaco } from "../db/shortcutTargets";
 import type { editor as MonacoEditorNS } from "monaco-editor";
 import {
   AlertTriangle,
+  Equal,
+  ExternalLink,
+  Columns2,
+  MoreHorizontal,
+  Rows2,
   Bookmark,
   BookmarkPlus,
   Braces,
@@ -20,6 +25,7 @@ import {
   GitCompareArrows,
   Inbox,
   ListChecks,
+  Loader2,
   Route,
   Search,
   Variable,
@@ -32,8 +38,7 @@ import { DEFAULT_TAB_VIEW, useApiRuntimeStore } from "../../state/apiRuntimeStor
 import { useApiStore } from "../../state/apiStore";
 import { useThemeStore } from "../../state/themeStore";
 import { useT } from "../../state/languageStore";
-import { pushErrorToast, useToastStore } from "../../state/toastStore";
-import { apiSaveFile } from "../../lib/tauri/apiCommands";
+import { useToastStore } from "../../state/toastStore";
 import { renderVisualizerTemplate } from "../../lib/api/visualizer";
 import { JsonPathError, pathToJsonPath, queryJsonPath } from "../../lib/api/jsonPath";
 import { jsonValueAt, type JsonHit } from "../../lib/api/jsonAt";
@@ -55,6 +60,11 @@ import { ResponseTypesModal } from "./ResponseTypesModal";
 import { EmptyState } from "../common/EmptyState";
 import { SkeletonRows } from "../common/Skeleton";
 import { statusColor } from "./methodStyle";
+import { ResponseError } from "./ResponseError";
+import { saveResponseToFile } from "./saveResponse";
+import { SIDE_BY_SIDE_MIN, useResponseLayoutStore } from "./responseLayoutState";
+import { countChanges } from "../../lib/api/responseChange";
+import { opensAsDocument, responseFileName } from "../../lib/api/responseFile";
 import type { TranslationKey } from "../../lib/i18n/translations";
 import type {
   ApiResponse,
@@ -63,13 +73,18 @@ import type {
   ResponseTimings,
   SavedExample,
 } from "../../types/api";
-import { buttonClass } from "../common/Button";
+import { buttonClass, iconButtonClass } from "../common/Button";
+import { Select } from "../common/Select";
+import { Tooltip } from "../common/Tooltip";
 
 /** Above this, `JSON.parse` + `JSON.stringify` on the UI thread is a visible freeze. */
 const PRETTY_LIMIT = 2 * 1024 * 1024;
 
 /** Monaco tokenizes the whole model up front; a 50 MB body would lock the app for seconds. */
 const DISPLAY_LIMIT = 5 * 1024 * 1024;
+
+/** From this width on, the header's actions carry their names. */
+const ROOMY_WIDTH = 620;
 
 /** The four ways of rendering the same payload — a choice *within* the body, not beside it. */
 type BodyView = "pretty" | "raw" | "preview" | "visualize";
@@ -104,7 +119,7 @@ const TAB_ORDER: ResponseTab[] = ["body", "headers", "cookies", "tests", "consol
 /** An event stream's tabs: the events are what it is read for, so they come right after the body. */
 const SSE_TAB_ORDER: ResponseTab[] = ["body", "events", "headers", "cookies", "tests", "console", "timeline"];
 
-export function ResponsePanel({ tabId }: { tabId: string }) {
+export function ResponsePanel({ tabId, sideFits }: { tabId: string; sideFits: boolean }) {
   // A saved example shadows the live response while it's open, and gives it back untouched on
   // close — reading one back shouldn't cost you the response you just sent.
   const exampleView = useApiRuntimeStore((s) => s.exampleViews[tabId] ?? null);
@@ -112,6 +127,9 @@ export function ResponsePanel({ tabId }: { tabId: string }) {
   const response = exampleView?.response ?? liveResponse;
   const sending = useApiRuntimeStore((s) => s.sending[tabId] ?? false);
   const setResponse = useApiRuntimeStore((s) => s.setResponse);
+  // Set from Send until something arrives: what is on screen meanwhile is the one before.
+  const waitingSince = useApiRuntimeStore((s) => s.sendStartedAt[tabId] ?? null);
+  const previous = useApiRuntimeStore((s) => s.previousResponses[tabId] ?? null);
   const closeExample = useApiRuntimeStore((s) => s.closeExample);
   const prettyPrint = useApiStore((s) => s.settings.prettyPrint);
   const maxResponseBytes = useApiStore((s) => s.settings.maxResponseBytes);
@@ -139,7 +157,8 @@ export function ResponsePanel({ tabId }: { tabId: string }) {
   const setFilter = (next: string) => setFilters((all) => ({ ...all, [tabId]: next }));
   const [valueMenu, setValueMenu] = useState<{ x: number; y: number; hit: JsonHit } | null>(null);
   const [savingVariable, setSavingVariable] = useState<JsonHit | null>(null);
-  const [comparing, setComparing] = useState(false);
+  const [comparing, setComparing] = useState<"previous" | "pick" | null>(null);
+  const [moreMenu, setMoreMenu] = useState<DOMRect | null>(null);
   const [typing, setTyping] = useState(false);
   const explanation = useApiAiStore((s) => s.explanations[tabId]);
 
@@ -161,6 +180,16 @@ export function ResponsePanel({ tabId }: { tabId: string }) {
     return { text: formatJson(bodyText), language, skipped: false };
   }, [bodyText, contentType, prettyPrint]);
 
+  /** Against the one before it, when both answer the same address: `null` when there is nothing to
+   *  say — the first response, a failure, a stream, another endpoint. */
+  const changes = useMemo(() => {
+    if (!liveResponse || !previous || previous === liveResponse) return null;
+    if (liveResponse.error || previous.error || liveResponse.stream || previous.stream) return null;
+    const address = (sent: ApiResponse["sent"]) => `${sent.method} ${sent.url.split("?")[0]}`;
+    if (address(liveResponse.sent) !== address(previous.sent)) return null;
+    return countChanges(previous, liveResponse);
+  }, [liveResponse, previous]);
+
   /**
    * ⌘⇧C copies the body, ⌘⇧S saves it to a file and ⌘I asks the assistant to explain the exchange —
    * the three buttons in the header, from the keyboard. The actions are built below the early
@@ -168,6 +197,19 @@ export function ResponsePanel({ tabId }: { tabId: string }) {
    * there is no response to act on, and decline then.
    */
   const panelRef = useRef<HTMLDivElement>(null);
+  // Beside the request this is a narrow column: the actions keep their icons, and the body's four
+  // renderings fold into one menu so the tabs next to them stay readable.
+  const [roomy, setRoomy] = useState(true);
+  const measureRef = useCallback((node: HTMLDivElement | null) => {
+    panelRef.current = node;
+    if (!node) return;
+    const observer = new ResizeObserver(([entry]) => setRoomy(entry.contentRect.width >= ROOMY_WIDTH));
+    observer.observe(node);
+    return () => {
+      observer.disconnect();
+      panelRef.current = null;
+    };
+  }, []);
   const keyActions = useRef<{ copy: () => void; save: () => void; explain: (() => void) | null } | null>(null);
   keyActions.current = null;
   useShortcutHandlers(
@@ -192,6 +234,7 @@ export function ResponsePanel({ tabId }: { tabId: string }) {
   if (sending && !response) {
     return (
       <div className="flex h-full min-h-0 flex-col bg-[var(--cf-surface)]">
+        {waitingSince !== null && <WaitingBar since={waitingSince} before={null} />}
         <SkeletonRows count={8} className="p-4" />
       </div>
     );
@@ -199,7 +242,10 @@ export function ResponsePanel({ tabId }: { tabId: string }) {
 
   if (!response) {
     return (
-      <div className="flex h-full min-h-0 flex-col bg-[var(--cf-surface)]">
+      <div className="relative flex h-full min-h-0 flex-col bg-[var(--cf-surface)]">
+        <span className="absolute right-2 top-1.5">
+          <LayoutToggle fits={sideFits} />
+        </span>
         <EmptyState icon={Inbox} title={t("api.response.empty")} />
       </div>
     );
@@ -210,17 +256,7 @@ export function ResponsePanel({ tabId }: { tabId: string }) {
     markCopied();
   };
 
-  const saveToFile = async () => {
-    try {
-      const path = await apiSaveFile(
-        defaultFileName(contentType, binary),
-        binary ? (response.body_base64 ?? "") : bodyText,
-      );
-      if (path) useToastStore.getState().pushToast(t("api.response.savedTo", { path }), "success");
-    } catch (e) {
-      pushErrorToast(String(e));
-    }
-  };
+  const saveToFile = (open = false) => saveResponseToFile(response, open);
 
   const saveAsExample = () => {
     const tab = useApiStore.getState().openTabs.find((candidate) => candidate.id === tabId);
@@ -303,6 +339,10 @@ export function ResponsePanel({ tabId }: { tabId: string }) {
   // points at doesn't exist, so the body stands in.
   const tab: ResponseTab = storedTab === "events" && !sse ? "body" : storedTab;
 
+  // Still readable, and plainly not the answer to what was just sent.
+  const dimmed = waitingSince !== null && !exampleView ? "opacity-45 transition-opacity duration-150" : "";
+  const canOpen = binary && opensAsDocument(responseFileName(response));
+
   const testsPassed = response.tests.filter((test) => test.passed).length;
 
   keyActions.current = {
@@ -313,7 +353,7 @@ export function ResponsePanel({ tabId }: { tabId: string }) {
   };
 
   return (
-    <div ref={panelRef} data-tour="api-response" className="flex h-full min-h-0 flex-col bg-[var(--cf-surface)]">
+    <div ref={measureRef} data-tour="api-response" className="flex h-full min-h-0 flex-col bg-[var(--cf-surface)]">
       {exampleView && (
         <div className="flex shrink-0 items-center gap-2 border-b border-[var(--cf-border)] bg-[var(--cf-accent-soft)] px-3 py-1 text-[11px] text-[var(--cf-accent)]">
           <Bookmark size={12} className="shrink-0" />
@@ -329,9 +369,9 @@ export function ResponsePanel({ tabId }: { tabId: string }) {
           </button>
         </div>
       )}
-      <div className="flex shrink-0 items-center gap-3 border-b border-[var(--cf-border)] px-3 py-1.5">
+      <div className={`flex shrink-0 items-center gap-3 border-b border-[var(--cf-border)] px-3 py-1.5 ${dimmed}`}>
         <StatusPill response={response} />
-        <div className="flex min-w-0 items-center gap-3 text-[11px] text-[var(--cf-text-muted)]">
+        <div className="flex min-w-0 items-center gap-3 overflow-hidden text-[11px] text-[var(--cf-text-muted)]">
           {/* An example never travelled, so it has no time to report — showing "0 ms" would read
               as a measurement rather than the absence of one. */}
           {!exampleView && (
@@ -351,50 +391,60 @@ export function ResponsePanel({ tabId }: { tabId: string }) {
           )}
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-0.5">
-          <IconButton
-            icon={copied ? Check : Copy}
-            title={t("api.response.copy")}
-            onClick={copyBody}
-            active={copied}
-          />
-          <IconButton icon={Download} title={t("api.response.save")} onClick={() => void saveToFile()} />
-          {workspaceId && <IconButton icon={MessageSquareText} title={t("chat.askAboutThis")} onClick={askChat} />}
-          {isJson && <IconButton icon={Braces} title={t("api.types.title")} onClick={() => setTyping(true)} />}
-          {/* Capturing and clearing act on the live response; neither means anything while an
-              example is what's on screen, and the banner's own button is the way out. */}
+          <HeaderAction icon={copied ? Check : Copy} label={roomy ? t("api.response.copyShort") : null} title={t("api.response.copy")} onClick={copyBody} active={copied} />
+          <HeaderAction icon={Download} label={roomy ? t("api.save") : null} title={t("api.response.save")} onClick={() => void saveToFile()} />
+          {/* Reading with a model, capturing and clearing act on the live response; none means anything
+              while an example is what's on screen, and the banner's own button is the way out. */}
           {!exampleView && (
-            <>
-              <IconButton icon={GitCompareArrows} title={t("api.compare.title")} onClick={() => setComparing(true)} />
-              <IconButton
-                icon={BookmarkPlus}
-                title={t("api.response.saveAsExample")}
-                onClick={saveAsExample}
+            <span className="mx-1">
+              <ChatModelPicker
+                task="api"
+                variant={roomy ? "button" : "split"}
+                liveModel={null}
+                chatActive={false}
+                title={t("api.ai.explainHint")}
+                action={{
+                  // The orb, not a spinner: a model is reading the exchange.
+                  icon: explanationRunning(explanation) ? <ThinkingOrb size="sm" /> : <AiSparkles size={13} />,
+                  label: t("api.ai.explain"),
+                  onClick: explain,
+                  disabled: explanationRunning(explanation),
+                }}
               />
-              <IconButton
-                icon={Eraser}
-                title={t("api.response.clear")}
-                onClick={() => setResponse(tabId, null)}
-              />
-              <span className="ml-1">
-                <ChatModelPicker
-                  task="api"
-                  variant="split"
-                  liveModel={null}
-                  chatActive={false}
-                  title={t("api.ai.explainHint")}
-                  action={{
-                    // The orb, not a spinner: a model is reading the exchange.
-                    icon: explanationRunning(explanation) ? <ThinkingOrb size="sm" /> : <AiSparkles size={13} />,
-                    label: t("api.ai.explain"),
-                    onClick: explain,
-                    disabled: explanationRunning(explanation),
-                  }}
-                />
-              </span>
-            </>
+            </span>
           )}
+          <Tooltip label={t("api.response.more")} side="bottom">
+            <button
+              type="button"
+              aria-label={t("api.response.more")}
+              aria-haspopup="menu"
+              aria-expanded={moreMenu !== null}
+              onClick={(e) => setMoreMenu(e.currentTarget.getBoundingClientRect())}
+              className={iconButtonClass({ size: "xs", active: moreMenu !== null })}
+            >
+              <MoreHorizontal size={14} />
+            </button>
+          </Tooltip>
+          <LayoutToggle fits={sideFits} />
         </div>
       </div>
+
+      {waitingSince !== null && !exampleView && (
+        <WaitingBar since={waitingSince} before={response.error ? null : response.duration_ms} />
+      )}
+      {changes !== null && waitingSince === null && !exampleView && (
+        <div className="flex h-7 shrink-0 items-center gap-2 border-b border-[var(--cf-border)] px-3 text-[11.5px] text-[var(--cf-text-muted)]">
+          {changes === 0 ? <Equal size={12} className="shrink-0" /> : <GitCompareArrows size={12} className="shrink-0 text-[var(--cf-accent)]" />}
+          <span className="min-w-0 truncate">
+            {changes === 0 ? t("api.response.same") : t("api.response.changed", { n: changes })}
+          </span>
+          {changes > 0 && (
+            <button type="button" onClick={() => setComparing("previous")} className={buttonClass({ variant: "ghost", size: "sm", className: "h-[22px]" })}>
+              {t("api.response.compare")}
+            </button>
+          )}
+        </div>
+      )}
 
       {/* A banner rather than a line inside the body editor, which is where this warning used to
           live. The editor is one of four renderings, and the other three — the binary card, the
@@ -420,12 +470,8 @@ export function ResponsePanel({ tabId }: { tabId: string }) {
         </div>
       )}
 
-      <div className="flex min-h-0 flex-1">
+      <div className={`flex min-h-0 flex-1 ${dimmed}`}>
       <div className="flex min-w-0 flex-1 flex-col">
-      {response.error ? (
-        <ErrorView response={response} />
-      ) : (
-        <>
           <div className="flex shrink-0 items-center gap-2 border-b border-[var(--cf-border)] px-2">
             {/* The tabs give way to the picker when the panel is narrow: which rendering you're
                 reading the body in has to stay reachable, where a tab you can scroll to doesn't. */}
@@ -433,7 +479,7 @@ export function ResponsePanel({ tabId }: { tabId: string }) {
               {(sse ? SSE_TAB_ORDER : TAB_ORDER).map((id) => (
                 <ViewTab
                   key={id}
-                  label={t(TAB_LABELS[id])}
+                  label={t(id === "body" && response.error ? "api.response.whatHappened" : TAB_LABELS[id])}
                   active={tab === id}
                   onClick={() => setTab(id)}
                   badge={
@@ -450,15 +496,36 @@ export function ResponsePanel({ tabId }: { tabId: string }) {
                 />
               ))}
             </div>
-            {tab === "body" && <BodyViewPicker value={bodyView} onChange={setPickedBodyView} />}
+            {tab === "body" && !response.error && (
+              roomy ? (
+                <BodyViewPicker value={bodyView} onChange={setPickedBodyView} />
+              ) : (
+                <div className="w-[112px] shrink-0">
+                  <Select
+                    size="sm"
+                    value={bodyView}
+                    onChange={(view) => setPickedBodyView(view as BodyView)}
+                    options={BODY_VIEWS.map(({ id, label }) => ({ value: id, label: t(label) }))}
+                    ariaLabel={t("api.tab.body")}
+                  />
+                </div>
+              )
+            )}
           </div>
 
           <div className="min-h-0 flex-1 overflow-hidden">
-            {tab === "body" && (
+            {tab === "body" && response.error && (
+              <ResponseError tabId={tabId} response={response} onConsole={() => setTab("console")} />
+            )}
+            {tab === "body" && !response.error && (
               <>
                 {bodyView === "pretty" &&
                   (binary ? (
-                    <BinaryBody response={response} onSave={() => void saveToFile()} />
+                    <BinaryBody
+                      response={response}
+                      onSave={() => void saveToFile()}
+                      onOpen={canOpen ? () => void saveToFile(true) : null}
+                    />
                   ) : (
                     <BodyEditor
                       path={`inmemory://api-response/${tabId}/pretty`}
@@ -478,7 +545,11 @@ export function ResponsePanel({ tabId }: { tabId: string }) {
 
                 {bodyView === "raw" &&
                   (binary ? (
-                    <BinaryBody response={response} onSave={() => void saveToFile()} />
+                    <BinaryBody
+                      response={response}
+                      onSave={() => void saveToFile()}
+                      onOpen={canOpen ? () => void saveToFile(true) : null}
+                    />
                   ) : (
                     <BodyEditor
                       path={`inmemory://api-response/${tabId}/raw`}
@@ -504,8 +575,6 @@ export function ResponsePanel({ tabId }: { tabId: string }) {
               <TimelineView timings={response.timings} tls={/^https:/i.test(response.sent.url)} />
             )}
           </div>
-        </>
-      )}
       </div>
       {explanation && <ExplanationPanel tabId={tabId} />}
       </div>
@@ -546,7 +615,36 @@ export function ResponsePanel({ tabId }: { tabId: string }) {
           onClose={() => setSavingVariable(null)}
         />
       )}
-      {comparing && <CompareResponsesModal tabId={tabId} response={response} onClose={() => setComparing(false)} />}
+      {moreMenu && (
+        <ContextMenu
+          x={moreMenu.right}
+          y={moreMenu.bottom}
+          anchor={{ top: moreMenu.top, bottom: moreMenu.bottom, left: moreMenu.left, right: moreMenu.right, align: "end" }}
+          onClose={() => setMoreMenu(null)}
+          items={[
+            ...(canOpen ? [{ label: t("api.response.saveAndOpen"), icon: ExternalLink, onClick: () => void saveToFile(true) }] : []),
+            ...(!exampleView
+              ? [
+                  { label: t("api.compare.title"), icon: GitCompareArrows, onClick: () => setComparing("pick") },
+                  { label: t("api.response.saveAsExample"), icon: BookmarkPlus, onClick: saveAsExample },
+                ]
+              : []),
+            ...(isJson ? [{ label: t("api.types.title"), icon: Braces, onClick: () => setTyping(true) }] : []),
+            ...(workspaceId ? [{ label: t("chat.askAboutThis"), icon: MessageSquareText, onClick: askChat }] : []),
+            ...(!exampleView
+              ? [{ label: t("api.response.clear"), icon: Eraser, separated: true, onClick: () => setResponse(tabId, null) }]
+              : []),
+          ]}
+        />
+      )}
+      {comparing && (
+        <CompareResponsesModal
+          tabId={tabId}
+          response={response}
+          previous={comparing === "previous" ? previous : null}
+          onClose={() => setComparing(null)}
+        />
+      )}
       {typing && <ResponseTypesModal json={bodyText} requestName={requestName()} onClose={() => setTyping(false)} />}
     </div>
   );
@@ -739,47 +837,99 @@ function countBadge(
   return count > 0 ? { text: String(count), tone: "muted" } : null;
 }
 
-function ErrorView({ response }: { response: ApiResponse }) {
-  const t = useT();
-  return (
-    <div className="min-h-0 flex-1 overflow-auto p-4">
-      <div className="rounded-lg border border-[var(--cf-danger)]/40 bg-[color-mix(in_oklab,var(--cf-danger)_8%,transparent)] p-3">
-        <div className="flex items-center gap-2 text-[13px] font-medium text-[var(--cf-danger)]">
-          <AlertTriangle size={15} />
-          {t("api.response.failed")}
-        </div>
-        <p className="mt-2 break-all font-mono text-[11px] text-[var(--cf-text-muted)]">
-          {response.sent?.method} {response.sent?.url}
-        </p>
-        <p className="mt-2 whitespace-pre-wrap text-[12px] text-[var(--cf-text)]">{response.error}</p>
-      </div>
-    </div>
-  );
-}
-
-function BinaryBody({ response, onSave }: { response: ApiResponse; onSave: () => void }) {
+function BinaryBody({ response, onSave, onOpen }: { response: ApiResponse; onSave: () => void; onOpen: (() => void) | null }) {
   const t = useT();
   // The type is the first thing you want to know about bytes you can't read — "application/pdf"
   // answers "what did I get?" where a byte count alone only answers "how much of it?".
   const mime = mimeOf(headerValue(response.headers, "content-type"));
   return (
-    <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
+    <div className="flex h-full flex-col items-center justify-center gap-3 overflow-auto p-8 text-center">
       <FileWarning size={26} className="text-[var(--cf-text-muted)]" />
-      {mime && <p className="font-mono text-[12px] text-[var(--cf-text-muted)]">{mime}</p>}
-      <p className="text-[13px] text-[var(--cf-text)]">
+      <p className="max-w-full break-all font-mono text-[12px] text-[var(--cf-text)]">{responseFileName(response)}</p>
+      <p className="text-[12px] text-[var(--cf-text-muted)]">
+        {mime && `${mime} · `}
         {t("api.response.binary", { size: formatBytes(response.size_bytes) })}
       </p>
+      <div className="flex flex-wrap justify-center gap-2">
+        <button type="button" onClick={onSave} className={buttonClass({ variant: "secondary", size: "sm" })}>
+          <Download size={13} />
+          {t("api.response.save")}
+        </button>
+        {onOpen && (
+          <button type="button" onClick={onOpen} className={buttonClass({ variant: "secondary", size: "sm" })}>
+            <ExternalLink size={13} />
+            {t("api.response.saveAndOpen")}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** «Esperando respuesta», with the clock running and how long the one before took — the number that
+ *  says whether this wait is normal. */
+function WaitingBar({ since, before }: { since: number; before: number | null }) {
+  const t = useT();
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 100);
+    return () => clearInterval(timer);
+  }, []);
+  return (
+    <div className="flex h-7 shrink-0 items-center gap-2 border-b border-[var(--cf-border)] bg-[var(--cf-accent-soft)] px-3 text-[11.5px] text-[var(--cf-text)]">
+      <Loader2 size={12} className="shrink-0 animate-spin text-[var(--cf-accent)]" />
+      <span className="truncate">{t("api.response.waiting")}</span>
+      <span className="shrink-0 font-mono tabular-nums">{(Math.max(0, now - since) / 1000).toFixed(1)} s</span>
+      {before !== null && (
+        <span className="min-w-0 truncate text-[var(--cf-text-muted)]">{t("api.response.previousTook", { time: formatDuration(before) })}</span>
+      )}
+    </div>
+  );
+}
+
+/** Response below the request or beside it. The icon is what pressing it gives; without room for two
+ *  columns the choice is still kept, and says it is waiting for it. */
+function LayoutToggle({ fits }: { fits: boolean }) {
+  const t = useT();
+  const side = useResponseLayoutStore((s) => s.side);
+  const setSide = useResponseLayoutStore((s) => s.setSide);
+  const label = side ? t("api.response.layoutBelow") : t("api.response.layoutSide");
+  return (
+    <Tooltip label={label} description={fits ? undefined : t("api.response.layoutNoRoom", { n: SIDE_BY_SIDE_MIN })} side="bottom">
+      <button type="button" onClick={() => setSide(!side)} aria-label={label} className={iconButtonClass({ size: "xs" })}>
+        {side ? <Rows2 size={14} /> : <Columns2 size={14} />}
+      </button>
+    </Tooltip>
+  );
+}
+
+/** One of the header's named actions. */
+function HeaderAction({
+  icon: Icon,
+  label,
+  title,
+  onClick,
+  active,
+}: {
+  icon: LucideIcon;
+  /** Left out where it does not fit; the tooltip still says it. */
+  label: string | null;
+  title: string;
+  onClick: () => void;
+  active?: boolean;
+}) {
+  return (
+    <Tooltip label={title} side="bottom">
       <button
         type="button"
-        onClick={onSave}
-        className={buttonClass({ variant: "secondary", size: "sm" })}
+        aria-label={title}
+        onClick={onClick}
+        className={buttonClass({ variant: "ghost", size: "sm", className: active ? "text-[var(--cf-success)]" : "" })}
       >
-        <Download size={13} />
-        {t("api.response.save")}
+        <Icon size={13} />
+        {label}
       </button>
-      {/* `api_save_file` writes a Rust `String`, so the bytes can only leave as Base64 text. */}
-      <p className="max-w-sm text-[11px] text-[var(--cf-text-muted)]">{t("api.response.binaryBase64")}</p>
-    </div>
+    </Tooltip>
   );
 }
 
@@ -1382,21 +1532,6 @@ function languageForContentType(contentType: string): string {
   if (mime.includes("javascript") || mime.includes("ecmascript")) return "javascript";
   if (mime.includes("css")) return "css";
   return "plaintext";
-}
-
-const EXTENSIONS: Record<string, string> = {
-  json: "json",
-  html: "html",
-  xml: "xml",
-  javascript: "js",
-  css: "css",
-  plaintext: "txt",
-};
-
-function defaultFileName(contentType: string, binary: boolean): string {
-  // Base64 is what actually lands on disk for a binary body, and the name should say so.
-  if (binary) return "response.b64";
-  return `response.${EXTENSIONS[languageForContentType(contentType)] ?? "txt"}`;
 }
 
 /** Cheap enough for every render: the first character, then a parse only when it could be JSON. */

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -6,6 +6,7 @@ import {
   Download,
   FileQuestion,
   Gauge,
+  History,
   Loader2,
   Save,
   Send,
@@ -41,7 +42,15 @@ import { RequestSettingsPanel } from "./RequestSettingsPanel";
 import { ResponsePanel } from "./ResponsePanel";
 import { StreamPanel } from "./StreamPanel";
 import { GrpcPanel } from "./GrpcPanel";
+import { PreflightPanel, type Preflight } from "./PreflightPanel";
+import { confirmProtectedWrite } from "./protectedEnv";
+import { saveResponseToFile } from "./saveResponse";
+import { ensureResponseLayoutLoaded, SIDE_BY_SIDE_MIN, useResponseLayoutStore } from "./responseLayoutState";
 import { registerTabActions, type TabActions } from "./tabActions";
+import { resolveEffectiveAuth } from "../../lib/api/auth";
+import { readFailure } from "../../lib/api/connectionError";
+import { unresolvedFor, writes } from "../../lib/api/preflight";
+import { HEADER_NAMES, headerValues } from "../../lib/api/suggestions";
 import { buildImplicitHeaders, resolveRequest, sendResolved } from "../../lib/api/send";
 import type { SandboxScopes } from "../../lib/api/sandbox";
 import { chainScripts, folderChain, runScriptChain, type ChainOwner } from "../../lib/api/scriptChain";
@@ -50,12 +59,12 @@ import { provisionalResponse, streamOf, watchStream } from "../../lib/api/liveSt
 import { askScriptTrust } from "./ScriptTrustModal";
 import { looksLikeCurl, parseCurl } from "../../lib/api/importers";
 import { PROTOCOL_NAMES, switchProtocol } from "../../lib/api/protocol";
-import { apiCancelHttp, apiSaveFile } from "../../lib/tauri/apiCommands";
+import { apiCancelHttp } from "../../lib/tauri/apiCommands";
 import { useApiStore } from "../../state/apiStore";
 import { useApiModalStore } from "../../state/apiModalStore";
 import { DEFAULT_TAB_VIEW, useApiRuntimeStore } from "../../state/apiRuntimeStore";
 import { useLayoutStore } from "../../state/layoutStore";
-import { useT } from "../../state/languageStore";
+import { useLanguageStore, useT } from "../../state/languageStore";
 import { pushErrorToast, useToastStore } from "../../state/toastStore";
 import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import { writeClipboardText } from "../../lib/clipboard";
@@ -91,6 +100,9 @@ import type { TranslationKey } from "../../lib/i18n/translations";
 
 const MIN_RESPONSE_HEIGHT = 140;
 const MAX_RESPONSE_HEIGHT = 900;
+/** Neither column goes under this: the request keeps its tabs, the response its buttons. */
+const MIN_SIDE_WIDTH = 340;
+const MAX_RESPONSE_WIDTH = 1600;
 const IMPLICIT_HEADER_DEBOUNCE_MS = 250;
 /** How much of a body the history snapshot keeps. */
 const HISTORY_BODY_LIMIT = 200_000;
@@ -299,22 +311,6 @@ function forHistory(response: ApiResponse): ApiResponse {
   };
 }
 
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function downloadNameFor(url: string): string {
-  try {
-    const last = new URL(url).pathname.split("/").filter(Boolean).pop();
-    if (last) return last;
-  } catch {
-    // A URL still holding unresolved variables doesn't parse; the generic name is the point.
-  }
-  return "response.txt";
-}
-
 const URL_PLACEHOLDERS: Record<ApiProtocol, TranslationKey> = {
   http: "api.urlPlaceholder",
   graphql: "api.urlPlaceholder",
@@ -350,6 +346,7 @@ function hasOverrides(spec: ApiRequestSpec): boolean {
 
 export function RequestBuilder({ tabId }: { tabId: string }) {
   const t = useT();
+  const locale = useLanguageStore((s) => (s.language === "es" ? "es-ES" : "en-US"));
   const tab = useApiStore((s) => s.openTabs.find((item) => item.id === tabId) ?? null);
   const collections = useApiStore((s) => s.collections);
   const folders = useApiStore((s) => s.folders);
@@ -361,6 +358,22 @@ export function RequestBuilder({ tabId }: { tabId: string }) {
   const defaultResponseHeight = useLayoutStore((s) => s.sizes.apiResponseHeight);
   const tabResponseHeight = useApiRuntimeStore((s) => s.tabView[tabId]?.responseHeight ?? null);
   const responseHeight = tabResponseHeight ?? defaultResponseHeight;
+  const wantsSide = useResponseLayoutStore((s) => s.side);
+  useEffect(() => ensureResponseLayoutLoaded(), []);
+  const responseWidth = useLayoutStore((s) => s.sizes.apiResponseWidth);
+  const setSize = useLayoutStore((s) => s.setSize);
+  const commitSize = useLayoutStore((s) => s.commitSize);
+  // Measured on the pair itself, not on the window: the explorer and the snippet take from it too.
+  const [splitWidth, setSplitWidth] = useState(0);
+  const splitRef = useCallback((node: HTMLDivElement | null) => {
+    if (!node) return;
+    const observer = new ResizeObserver(([entry]) => setSplitWidth(entry.contentRect.width));
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+  const sideFits = splitWidth >= SIDE_BY_SIDE_MIN;
+  const side = wantsSide && sideFits;
+  const shownWidth = Math.max(MIN_SIDE_WIDTH, Math.min(responseWidth, splitWidth - MIN_SIDE_WIDTH));
   const pushToast = useToastStore((s) => s.pushToast);
   const chord = useShortcutChord();
   // The code-snippet panel's switch lives here, beside Save; the panel itself is `ApiView`'s right
@@ -390,6 +403,7 @@ export function RequestBuilder({ tabId }: { tabId: string }) {
   const [savePicker, setSavePicker] = useState<{ collectionId: string; folderId: string } | null>(null);
   const [protocolMenu, setProtocolMenu] = useState(false);
   const [implicitHeaders, setImplicitHeaders] = useState<KeyValue[]>([]);
+  const [preflight, setPreflight] = useState<Preflight | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const actionsRef = useRef<TabActions>({ save: () => {}, send: () => {} });
 
@@ -410,6 +424,7 @@ export function RequestBuilder({ tabId }: { tabId: string }) {
     setSavePicker(null);
     setMenuOpen(false);
     setProtocolMenu(false);
+    setPreflight(null);
   }
 
   const collectionId = tab?.collectionId ?? null;
@@ -569,15 +584,40 @@ export function RequestBuilder({ tabId }: { tabId: string }) {
     });
   };
 
-  const downloadBody = async (response: ApiResponse) => {
-    if (response.body_base64 !== null) {
-      // `apiSaveFile` writes text; dumping the base64 of a PNG into a file named `logo.png` would
-      // be worse than refusing.
-      pushErrorToast(t("api.response.binary", { size: formatBytes(response.size_bytes) }));
+  /** Variables this tab was told to send as they are written, so it is asked once and not every time. */
+  const sendAsWritten = useRef<Record<string, string>>({});
+
+  /**
+   * The send, after what would make it fail or regret it: variables with no value stop it and are
+   * asked for right there, and a protected environment asks before anything that writes.
+   */
+  const requestSend = async (download: boolean, anyway = false) => {
+    const store = useApiStore.getState();
+    const current = store.openTabs.find((item) => item.id === tabId);
+    if (!current || useApiRuntimeStore.getState().sending[tabId]) return;
+    const owner: ChainOwner = {
+      collection: store.collections.find((item) => item.id === current.collectionId) ?? null,
+      folders: folderChain(store.folders, current.folderId),
+      request: { name: current.name, preScript: current.draft.preScript, postScript: "" },
+    };
+    const names = unresolvedFor(
+      current.draft,
+      resolveEffectiveAuth(store.authChainForTab(tabId)),
+      store.variableContext(current.collectionId),
+      chainScripts(owner, "pre").map((script) => script.code),
+    );
+    const asked = names.join("\n");
+    if (anyway) sendAsWritten.current[tabId] = asked;
+    else if (names.length > 0 && sendAsWritten.current[tabId] !== asked) {
+      setPreflight({ tabId, names, download });
       return;
     }
-    const path = await apiSaveFile(downloadNameFor(response.sent.url), response.body_text);
-    if (path) pushToast(t("api.response.savedTo", { path }), "success");
+    setPreflight(null);
+    if (writes(current.draft, current.draft.method)) {
+      const what = current.draft.protocol === "graphql" ? "mutation" : current.draft.method;
+      if (!(await confirmProtectedWrite(`${what} · ${current.name || current.draft.url}`))) return;
+    }
+    await runSend(download);
   };
 
   const runSend = async (download: boolean) => {
@@ -625,7 +665,8 @@ export function RequestBuilder({ tabId }: { tabId: string }) {
       releaseSlot();
       return;
     }
-    runtime.setResponse(tabId, null);
+    // What is on screen stays there, dimmed, until something replaces it.
+    runtime.keepPrevious(tabId);
 
     const before: SandboxScopes = store.variableContext(current.collectionId);
     let scopes = before;
@@ -724,7 +765,7 @@ export function RequestBuilder({ tabId }: { tabId: string }) {
       await persistScopeWrites(before, scopes);
       await persistCookies(http.set_cookies);
       await recordHistory(response, request);
-      if (download) await downloadBody(response);
+      if (download) await saveResponseToFile(response);
     } catch (e) {
       const message = String(e);
       const response = failureResponse(message, request, Date.now() - startedAt, tests, [
@@ -733,7 +774,13 @@ export function RequestBuilder({ tabId }: { tabId: string }) {
       ]);
       // The failure is already the response — the panel shows it in full, with the message in the
       // console — so a toast on top of it would say the same thing twice.
-      useApiRuntimeStore.getState().setResponse(tabId, response);
+      // One the user cancelled is not news: with something already on screen, that stays.
+      const cancelled = readFailure(message, response.sent.url).kind === "cancelled";
+      const settled = useApiRuntimeStore.getState();
+      if (!cancelled || !settled.responses[tabId] || settled.responses[tabId]?.stream?.live) {
+        settled.setResponse(tabId, response);
+        settled.setTabView(tabId, { responseTab: "body" });
+      }
       await recordHistory(response, request);
     } finally {
       releaseSlot();
@@ -758,7 +805,7 @@ export function RequestBuilder({ tabId }: { tabId: string }) {
       // firing one from a keyboard shortcut would be a second source of truth for the socket.
       if (!spec || spec.url.trim() === "") return;
       if (STREAMING_PROTOCOLS.includes(protocol) || protocol === "grpc") return;
-      void runSend(false);
+      void requestSend(false);
     },
   };
   useEffect(
@@ -852,7 +899,23 @@ export function RequestBuilder({ tabId }: { tabId: string }) {
     "x",
   );
 
+  const savedFromHistory = useApiStore((s) => {
+    const id = s.openTabs.find((item) => item.id === tabId)?.fromHistory?.requestId ?? null;
+    return id !== null && s.requests.some((row) => row.id === id) ? id : null;
+  });
+
   if (!tab || !spec) return <div className="h-full" />;
+
+  const historyWhen = (at: string): string => {
+    const when = new Date(at);
+    if (Number.isNaN(when.getTime())) return at;
+    const time = when.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" });
+    const yesterday = new Date();
+    yesterday.setDate(yesterday.getDate() - 1);
+    if (when.toDateString() === new Date().toDateString()) return t("api.history.whenToday", { time });
+    if (when.toDateString() === yesterday.toDateString()) return t("api.history.whenYesterday", { time });
+    return t("api.history.whenDate", { date: when.toLocaleDateString(locale, { day: "numeric", month: "long" }), time });
+  };
 
   const ProtocolIcon = protocolIcon(spec.protocol);
   // `requestId` is the honest test for "saved": a scratch tab has none until `saveTab` files it,
@@ -922,6 +985,33 @@ export function RequestBuilder({ tabId }: { tabId: string }) {
           >
             {t("api.stale.keepMine")}
           </button>
+        </div>
+      )}
+
+      {tab.fromHistory && (
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[var(--cf-border)] bg-[var(--cf-accent-soft)] py-1.5 pl-3.5 pr-3">
+          <History size={14} className="shrink-0 text-[var(--cf-accent)]" />
+          <span className="min-w-0 flex-1 text-[12px] text-[var(--cf-text)]">
+            {t("api.history.from", { when: historyWhen(tab.fromHistory.at) })}
+          </span>
+          {savedFromHistory && (
+            <button
+              type="button"
+              onClick={() => useApiStore.getState().openRequest(savedFromHistory)}
+              className={buttonClass({ variant: "ghost", size: "sm" })}
+            >
+              {t("api.history.openSaved")}
+            </button>
+          )}
+          {tab.preview && (
+            <button
+              type="button"
+              onClick={() => useApiStore.getState().keepTab(tab.id)}
+              className={buttonClass({ variant: "secondary", size: "sm" })}
+            >
+              {t("api.history.keep")}
+            </button>
+          )}
         </div>
       )}
 
@@ -1174,7 +1264,7 @@ export function RequestBuilder({ tabId }: { tabId: string }) {
               // An IME's Enter confirms the composition; it is not a send.
               if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === "Enter" && !isStreaming && !isGrpc && spec.url.trim() !== "") {
-                void runSend(false);
+                void requestSend(false);
               }
             }}
           />
@@ -1209,7 +1299,7 @@ export function RequestBuilder({ tabId }: { tabId: string }) {
                   >
                     <button
                       type="button"
-                      onClick={() => void runSend(false)}
+                      onClick={() => void requestSend(false)}
                       disabled={spec.url.trim() === ""}
                       // `h-auto`: stretch to the 32px row like the caret beside it. The size's own
                       // height lets compact density shrink it to 28px while the caret stays at 32.
@@ -1242,7 +1332,7 @@ export function RequestBuilder({ tabId }: { tabId: string }) {
                     role="menuitem"
                     onClick={() => {
                       setMenuOpen(false);
-                      void runSend(true);
+                      void requestSend(true);
                     }}
                     className={menuItemClass()}
                   >
@@ -1272,6 +1362,15 @@ export function RequestBuilder({ tabId }: { tabId: string }) {
         </div>
       </div>
 
+      {preflight && preflight.tabId === tabId && (
+        <PreflightPanel
+          key={preflight.names.join("\n")}
+          preflight={preflight}
+          onClose={() => setPreflight(null)}
+          onSend={(anyway) => void requestSend(preflight.download, anyway)}
+        />
+      )}
+
       {/* ---------- editor + response ---------- */}
       {isStreaming ? (
         <div className="min-h-0 flex-1">
@@ -1282,11 +1381,13 @@ export function RequestBuilder({ tabId }: { tabId: string }) {
           <GrpcPanel tabId={tabId} />
         </div>
       ) : (
-        <>
+        // One tree for both layouts, only the axis changes: two would remount the editors, and the
+        // undo stacks and scroll positions in them would go with every switch.
+        <div ref={splitRef} className={`flex min-h-0 min-w-0 flex-1 ${side ? "flex-row" : "flex-col"}`}>
           {/* `overflow-hidden` so a squeezed request area clips instead of spilling over the
               response below it — the panels inside are sized by their own content and would
               otherwise keep painting at full height once this box shrinks past them. */}
-          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             {/* The request's sections: underlined tabs, the level below the request tabs above the
                 builder and above the body's own format picker — one kind of control per level, so
                 what depends on what reads off the shapes. A count says how many rows are on; a dot
@@ -1403,6 +1504,8 @@ export function RequestBuilder({ tabId }: { tabId: string }) {
                     onChange={(headers) => update({ headers })}
                     variableContext={variableContext}
                     bulkPlaceholder={t("api.bulkHeadersExample")}
+                    keyOptions={HEADER_NAMES}
+                    valueOptions={headerValues}
                   />
                   {implicitHeaders.length > 0 && (
                     <div className="flex flex-col gap-1.5">
@@ -1454,13 +1557,13 @@ export function RequestBuilder({ tabId }: { tabId: string }) {
           </div>
 
           <ResizeHandle
-            axis="y"
-            value={responseHeight}
-            min={MIN_RESPONSE_HEIGHT}
-            max={MAX_RESPONSE_HEIGHT}
+            axis={side ? "x" : "y"}
+            value={side ? shownWidth : responseHeight}
+            min={side ? MIN_SIDE_WIDTH : MIN_RESPONSE_HEIGHT}
+            max={side ? Math.min(MAX_RESPONSE_WIDTH, splitWidth - MIN_SIDE_WIDTH) : MAX_RESPONSE_HEIGHT}
             invert
-            onChange={(height) => setTabView(tabId, { responseHeight: height })}
-            onCommit={(height) => setTabView(tabId, { responseHeight: height })}
+            onChange={(size) => (side ? setSize("apiResponseWidth", size) : setTabView(tabId, { responseHeight: size }))}
+            onCommit={(size) => (side ? commitSize("apiResponseWidth", size) : setTabView(tabId, { responseHeight: size }))}
           />
           {/* `height` is the size the user dragged the handle to, but it can't be honoured
               unconditionally: the builder's own height changes underneath it whenever something
@@ -1470,12 +1573,12 @@ export function RequestBuilder({ tabId }: { tabId: string }) {
               the request area instead means the response gives way first — and the stored height
               comes back untouched as soon as there's room for it again. */}
           <div
-            style={{ height: responseHeight, maxHeight: "calc(100% - 120px)" }}
-            className="min-h-0 shrink-0"
+            style={side ? { width: shownWidth } : { height: responseHeight, maxHeight: "calc(100% - 36px)" }}
+            className="min-h-0 min-w-0 shrink-0"
           >
-            <ResponsePanel tabId={tabId} />
+            <ResponsePanel tabId={tabId} sideFits={sideFits} />
           </div>
-        </>
+        </div>
       )}
     </div>
   );

@@ -49,3 +49,12 @@ export function runShaping(meta: Record<string, unknown> | null | undefined): Ru
   }
   return out;
 }
+
+/** The backend's answer to a run on a commit already reviewed. A re-review's report opens with the
+ * same 🔁 ("🔁 Re-revisión (iter 3 → 4): …"), so the emoji alone cannot tell the two apart. */
+const UNCHANGED_PREFIX = "🔁 Sin cambios";
+
+/** Whether a finished run's text is an answer about not reviewing, rather than a review. */
+export function isReviewNote(text: string): boolean {
+  return text.startsWith(UNCHANGED_PREFIX) || text.startsWith("⏭");
+}

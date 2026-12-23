@@ -34,12 +34,15 @@ import { DriverMenu, menuAnchor } from "./DriverMenu";
 import { DriversView } from "./DriversView";
 import { ImportConnectionDialog, ShareConnectionDialog } from "./ConnectionShareDialogs";
 import { connectionText } from "../../lib/db/connectionText";
+import { readConnectionFailure, type ConnectFix } from "../../lib/db/connectionFailure";
+import { addressOf, isAddress, parseAddress } from "../../lib/db/connectionUrl";
+import { ConnectionFailure } from "./ConnectionFailure";
 import { writeClipboardText } from "../../lib/clipboard";
 import { UNGROUPED, parseSpec, redactUrl, urlHasPassword, useDbStore } from "../../state/dbStore";
 import { dbHasPassword, dbSchemaCatalog } from "../../lib/tauri/dbCommands";
 import { isUnknownHostKeyError } from "../../lib/hostKey";
 import { useHostKeyStore } from "../../state/hostKeyStore";
-import { confirmAction } from "../../state/confirmStore";
+import { chooseAction, confirmAction } from "../../state/confirmStore";
 import { pushErrorToast, useToastStore } from "../../state/toastStore";
 import { VaultPicker } from "../vault/VaultPicker";
 import { dbFillFrom } from "../../lib/vault/fill";
@@ -113,9 +116,8 @@ import { fieldClass } from "../common/recipes";
  * keychain; typing replaces it; the trash button removes it. That is the only model that doesn't
  * either lie about what is stored or make the user re-type a credential to change a port.
  *
- * **Unsaved edits are guarded on the way *out of a connection*, not on the way out of the dialog.**
- * Cancel and Escape discard, as they always have — that is what the words mean. But clicking another
- * connection in the list is not a discard, so that one asks.
+ * **Unsaved edits are never dropped without asking** — neither on the way to another connection nor
+ * on the way out, whether by Close, Cancel or Escape.
  */
 
 type Mode = "fields" | "url";
@@ -274,6 +276,10 @@ export function ConnectionModal({
     { ok: true; info: DbServerInfo } | { ok: false; error: string } | null
   >(null);
   const [saving, setSaving] = useState(false);
+  /** Said once after an address was taken apart, until the form changes connection. */
+  const [splitNote, setSplitNote] = useState<"db.addressSplit" | "db.addressSplitPassword" | "db.addressAsUrl" | null>(null);
+  /** What is typed over the list, to find one connection among many. */
+  const [search, setSearch] = useState("");
   /** Whether the keyring picker is up. Also passed to the dialog as `busy`, which is what stops
    *  Escape from closing this form out from under it. */
   const [picking, setPicking] = useState(false);
@@ -540,6 +546,7 @@ export function ConnectionModal({
     setPassword("");
     setPasswordTouched(false);
     setOutcome(null);
+    setSplitNote(null);
     setHasStored(false);
     if (id) {
       void dbHasPassword(id)
@@ -555,12 +562,14 @@ export function ConnectionModal({
     load(id, driverForDraft);
   };
 
-  const test = async (): Promise<void> => {
+  /** `change` is a fix being tried: it is in the form too, but not in this render's `config` yet. */
+  const test = async (change: Partial<DbConnectionConfig> = {}): Promise<void> => {
     setTesting(true);
     setOutcome(null);
     try {
       const info = await store.testConnection({
         ...config,
+        ...change,
         id: selected ?? "",
         // The typed password wins; an untouched box means "use what's in the keychain", which the
         // backend resolves from the id.
@@ -579,7 +588,7 @@ export function ConnectionModal({
         setOutcome({ ok: false, error: missing.message });
         if (missing.kind === "missing") {
           // Awaited, so the `finally` below runs after the rerun rather than clearing its spinner.
-          if (await useDriverStore.getState().ask(missing)) await test();
+          if (await useDriverStore.getState().ask(missing)) await test(change);
         } else {
           void useDriverStore.getState().ask(missing);
         }
@@ -593,12 +602,103 @@ export function ConnectionModal({
           .getState()
           .open(
             { host: config.ssh_host.trim(), port: config.ssh_port, user: config.ssh_user.trim() },
-            () => void test(),
+            () => void test(change),
           );
       }
     } finally {
       setTesting(false);
     }
+  };
+
+  /**
+   * An address pasted whole: taken apart into the boxes, with its password in the password box. One
+   * the boxes can't hold — several hosts, a parameter of its own — goes to the URL half, entire.
+   */
+  const takeAddress = (text: string) => {
+    const parts = parseAddress(text, config.kind);
+    if (!parts) {
+      setMode("url");
+      patch({ url: text.trim() });
+      setSplitNote("db.addressAsUrl");
+      return;
+    }
+    if (parts.kind !== config.kind) setDriver(parts.driverId);
+    setMode("fields");
+    patch({ ...parts.patch, url: "" });
+    if (parts.password !== null) {
+      setPassword(parts.password);
+      setPasswordTouched(true);
+    }
+    setSplitNote(parts.password !== null ? "db.addressSplitPassword" : "db.addressSplit");
+  };
+
+  /** Campos ⇄ URL. Each half starts from what the other says, where one can be written as the other. */
+  const switchMode = (next: Mode) => {
+    if (next === mode) return;
+    setSplitNote(null);
+    if (next === "fields" && config.url.trim() && !jdbc && parseAddress(config.url, config.kind)) {
+      takeAddress(config.url);
+      return;
+    }
+    if (next === "url" && !config.url.trim() && !jdbc) {
+      const url = addressOf(config, engine.defaultPort);
+      if (url) patch({ url });
+    }
+    setMode(next);
+    setOutcome(null);
+  };
+
+  /** What a failed test sends you to: the tab it is on, and the box itself. */
+  const goTo = (field: Extract<ConnectFix, { kind: "goto" }>["field"]) => {
+    if (field === "file") {
+      void open({ multiple: false, directory: false }).then((picked) => {
+        if (typeof picked === "string") patch({ database: picked });
+      });
+      return;
+    }
+    setTab(field === "ssh" || field === "ssl" ? "ssh" : "general");
+    requestAnimationFrame(() => {
+      const box = document.querySelector<HTMLInputElement>(`[data-cf-connection-form] [data-cf-field="${field}"]`);
+      box?.focus();
+      box?.select();
+    });
+  };
+
+  const applyFix = (fix: ConnectFix) => {
+    if (fix.kind === "goto") return goTo(fix.field);
+    const change = fix.kind === "port" ? { port: fix.port } : { ssl: fix.ssl };
+    patch(change);
+    void test(change);
+  };
+
+  const failure = useMemo(
+    () =>
+      outcome && !outcome.ok
+        ? readConnectionFailure(outcome.error, {
+            config,
+            defaultPort: engine.defaultPort,
+            urlMode,
+            file: local,
+            hasPassword: passwordInUrl || (passwordTouched ? password !== "" : hasStored),
+            hasSsl: !jdbc && !local,
+          })
+        : null,
+    [outcome],
+  );
+
+  /** Close, Cancel and Escape: none of them drops what was written without a word. */
+  const close = async () => {
+    if (!dirty && !driversDirty) return onClose();
+    const answer = await chooseAction({
+      message: t("db.unsavedConnection"),
+      cancelLabel: t("db.leaveKeep"),
+      choices: [
+        { id: "save", label: t("common.save"), variant: "primary" },
+        { id: "discard", label: t("db.discard"), variant: "danger" },
+      ],
+    });
+    if (answer === "discard") onClose();
+    if (answer === "save") await saveAndClose();
   };
 
   /** Writes the pane to the store. Returns the connection's id, or null when nothing was written. */
@@ -724,6 +824,14 @@ export function ConnectionModal({
 
   const nothingSelected = !row && draftDriver === null;
 
+  const listed = useMemo(() => {
+    const needle = search.trim().toLowerCase();
+    if (!needle) return connections;
+    return connections.filter((entry) =>
+      [entry.name, entry.group_name, parseSpec(entry)?.host ?? ""].some((text) => text.toLowerCase().includes(needle)),
+    );
+  }, [connections, search]);
+
   /** How many connections each driver serves, for the Drivers list. */
   const usage = useMemo(() => {
     const counts: Record<string, number> = {};
@@ -733,6 +841,69 @@ export function ConnectionModal({
     }
     return counts;
   }, [connections]);
+
+  /**
+   * What decides how much harm a statement here can do — which server this is, whether it may write,
+   * and what AI may do with it — together, on the first tab. They were on the second one, where
+   * nobody who had just filled in a production host was going to look.
+   */
+  const guards = (
+    <div className="space-y-4 border-t border-[var(--cf-border)] pt-4">
+      {/* Not `Row`: that is a <label>, and a click on its caption would press the first button of
+          the group. */}
+      <div>
+        <span className="mb-[5px] block text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--cf-text-faint)]">
+          {t("db.environment")}
+        </span>
+        <Segmented
+          size="sm"
+          layoutId="cf-db-environment"
+          value={config.environment || "none"}
+          onChange={(value) => patch({ environment: (value === "none" ? "" : value) as DbEnvironment })}
+          options={[
+            { value: "none", label: t("db.envNone") },
+            ...(["local", "dev", "test", "prod"] as const).map((env) => ({
+              value: env,
+              label: (
+                <span className="flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-full" style={{ background: ENVIRONMENT_COLOR[env] }} />
+                  {t(`db.env.${env}`)}
+                </span>
+              ),
+            })),
+          ]}
+        />
+        <span className="mt-1 block text-[11px] leading-snug text-[var(--cf-text-muted)]">
+          {t("db.environmentHint")}
+        </span>
+      </div>
+      <div>
+        <span className="mb-[5px] block text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--cf-text-faint)]">
+          {t("db.aiAccess")}
+        </span>
+        <Segmented
+          size="sm"
+          layoutId="cf-db-ai-access"
+          value={config.ai_access || "none"}
+          onChange={(value) => patch({ ai_access: (value === "none" ? "" : value) as DbAiAccess })}
+          options={[
+            { value: "none", label: t("db.aiAccess.none") },
+            { value: "read", label: t("db.aiAccess.read") },
+            { value: "write", label: t("db.aiAccess.write") },
+          ]}
+        />
+        <span className="mt-1 block text-[11px] leading-snug text-[var(--cf-text-muted)]">
+          {t(config.ai_access === "write" ? "db.aiAccess.writeHint" : config.ai_access === "read" ? "db.aiAccess.readHint" : "db.aiAccess.noneHint")}
+        </span>
+      </div>
+      <Toggle
+        checked={config.read_only}
+        onChange={(read_only) => patch({ read_only })}
+        label={t("db.readOnly")}
+        hint={t("db.readOnlyHint")}
+      />
+    </div>
+  );
 
   return (
     <ApiModal
@@ -746,7 +917,7 @@ export function ConnectionModal({
       // A dozen fields and a password, none of it drafted anywhere: a click on the backdrop must not
       // be what throws it away. Close, Cancel and Escape stay.
       dismissOnBackdrop={false}
-      onClose={onClose}
+      onClose={() => void close()}
       // Data Sources ⇄ Drivers: two halves of the same dialog, so the header's segmented control, the
       // way the runner switches between its setup and its results. It used to be the first row of the
       // list column, and there it took the column's whole width whatever its shape — first as equal
@@ -774,7 +945,7 @@ export function ConnectionModal({
             </GhostButton>
           )}
           <div className="ml-auto flex items-center gap-2">
-            <GhostButton onClick={onClose}>{t("common.cancel")}</GhostButton>
+            <GhostButton onClick={() => void close()}>{t("common.cancel")}</GhostButton>
             <GhostButton
               onClick={() => void apply()}
               disabled={saving || (!driversDirty && (nothingSelected || !dirty))}
@@ -847,8 +1018,30 @@ export function ConnectionModal({
                     nudge within a folder. */}
               </div>
 
+              {connections.length > 5 && (
+                <div className="shrink-0 px-2 pt-2">
+                  <input
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key !== "Escape" || !search) return;
+                      // The box's own Escape: clearing it, not closing the dialog around it.
+                      e.preventDefault();
+                      e.nativeEvent.stopImmediatePropagation();
+                      setSearch("");
+                    }}
+                    placeholder={t("db.searchConnections")}
+                    aria-label={t("db.searchConnections")}
+                    spellCheck={false}
+                    className={fieldClass({ size: "sm", className: "w-full" })}
+                  />
+                </div>
+              )}
               <div className="min-h-0 flex-1 overflow-auto p-1">
-                {connections.map((entry) => (
+                {listed.length === 0 && search.trim() && (
+                  <p className="px-2 py-3 text-center text-[12px] text-[var(--cf-text-faint)]">{t("db.noMatches")}</p>
+                )}
+                {listed.map((entry) => (
                   <ConnectionRow
                     key={entry.id}
                     glyph={
@@ -891,7 +1084,7 @@ export function ConnectionModal({
             ) : (
               // `min-w-0` for the same reason the panel needs it: the pane holds the pasted URL and the
               // target line, and without it their width becomes the pane's floor.
-              <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+              <div data-cf-connection-form className="flex min-h-0 min-w-0 flex-1 flex-col">
                 {/* Name and driver sit above the tabs: both are true of the connection whichever tab is
                     open, and burying the driver in one of them would hide what the other one means. */}
                 <div className="shrink-0 border-b border-[var(--cf-border)] px-4 py-3">
@@ -956,6 +1149,12 @@ export function ConnectionModal({
                       }}
                     />
                   )}
+                  {tab === "general" && !local && splitNote && (
+                    <p role="status" className="flex items-center gap-1.5 text-[12px] text-[var(--cf-text-muted)]">
+                      <CheckCircle2 size={13} className="shrink-0 text-[var(--cf-success)]" />
+                      {t(splitNote)}
+                    </p>
+                  )}
                   {tab === "general" && engine.file && !jdbc ? (
                     // A file is its own address: no URL, no host, no credentials — the one question is
                     // which file.
@@ -977,20 +1176,17 @@ export function ConnectionModal({
                             question it answers. It fills whichever half is on screen: the two are
                             alternatives where the URL silently wins, so writing both would leave the
                             visible fields not being the ones used. */}
-                        <div className="flex items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
                           {/* A driver with no URL template has nothing for the fields to build. */}
                           {jdbc && !jdbc.template ? (
                             <span className="text-[11px] text-[var(--cf-text-muted)]">{t("db.drivers.urlOnly")}</span>
                           ) : (
                             <ModeSwitch
                               mode={mode}
-                              onChange={(next) => {
-                                setMode(next);
-                                setOutcome(null);
-                              }}
+                              onChange={switchMode}
                             />
                           )}
-                          <span className="flex items-center gap-1">
+                          <span className="flex flex-wrap items-center gap-1">
                             {/* The plain-text sibling of «Compartir»: where the database is, to paste
                                 in a chat. Never the password — see `lib/db/connectionText`. */}
                             <GhostButton onClick={() => void copyDetails()} title={t("db.copyDetails.title")}>
@@ -1040,8 +1236,16 @@ export function ConnectionModal({
                             <div className="grid grid-cols-[1fr_104px] gap-2">
                               <Row label={t("db.host")}>
                                 <input
+                                  data-cf-field="host"
                                   value={config.host}
                                   onChange={(e) => patch({ host: e.target.value })}
+                                  onPaste={(e) => {
+                                    // A whole address, dropped in the first box that looks right.
+                                    const text = e.clipboardData.getData("text");
+                                    if (!isAddress(text)) return;
+                                    e.preventDefault();
+                                    takeAddress(text);
+                                  }}
                                   spellCheck={false}
                                   autoComplete="off"
                                   className={INPUT}
@@ -1049,6 +1253,7 @@ export function ConnectionModal({
                               </Row>
                               <Row label={t("db.port")}>
                                 <NumberInput
+                                  field="port"
                                   value={config.port}
                                   onChange={(port) => patch({ port })}
                                   placeholder={String(engine.defaultPort)}
@@ -1059,6 +1264,7 @@ export function ConnectionModal({
                             <div className="grid grid-cols-2 gap-2">
                               <Row label={engine.databaseLabel}>
                                 <input
+                                  data-cf-field="database"
                                   value={config.database}
                                   onChange={(e) => patch({ database: e.target.value })}
                                   placeholder={engine.databaseLabel}
@@ -1185,6 +1391,7 @@ export function ConnectionModal({
                         <div className="relative flex items-center">
                           <input
                             type="password"
+                            data-cf-field="password"
                             value={password}
                             onChange={(e) => {
                               setPassword(e.target.value);
@@ -1215,59 +1422,6 @@ export function ConnectionModal({
                   ) : tab === "options" ? (
                     <>
                       <Toggle
-                        checked={config.read_only}
-                        onChange={(read_only) => patch({ read_only })}
-                        label={t("db.readOnly")}
-                        hint={t("db.readOnlyHint")}
-                      />
-                      {/* Not `Row`: that is a <label>, and a click on its caption would press the
-                          first button of the group. */}
-                      <div>
-                        <span className="mb-[5px] block text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--cf-text-faint)]">
-                          {t("db.environment")}
-                        </span>
-                        <Segmented
-                          size="sm"
-                          layoutId="cf-db-environment"
-                          value={config.environment || "none"}
-                          onChange={(value) => patch({ environment: (value === "none" ? "" : value) as DbEnvironment })}
-                          options={[
-                            { value: "none", label: t("db.envNone") },
-                            ...(["local", "dev", "test", "prod"] as const).map((env) => ({
-                              value: env,
-                              label: (
-                                <span className="flex items-center gap-1.5">
-                                  <span className="h-2 w-2 rounded-full" style={{ background: ENVIRONMENT_COLOR[env] }} />
-                                  {t(`db.env.${env}`)}
-                                </span>
-                              ),
-                            })),
-                          ]}
-                        />
-                        <span className="mt-1 block text-[11px] leading-snug text-[var(--cf-text-muted)]">
-                          {t("db.environmentHint")}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="mb-[5px] block text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--cf-text-faint)]">
-                          {t("db.aiAccess")}
-                        </span>
-                        <Segmented
-                          size="sm"
-                          layoutId="cf-db-ai-access"
-                          value={config.ai_access || "none"}
-                          onChange={(value) => patch({ ai_access: (value === "none" ? "" : value) as DbAiAccess })}
-                          options={[
-                            { value: "none", label: t("db.aiAccess.none") },
-                            { value: "read", label: t("db.aiAccess.read") },
-                            { value: "write", label: t("db.aiAccess.write") },
-                          ]}
-                        />
-                        <span className="mt-1 block text-[11px] leading-snug text-[var(--cf-text-muted)]">
-                          {t(config.ai_access === "write" ? "db.aiAccess.writeHint" : config.ai_access === "read" ? "db.aiAccess.readHint" : "db.aiAccess.noneHint")}
-                        </span>
-                      </div>
-                      <Toggle
                         checked={config.show_all_databases}
                         onChange={(show_all_databases) => patch({ show_all_databases })}
                         label={t("db.showAllDatabases")}
@@ -1277,9 +1431,10 @@ export function ConnectionModal({
                       <div className="grid grid-cols-3 gap-2">
                         <Row label={t("db.timeout")}>
                           <NumberInput
-                            value={config.connect_timeout_ms}
-                            onChange={(connect_timeout_ms) => patch({ connect_timeout_ms })}
-                            placeholder="15000"
+                            // Kept in milliseconds, asked in seconds like the two beside it.
+                            value={config.connect_timeout_ms > 0 ? Math.max(1, Math.round(config.connect_timeout_ms / 1000)) : 0}
+                            onChange={(seconds) => patch({ connect_timeout_ms: seconds * 1000 })}
+                            placeholder="15"
                           />
                         </Row>
                         <Row label={t("db.keepAlive")}>
@@ -1332,6 +1487,7 @@ export function ConnectionModal({
                           <div className="grid grid-cols-[1fr_104px] gap-2">
                             <Row label={t("db.sshHost")}>
                               <input
+                                data-cf-field="ssh"
                                 value={config.ssh_host}
                                 onChange={(e) => patch({ ssh_host: e.target.value })}
                                 placeholder="bastion.example.com"
@@ -1435,6 +1591,7 @@ export function ConnectionModal({
                       driver={driverDef}
                     />
                   )}
+                  {tab === "general" && guards}
                 </div>
 
                 {/* Pinned under the tabs rather than inside one: what a connect will address, and how
@@ -1448,38 +1605,23 @@ export function ConnectionModal({
                     <span className="min-w-0 truncate font-mono text-[var(--cf-text)]">{target}</span>
                   </p>
 
-                  {outcome && (
-                    <div
-                      className={`max-h-32 overflow-auto rounded-lg border p-2.5 text-[12px] ${
-                        outcome.ok
-                          ? "border-[var(--cf-success)]/40 bg-[var(--cf-success)]/[0.07]"
-                          : "border-[var(--cf-danger)]/40 bg-[var(--cf-danger)]/[0.07]"
-                      }`}
-                    >
+                  {outcome?.ok && (
+                    <div className="max-h-32 overflow-auto rounded-lg border border-[var(--cf-success)]/40 bg-[var(--cf-success)]/[0.07] p-2.5 text-[12px]">
                       <p className="flex items-start gap-1.5">
-                        {outcome.ok ? (
-                          <CheckCircle2 size={13} className="mt-[2px] shrink-0 text-[var(--cf-success)]" />
-                        ) : (
-                          <XCircle size={13} className="mt-[2px] shrink-0 text-[var(--cf-danger)]" />
-                        )}
+                        <CheckCircle2 size={13} className="mt-[2px] shrink-0 text-[var(--cf-success)]" />
                         <span className="min-w-0 break-words leading-snug text-[var(--cf-text)]">
-                          {outcome.ok
-                            ? [outcome.info.version, outcome.info.database, outcome.info.user]
-                                .filter(Boolean)
-                                .join(" · ")
-                            : outcome.error}
+                          {[outcome.info.version, outcome.info.database, outcome.info.user].filter(Boolean).join(" · ")}
                         </span>
                       </p>
-                      {outcome.ok &&
-                        outcome.info.notes.map((note) => (
-                          <p
-                            key={note}
-                            className="mt-1.5 pl-5 text-[11px] leading-snug text-[var(--cf-text-muted)]"
-                          >
-                            {note}
-                          </p>
-                        ))}
+                      {outcome.info.notes.map((note) => (
+                        <p key={note} className="mt-1.5 pl-5 text-[11px] leading-snug text-[var(--cf-text-muted)]">
+                          {note}
+                        </p>
+                      ))}
                     </div>
+                  )}
+                  {outcome && !outcome.ok && failure && (
+                    <ConnectionFailure failure={failure} message={outcome.error} busy={testing} onFix={applyFix} />
                   )}
                 </div>
               </div>
@@ -2212,15 +2354,19 @@ function NumberInput({
   value,
   onChange,
   placeholder,
+  field,
 }: {
   value: number;
   onChange: (value: number) => void;
   placeholder?: string;
+  /** What a failed test calls this box when it sends the user to it. */
+  field?: string;
 }) {
   return (
     <input
       type="text"
       inputMode="numeric"
+      data-cf-field={field}
       value={value === 0 ? "" : String(value)}
       onChange={(e) => onChange(Number(e.target.value.replace(/[^\d]/g, "")) || 0)}
       placeholder={placeholder}

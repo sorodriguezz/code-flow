@@ -34,7 +34,7 @@ const FOLDER_COLUMNS: &str =
 const REQUEST_COLUMNS: &str =
     "id, collection_id, folder_id, name, protocol, method, url, spec, sort_order, created_at, updated_at";
 const ENVIRONMENT_COLUMNS: &str =
-    "id, workspace_id, name, variables, is_global, sort_order, created_at, updated_at";
+    "id, workspace_id, name, variables, is_global, sort_order, created_at, updated_at, protected";
 const COOKIE_COLUMNS: &str =
     "id, workspace_id, domain, path, name, value, secure, http_only, expires, updated_at";
 
@@ -98,6 +98,7 @@ fn map_environment(row: &rusqlite::Row) -> rusqlite::Result<ApiEnvironment> {
         sort_order: row.get(5)?,
         created_at: row.get(6)?,
         updated_at: row.get(7)?,
+        protected: Some(row.get(8)?),
     })
 }
 
@@ -1155,8 +1156,8 @@ pub fn list_environments(conn: &Connection, workspace_id: &str) -> rusqlite::Res
 fn insert_environment(conn: &Connection, e: &ApiEnvironment) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT INTO api_environments
-            (id, workspace_id, name, variables, is_global, sort_order, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            (id, workspace_id, name, variables, is_global, sort_order, created_at, updated_at, protected)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, COALESCE(?9, 0))",
         params![
             e.id,
             e.workspace_id,
@@ -1165,7 +1166,8 @@ fn insert_environment(conn: &Connection, e: &ApiEnvironment) -> rusqlite::Result
             e.is_global,
             e.sort_order,
             e.created_at,
-            e.updated_at
+            e.updated_at,
+            e.protected
         ],
     )?;
     Ok(())
@@ -1189,6 +1191,7 @@ pub fn create_environment(conn: &Connection, workspace_id: &str, name: &str) -> 
         sort_order: next_environment_order(conn, workspace_id)?,
         created_at: now(),
         updated_at: now(),
+        protected: Some(false),
     };
     insert_environment(conn, &environment)?;
     Ok(environment)
@@ -1198,8 +1201,9 @@ pub fn create_environment(conn: &Connection, workspace_id: &str, name: &str) -> 
 /// database's business, not something a client round trip gets to reassign.
 pub fn update_environment(conn: &Connection, e: &ApiEnvironment) -> rusqlite::Result<()> {
     conn.execute(
-        "UPDATE api_environments SET name = ?2, variables = ?3, updated_at = ?4 WHERE id = ?1",
-        params![e.id, e.name, e.variables, now()],
+        "UPDATE api_environments SET name = ?2, variables = ?3, updated_at = ?4, protected = COALESCE(?5, protected)
+          WHERE id = ?1",
+        params![e.id, e.name, e.variables, now(), e.protected],
     )?;
     Ok(())
 }

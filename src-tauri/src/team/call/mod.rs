@@ -108,6 +108,8 @@ pub struct SeatView {
     pub own_model: String,
     /// The account it runs as, by the name the user gave it; empty is the provider's own login.
     pub account: String,
+    /// The face chosen for it, `<head>/<body>`; empty is «Automático».
+    pub face: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -161,6 +163,8 @@ pub(crate) struct Seat {
     pub talk_model: String,
     /// See [`SeatView::account`].
     pub account: String,
+    /// See [`SeatView::face`].
+    pub face: String,
     pub lead: bool,
     pub state: &'static str,
     pub note: String,
@@ -236,6 +240,7 @@ impl Call {
                     model: seat.talk_model.clone(),
                     own_model: seat.member.model.clone(),
                     account: seat.account.clone(),
+                    face: seat.face.clone(),
                 })
                 .collect(),
             mic: self.mic,

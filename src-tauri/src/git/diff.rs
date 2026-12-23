@@ -470,6 +470,94 @@ pub fn changed_files_between(path: &str, from: &str, to: &str) -> Result<Vec<Str
         .collect())
 }
 
+/// What a branch gained between two commits — see [`changes_since`].
+#[derive(Debug, Clone, Serialize)]
+pub struct ChangesSince {
+    /// Newest first, at most [`CHANGES_SINCE_COMMITS`]; `total_commits` counts them all.
+    pub commits: Vec<CommitSince>,
+    pub total_commits: usize,
+    pub files: Vec<String>,
+    /// `from` is no longer in the branch's history (a rebase, an amend, a force push), so commits
+    /// that were already read come back under new ids.
+    pub rewritten: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CommitSince {
+    pub short_id: String,
+    pub summary: String,
+    pub author: String,
+    /// Seconds since epoch, UTC.
+    pub timestamp: i64,
+}
+
+const CHANGES_SINCE_COMMITS: usize = 50;
+
+/// Whether this clone already has the commit `sha`.
+pub fn has_commit(path: &str, sha: &str) -> bool {
+    let Ok(repo) = open(path) else { return false };
+    commit_by_sha(&repo, sha).is_some()
+}
+
+/// A commit by its id, whole or abbreviated (Bitbucket names a pull request's head by its first
+/// twelve characters) — and by nothing else, so a branch name never passes for one.
+fn commit_by_sha(repo: &git2::Repository, sha: &str) -> Option<git2::Oid> {
+    if sha.len() < 7 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let commit = repo.revparse_single(sha).ok()?.peel_to_commit().ok()?;
+    Some(commit.id())
+}
+
+/// The commits and files `to` has that `from` did not, leaving out what came from `base` (merging the
+/// target branch into a pull request brings its commits along, and they are nobody's change to it).
+pub fn changes_since(path: &str, from: &str, to: &str, base: &str) -> Result<ChangesSince, String> {
+    let repo = open(path)?;
+    let message = |e: git2::Error| e.message().to_string();
+    let to_oid = commit_by_sha(&repo, to).ok_or_else(|| format!("The commit {to} is not in this clone."))?;
+    // Gone from this clone after a force push and a `git gc`: then everything in the PR is new.
+    let from_oid = commit_by_sha(&repo, from);
+    let base_oid = resolve_branch_commit(&repo, base).ok().map(|c| c.id());
+
+    let mut walk = repo.revwalk().map_err(message)?;
+    walk.set_sorting(git2::Sort::TOPOLOGICAL | git2::Sort::TIME).map_err(message)?;
+    walk.push(to_oid).map_err(message)?;
+    for oid in [from_oid, base_oid].into_iter().flatten() {
+        walk.hide(oid).map_err(message)?;
+    }
+    let mut commits = Vec::new();
+    let mut total_commits = 0;
+    for oid in walk {
+        let oid = oid.map_err(message)?;
+        total_commits += 1;
+        if commits.len() < CHANGES_SINCE_COMMITS {
+            let commit = repo.find_commit(oid).map_err(message)?;
+            commits.push(CommitSince {
+                short_id: oid.to_string()[..8].to_string(),
+                summary: String::from_utf8_lossy(commit.summary_bytes().unwrap_or_default()).into_owned(),
+                author: String::from_utf8_lossy(commit.author().name_bytes()).into_owned(),
+                timestamp: commit.time().seconds(),
+            });
+        }
+    }
+
+    // Only the files the pull request itself changes: those are the ones a review reads.
+    let in_pr = changed_files_between(path, base, to);
+    let files = match (from_oid, in_pr) {
+        (Some(_), Ok(in_pr)) => {
+            let in_pr: std::collections::HashSet<String> = in_pr.into_iter().collect();
+            changed_files_between(path, from, to)?.into_iter().filter(|f| in_pr.contains(f)).collect()
+        }
+        (Some(_), Err(_)) => changed_files_between(path, from, to)?,
+        (None, in_pr) => in_pr?,
+    };
+    let rewritten = match from_oid {
+        Some(from) => from != to_oid && !repo.graph_descendant_of(to_oid, from).map_err(message)?,
+        None => true,
+    };
+    Ok(ChangesSince { commits, total_commits, files, rewritten })
+}
+
 /// One file's full content as of `refname` — the new side of a reviewed change, read straight out
 /// of the object database.
 ///
@@ -960,6 +1048,54 @@ mod tests {
             repo.commit(Some("HEAD"), &sig, &sig, "initial", &tree, &[]).unwrap();
         }
         (dir, repo)
+    }
+
+    /// What a re-review would read: the PR's own new commits and files, not the ones a merge of the
+    /// target branch brought along — and a rewritten history is said, not mistaken for new work.
+    #[test]
+    fn changes_since_a_reviewed_commit() {
+        let (dir, repo) = fixture();
+        let path = dir.to_str().unwrap();
+        let sig = Signature::now("Ana", "ana@example.com").unwrap();
+        let root = repo.head().unwrap().peel_to_commit().unwrap();
+        let commit = |msg: &str, file: &str, parents: &[&git2::Commit]| {
+            let blob = repo.blob(msg.as_bytes()).unwrap();
+            let mut tree = git2::build::TreeUpdateBuilder::new();
+            tree.upsert(file, blob, git2::FileMode::Blob);
+            let mut base = parents[0].tree().unwrap();
+            for other in &parents[1..] {
+                base = repo.find_tree(repo.merge_trees(&root.tree().unwrap(), &base, &other.tree().unwrap(), None).unwrap().write_tree_to(&repo).unwrap()).unwrap();
+            }
+            let tree = repo.find_tree(tree.create_updated(&repo, &base).unwrap()).unwrap();
+            repo.find_commit(repo.commit(None, &sig, &sig, msg, &tree, parents).unwrap()).unwrap()
+        };
+        let reviewed = commit("feature", "a.txt", &[&root]);
+        let fix = commit("fix", "b.txt", &[&reviewed]);
+        let upstream = commit("someone else's", "main.txt", &[&root]);
+        repo.branch("target", &upstream, false).unwrap();
+        let merged = commit("merge target", "a.txt", &[&fix, &upstream]);
+        let sha = |c: &git2::Commit| c.id().to_string();
+
+        let since = changes_since(path, &sha(&reviewed), &sha(&merged), "target").unwrap();
+        assert_eq!(since.commits.iter().map(|c| c.summary.as_str()).collect::<Vec<_>>(), ["merge target", "fix"]);
+        assert_eq!((since.total_commits, since.commits[0].author.as_str()), (2, "Ana"));
+        assert_eq!(since.files, ["a.txt", "b.txt"]);
+        assert!(!since.rewritten);
+
+        let amended = commit("feature, amended", "a.txt", &[&root]);
+        let since = changes_since(path, &sha(&reviewed), &sha(&amended), "target").unwrap();
+        assert!(since.rewritten);
+        assert_eq!((since.total_commits, since.files.as_slice()), (1, &["a.txt".to_string()][..]));
+
+        // The reviewed commit is no longer in the clone: the whole pull request is new.
+        let gone = "1234567890123456789012345678901234567890";
+        assert!(has_commit(path, &sha(&merged)) && !has_commit(path, gone) && !has_commit(path, "target"));
+        assert!(has_commit(path, &sha(&merged)[..12]));
+        let since = changes_since(path, gone, &sha(&fix), "target").unwrap();
+        assert!(since.rewritten);
+        assert_eq!((since.total_commits, since.files.len()), (2, 2));
+
+        fs::remove_dir_all(&dir).ok();
     }
 
     /// `-w` sees no change in a file that only moved its whitespace, and the plain diff still does.

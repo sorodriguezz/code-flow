@@ -134,7 +134,7 @@ describe("open", () => {
     const key = panel.useAiPanelStore.getState().open({ kind: "pr", projectId: "p-1", pr: pr(7), finding: "F-003" });
     const view = panel.useAiPanelStore.getState().view[key];
     expect(view.segment).toBe("findings");
-    expect(view.expanded?.["F-003"]).toBe(true);
+    expect(view.detailOpen).toBe(true);
   });
 
   it("opens the panel when it focuses, and leaves it alone when it does not", async () => {

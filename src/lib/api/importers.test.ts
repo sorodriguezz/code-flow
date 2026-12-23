@@ -415,7 +415,8 @@ describe("Bruno .bru files", () => {
       ["token", true, true],
     ]);
 
-    expect(result.warnings.some((w) => w.includes("Assertions"))).toBe(true);
+    // Bruno's own assertions are rows here too.
+    expect(all.get("Create order")?.assertions?.map((a) => [a.source, a.property, a.operator, a.expected])).toEqual([["status", "", "eq", "201"]]);
     expect(result.warnings.some((w) => w.includes("bru, req, res"))).toBe(true);
   });
 

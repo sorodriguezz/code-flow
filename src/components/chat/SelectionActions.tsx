@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { MessageSquarePlus, Quote } from "lucide-react";
+import { ListChecks, MessageSquarePlus, Quote } from "lucide-react";
 import { useT } from "../../state/languageStore";
 import { scrollMoves } from "../../lib/scrollMoves";
 import { buttonClass } from "../common/Button";
@@ -55,7 +55,10 @@ export function SelectionActions({
   onQuoteNewChat,
   newChatLabel,
   onTransform,
+  onDecision,
 }: {
+  /** «Guardar como decisión»: keeps the passage among what was decided in this chat. */
+  onDecision?: (passage: string) => void;
   /** Quotes the passage with an instruction about it — explain, improve, shorten — left in the composer to send. */
   onTransform?: (kind: "explain" | "improve" | "shorten", passage: string) => void;
   /** The element a selection has to be inside to count. Anything outside — the sidebar, the
@@ -236,6 +239,12 @@ export function SelectionActions({
         <MessageSquarePlus size={11} className="shrink-0 text-[var(--cf-text-muted)]" />
         {newChatLabel ?? t("chat.quoteNewChat")}
       </button>
+      {onDecision && (
+        <button type="button" onClick={(event) => act(event, onDecision)} className={buttonClass({ variant: "ghost", size: "sm" })}>
+          <ListChecks size={11} className="shrink-0 text-[var(--cf-text-muted)]" />
+          {t("iterate.decisions.fromSelection")}
+        </button>
+      )}
       {onTransform &&
         (["explain", "improve", "shorten"] as const).map((kind) => (
           <button key={kind} type="button" onClick={(event) => act(event, (passage) => onTransform(kind, passage))} className={buttonClass({ variant: "ghost", size: "sm" })}>

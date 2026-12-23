@@ -157,7 +157,7 @@ function WorkList() {
           {rows.length === 0 && <Empty icon={ListTree} title={l("Nada por aquí", "Nothing here")} hint={l("Lo que lances desde el tablero o con «Dale una tarea» aparece aquí también.", "Whatever you launch from the board or with «Hand out a task» shows up here too.")} />}
         </div>
       </div>
-      <aside className="hidden w-[290px] shrink-0 flex-col gap-3 overflow-auto border-l border-[var(--cf-border)] bg-[color-mix(in_oklab,var(--cf-sunken)_45%,var(--cf-surface))] p-3 lg:flex">
+      <aside className="hidden w-[290px] shrink-0 flex-col gap-3 overflow-auto border-l border-[var(--cf-border)] bg-[color-mix(in_oklab,var(--cf-sunken)_45%,var(--cf-surface))] p-3 fit-lg:flex">
         <div className="flex flex-col gap-1.5">
           <Label>{l("Crear", "Create")}</Label>
           <Btn icon={Workflow} title={l("Arma una secuencia de pasos con agentes", "Build a sequence of steps run by agents")} onClick={() => crew.open({ kind: "chainEditor", templateId: null })}>{l("Nuevo flujo fijo", "New fixed flow")}</Btn>

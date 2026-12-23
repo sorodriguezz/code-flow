@@ -10,6 +10,7 @@ import {
   Eye,
   EyeOff,
   ExternalLink,
+  Filter,
   Maximize2,
   Pin,
   PinOff,
@@ -187,6 +188,12 @@ export interface ResultGridProps {
    * the sort.
    */
   onSort?: (column: string, additive: boolean) => void;
+  /** Filter entries for one column: behind the arrow in its header, and first in its menu. */
+  filterMenu?: (column: string) => MenuItem[];
+  /** Columns with a filter on, whose arrow stays lit. */
+  filteredColumns?: readonly string[];
+  /** A column to scroll to and mark, once per `nonce` — a search that found it. */
+  focusColumn?: { name: string; nonce: number } | null;
   /** The sort keys in order, so a column can show both its direction and its place in the sort. */
   sort?: { column: string; descending: boolean }[];
   /** Marks primary-key columns, which the header shows and the editor relies on. */
@@ -267,6 +274,9 @@ export function ResultGrid({
   onSelectRange,
   onSelectAllRows,
   onSort,
+  filterMenu,
+  filteredColumns,
+  focusColumn = null,
   sort,
   primaryKeys,
   foreignKeys,
@@ -493,6 +503,13 @@ export function ResultGrid({
   }, [columns, restColumns, offsets, columnsWidth, scrollLeft, viewportWidth, pinnedWidth, editing]);
   const windowColumns = restColumns.slice(firstColumn, lastColumn);
 
+  // A column asked for by name (the explorer's search) comes into view once its rows are here.
+  const revealRef = useRef<((row: number, columnIndex: number) => void) | null>(null);
+  const focusIndex = focusColumn ? names.indexOf(focusColumn.name) : -1;
+  useEffect(() => {
+    if (focusIndex >= 0) revealRef.current?.(0, focusIndex);
+  }, [focusColumn?.nonce, focusIndex]);
+
   if (columns.length === 0) {
     return (
       <p className="flex h-full items-center justify-center text-[12px] text-[var(--cf-text-muted)]">
@@ -538,6 +555,7 @@ export function ResultGrid({
       if (left < visibleLeft || right > visibleRight) element.scrollLeft = Math.max(0, left - 40);
     }
   };
+  revealRef.current = reveal;
   const step = (direction: 1 | -1) => {
     if (!find || matches.length === 0) return;
     const at = find.at + direction;
@@ -551,8 +569,10 @@ export function ResultGrid({
     const name = columns[columnIndex].name;
     const isPinned = layout.pinned.includes(name);
     const hiddenCount = layout.hidden.filter((entry) => names.includes(entry)).length;
+    const filters = filterMenu?.(name) ?? [];
     return [
-      { label: t("db.grid.hideColumn"), icon: EyeOff, onClick: () => applyLayout(toggleHidden(layout, name)) },
+      ...filters,
+      { label: t("db.grid.hideColumn"), icon: EyeOff, separated: filters.length > 0, onClick: () => applyLayout(toggleHidden(layout, name)) },
       {
         label: isPinned ? t("db.grid.unpinColumn") : t("db.grid.pinColumn"),
         icon: isPinned ? PinOff : Pin,
@@ -596,7 +616,9 @@ export function ResultGrid({
               <div
                 key={`${column.name}-${columnIndex}`}
                 style={{ width: widthOf(column.name) }}
-                className="relative flex shrink-0 flex-col justify-center border-r border-[var(--cf-border)]"
+                className={`group/head relative flex shrink-0 flex-col justify-center border-r border-[var(--cf-border)] ${
+                  focusColumn?.name === column.name ? "bg-[var(--cf-accent-soft)] shadow-[inset_0_-2px_0_var(--cf-accent)]" : ""
+                }`}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   setHeaderMenu({ x: e.clientX, y: e.clientY, items: headerMenuFor(columnIndex) });
@@ -664,6 +686,22 @@ export function ResultGrid({
                           </span>
                         )}
                       </span>
+                    )}
+                    {filterMenu && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          setHeaderMenu({ x: rect.left, y: rect.bottom + 6, items: filterMenu(column.name) });
+                        }}
+                        title={t("db.filterBy", { column: column.name })}
+                        aria-label={t("db.filterBy", { column: column.name })}
+                        className={`pointer-events-auto flex h-4 w-4 shrink-0 items-center justify-center rounded-[3px] hover:bg-[var(--cf-hover)] hover:text-[var(--cf-accent)] focus-visible:opacity-100 group-hover/head:opacity-100 ${
+                          filteredColumns?.includes(column.name) ? "text-[var(--cf-accent)]" : "text-[var(--cf-text-muted)] opacity-50"
+                        }`}
+                      >
+                        {filteredColumns?.includes(column.name) ? <Filter size={10} /> : <ChevronDown size={11} />}
+                      </button>
                     )}
                   </span>
                   {/* The type under the name: it is what decides whether a value will be accepted,
@@ -771,6 +809,7 @@ export function ResultGrid({
                                   openModal({
                                     kind: "cell",
                                     column: column.name,
+                                    type: column.type_name,
                                     value,
                                     editable,
                                     onSave: editable

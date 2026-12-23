@@ -15,6 +15,7 @@ import {
 } from "../lib/tauri/dictationCommands";
 import { startRecording, type Recording } from "../lib/dictation/recorder";
 import { aiFieldOf, insertDictation, type DictationField } from "../lib/dictation/insert";
+import { writeClipboardText } from "../lib/clipboard";
 import { watchSettings } from "../lib/settingsSync";
 import { useLanguageStore, translate } from "./languageStore";
 import { pushErrorToast, useToastStore } from "./toastStore";
@@ -107,7 +108,8 @@ let session = 0;
 let subscribed = false;
 
 function onEscape(event: KeyboardEvent) {
-  if (event.key === "Escape") {
+  // With the microphone menu open, Escape closes the menu — not the recording under it.
+  if (event.key === "Escape" && !document.querySelector('[role="menu"]')) {
     event.preventDefault();
     event.stopPropagation();
     useDictationStore.getState().cancel();
@@ -227,8 +229,22 @@ export const useDictationStore = create<DictationStore>((set, get) => ({
   },
 
   setDevice: async (next) => {
+    const previous = get().device;
     set({ device: next });
     await setSetting(KEY_DEVICE, next).catch((error) => pushErrorToast(String(error)));
+    // Chosen while recording: this recording goes on with it.
+    const current = recording;
+    if (!current || get().phase !== "recording" || next === previous) return;
+    try {
+      await current.switchTo(next);
+      if (recording === current) set({ levels: [] });
+    } catch (error) {
+      // Finished or discarded meanwhile: there was nothing left to switch.
+      if (recording !== current) return;
+      set({ device: previous });
+      await setSetting(KEY_DEVICE, previous).catch(() => {});
+      reportMicError(error);
+    }
   },
 
   start: async (field, inline) => {
@@ -282,6 +298,12 @@ export const useDictationStore = create<DictationStore>((set, get) => ({
       if (!text.trim()) {
         useToastStore.getState().pushToast(translate("dictation.noSpeech"), "info");
         target.focus();
+        return;
+      }
+      if (!target.isConnected) {
+        // Its panel was closed while it listened: what was said is not lost with it.
+        await writeClipboardText(text.trim());
+        useToastStore.getState().pushToast(translate("dictation.fieldGone"), "info");
         return;
       }
       insertDictation(target, text.trim(), selection);

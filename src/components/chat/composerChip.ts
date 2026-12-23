@@ -21,4 +21,4 @@ export function composerTrigger(active: boolean, compact = true, warning = false
  * at once. Each chip used to drop its word at its own width, so a row that was a little narrow
  * wrapped onto two lines with some chips worded and some not. Needs an `@container` row.
  */
-export const COMPOSER_CHIP_LABEL = "hidden @[46rem]:inline";
+export const COMPOSER_CHIP_LABEL = "hidden @[50rem]:inline";

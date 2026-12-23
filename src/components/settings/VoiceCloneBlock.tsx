@@ -6,6 +6,7 @@ import { Segmented } from "../common/Segmented";
 import { Tooltip } from "../common/Tooltip";
 import { chipClass, fieldClass } from "../common/recipes";
 import { DictationWave } from "../dictation/DictationControls";
+import { MicPicker } from "../notes/meetings/MicPicker";
 import { Bar, formatBytes } from "./localModelRow";
 import {
   CLONE_MAX_SECONDS,
@@ -291,6 +292,8 @@ function CloneRecorder({ engines, onDone }: { engines: CloneEngine[]; onDone: ()
           {recording ? <Square size={11} fill="currentColor" /> : <Mic size={12} />}
           {t(recording ? "voiceClone.stop" : seconds ? "voiceClone.again" : "voiceClone.record")}
         </Button>
+        {/* The reference is only as good as the microphone: chosen here, where it is recorded. */}
+        {!recording && <MicPicker />}
         {recording && (
           <>
             <div className="flex h-5 w-[140px] items-center">

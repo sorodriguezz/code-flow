@@ -14,7 +14,7 @@ const { acceptCallLine, acceptCallState, callOngoing, useTeamCallStore } = await
 const { useToastStore } = await import("./toastStore");
 
 const seat = (memberId: string, state: CallSeat["state"] = "listening"): CallSeat => ({
-  memberId, agentId: `agent-${memberId}`, name: memberId.toUpperCase(), role: "", icon: "", color: "", lead: memberId === "lead", state, note: "", hand: 0, voice: { id: "", pitch: 1, rate: 1 }, voiceLabel: "", provider: "claude", model: "haiku", ownModel: "opus", account: "",
+  memberId, agentId: `agent-${memberId}`, name: memberId.toUpperCase(), role: "", icon: "", color: "", lead: memberId === "lead", state, note: "", hand: 0, voice: { id: "", pitch: 1, rate: 1 }, voiceLabel: "", provider: "claude", model: "haiku", ownModel: "opus", account: "", face: "",
 });
 const call = (patch: Partial<CallState> = {}): CallState => ({
   id: "call", chatId: "chat", teamId: "team", teamName: "Equipo Agenda", workspaceId: "ws", lang: "es", phase: "live", startedAtMs: 0, seats: [seat("lead"), seat("dba")],

@@ -26,6 +26,8 @@ import { useLanguageOverrideStore } from "./state/languageOverrideStore";
 import { useIconRulesStore } from "./state/iconRulesStore";
 import { useLanguageStore, useT } from "./state/languageStore";
 import { useLayoutStore } from "./state/layoutStore";
+import { FitArea } from "./components/common/FitArea";
+import { CENTER_MIN } from "./lib/panelFit";
 import { usePreferencesStore } from "./state/preferencesStore";
 import { useRepoStore } from "./state/repoStore";
 import { useTerminalStore } from "./state/terminalStore";
@@ -405,7 +407,9 @@ function AppWindow({ refId }: { refId: string }) {
 
   return (
     <ErrorBoundary resetKey={refId}>
-      <Suspense fallback={<ViewSkeleton />}>{entry.render()}</Suspense>
+      <FitArea center={CENTER_MIN[entry.view]}>
+        <Suspense fallback={<ViewSkeleton />}>{entry.render()}</Suspense>
+      </FitArea>
       {refId === "notes" && (
         <Suspense fallback={null}>
           <MeetingSetupHost />
@@ -570,9 +574,11 @@ function RepoTabs({ tab }: { tab: MainView }) {
     <>
       {REPO_TABS.filter(({ id }) => visited.has(id)).map(({ id, render }) => (
         <div key={id} className={tab === id ? "h-full cf-panel-in" : "hidden"}>
-          <ErrorBoundary resetKey={id}>
-            <Suspense fallback={<ViewSkeleton />}>{render()}</Suspense>
-          </ErrorBoundary>
+          <FitArea center={CENTER_MIN[id]}>
+            <ErrorBoundary resetKey={id}>
+              <Suspense fallback={<ViewSkeleton />}>{render()}</Suspense>
+            </ErrorBoundary>
+          </FitArea>
         </div>
       ))}
     </>
@@ -671,7 +677,9 @@ function FileWindow({ refId }: { refId: string }) {
     <div className="cf-sheet min-h-0 flex-1 overflow-hidden">
       <ErrorBoundary resetKey={refId}>
         <Suspense fallback={<ViewSkeleton />}>
-          <EditorView island={{ path: target.path }} />
+          <FitArea center={CENTER_MIN.editor}>
+            <EditorView island={{ path: target.path }} />
+          </FitArea>
         </Suspense>
       </ErrorBoundary>
     </div>

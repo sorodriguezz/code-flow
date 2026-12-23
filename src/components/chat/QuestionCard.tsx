@@ -4,6 +4,7 @@ import { buttonClass } from "../common/Button";
 import { answerMessage, answersIn, type ChatQuestion } from "../../lib/chatQuestions";
 import { collectQuestionAnswers, countQuestionAnswers, createQuestionAnswers, QUESTION_ANSWER_ACTION, questionAnswersReducer } from "../../lib/questionAnswers";
 import { useT } from "../../state/languageStore";
+import { useChatIterationContext } from "./iterate/context";
 
 const NO_QUESTIONS = 0;
 const SINGLE_QUESTION = 1;
@@ -68,6 +69,7 @@ export function QuestionCard(props: QuestionCardProps) {
 
 function QuestionAnswers({ questions, onAnswer }: { questions: ChatQuestion[]; onAnswer: (text: string) => void }) {
   const t = useT();
+  const chat = useChatIterationContext();
   const id = useId();
   const [drafts, dispatch] = useReducer(questionAnswersReducer, questions, createQuestionAnswers);
   const answers = collectQuestionAnswers(drafts);
@@ -82,6 +84,7 @@ function QuestionAnswers({ questions, onAnswer }: { questions: ChatQuestion[]; o
 
   const send = (chosen: string[][] = answers) => {
     if (countQuestionAnswers(chosen) !== questions.length) return;
+    chat?.answered(questions, chosen);
     onAnswer(answerMessage(questions, chosen));
   };
 

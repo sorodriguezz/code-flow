@@ -10,7 +10,7 @@ import {
 import { notify } from "../../state/notificationStore";
 import { isMainWindow } from "../windowIdentity";
 import type { ApiCollection, ApiFolder, ApiRequestRow } from "../../types/api";
-import { useUiStore } from "../../state/uiStore";
+import { useUiStore, viewShown } from "../../state/uiStore";
 
 /**
  * Keeping shared collections in step with everyone else's copy.
@@ -270,7 +270,7 @@ function tick() {
   // One interval drives both cadences: a second timer that had to be torn down and rebuilt on every
   // visibility change is two things to keep in step instead of one number to compare against.
   sinceLastProbe += PROBE_MS;
-  const watched = document.visibilityState === "visible" && useUiStore.getState().activeView === "api";
+  const watched = document.visibilityState === "visible" && viewShown(useUiStore.getState(), "api");
   const wanted = watched ? PROBE_MS : HIDDEN_PROBE_MS;
   if (sinceLastProbe < wanted) return;
   sinceLastProbe = 0;

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { useLayoutEffect, useRef, type CSSProperties, type ReactNode } from "react";
 import { ScrollLedger } from "../../lib/useScrollMemory";
 
 /**
@@ -16,11 +16,16 @@ export function KeepScroll({
   active,
   scope,
   className,
+  style,
+  onEnter,
   children,
 }: {
   active: boolean;
   scope: string;
   className?: string;
+  style?: CSSProperties;
+  /** Pressed, typed in or reached with Tab — the user is working in it now. */
+  onEnter?: () => void;
   children: ReactNode;
 }) {
   const root = useRef<HTMLDivElement>(null);
@@ -41,6 +46,12 @@ export function KeepScroll({
     <div
       ref={root}
       className={className}
+      style={style}
+      onPointerDownCapture={onEnter}
+      onKeyDownCapture={onEnter}
+      // Only a focus that Tab brought: views also focus their own fields when they open, and that is
+      // not the user going there.
+      onKeyUpCapture={onEnter && ((event) => event.key === "Tab" && onEnter())}
       onScrollCapture={(event) => {
         const target = event.target;
         if (!(target instanceof HTMLElement) || !root.current) return;

@@ -82,18 +82,22 @@ export function usePrChecks(target: PrTarget, prId: number, prKey: string, visib
   const request = useRef(0);
   const lastLoad = useRef(0);
 
-  const reload = useCallback(() => {
+  /** Reads them again and hands the answer back — `null` when the host could not be read. */
+  const reload = useCallback((): Promise<PrChecksData | null> => {
     const token = ++request.current;
     lastLoad.current = Date.now();
     setLoading(true);
     return loadChecks(target, prId)
       .then((next) => {
-        if (request.current !== token) return;
-        setData(next);
-        setError(null);
+        if (request.current === token) {
+          setData(next);
+          setError(null);
+        }
+        return next;
       })
       .catch((e: unknown) => {
         if (request.current === token) setError(String(e));
+        return null;
       })
       .finally(() => {
         if (request.current === token) setLoading(false);

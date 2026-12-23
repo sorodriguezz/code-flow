@@ -9,7 +9,7 @@ import { renderMarkdown } from "../../lib/markdown";
  * surrounding panel (a keystroke in the chat composer, a toast, a language switch) re-parsed and
  * re-sanitised the whole document and handed React a brand-new HTML string, forcing a full
  * `innerHTML` replacement. This is the same `useMemo(..., [source])` shape `MarkdownPreview` and
- * `FindingCard` already use, extracted so the remaining sites stop re-inventing it.
+ * `FindingDetail` already use, extracted so the remaining sites stop re-inventing it.
  *
  * The output is deliberately identical to what the call sites rendered before: the same
  * `renderMarkdown` (so the same `marked` options and the same DOMPurify config), the same

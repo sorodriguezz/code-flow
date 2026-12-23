@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Editor, { type OnMount } from "@monaco-editor/react";
 import type { editor as MonacoEditorNS } from "monaco-editor";
 import {
@@ -7,6 +7,7 @@ import {
   ArrowUp,
   Braces,
   Check,
+  Columns2,
   CornerDownLeft,
   Database,
   Download,
@@ -18,7 +19,10 @@ import {
   Loader2,
   MessageSquareText,
   MoreHorizontal,
+  Pin,
+  PinOff,
   Play,
+  Rows2,
   Rows3,
   Save,
   Square,
@@ -36,10 +40,14 @@ import { formatLanguage, formatSql } from "../../lib/db/sqlFormat";
 import { rowDriverId } from "../../lib/db/drivers";
 import { firstStatement, statementAt, type ConsoleLanguage } from "../../lib/db/statements";
 import { errorLocation, locateStatement } from "../../lib/db/errorLocation";
+import { readQueryError } from "../../lib/db/queryErrors";
+import { quoteIdent } from "../../lib/db/valueFilter";
+import { fileBase, isPlainRead, statementSource } from "../../lib/db/resultNames";
+import { clampSideWidth, MIN_SIDE, resultsBeside } from "../../lib/db/resultsLayout";
 import { fillParams, findParams } from "../../lib/db/queryParams";
 import { installSnippetCompletions } from "../../lib/db/snippetCompletion";
 import { escapeSnippetBody } from "../../lib/db/snippets";
-import { ensureDbPrefsLoaded, useDbPrefsStore } from "../../state/dbPrefsStore";
+import { ensureDbPrefsLoaded, useDbPrefsStore, type DbResultsLayout } from "../../state/dbPrefsStore";
 import { EnvironmentChip, useConnectionEnvironment } from "./EnvironmentChip";
 import { PlanView } from "./PlanView";
 import type { PlanEngine } from "../../lib/db/planTree";
@@ -52,6 +60,7 @@ import { recordModel } from "../../lib/db/engineModel";
 import { DocumentList } from "./DocumentList";
 import { DocumentsView } from "./DocumentsView";
 import { ResultGrid } from "./ResultGrid";
+import { QueryError, type ErrorPlace } from "./QueryError";
 import { cellMenuItems } from "./cellMenu";
 import { ScopePicker } from "./ScopePicker";
 import { ToolbarButton, formatCount, formatDuration } from "./dbChrome";
@@ -81,7 +90,7 @@ import { ChatModelPicker } from "../ai/ChatModelPicker";
 import { Markdown } from "../common/Markdown";
 import { apiSaveFile } from "../../lib/tauri/apiCommands";
 import { EXPORT_EXTENSIONS, formatResult, type ExportFormat } from "../../lib/db/resultExport";
-import { type DbKind, type DbNodeRef } from "../../types/database";
+import { engineInfo, type DbKind, type DbNodeRef, type DbStatementResult } from "../../types/database";
 import { buttonClass } from "../common/Button";
 import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import { useShortcutChord } from "../../lib/useShortcutHint";
@@ -157,6 +166,7 @@ export function SqlConsolePanel({ tab }: { tab: DbConsoleTab }) {
   const monacoTheme = useThemeStore((s) => s.monacoTheme);
   const height = useLayoutStore((s) => s.sizes.dbResultHeight);
   const aiWidth = useLayoutStore((s) => s.sizes.dbAiWidth);
+  const resultWidth = useLayoutStore((s) => s.sizes.dbResultWidth);
   const setSize = useLayoutStore((s) => s.setSize);
   const commitSize = useLayoutStore((s) => s.commitSize);
   const connection = useDbStore((s) => s.connections.find((c) => c.id === tab.connectionId));
@@ -226,9 +236,7 @@ export function SqlConsolePanel({ tab }: { tab: DbConsoleTab }) {
    * offers, and it means the same on both buttons — so the difference between them is only what
    * happens when nothing is highlighted:
    *
-   * - `"one"` (Run, ⌘↵) runs the **first** statement in the buffer. A console is a script you build
-   *   up and re-run the top of; a Run button that fired every statement in it meant the safe,
-   *   obvious key was the one that ran the whole file.
+   * - `"one"` (Run, ⌘↵) runs the statement at the caret, or the first one, per `runMode`.
    * - `"all"` (⇧⌘↵) runs the buffer end to end, in order. That is the deliberate act, so it is the
    *   one on the button you have to go and find.
    *
@@ -236,7 +244,28 @@ export function SqlConsolePanel({ tab }: { tab: DbConsoleTab }) {
    * answers `null` there rather than pretending the first blank line is a statement.
    */
   const runMode = useDbPrefsStore((s) => s.runMode);
+  const runHint = t(runMode === "first" ? "db.runHintFirst" : "db.runHint");
   useEffect(() => ensureDbPrefsLoaded(), []);
+
+  /**
+   * Whether the results sit beside the editor. Measured on the column the two share — never the
+   * window: the app can be small on a big screen, and the assistant or the explorer can be what
+   * took the room. Pinned beside, it still stacks where the two would leave neither readable.
+   */
+  const resultsLayout = useDbPrefsStore((s) => s.resultsLayout);
+  const columnRef = useRef<HTMLDivElement>(null);
+  const [columnWidth, setColumnWidth] = useState(0);
+  useLayoutEffect(() => {
+    const element = columnRef.current;
+    if (!element) return;
+    const measure = () => setColumnWidth(element.clientWidth);
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    measure();
+    return () => observer.disconnect();
+  }, []);
+  const beside = resultsBeside(resultsLayout, columnWidth);
+  const sideWidth = clampSideWidth(resultWidth, columnWidth);
   const openModal = useDbModalStore((s) => s.openDbModal);
 
   /**
@@ -605,6 +634,56 @@ export function SqlConsolePanel({ tab }: { tab: DbConsoleTab }) {
   }, [tab.result, tab.id]);
 
   /**
+   * Where a failed statement is in the editor, and what can be done there. `null` when the text has
+   * changed so much that it is no longer in it.
+   */
+  const placeOf = (entry: DbStatementResult): ErrorPlace | null => {
+    const model = editorRef.current?.getModel();
+    if (!model || !model.uri.path.includes(tab.id) || !entry.error) return null;
+    const at = locateStatement(model.getValue(), entry.statement, runOrigins.get(tab.id) ?? 0);
+    if (at < 0) return null;
+    const reading = readQueryError(entry.statement, entry.error);
+    const offset = reading?.offset ?? null;
+    const position =
+      offset !== null
+        ? model.getPositionAt(at + offset)
+        : { lineNumber: model.getPositionAt(at).lineNumber + (reading?.line ?? 1) - 1, column: 1 };
+    const goTo = () => {
+      const editor = editorRef.current;
+      if (!editor) return;
+      editor.setPosition(position);
+      editor.revealLineInCenterIfOutsideViewport(position.lineNumber);
+      editor.focus();
+    };
+    const word = reading?.word ?? null;
+    const replaceAndRun =
+      word === null || offset === null
+        ? null
+        : (name: string) => {
+            const editor = editorRef.current;
+            const live = editor?.getModel();
+            const kind = connection?.kind;
+            if (!editor || !live || !kind) return;
+            // The word may be written in quotes already; then only what is inside them changes.
+            const quoted = /["'`[]/.test(entry.statement[offset - 1] ?? "");
+            const text = quoted || /^[a-z_][a-z0-9_]*$/.test(name) || (engineInfo(kind).databaseIsSchema && /^\w+$/.test(name)) ? name : quoteIdent(name, kind);
+            const from = live.getPositionAt(at + offset);
+            const to = live.getPositionAt(at + offset + word.length);
+            editor.pushUndoStop();
+            editor.executeEdits("cf-db-fix-name", [
+              {
+                range: { startLineNumber: from.lineNumber, startColumn: from.column, endLineNumber: to.lineNumber, endColumn: to.column },
+                text,
+                forceMoveMarkers: true,
+              },
+            ]);
+            editor.pushUndoStop();
+            void useDbStore.getState().runConsole(tab.id, entry.statement.slice(0, offset) + text + entry.statement.slice(offset + word.length));
+          };
+    return { line: position.lineNumber, goTo, replaceAndRun };
+  };
+
+  /**
    * The keyboard's way into the assistant, through the shortcut registry rather than a chord bound
    * here — so it is rebindable and shows up in the shortcuts list like every other action.
    *
@@ -724,7 +803,7 @@ export function SqlConsolePanel({ tab }: { tab: DbConsoleTab }) {
           ) : (
             <button
               onClick={() => run("one")}
-              title={withChord(t("db.runHint"), chord("db.run"))}
+              title={withChord(runHint, chord("db.run"))}
               className={buttonClass({ variant: "primary" })}
             >
               <Play size={11} />
@@ -806,7 +885,14 @@ export function SqlConsolePanel({ tab }: { tab: DbConsoleTab }) {
                     },
                   ]
                 : []),
-              { label: t("db.snippets"), icon: FolderCode, separated: !isSql, onClick: () => openModal({ kind: "snippets" }) },
+              {
+                label: t("db.resultsLayout"),
+                icon: beside ? Columns2 : Rows2,
+                separated: true,
+                onClick: () => {},
+                children: resultsLayoutItems(t, resultsLayout),
+              },
+              { label: t("db.snippets"), icon: FolderCode, separated: true, onClick: () => openModal({ kind: "snippets" }) },
               { label: t("db.saveAsSnippet"), icon: Save, onClick: saveAsSnippet },
               {
                 label: t("db.sessions"),
@@ -827,11 +913,15 @@ export function SqlConsolePanel({ tab }: { tab: DbConsoleTab }) {
           was, and the conversation runs down its own edge. It is also the shape a chat wants —
           turns stack vertically, and a 340px-tall bar can hold about one. */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        <div data-shortcut-scope="db.console" className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <div
+          ref={columnRef}
+          data-shortcut-scope="db.console"
+          className={`flex min-w-0 flex-1 overflow-hidden ${beside ? "flex-row" : "flex-col"}`}
+        >
           {/* Editor */}
           <div
             ref={editorBoxRef}
-            className="relative min-h-0 flex-1"
+            className="relative min-h-0 min-w-0 flex-1"
             // Highlight only — the drop is handled from `window` above, because these handlers sit on
             // top of Monaco's own DOM and are not guaranteed to see a release inside it. `pointerenter`
             // covers the drag arriving from the tree; `pointermove` is the belt to its braces, for one
@@ -871,18 +961,19 @@ export function SqlConsolePanel({ tab }: { tab: DbConsoleTab }) {
           </div>
 
           <ResizeHandle
-            axis="y"
-            value={height}
-            min={140}
-            max={900}
+            key={beside ? "x" : "y"}
+            axis={beside ? "x" : "y"}
+            value={beside ? sideWidth : height}
+            min={beside ? MIN_SIDE : 140}
+            max={beside ? Math.max(MIN_SIDE, columnWidth - MIN_SIDE) : 900}
             invert
-            onChange={(value) => setSize("dbResultHeight", value)}
-            onCommit={(value) => commitSize("dbResultHeight", value)}
+            onChange={(value) => setSize(beside ? "dbResultWidth" : "dbResultHeight", value)}
+            onCommit={(value) => commitSize(beside ? "dbResultWidth" : "dbResultHeight", value)}
           />
 
           {/* No `border-t`: the handle above is the seam, and a border here doubled it. */}
-          <div style={{ height }} className="flex shrink-0 flex-col overflow-hidden">
-            <ConsoleResults tab={tab} />
+          <div style={beside ? { width: sideWidth } : { height }} className="flex min-w-0 shrink-0 flex-col overflow-hidden">
+            <ConsoleResults tab={tab} runHint={runHint} beside={beside} placeOf={placeOf} />
           </div>
         </div>
 
@@ -1250,7 +1341,56 @@ function ConsoleAiPanel({
 // Results
 // ---------------------------------------------------------------------------
 
-function ConsoleResults({ tab }: { tab: DbConsoleTab }) {
+/** Where the results go, as a menu: the choice in force carries the tick. */
+function resultsLayoutItems(t: ReturnType<typeof useT>, current: DbResultsLayout): MenuItem[] {
+  return (["auto", "below", "side"] as const).map((layout) => ({
+    label: t(`db.resultsLayout.${layout}`),
+    icon: layout === current ? Check : undefined,
+    onClick: () => useDbPrefsStore.getState().setResultsLayout(layout),
+  }));
+}
+
+/** How long the statement in flight has been running, ticking on its own. */
+function Elapsed({ since }: { since: number | null | undefined }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 100);
+    return () => window.clearInterval(timer);
+  }, []);
+  if (!since) return null;
+  const seconds = Math.max(0, now - since) / 1000;
+  const minutes = Math.floor(seconds / 60);
+  return <span className="tabular-nums">{minutes > 0 ? `${minutes} min ${Math.floor(seconds % 60)} s` : `${seconds.toFixed(1)} s`}</span>;
+}
+
+/** Rows written inside a transaction that waits for a yes. */
+function HeldBanner({ tab, rows }: { tab: DbConsoleTab; rows: number }) {
+  const t = useT();
+  const store = useDbStore.getState();
+  return (
+    <div role="status" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[var(--cf-border)] bg-[color-mix(in_oklab,var(--cf-warning)_9%,transparent)] px-3 py-1.5 text-[12.5px] text-[var(--cf-text)]">
+      <span className="min-w-0 flex-1">{t(rows === 1 ? "db.heldOne" : "db.held", { n: formatCount(rows) })}</span>
+      <button type="button" disabled={tab.running} onClick={() => void store.endTransaction(tab.id, "rollback")} className={buttonClass({ variant: "secondary", size: "sm" })}>
+        {t("db.heldUndo")}
+      </button>
+      <button type="button" disabled={tab.running} onClick={() => void store.endTransaction(tab.id, "commit")} className={buttonClass({ variant: "primary", size: "sm" })}>
+        {t("db.heldConfirm")}
+      </button>
+    </div>
+  );
+}
+
+function ConsoleResults({
+  tab,
+  runHint,
+  beside,
+  placeOf,
+}: {
+  tab: DbConsoleTab;
+  runHint: string;
+  beside: boolean;
+  placeOf: (entry: DbStatementResult) => ErrorPlace | null;
+}) {
   const t = useT();
   const chord = useShortcutChord();
   const store = useDbStore.getState();
@@ -1263,6 +1403,7 @@ function ConsoleResults({ tab }: { tab: DbConsoleTab }) {
   /** What this engine calls the things it just returned — "50 filas" under a page of documents was
    *  the console describing a Mongo result in SQL's noun. */
   const counts = recordModel(kind).counts;
+  const transaction = useDbStore((s) => s.transactions[transactionKey(tab)] ?? "none");
   /**
    * The one floating menu this panel has room for, wherever it was opened from.
    *
@@ -1294,7 +1435,7 @@ function ConsoleResults({ tab }: { tab: DbConsoleTab }) {
     setSelected(new Set());
     anchor.current = null;
     setChart(false);
-  }, [tab.result, tab.activeResult]);
+  }, [tab.result, tab.activeResult, tab.activePin]);
 
   /** The selection before a ⌘-drag began, which the drag adds its range to. */
   const kept = useRef<Set<number>>(new Set());
@@ -1340,7 +1481,8 @@ function ConsoleResults({ tab }: { tab: DbConsoleTab }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const shown = () => {
     const live = tab.result;
-    return live ? (live.results[tab.activeResult] ?? live.results[0] ?? null) : null;
+    const pin = (tab.pinned ?? []).find((entry) => entry.id === tab.activePin);
+    return pin?.entry ?? (live ? (live.results[tab.activeResult] ?? live.results[0] ?? null) : null);
   };
   useShortcutHandlers(
     {
@@ -1361,11 +1503,15 @@ function ConsoleResults({ tab }: { tab: DbConsoleTab }) {
     { root: rootRef },
   );
 
-  if (tab.running) {
+  const pins = tab.pinned ?? [];
+  const pin = pins.find((entry) => entry.id === tab.activePin) ?? null;
+  const result = tab.result;
+  if (tab.running && !result && !pin) {
     return (
       <div className="flex h-full items-center justify-center gap-2 text-[12px] text-[var(--cf-text-muted)]">
         <Loader2 size={13} className="animate-spin" />
         {t("db.running")}
+        <Elapsed since={tab.startedAt} />
       </div>
     );
   }
@@ -1374,20 +1520,20 @@ function ConsoleResults({ tab }: { tab: DbConsoleTab }) {
     return <PlanView text={tab.plan} engine={planEngine(kind)} analyzed={tab.planAnalyzed ?? false} />;
   }
 
-  const result = tab.result;
-  if (!result) {
+  if (!result && !pin) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-1 text-center">
         <Table2 size={18} className="text-[var(--cf-text-muted)]" />
         <p className="text-[12px] text-[var(--cf-text-muted)]">{t("db.noResultYet")}</p>
-        <p className="text-[11px] text-[var(--cf-text-muted)]">{withChord(t("db.runHint"), chord("db.run"))}</p>
+        <p className="text-[11px] text-[var(--cf-text-muted)]">{withChord(runHint, chord("db.run"))}</p>
       </div>
     );
   }
 
-  const failedCount = result.results.filter((entry) => entry.error !== null).length;
+  const results = result?.results ?? [];
+  const failedCount = results.filter((entry) => entry.error !== null).length;
 
-  const active = result.results[tab.activeResult] ?? result.results[0];
+  const active = pin?.entry ?? results[tab.activeResult] ?? results[0];
   if (!active) {
     return (
       <p className="flex h-full items-center justify-center text-[12px] text-[var(--cf-text-muted)]">
@@ -1395,6 +1541,19 @@ function ConsoleResults({ tab }: { tab: DbConsoleTab }) {
       </p>
     );
   }
+
+  /** What this result is called: its table, for the tabs, the exports and the record view. */
+  const nameOf = (entry: DbStatementResult) => statementSource(entry.statement) ?? t("db.queryName");
+  const sizeOf = (entry: DbStatementResult) =>
+    entry.error
+      ? t("db.failed")
+      : entry.rows_affected !== null
+        ? t(counts.affected, { n: formatCount(entry.rows_affected) })
+        : t(counts.n, { n: formatCount(entry.rows.length) });
+  const fileName = fileBase(statementSource(active.statement), t("db.queryName"));
+  const isPinned = pin !== null || pins.some((entry) => entry.entry === active);
+  const change = pin ? null : (tab.change ?? null);
+  const canFetchMore = !pin && active.truncated && isPlainRead(active.statement, engineInfo(kind).consoleLanguage);
 
   const chosen = [...selected].sort((a, b) => a - b);
   /** The result the export and the record view act on: the selection when there is one. */
@@ -1429,8 +1588,8 @@ function ConsoleResults({ tab }: { tab: DbConsoleTab }) {
     label: t("db.exportAs", { format: format.toUpperCase() }),
     icon: Download,
     onClick: async () => {
-      const contents = formatResult(scoped, format, "table");
-      const saved = await apiSaveFile(`result.${EXPORT_EXTENSIONS[format]}`, contents).catch(
+      const contents = formatResult(scoped, format, statementSource(active.statement) ?? "table");
+      const saved = await apiSaveFile(`${fileName}.${EXPORT_EXTENSIONS[format]}`, contents).catch(
         () => null,
       );
       if (saved) {
@@ -1438,7 +1597,7 @@ function ConsoleResults({ tab }: { tab: DbConsoleTab }) {
       }
     },
   }));
-  exportItems.push(xlsxItem(scoped, "result"));
+  exportItems.push(xlsxItem(scoped, fileName));
   exportItems.unshift(
     {
       label: t("db.copyAsCsv"),
@@ -1446,7 +1605,7 @@ function ConsoleResults({ tab }: { tab: DbConsoleTab }) {
       onClick: () => void navigator.clipboard.writeText(formatResult(scoped, "csv")),
       separated: false,
     },
-    ...copyFormats(scoped, "table"),
+    ...copyFormats(scoped, statementSource(active.statement) ?? "table"),
   );
   if (exportItems[5]) exportItems[5] = { ...exportItems[5], separated: true };
   // The whole result, not the rows the limit let through: the statement runs again on this
@@ -1468,7 +1627,7 @@ function ConsoleResults({ tab }: { tab: DbConsoleTab }) {
     if (indexes.length === 0) return;
     openModal({
       kind: "records",
-      title: t("db.queryResult"),
+      title: statementSource(active.statement) ?? t("db.queryResult"),
       engine: kind,
       // No keys: a console result is whatever the statement projected, and an arbitrary query has
       // no one table to resolve a primary key or a reference against. What is still markable is
@@ -1480,43 +1639,71 @@ function ConsoleResults({ tab }: { tab: DbConsoleTab }) {
 
   return (
     <div ref={rootRef} className="flex h-full min-h-0 flex-col">
-      {/* Result tabs — one per statement in the batch. */}
-      {result.results.length > 1 && (
+      {tab.running && (
+        <div role="status" className="flex shrink-0 items-center gap-2 border-b border-[var(--cf-border)] bg-[var(--cf-accent-soft)] px-2 py-1 text-[12px] text-[var(--cf-text)]">
+          <Loader2 size={12} className="shrink-0 animate-spin text-[var(--cf-accent)]" />
+          <span className="min-w-0 flex-1 truncate">
+            {t("db.running")} · <Elapsed since={tab.startedAt} /> · {t("db.runningKept")}
+          </span>
+          <button type="button" onClick={() => void store.cancelRun(tab.id)} className={buttonClass({ variant: "ghost", size: "sm" })}>
+            {t("db.cancel")}
+          </button>
+        </div>
+      )}
+      {tab.heldRows != null && transaction !== "none" && <HeldBanner tab={tab} rows={tab.heldRows} />}
+
+      <div
+        aria-busy={tab.running}
+        className={`flex min-h-0 flex-1 flex-col transition-opacity duration-150 ${tab.running ? "opacity-50" : ""}`}
+      >
+      {/* Result tabs — the pinned ones first, then one per statement of the last run. Named after
+          the table each reads: «3» said nothing about what was behind it. */}
+      {(results.length > 1 || pins.length > 0) && (
         <div className="flex shrink-0 gap-0.5 overflow-x-auto border-b border-[var(--cf-border)] px-1.5 py-1">
-          {result.results.map((entry, index) => (
-            <button
-              key={index}
-              onClick={() =>
-                store.updateConsole(tab.id, { activeResult: index })
-              }
-              title={entry.statement}
-              className={`flex h-[22px] shrink-0 items-center gap-1 rounded-md px-2 text-[12px] font-medium tabular-nums ${
-                index === tab.activeResult
-                  ? "bg-[var(--cf-accent-soft)] text-[var(--cf-accent)]"
-                  : "text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)]"
-              } ${entry.error ? "text-[var(--cf-danger)]" : ""}`}
-            >
-              {entry.error && <AlertTriangle size={12} aria-hidden />}
-              {index + 1}
-            </button>
+          {pins.map((entry) => (
+            <ResultTab
+              key={entry.id}
+              active={entry === pin}
+              pinned
+              title={entry.entry.statement}
+              label={`${nameOf(entry.entry)} · ${sizeOf(entry.entry)}`}
+              onClick={() => store.updateConsole(tab.id, { activePin: entry.id })}
+            />
           ))}
+          {results.map((entry, index) =>
+            pins.some((held) => held.entry === entry) ? null : (
+              <ResultTab
+                key={index}
+                active={!pin && index === tab.activeResult}
+                failed={entry.error !== null}
+                title={entry.statement}
+                label={`${nameOf(entry)} · ${sizeOf(entry)}`}
+                onClick={() => store.updateConsole(tab.id, { activeResult: index, activePin: null })}
+              />
+            ),
+          )}
         </div>
       )}
 
       {/* Status line */}
-      <div className="flex shrink-0 items-center gap-2 border-b border-[var(--cf-border)] px-2 py-1 text-[11px] text-[var(--cf-text-muted)]">
+      <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 whitespace-nowrap border-b border-[var(--cf-border)] px-2 py-1 text-[11px] text-[var(--cf-text-muted)]">
+        {results.length <= 1 && pins.length === 0 && !active.error && statementSource(active.statement) && (
+          <span className="max-w-[180px] truncate font-medium text-[var(--cf-text)]" title={active.statement}>
+            {nameOf(active)}
+          </span>
+        )}
         <span className="tabular-nums">{formatDuration(active.duration_ms)}</span>
         {/* How the batch as a whole went, next to how the selected statement went. Without it a run
             of twenty writes is twenty numbered tabs and no answer to "did that work" — you would
             have to click each one. Counted over the results that came *back*: the engines stop at
             the first failure, so a batch that broke at 5 returns five results and this says four of
             five, which is what actually ran. The tabs are what show which one broke. */}
-        {result.results.length > 1 && (
+        {!pin && results.length > 1 && (
           <>
             <span className="tabular-nums">
               {t("db.batchOk", {
-                n: String(result.results.length - failedCount),
-                total: String(result.results.length),
+                n: String(results.length - failedCount),
+                total: String(results.length),
               })}
             </span>
             {failedCount > 0 && (
@@ -1538,10 +1725,31 @@ function ConsoleResults({ tab }: { tab: DbConsoleTab }) {
         {active.truncated && (
           <span
             title={t("db.truncatedHint")}
-            className="flex items-center gap-1 text-[var(--cf-warning)]"
+            className="flex items-center gap-1 whitespace-nowrap text-[var(--cf-warning)]"
           >
             <AlertTriangle size={11} />
-            {t("db.truncated")}
+            {t("db.moreRows")}
+          </span>
+        )}
+        {canFetchMore && (
+          <button
+            type="button"
+            disabled={tab.running}
+            onClick={() => void store.fetchMoreRows(tab.id)}
+            className="whitespace-nowrap text-[11.5px] font-medium text-[var(--cf-accent)] hover:underline disabled:opacity-50"
+          >
+            {t("db.fetchMore")}
+          </button>
+        )}
+        {change && (
+          <span className="truncate">
+            {change.kind === "same"
+              ? t("db.changeSame")
+              : change.kind === "rows"
+                ? t("db.changeRows", { n: formatCount(change.before) })
+                : change.kind === "values"
+                  ? t(change.rows === 1 ? "db.changeValuesOne" : "db.changeValues", { n: formatCount(change.rows) })
+                  : t("db.changeColumns")}
           </span>
         )}
         {chosen.length > 0 && (
@@ -1550,6 +1758,24 @@ function ConsoleResults({ tab }: { tab: DbConsoleTab }) {
           </span>
         )}
         <div className="ml-auto flex items-center gap-1">
+          {!active.error && (active.columns.length > 0 || active.documents.length > 0) && (
+            <ToolbarButton
+              onClick={() => store.togglePin(tab.id, pin ? { pin: pin.id } : { index: Math.min(tab.activeResult, results.length - 1) })}
+              active={isPinned}
+              title={isPinned ? t("db.unpinResult") : t("db.pinResult")}
+            >
+              {isPinned ? <PinOff size={12} /> : <Pin size={12} />}
+            </ToolbarButton>
+          )}
+          <ToolbarButton
+            onClick={(e) => {
+              const rect = e.currentTarget.getBoundingClientRect();
+              setMenu({ x: rect.right - 220, y: rect.bottom + 2, items: resultsLayoutItems(t, useDbPrefsStore.getState().resultsLayout) });
+            }}
+            title={t("db.resultsLayout")}
+          >
+            {beside ? <Columns2 size={12} /> : <Rows2 size={12} />}
+          </ToolbarButton>
           {active.documents.length > 0 && (
             <>
               <ToolbarButton
@@ -1616,15 +1842,14 @@ function ConsoleResults({ tab }: { tab: DbConsoleTab }) {
       </div>
 
       {active.error ? (
-        <div className="min-h-0 flex-1 overflow-auto p-3">
-          <p className="flex items-start gap-2 rounded-md border border-[var(--cf-danger)]/40 bg-[var(--cf-danger)]/[0.06] p-2 font-mono text-[12px] text-[var(--cf-danger)]">
-            <AlertTriangle size={13} className="mt-[2px] shrink-0" />
-            <span className="min-w-0 whitespace-pre-wrap break-words">{active.error}</span>
-          </p>
-          <pre className="mt-2 whitespace-pre-wrap break-words font-mono text-[11px] text-[var(--cf-text-muted)]">
-            {active.statement}
-          </pre>
-        </div>
+        <QueryError
+          key={active.statement + active.error}
+          tab={tab}
+          entry={active}
+          place={placeOf(active)}
+          alone={results.length === 1}
+          onRetry={() => void store.runConsole(tab.id, active.statement)}
+        />
       ) : active.documents.length > 0 && docView !== "grid" ? (
         docView === "documents" ? (
           <DocumentList documents={active.documents} />
@@ -1690,6 +1915,7 @@ function ConsoleResults({ tab }: { tab: DbConsoleTab }) {
       {/* Server chatter. Below the grid, not instead of it: a procedure that returns rows *and*
           raises notices should show both. */}
       {active.messages.length > 0 && <Messages messages={active.messages} />}
+      </div>
 
       {menu && (
         <ContextMenu
@@ -1700,6 +1926,38 @@ function ConsoleResults({ tab }: { tab: DbConsoleTab }) {
         />
       )}
     </div>
+  );
+}
+
+function ResultTab({
+  active,
+  pinned = false,
+  failed = false,
+  title,
+  label,
+  onClick,
+}: {
+  active: boolean;
+  pinned?: boolean;
+  failed?: boolean;
+  title: string;
+  label: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={title}
+      aria-pressed={active}
+      className={`flex h-[22px] max-w-[240px] shrink-0 items-center gap-1 rounded-md px-2 text-[12px] font-medium tabular-nums ${
+        active ? "bg-[var(--cf-accent-soft)] text-[var(--cf-accent)]" : "text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)]"
+      } ${failed ? "text-[var(--cf-danger)]" : ""}`}
+    >
+      {pinned && <Pin size={11} aria-hidden className="shrink-0" />}
+      {failed && <AlertTriangle size={12} aria-hidden className="shrink-0" />}
+      <span className="truncate">{label}</span>
+    </button>
   );
 }
 

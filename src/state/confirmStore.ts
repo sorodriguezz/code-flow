@@ -47,6 +47,8 @@ interface ConfirmRequest {
   flow?: ConfirmFlow;
   /** Listed under the message — the files a quit would lose, say. Kept short by the caller. */
   items?: string[];
+  /** Names what Cancel leaves as it is («Seguir editando»), where that says more than "Cancel". */
+  cancelLabel?: string;
   /** More than one way forward: drawn instead of the single confirm button. */
   choices?: ConfirmChoice[];
   /** Settles the question: a choice's id, `true` for the single confirm button, `null` for cancel. */
@@ -106,9 +108,11 @@ export const chooseAction = (args: {
   choices: ConfirmChoice[];
   items?: string[];
   danger?: boolean;
+  cancelLabel?: string;
 }) =>
   useConfirmStore.getState().choose({
     message: args.message,
+    cancelLabel: args.cancelLabel,
     danger: args.danger ?? false,
     items: args.items,
     choices: args.choices,

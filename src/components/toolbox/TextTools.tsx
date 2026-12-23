@@ -212,7 +212,7 @@ export function InspectTool() {
         <span className={chipClass(suspicious ? "warn" : "neutral")}>{t("toolbox.inspect.suspicious", { count: suspicious })}</span>
         <span className={chipClass("neutral")}>{t("toolbox.inspect.chars", { count: chars.length })}</span>
       </OptionsRow>
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 xl:grid-cols-2">
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 fit-xl:grid-cols-2">
         <div className="flex min-h-0 flex-col gap-3">
           <TextPane label={t("toolbox.input")} value={input} onChange={setInput} />
           <TextPane label={t("toolbox.inspect.revealed")} value={revealInvisibles(input)} />
@@ -346,7 +346,7 @@ export function RegexTool() {
         {result ? <span className={chipClass(result.matches.length ? "ok" : "neutral")}>{t("toolbox.matches", { count: result.matches.length + (result.truncated ? "+" : "") })}</span> : null}
       </OptionsRow>
       <ErrorLine error={syntax.error ?? error} />
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 xl:grid-cols-2">
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 fit-xl:grid-cols-2">
         <div className="flex min-h-0 flex-col gap-3">
           <TextPane label={t("toolbox.regex.text")} value={text} onChange={setText} />
           <div className={`${paneClass} max-h-[45%]`}>

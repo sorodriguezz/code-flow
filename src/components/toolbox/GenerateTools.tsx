@@ -276,7 +276,7 @@ export function HashTool() {
       {/* `shrink-0` on each block: this tool is a page that scrolls, not panes that share a fixed
           height — six results and a comparison do not fit a short window, and squeezing them
           would hide the digests the tool exists to show. */}
-      <div className="grid shrink-0 grid-cols-1 gap-3 xl:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
+      <div className="grid shrink-0 grid-cols-1 gap-3 fit-xl:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
         {mode === "text" ? (
           <TextPane label={t("toolbox.input")} value={input} onChange={setInput} placeholder={t("toolbox.hash.placeholder")} />
         ) : (
@@ -308,7 +308,7 @@ export function HashTool() {
         <div className="flex min-w-0 flex-col gap-3">
           <div className={paneClass}>
             <PaneHead label={t("toolbox.hash.algorithms")} hint={t("toolbox.hash.algorithmsHint")} flush />
-            <div className="grid grid-cols-2 gap-1.5 px-3 pb-2 sm:grid-cols-3">
+            <div className="grid grid-cols-2 gap-1.5 px-3 pb-2 fit-sm:grid-cols-3">
               {HASH_ALGORITHMS.map((alg) => {
                 const on = listed.includes(alg);
                 return (
@@ -565,7 +565,7 @@ export function RutTool() {
   });
   const generated = useMemo(() => Array.from({ length: Math.min(Math.max(1, count), 1000) }, () => randomRut(Math.random, 5_000_000, 25_000_000, dots)).join("\n"), [count, dots, again]);
   return (
-    <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 xl:grid-cols-2">
+    <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 fit-xl:grid-cols-2">
       <div className="flex min-h-0 flex-col gap-3">
         <TextPane className="max-h-56" label={t("toolbox.rut.validate")} value={input} onChange={setInput} placeholder={"12.345.678-5\n76086428-5\n11111111"} />
         <div className={`${paneClass} flex-1`}>

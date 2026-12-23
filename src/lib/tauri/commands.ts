@@ -78,6 +78,7 @@ import type {
   AdoClassificationNode,
   QuestionAnswer,
   StoryBatch,
+  StoryBatchCounts,
   StoryBatchDetail,
   StoryBatchPrompt,
   StoryDraft,
@@ -2381,6 +2382,32 @@ export interface ReviewPreview {
 export const previewPrReview = (projectId: string, prId: number, level: string) =>
   invoke<ReviewPreview>("preview_pr_review", { projectId, prId, level });
 
+/** What a PR gained after the commit a review read (`git::diff::ChangesSince`). */
+export interface PrChangesSince {
+  /** Newest first, capped; `total_commits` counts them all. */
+  commits: { short_id: string; summary: string; author: string; timestamp: number }[];
+  total_commits: number;
+  files: string[];
+  /** The branch was rebased or force-pushed, so commits already read may come back as new. */
+  rewritten: boolean;
+}
+
+/** Fetches only when the clone lacks `headSha`; no AI involved. */
+export const getPrChangesSinceReview = (
+  projectId: string,
+  pr: { id: number; source_branch: string; target_branch: string },
+  reviewedSha: string,
+  headSha: string,
+) =>
+  invoke<PrChangesSince>("get_pr_changes_since_review", {
+    projectId,
+    prId: pr.id,
+    sourceBranch: pr.source_branch,
+    targetBranch: pr.target_branch,
+    reviewedSha,
+    headSha,
+  });
+
 /** One depth level as the settings screen edits it — every value resolved, so the screen shows
  * what a review will really run under even before anything is customised. */
 export interface ReviewLevelSettings {
@@ -2794,6 +2821,18 @@ export const restoreAiCheckpointPaths = (repoPath: string, checkpointId: string,
  *  files too. Returns the absolute paths it put back. */
 export const restoreAiTurn = (parts: { repoPath: string; checkpointId: string; paths: string[] }[]) =>
   invoke<string[]>("restore_ai_turn", { parts });
+
+/** What `restoreChatFiles` left to change one's mind with: `restoreAiTurn` takes it as it is. */
+export interface RewindUndo {
+  repoPath: string;
+  checkpointId: string;
+  paths: string[];
+}
+
+/** «Volver a este punto»: puts each file back as its restore point has it. Nothing is written when a
+ *  point is gone or a file changed since `revision` was read (`CHECKPOINT_CONFLICT:`). */
+export const restoreChatFiles = (parts: { repoPath: string; checkpointId: string; files: { path: string; revision: string }[] }[]) =>
+  invoke<RewindUndo[]>("restore_chat_files", { parts });
 
 /** A version of a file in the editor's local history (`local_history.rs`); `savedAt` in unix ms. */
 export interface LocalVersion {
@@ -3363,6 +3402,27 @@ export const setStoryBatchTarget = (
 export const setStoryBatchInstructions = (id: string, instructions: string) =>
   invoke<void>("set_story_batch_instructions", { id, instructions });
 
+/** The text the stories come from, corrected by hand. The next generation reads this. */
+export const setStoryBatchSource = (id: string, sourceText: string) =>
+  invoke<void>("set_story_batch_source", { id, sourceText });
+
+/** How many stories each set of the workspace has and how far they got, for the list. */
+export const countStoryDrafts = (workspaceId: string) =>
+  invoke<StoryBatchCounts[]>("count_story_drafts", { workspaceId });
+
+/** Copies a set with its source, settings and stories, none of them published. */
+export const duplicateStoryBatch = (id: string, title: string) =>
+  invoke<StoryBatch>("duplicate_story_batch", { id, title });
+
+export type SpecKind = "batch" | "story" | "doc" | "review";
+
+/** A copy of one set, story, document or review as it is now, for undoing what comes next. */
+export const specSnapshot = (kind: SpecKind, id: string) => invoke<string>("spec_snapshot", { kind, id });
+
+/** Puts back what `specSnapshot` copied. Only adds what is missing; a set generated again since also
+ * goes back to its previous stories. */
+export const specRestore = (snapshot: string) => invoke<void>("spec_restore", { snapshot });
+
 /** The answers to the set's open questions. The whole list is written at once — it is a form, and
  * half-saved forms are how two answers end up contradicting each other. Answers whose question has
  * since disappeared are kept: the documentation was still missing that fact. */
@@ -3389,8 +3449,11 @@ export const generateStories = (
   batchId: string,
   runId: string,
   agent?: { provider: string; model: string },
+  /** Unpublished stories to leave as they are; the rest are replaced. */
+  keep: string[] = [],
 ) =>
   invoke<StoryBatchDetail>("generate_stories", {
+    keep,
     batchId,
     runId,
     agentProvider: agent?.provider ?? null,
@@ -3574,7 +3637,8 @@ export const boardUpdateWorkItem = (input: {
   proseIsHtml?: boolean;
 }) => invoke<BoardItemRef>("board_update_work_item", input);
 
-/** Creates the accepted tasks as children of the story, in order, stopping at the first failure. */
+/** Creates the accepted tasks as children of the story, in order, stopping at the first failure.
+ * `error` set means only the tasks in `created` exist: the ones after them were not created. */
 export const boardCreateChildTasks = (input: {
   provider: BoardProvider;
   org: string;
@@ -3592,7 +3656,7 @@ export const boardCreateChildTasks = (input: {
     priority: number;
     estimateHours: number;
   }[];
-}) => invoke<BoardItemRef[]>("board_create_child_tasks", input);
+}) => invoke<{ created: BoardItemRef[]; error: string | null }>("board_create_child_tasks", input);
 
 // ---------- technical documentation ----------
 
@@ -3645,7 +3709,9 @@ export const setDocPageTarget = (input: {
   wikiId: string;
   wikiName: string;
   pagePath: string;
-}) => invoke<void>("set_doc_page_target", input);
+  /** The version of the page the person chose to replace, so publishing over it asks nothing more. */
+  seenEtag?: string;
+}) => invoke<DocPage>("set_doc_page_target", input);
 
 export const deleteDocPage = (id: string) => invoke<void>("delete_doc_page", { id });
 

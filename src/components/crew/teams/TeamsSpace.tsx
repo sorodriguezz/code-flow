@@ -120,7 +120,7 @@ function Palette({ team, width }: { team: Team; width: number }) {
   const tpl = templates.filter((t) => match(t.name) || match(t.description));
 
   return (
-    <aside style={{ width }} className="hidden shrink-0 flex-col bg-[color-mix(in_oklab,var(--cf-sunken)_55%,var(--cf-surface))] md:flex">
+    <aside style={{ width }} className="hidden shrink-0 flex-col bg-[color-mix(in_oklab,var(--cf-sunken)_55%,var(--cf-surface))] fit-md:flex">
       <div className="p-2.5">
         <label className="relative block">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--cf-text-faint)]" />
@@ -171,14 +171,14 @@ function TeamEditor({ teamId }: { teamId: string }) {
       {left.open && (
         <>
           <Palette team={team} width={left.width} />
-          <span className="hidden md:contents">
+          <span className="hidden fit-md:contents">
             <ResizeHandle axis="x" value={left.width} min={180} max={420} onChange={left.resize} onCommit={left.commit} />
           </span>
         </>
       )}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[var(--cf-border)] px-3 py-2">
-          <span className="hidden md:contents">
+          <span className="hidden fit-md:contents">
             <button
               type="button"
               onClick={left.toggle}
@@ -204,16 +204,16 @@ function TeamEditor({ teamId }: { teamId: string }) {
           <ConfigurationExportButton source={team} />
           <Btn small icon={MessageSquare} disabled={!team.lead} title={team.lead ? l("Conversa con el equipo: el líder responde o delega a sus miembros", "Chat with the team: the lead answers or delegates to its members") : l("Elige un líder para conversar con el equipo", "Choose a lead to chat with the team")} onClick={() => void chatWithTeam(team.id)}>{l("Chat", "Chat")}</Btn>
           <Btn small icon={Phone} disabled={!team.lead} title={team.lead ? l("Llama al equipo: habla con sus agentes por voz, planifiquen juntos y al colgar se ponen a hacerlo", "Call the team: talk to its agents by voice, plan together, and when you hang up they get to it") : l("Elige un líder para llamar al equipo", "Choose a lead to call the team")} onClick={() => callTeam(team.id)}>{l("Llamar", "Call")}</Btn>
-          <span className="hidden text-[11.5px] text-[var(--cf-text-faint)] 2xl:inline">
+          <span className="hidden text-[11.5px] text-[var(--cf-text-faint)] fit-2xl:inline">
             {l(`${team.members.filter((m) => !m.advisor).length} miembros`, `${team.members.filter((m) => !m.advisor).length} members`)}
             {team.members.some((m) => m.leads) ? l(" · con sub-líderes", " · with sub-leads") : ""}
             {team.members.some((m) => m.advisor) ? l(" · con asesor", " · with advisor") : ""}
           </span>
           <Btn small kind="primary" icon={WandSparkles} disabled={team.members.length === 0} title={team.members.length === 0 ? l("Añade miembros al equipo primero", "Add members to the team first") : l("Asigna una tarea al equipo entero", "Assigns a task to the whole team")} onClick={() => crew.open({ kind: "launch", assignee: { kind: "team", id: team.id } })}>
-            <span className="hidden xl:inline">{l("Darle una tarea", "Hand it a task")}</span>
+            <span className="hidden fit-xl:inline">{l("Darle una tarea", "Hand it a task")}</span>
           </Btn>
           {tab === "org" && (
-            <span className="hidden lg:contents">
+            <span className="hidden fit-lg:contents">
               <button
                 type="button"
                 onClick={right.toggle}
@@ -250,12 +250,12 @@ function TeamEditor({ teamId }: { teamId: string }) {
         {tab === "checks" && <ChecksTab team={team} update={update} />}
       </div>
       {tab === "org" && right.open && (
-        <span className="hidden lg:contents">
+        <span className="hidden fit-lg:contents">
           <ResizeHandle axis="x" invert value={right.width} min={280} max={560} onChange={right.resize} onCommit={right.commit} />
         </span>
       )}
       {tab === "org" && right.open && (
-        <aside style={{ width: right.width }} className="hidden shrink-0 overflow-auto bg-[var(--cf-surface)] p-3.5 lg:block">
+        <aside style={{ width: right.width }} className="hidden shrink-0 overflow-auto bg-[var(--cf-surface)] p-3.5 fit-lg:block">
           {member ? <MemberInspector key={member.id} team={team} member={member} update={update} onClose={() => select(null)} /> : <TeamInspector team={team} update={update} />}
         </aside>
       )}

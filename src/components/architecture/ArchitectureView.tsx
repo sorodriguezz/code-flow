@@ -45,7 +45,7 @@ export function ArchitectureView() {
   // Wide: the explorer folds to a bar by dragging its seam past the minimum, like every other side
   // panel, and the bar brings it back — the show/hide buttons are gone (user, 2026-11-19).
   // Compact: the bar stays put and opens the explorer as an overlay over the document.
-  const fold = useCollapsiblePanel("architectureSidebarWidth");
+  const fold = useCollapsiblePanel("architectureSidebarWidth", false);
   const [compactExplorer, setCompactExplorer] = useState(false);
   const explorerOpen = compact ? compactExplorer : !fold.collapsed;
   const closeExplorer = () => setCompactExplorer(false);

@@ -55,7 +55,7 @@ export function Segmented<T extends string>({
             onClick={() => onChange(option.value)}
             className={segItemClass(active, { size, full, className: "disabled:pointer-events-none disabled:opacity-45" })}
           >
-            {active && <ActivePill layoutId={layoutId} variant="raised" />}
+            {active && <ActivePill layoutId={layoutId} variant="raised" layoutDependency={value} />}
             <span className="relative inline-flex min-w-0 items-center gap-1.5">
               {Icon && <Icon size={size === "sm" ? 12 : 13} className="shrink-0" />}
               {option.label && <span className="truncate">{option.label}</span>}

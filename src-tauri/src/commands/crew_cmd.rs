@@ -32,6 +32,19 @@ pub fn save_workspace_agent(app: AppHandle, db: State<Db>, draft: AgentDraft) ->
         let conn = lock(&db)?;
         queries::save_workspace_agent(&conn, &draft).map_err(|e| e.to_string())?
     };
+    crate::team::call::commands::wear(&agent.id, &agent.face);
+    emit_roster(&app, &agent.workspace_id);
+    Ok(agent)
+}
+
+/// Sets the face an agent has in calls: `<head>/<body>`, or empty for the automatic one.
+#[tauri::command]
+pub fn set_agent_face(app: AppHandle, db: State<Db>, agent_id: String, face: String) -> Result<WorkspaceAgent, String> {
+    let agent = {
+        let conn = lock(&db)?;
+        queries::set_workspace_agent_face(&conn, &agent_id, &face).map_err(|e| e.to_string())?.ok_or("El agente ya no existe.")?
+    };
+    crate::team::call::commands::wear(&agent.id, &agent.face);
     emit_roster(&app, &agent.workspace_id);
     Ok(agent)
 }

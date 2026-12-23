@@ -18,7 +18,7 @@ import { useWorkspaceStore } from "../../state/workspaceStore";
 import { useUiStore } from "../../state/uiStore";
 import { useT } from "../../state/languageStore";
 import { useShortcutHint } from "../../lib/useShortcutHint";
-import { useLayoutStore } from "../../state/layoutStore";
+import { toggleProjects, useProjectsFolded } from "../../state/shellFitStore";
 import { iconButtonClass } from "../common/Button";
 
 /**
@@ -55,14 +55,14 @@ const FOLD_BUTTON_SIZE = "!h-7 !w-8 !rounded-lg";
 const FOLD_GLYPH = 18;
 
 function SidebarFoldButton() {
-  const collapsed = useLayoutStore((s) => s.flags.sidebarCollapsed);
-  const toggleFlag = useLayoutStore((s) => s.toggleFlag);
+  const collapsed = useProjectsFolded();
   const t = useT();
   const hint = useShortcutHint();
   const label = collapsed ? t("sidebar.expandProjects") : t("sidebar.collapseProjects");
   return (
     <button
-      onClick={() => toggleFlag("sidebarCollapsed")}
+      onClick={toggleProjects}
+      data-projects-door
       aria-label={label}
       aria-expanded={!collapsed}
       aria-controls="cf-sidebar"

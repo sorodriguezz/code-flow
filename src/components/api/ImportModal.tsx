@@ -3,6 +3,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import {
   AlertTriangle,
+  Check,
   ChevronDown,
   ChevronRight,
   Download,
@@ -30,6 +31,7 @@ import { SpecFetchError, fetchSpec } from "../../lib/api/specFetch";
 import { apiImportTree, apiPickFile, apiReadCollectionDir, apiReadTextFile } from "../../lib/tauri/apiCommands";
 import { pickFolder } from "../../lib/tauri/commands";
 import { Tooltip } from "../common/Tooltip";
+import type { TranslationKey } from "../../lib/i18n/translations";
 import type { ImportFormat, ImportResult, ImportedItem } from "../../types/api";
 
 /** Parsing a 5 MB OpenAPI document on every keystroke would make the textarea unusable. */
@@ -39,15 +41,29 @@ const FILE_EXTENSIONS = ["json", "yaml", "yml", "har", "bru", "http", "rest", "t
 
 /** Format names are product names, not UI copy — they read the same in every language. */
 const FORMAT_LABELS: Record<ImportFormat, string> = {
-  postman: "Postman Collection",
+  postman: "Postman",
   openapi: "OpenAPI / Swagger",
   curl: "cURL",
   har: "HAR",
   insomnia: "Insomnia",
   bruno: "Bruno",
+  datadog: "Datadog",
   http: ".http / .rest",
   codeflow: "CodeFlow",
 };
+
+/** What can be brought in, shown rather than found out: how each one arrives and in what file. */
+const SOURCES: { format: ImportFormat; hint: TranslationKey; files: string }[] = [
+  { format: "postman", hint: "api.import.src.postman", files: ".json" },
+  { format: "bruno", hint: "api.import.src.bruno", files: ".bru · .json" },
+  { format: "insomnia", hint: "api.import.src.insomnia", files: ".json · .yaml" },
+  { format: "datadog", hint: "api.import.src.datadog", files: ".json" },
+  { format: "openapi", hint: "api.import.src.openapi", files: ".json · .yaml" },
+  { format: "har", hint: "api.import.src.har", files: ".har" },
+  { format: "http", hint: "api.import.src.http", files: ".http · .rest" },
+  { format: "curl", hint: "api.import.src.curl", files: "curl …" },
+  { format: "codeflow", hint: "api.import.src.codeflow", files: ".json" },
+];
 
 /** One indent step of the preview tree: a checkbox and its gap, so a child's box sits under its
  *  parent's twisty. */
@@ -680,7 +696,7 @@ export function ImportModal({ onClose }: { onClose: () => void }) {
     <ApiModal
       icon={Download}
       title={t("api.import.title")}
-      subtitle={t("api.import.formats")}
+      subtitle={t("api.import.subtitle")}
       width="max-w-3xl"
       height="h-[80vh]"
       busy={busy}
@@ -689,7 +705,7 @@ export function ImportModal({ onClose }: { onClose: () => void }) {
         <>
           <span className="mr-auto text-[11px] text-[var(--cf-text-muted)]">
             {hasSomething
-              ? willCreate
+              ? [format && t("api.import.detected", { format: FORMAT_LABELS[format] }), willCreate].filter(Boolean).join(" · ")
               : format
                 ? t("api.import.detected", { format: FORMAT_LABELS[format] })
                 : text.trim()
@@ -707,6 +723,38 @@ export function ImportModal({ onClose }: { onClose: () => void }) {
       }
     >
       <div className="min-h-0 flex-1 overflow-auto p-3">
+        {/* What it reads, and — once something is in — which of them it turned out to be. Not a choice:
+            the format is recognised, so these say what to bring rather than asking what it is. */}
+        <ul
+          aria-label={t("api.import.accepts")}
+          className="mb-3 grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-1.5"
+        >
+          {SOURCES.map((source) => {
+            const found = format === source.format;
+            return (
+              <li
+                key={source.format}
+                className={`flex min-w-0 items-start gap-2 rounded-md border px-2.5 py-1.5 transition-colors duration-100 ${
+                  found
+                    ? "border-[var(--cf-accent)] bg-[var(--cf-accent-soft)]"
+                    : `border-[var(--cf-border)] ${format ? "opacity-55" : ""}`
+                }`}
+              >
+                <span className="min-w-0 flex-1">
+                  <span className="flex min-w-0 items-baseline gap-1.5">
+                    <span className="truncate text-[12.5px] font-medium text-[var(--cf-text)]">{FORMAT_LABELS[source.format]}</span>
+                    <span className="ml-auto shrink-0 font-mono text-[10.5px] text-[var(--cf-text-faint)]">{source.files}</span>
+                  </span>
+                  <span className="block truncate text-[11px] text-[var(--cf-text-muted)]" title={t(source.hint)}>
+                    {found ? t("api.import.detectedShort") : t(source.hint)}
+                  </span>
+                </span>
+                {found && <Check size={13} className="mt-[3px] shrink-0 text-[var(--cf-accent)]" />}
+              </li>
+            );
+          })}
+        </ul>
+
         <div className="mb-3">
           <label className={LABEL}>
             {t("api.import.urlLabel")}

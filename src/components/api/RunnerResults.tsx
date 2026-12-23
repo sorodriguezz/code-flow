@@ -12,7 +12,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { ActiveUnderline } from "../common/ActivePill";
-import { iconButtonClass } from "../common/Button";
+import { buttonClass, iconButtonClass } from "../common/Button";
 import { chipClass, tabCountClass, underlineStripClass, underlineTabClass } from "../common/recipes";
 import { Tooltip } from "../common/Tooltip";
 import { OVERFLOW_SAFE_OPTIONS } from "../../lib/monacoSetup";
@@ -41,11 +41,16 @@ export function RunnerResults({
   running,
   capped,
   cappedMessage,
+  onlyFailed,
+  onOpenRequest,
 }: {
   report: RunnerReport | null;
   running: boolean;
   capped: boolean;
   cappedMessage: string;
+  /** This run repeated only what had failed before. */
+  onlyFailed: boolean;
+  onOpenRequest: (requestId: string) => void;
 }) {
   const t = useT();
   const [filter, setFilter] = useState<ResultFilter>("all");
@@ -98,6 +103,7 @@ export function RunnerResults({
           {running
             ? t("api.runner.running")
             : t("api.runner.ranAt", { time: new Date(report.startedAt).toLocaleTimeString() })}
+          {onlyFailed && <span>· {t("api.runner.onlyFailed")}</span>}
         </p>
 
         <div className="mt-2.5 flex flex-wrap gap-x-7 gap-y-2.5">
@@ -165,6 +171,7 @@ export function RunnerResults({
                       filter={filter}
                       active={selected === index}
                       onSelect={() => setSelected(selected === index ? null : index)}
+                      onOpen={() => onOpenRequest(item.requestId)}
                     />
                   ))}
                 </div>
@@ -173,7 +180,7 @@ export function RunnerResults({
           </div>
 
           {detail !== null && (
-            <DetailPane item={detail} onClose={() => setSelected(null)} />
+            <DetailPane item={detail} onClose={() => setSelected(null)} onOpen={() => onOpenRequest(detail.requestId)} />
           )}
         </div>
       )}
@@ -249,11 +256,13 @@ function ResultRow({
   filter,
   active,
   onSelect,
+  onOpen,
 }: {
   item: RunnerResultItem;
   filter: ResultFilter;
   active: boolean;
   onSelect: () => void;
+  onOpen: () => void;
 }) {
   const t = useT();
   const tests = visibleTests(item, filter);
@@ -262,6 +271,8 @@ function ResultRow({
     <div className={`border-b border-[var(--cf-border)] ${active ? "bg-[var(--cf-accent-soft)]" : ""}`}>
       <button
         onClick={onSelect}
+        onDoubleClick={onOpen}
+        title={t("api.runner.openHint")}
         className="flex w-full items-start gap-2 px-3 py-2 text-left hover:bg-[var(--cf-hover)]"
       >
         <span
@@ -359,7 +370,7 @@ function Metric({ label, value, tone }: { label: string; value: string; tone?: s
 
 type DetailTab = "response" | "headers" | "request";
 
-function DetailPane({ item, onClose }: { item: RunnerResultItem; onClose: () => void }) {
+function DetailPane({ item, onClose, onOpen }: { item: RunnerResultItem; onClose: () => void; onOpen: () => void }) {
   const t = useT();
   const [tab, setTab] = useState<DetailTab>("response");
   const capture = item.capture;
@@ -385,6 +396,9 @@ function DetailPane({ item, onClose }: { item: RunnerResultItem; onClose: () => 
         <span className="min-w-0 flex-1 truncate text-[12px] font-medium" title={item.name}>
           {item.name}
         </span>
+        <button type="button" onClick={onOpen} className={buttonClass({ variant: "secondary", size: "sm" })}>
+          {t("api.runner.openRequest")}
+        </button>
         <Tooltip label={t("common.close")}>
           <button onClick={onClose} aria-label={t("common.close")} className={iconButtonClass({ size: "xs" })}>
             <X size={14} />

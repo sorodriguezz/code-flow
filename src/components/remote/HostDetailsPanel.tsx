@@ -1,3 +1,4 @@
+import { CollapsedPanelBar, PanelSeam, useCollapsiblePanel } from "../common/CollapsedPanelBar";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
@@ -13,7 +14,6 @@ import {
   X,
 } from "lucide-react";
 import { Field } from "../api/ApiModal";
-import { ResizeHandle } from "../common/ResizeHandle";
 import { ForwardDiagram } from "./ForwardDiagram";
 import { Select } from "../common/Select";
 import { Segmented } from "../common/Segmented";
@@ -151,7 +151,8 @@ export function HostDetailsPanel() {
   const host = useRemoteStore((s) => s.hosts.find((entry) => entry.id === hostId) ?? null);
   const saveHost = useRemoteStore((s) => s.saveHost);
   const closeDetails = useRemoteStore((s) => s.closeDetails);
-  const width = useLayoutStore((s) => s.sizes.remoteDetailsWidth);
+  const fold = useCollapsiblePanel("remoteDetailsWidth", true, hostId);
+  const width = fold.width;
   const setSize = useLayoutStore((s) => s.setSize);
   const commitSize = useLayoutStore((s) => s.commitSize);
   const t = useT();
@@ -511,12 +512,16 @@ export function HostDetailsPanel() {
     { id: "advanced", label: t("remote.tabAdvanced") },
   ];
 
+  if (fold.collapsed) {
+    return <CollapsedPanelBar side="right" label={t("remote.detailsPane")} title={t("common.expandPanel")} onExpand={fold.expand} />;
+  }
+
   return (
     <>
       {/* `invert`, because the handle sits to the *left* of what it resizes — dragging toward the
           panel has to grow it, not shrink it. `seamless`, because the panel draws its own hairline
           and a second one a pixel away read as a doubled edge. */}
-      <ResizeHandle
+      <PanelSeam fold={fold}
         axis="x"
         value={width}
         min={WIDTH_MIN}
@@ -526,7 +531,7 @@ export function HostDetailsPanel() {
         onChange={(value) => setSize("remoteDetailsWidth", value)}
         onCommit={(value) => void commitSize("remoteDetailsWidth", value)}
       />
-      <div style={{ width }} className={`${inspectorClass} overflow-hidden`}>
+      <div {...fold.panelProps} className={`${inspectorClass} overflow-hidden`}>
         <div className="flex h-11 shrink-0 items-center gap-2 border-b border-[var(--cf-border)] pl-4 pr-2">
           <OsGlyph os={spec.os} size={14} />
           <KindGlyph kind={spec.kind} size={14} />

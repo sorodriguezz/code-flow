@@ -18,7 +18,7 @@ import { teamChatBusy, useTeamChatStore } from "../../../state/teamChatStore";
 import { useTeamChatWindowStore, type TeamChatWindow } from "../../../state/teamChatWindowStore";
 import { useAgentsStore } from "../../../state/agentsStore";
 import { useWorkspaceStore } from "../../../state/workspaceStore";
-import { useUiStore } from "../../../state/uiStore";
+import { useViewShown } from "../../../state/uiStore";
 import { closeChatWindow } from "../../../lib/agents/talk";
 import { AgentAvatar, TeamAvatar } from "../kit/Avatar";
 import { SOFT } from "../kit/ui";
@@ -150,7 +150,7 @@ interface Insets { top: number; right: number; bottom: number; left: number }
  * its header, and the shelf never sits on its dock.
  */
 function useInsets(layer: RefObject<HTMLDivElement | null>): Insets | null {
-  const onAgents = useUiStore((s) => s.activeView === "agents");
+  const onAgents = useViewShown("agents");
   const stage = useCrewStore((s) => s.stage);
   const [insets, setInsets] = useState<Insets | null>(null);
   useLayoutEffect(() => {

@@ -177,6 +177,7 @@ mod shutdown;
 mod slow;
 mod steer;
 /// «Pausar» and «Continuar» on a chat turn.
+mod chat_iteration;
 mod chat_pause;
 /// «Pausar antes de agotar la sesión»: pauses a heavy model's chat turn at the session threshold.
 mod session_guard;
@@ -2074,6 +2075,12 @@ sharded_invoke_handler! {
         commands::chat_shell_cmd::chat_shell_stop,
         commands::checkpoint_cmd::restore_ai_checkpoint_paths,
         commands::checkpoint_cmd::restore_ai_turn,
+        commands::checkpoint_cmd::restore_chat_files,
+        chat_iteration::chat_iteration_get,
+        chat_iteration::chat_iteration_save,
+        chat_iteration::chat_decision_add,
+        chat_iteration::chat_decision_edit,
+        chat_iteration::chat_decision_remove,
         commands::activity_cmd::search_assistant_chats,
         commands::checkpoint_cmd::delete_ai_checkpoint,
         commands::ado_cmd::ado_verify_pat,
@@ -2128,6 +2135,7 @@ sharded_invoke_handler! {
         commands::ado_cmd::discard_pr_link_finding,
         commands::ado_cmd::review_pull_request,
         commands::ado_cmd::preview_pr_review,
+        commands::ado_cmd::get_pr_changes_since_review,
         commands::ado_cmd::post_pr_review_comment,
         commands::ado_cmd::act_on_pull_request,
         commands::ado_cmd::pr_approval_account,
@@ -2187,6 +2195,11 @@ sharded_invoke_handler! {
         commands::stories_cmd::rename_story_batch,
         commands::stories_cmd::set_story_batch_target,
         commands::stories_cmd::set_story_batch_instructions,
+        commands::stories_cmd::set_story_batch_source,
+        commands::stories_cmd::count_story_drafts,
+        commands::spec_undo::spec_snapshot,
+        commands::spec_undo::spec_restore,
+        commands::spec_undo::duplicate_story_batch,
         commands::stories_cmd::set_story_batch_answers,
         commands::stories_cmd::set_story_batch_verify_projects,
         commands::stories_cmd::set_story_batch_feature_project,
@@ -2342,6 +2355,7 @@ sharded_invoke_handler! {
         runner::governor::governor_status,
         runner::governor::governor_set,
         commands::crew_cmd::save_workspace_agent,
+        commands::crew_cmd::set_agent_face,
         commands::crew_share_cmd::crew_import_configuration,
         commands::crew_cmd::reorder_workspace_agents,
         commands::crew_cmd::library_list,
@@ -2840,6 +2854,7 @@ sharded_invoke_handler! {
         commands::dictation_cmd::dictation_mic_request,
         commands::dictation_cmd::dictation_mic_settings,
         commands::dictation_cmd::dictation_record_start,
+        commands::dictation_cmd::dictation_record_switch,
         commands::dictation_cmd::dictation_record_finish,
         commands::dictation_cmd::dictation_record_cancel,
         commands::dictation_cmd::dictation_cancel,
@@ -3100,6 +3115,7 @@ sharded_invoke_handler! {
         commands::db_cmd::db_explain,
         commands::db_cmd::db_table_data,
         commands::db_cmd::db_row_count,
+        commands::db_cmd::db_preview_edits,
         commands::db_cmd::db_apply_edits,
         commands::db_cmd::db_foreign_keys,
         commands::db_cmd::db_schema_objects,

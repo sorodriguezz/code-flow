@@ -208,6 +208,8 @@ pub const TABLES: &[&str] = &[
     // What a compacted repository conversation was summarised to (`repo_chat_compact`), keyed
     // like them: without it a restored long conversation would be replayed whole again.
     "conversation_compactions",
+    // The decisions, plans and switches of the assistant's chats (`chat_iteration`), beside them.
+    "chat_iterations",
     // The repositories removed from a workspace whose chats are still kept, beside those chats.
     "removed_projects",
     // Which assistant conversation is a subchat of which (`chat_lineage`), beside them too.
@@ -576,6 +578,7 @@ pub const GROUPS: &[Group] = &[
             "conversation_titles",
             "conversation_resets",
             "conversation_compactions",
+            "chat_iterations",
             "removed_projects",
             "chat_lineage",
             // The chat workspace's threads and their messages. Here rather than in a switch of

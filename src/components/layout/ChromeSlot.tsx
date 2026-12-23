@@ -14,11 +14,20 @@ import { useUiStore, type MainView } from "../../state/uiStore";
  * render in place.
  */
 let slot: HTMLElement | null = null;
+/** With several apps on screen each has a strip of its own, and its controls go there. */
+const paneSlots = new Map<MainView, HTMLElement>();
 const listeners = new Set<() => void>();
 
 export function setChromeSlot(el: HTMLElement | null) {
   if (slot === el) return;
   slot = el;
+  listeners.forEach((listener) => listener());
+}
+
+export function setPaneSlot(view: MainView, el: HTMLElement | null) {
+  if ((paneSlots.get(view) ?? null) === el) return;
+  if (el) paneSlots.set(view, el);
+  else paneSlots.delete(view);
   listeners.forEach((listener) => listener());
 }
 
@@ -41,7 +50,11 @@ export function ChromeSlot({
   children: ReactNode;
 }) {
   const el = useSyncExternalStore(subscribe, () => slot);
+  const paneEl = useSyncExternalStore(subscribe, () => paneSlots.get(view) ?? null);
   const activeView = useUiStore((s) => s.activeView);
+  const several = useUiStore((s) => s.beside.length > 0);
+  if (paneEl) return createPortal(children, paneEl);
+  if (several) return null;
   if (!el) return <>{inPlace ? inPlace(children) : children}</>;
   return activeView === view ? createPortal(children, el) : null;
 }

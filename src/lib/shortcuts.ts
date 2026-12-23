@@ -1,5 +1,6 @@
 import { useUiStore, type ApiWorkspace, type MainView } from "../state/uiStore";
-import { useLayoutStore } from "../state/layoutStore";
+import { toggleProjects } from "../state/shellFitStore";
+import { usePanesStore } from "../state/panesStore";
 import { useWorkspaceStore } from "../state/workspaceStore";
 import { useMissingProjectsStore } from "../state/missingProjectsStore";
 import { useWindowStore } from "../state/windowStore";
@@ -351,7 +352,7 @@ const CORE_SHORTCUTS = defineShortcuts([
     // Through the store's action rather than a raw `setState`: this is the user asking for the
     // panel to be a given size, which is exactly the decision `toggleFlag` writes to disk. The
     // tour moves the same flag and deliberately does *not* go through here — see `applyStage`.
-    run: () => useLayoutStore.getState().toggleFlag("sidebarCollapsed"),
+    run: () => toggleProjects(),
   },
   {
     id: "panel.ai",
@@ -375,6 +376,22 @@ const CORE_SHORTCUTS = defineShortcuts([
     labelKey: "browser.railButton",
     defaultChord: "Mod+Shift+Y",
     run: () => showBrowser(),
+  },
+  // Several apps at once: the menu that arranges them, and the walk from one to the next — F6, which
+  // is what that key has always done in windows split in panes.
+  {
+    id: "panes.menu",
+    group: "panels", scope: "global",
+    labelKey: "shortcuts.cmdPanes",
+    defaultChord: "Mod+Alt+W",
+    run: () => usePanesStore.getState().setMenuOpen(!usePanesStore.getState().menuOpen),
+  },
+  {
+    id: "panes.next",
+    group: "panels", scope: "global",
+    labelKey: "shortcuts.cmdPaneNext",
+    defaultChord: "F6",
+    run: () => usePanesStore.getState().step(1),
   },
   {
     id: "terminal.new",

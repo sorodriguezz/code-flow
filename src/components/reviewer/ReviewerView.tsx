@@ -622,7 +622,7 @@ function Metrics({ summary }: { summary: ReviewerRunSummary }) {
   );
   const coverage = m.coverage;
   return (
-    <div className="grid grid-cols-3 gap-1.5 px-3 pt-2.5 lg:grid-cols-6">
+    <div className="grid grid-cols-3 gap-1.5 px-3 pt-2.5 fit-lg:grid-cols-6">
       <div className={card}>
         <div className={label}>{t("reviewer.qualityReliability")}</div>
         {rating(m.reliabilityRating, m.reliabilityIssues)}

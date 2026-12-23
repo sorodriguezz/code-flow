@@ -1,4 +1,5 @@
-import { togglePanelMax, usePanelAtMax } from "./panelSize";
+import { splitFits, togglePanelMax, useMaxPanelWidth, usePanelAtMax } from "./panelSize";
+import { ContextMenu } from "../common/ContextMenu";
 import {
   useEffect,
   useId,
@@ -12,6 +13,7 @@ import {
 } from "react";
 import {
   ChevronDown,
+  Columns2,
   CornerDownRight,
   FolderGit2,
   Clock,
@@ -174,6 +176,7 @@ export function PanelTabStrip({
           />
         ))}
       </div>
+      <BesideButton workspaceId={workspaceId} tabs={tabs} activeKey={activeKey} />
       <NewMenu workspaceId={workspaceId} onOpenCheckpoints={onOpenCheckpoints} />
       <HeaderButton
         icon={wide ? Minimize2 : Maximize2}
@@ -185,6 +188,37 @@ export function PanelTabStrip({
   );
 }
 
+/** Two tabs at once: the one used before this one opens beside it, where the panel can be wide enough. */
+function BesideButton({ workspaceId, tabs, activeKey }: { workspaceId: string; tabs: PanelTab[]; activeKey: string }) {
+  const t = useT();
+  const fits = splitFits(useMaxPanelWidth());
+  const beside = useAiPanelStore((s) => s.besideByWorkspace[workspaceId]);
+  const setBeside = useAiPanelStore((s) => s.setBeside);
+  const on = beside !== undefined && beside !== activeKey && tabs.some((tab) => tab.key === beside);
+  if (!fits || (!on && !tabs.some((tab) => tab.key !== activeKey))) return null;
+  const toggle = () => {
+    if (on) return setBeside(null, workspaceId);
+    const { lastUsed } = useAiPanelStore.getState();
+    const next = tabs.filter((tab) => tab.key !== activeKey).sort((a, b) => (lastUsed[b.key] ?? 0) - (lastUsed[a.key] ?? 0))[0];
+    if (next) setBeside(next.key, workspaceId);
+  };
+  return <HeaderButton icon={Columns2} label={t(on ? "aiPanel.closeBeside" : "aiPanel.openBeside")} onClick={toggle} active={on} />;
+}
+
+/** The name over the tab shown beside the active one, and its way out. */
+export function BesideHeader({ tab, workspaceId }: { tab: PanelTab; workspaceId: string }) {
+  const t = useT();
+  const title = useTabTitle(tab);
+  return (
+    <div className="absolute left-1/2 right-0 top-0 flex h-8 items-center gap-1 border-b border-l border-[var(--cf-border)] pl-3 pr-1.5">
+      <span title={title} className="min-w-0 flex-1 truncate text-[12px] font-medium text-[var(--cf-text)]">
+        {title}
+      </span>
+      <HeaderButton icon={X} label={t("aiPanel.closeBeside")} onClick={() => useAiPanelStore.getState().setBeside(null, workspaceId)} />
+    </div>
+  );
+}
+
 /** One of the three controls that act on the panel itself. Tooltips open downward: above the strip
  *  is the window's title row. */
 function HeaderButton({
@@ -192,16 +226,18 @@ function HeaderButton({
   label,
   onClick,
   chord,
+  active = false,
 }: {
   icon: LucideIcon;
   label: string;
   onClick: () => void;
+  active?: boolean;
   /** The key combination that does the same, shown as a key cap in the tooltip. */
   chord?: string | null;
 }) {
   return (
     <Tooltip label={label} side="bottom" trailing={chord ? <Kbd>{chord}</Kbd> : undefined}>
-      <button onClick={onClick} aria-label={label} className={iconButtonClass({ size: "sm" })}>
+      <button onClick={onClick} aria-label={label} className={iconButtonClass({ size: "sm", active })}>
         <Icon size={15} />
       </button>
     </Tooltip>
@@ -261,6 +297,8 @@ function TabShell({
   trailing,
   onPointerDown,
   tearing,
+  beside = false,
+  onContextMenu,
 }: {
   active: boolean;
   /** The strip's `layoutId` for the active tab's marker — see `PanelTabStrip`. */
@@ -276,6 +314,9 @@ function TabShell({
   onPointerDown?: (e: ReactPointerEvent<HTMLDivElement>) => void;
   /** Being dragged, and past the window's edge: letting go opens the island. */
   tearing?: "drag" | "out" | null;
+  /** Shown beside the active one. */
+  beside?: boolean;
+  onContextMenu?: (e: ReactMouseEvent) => void;
 }) {
   const t = useT();
   return (
@@ -287,6 +328,7 @@ function TabShell({
         aria-label={title}
         onClick={onSelect}
         onPointerDown={onPointerDown}
+        onContextMenu={onContextMenu}
         onAuxClick={(e: ReactMouseEvent) => {
           // Middle click closes, the way it does in every tabbed thing.
           if (e.button === 1 && onClose) {
@@ -309,7 +351,9 @@ function TabShell({
         } ${
           active
             ? "bg-[var(--cf-accent-soft)] text-[var(--cf-text)]"
-            : "text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)]"
+            : beside
+              ? "bg-[var(--cf-hover)] text-[var(--cf-text)]"
+              : "text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)]"
         }`}
       >
         {/* The fill, and a short bar in the accent at the tab's start — the mark the window's view
@@ -432,8 +476,18 @@ function TabButton({
   const short = tab.kind === "pr" ? `#${tab.prId}` : tab.kind === "prLink" ? `#${tab.session.pr.id}` : null;
   const tear = useTearOut(tab, base);
   const label = compact ? null : active ? title : (short ?? base);
+  const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
+  const beside = useAiPanelStore((s) => s.besideByWorkspace[workspaceId] === tab.key);
+  const roomForTwo = splitFits(useMaxPanelWidth());
+  const setBeside = useAiPanelStore((s) => s.setBeside);
   return (
+    <>
     <TabShell
+      beside={beside && roomForTwo}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        setMenuAt({ x: e.clientX, y: e.clientY });
+      }}
       active={active}
       markId={markId}
       title={title}
@@ -446,6 +500,24 @@ function TabButton({
       onPointerDown={tear.onPointerDown}
       tearing={tear.state}
     />
+      {menuAt && (
+        <ContextMenu
+          x={menuAt.x}
+          y={menuAt.y}
+          onClose={() => setMenuAt(null)}
+          items={[
+            ...(roomForTwo
+              ? [
+                  beside
+                    ? { label: t("aiPanel.closeBeside"), icon: Columns2, onClick: () => setBeside(null, workspaceId) }
+                    : { label: t("aiPanel.openBeside"), icon: Columns2, onClick: () => setBeside(tab.key, workspaceId) },
+                ]
+              : []),
+            { label: t("assistant.closeTab"), icon: X, onClick: () => close(tab.key, workspaceId) },
+          ]}
+        />
+      )}
+    </>
   );
 }
 

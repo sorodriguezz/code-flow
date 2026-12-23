@@ -43,11 +43,13 @@ const PTT_TAIL: Duration = Duration::from_millis(300);
 const PTT_FLUSH: Duration = Duration::from_millis(120);
 /// A held order longer than this is heard as it stands; the rest is the next one.
 const PTT_LONGEST: usize = 16_000 * 60;
-/// How often the listening mode is read again while the microphone is open.
+/// How often the listening mode and the chosen microphone are read again while the microphone is open.
 const MODE_EVERY: Duration = Duration::from_secs(1);
 
 struct Running {
     capture: crate::dictation::capture::Capture,
+    /// Where a microphone chosen later hands its audio.
+    audio: mpsc::Sender<Vec<f32>>,
     /// Whether the microphone runs: always outside push to talk, only while held inside it.
     open: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
@@ -70,6 +72,44 @@ struct Heard {
     ignored: Option<&'static str>,
 }
 
+/// Opens `device`, its audio into `audio` and its level to Codi's face, running while `open` says so.
+fn open_mic(app: &AppHandle, device: &str, open: Arc<AtomicBool>, audio: mpsc::Sender<Vec<f32>>) -> Result<crate::dictation::capture::Capture, String> {
+    let level_app = app.clone();
+    let last_level = Mutex::new(Instant::now());
+    crate::dictation::capture::listen(
+        device,
+        open,
+        move |level| {
+            // Twenty-five a second is what the face animates at.
+            let mut last = last_level.lock().unwrap_or_else(|p| p.into_inner());
+            if last.elapsed() >= Duration::from_millis(40) {
+                *last = Instant::now();
+                super::level(&level_app, level);
+            }
+        },
+        move |block| {
+            let _ = audio.send(block);
+        },
+    )
+}
+
+/// Goes on listening with another microphone. The new one opens before the old one closes: one that
+/// does not open leaves Codi with the one it had.
+fn switch_mic(app: &AppHandle, device: &str) -> Result<(), String> {
+    let wiring = running().lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|r| (r.open.clone(), r.audio.clone()));
+    let Some((open, audio)) = wiring else { return Ok(()) };
+    let capture = open_mic(app, device, open.clone(), audio)?;
+    let mut slot = running().lock().unwrap_or_else(|p| p.into_inner());
+    // Closed, or opened anew, meanwhile: this one is let go.
+    let before = match slot.as_mut().filter(|r| Arc::ptr_eq(&r.open, &open)) {
+        Some(running) => std::mem::replace(&mut running.capture, capture),
+        None => capture,
+    };
+    drop(slot);
+    drop(before);
+    Ok(())
+}
+
 /// Opens the microphone and starts the thread that listens. Whatever was listening stops first.
 pub fn start(app: &AppHandle, settings: &Settings, listener: Listener) -> Result<(), String> {
     #[cfg(not(any(target_os = "macos", windows)))]
@@ -85,30 +125,14 @@ pub fn start(app: &AppHandle, settings: &Settings, listener: Listener) -> Result
         }
         let (tx, rx) = mpsc::channel::<Vec<f32>>();
         let open = Arc::new(AtomicBool::new(settings.mode != "ptt" || super::talking()));
-        let level_app = app.clone();
-        let last_level = Mutex::new(Instant::now());
-        let capture = crate::dictation::capture::listen(
-            &settings.device,
-            open.clone(),
-            move |level| {
-                // Twenty-five a second is what the face animates at.
-                let mut last = last_level.lock().unwrap_or_else(|p| p.into_inner());
-                if last.elapsed() >= Duration::from_millis(40) {
-                    *last = Instant::now();
-                    super::level(&level_app, level);
-                }
-            },
-            move |block| {
-                let _ = tx.send(block);
-            },
-        )?;
+        let capture = open_mic(app, &settings.device, open.clone(), tx.clone())?;
         let stop = Arc::new(AtomicBool::new(false));
         let (thread_stop, thread_app, thread_settings, thread_open) = (stop.clone(), app.clone(), settings.clone(), open.clone());
         let thread = std::thread::Builder::new()
             .name("codi-listen".into())
             .spawn(move || run(&thread_app, &thread_settings, listener, rx, &thread_stop, &thread_open))
             .map_err(|e| e.to_string())?;
-        *running().lock().unwrap_or_else(|p| p.into_inner()) = Some(Running { capture, open, stop, thread });
+        *running().lock().unwrap_or_else(|p| p.into_inner()) = Some(Running { capture, audio: tx, open, stop, thread });
         Ok(())
     }
 }
@@ -151,6 +175,7 @@ fn run(app: &AppHandle, settings: &Settings, listener: Listener, rx: mpsc::Recei
     let mut was_speaking = false;
     let lang = super::lang(app);
     let mut mode = settings.mode.clone();
+    let mut device = settings.device.clone();
     let mut mode_read = Instant::now();
     let mut held = Held::default();
     while !stop.load(Ordering::SeqCst) {
@@ -160,8 +185,17 @@ fn run(app: &AppHandle, settings: &Settings, listener: Listener, rx: mpsc::Recei
             Err(RecvTimeoutError::Disconnected) => break,
         };
         if mode_read.elapsed() >= MODE_EVERY {
-            let now = super::settings(app).mode;
+            let settings = super::settings(app);
+            let now = settings.mode;
             mode_read = Instant::now();
+            // Another microphone, chosen here or anywhere else in the app. Tried once: one that does
+            // not open is not asked again every second.
+            if settings.device != device {
+                device = settings.device;
+                if let Err(error) = switch_mic(app, &device) {
+                    crate::applog::warn(&format!("codi: microphone: {error}; going on with the one it had"));
+                }
+            }
             if now != mode {
                 mode = now;
                 // Into push to talk the chord is bound, out of it it is let go.

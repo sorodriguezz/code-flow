@@ -10,6 +10,7 @@ import {
   Plus,
   RotateCcw,
   Save,
+  Lock,
   Trash2,
   Upload,
   Wand2,
@@ -380,6 +381,11 @@ export function EnvironmentModal({ onClose }: { onClose: () => void }) {
                         />
                       </Tooltip>
                     )}
+                    {environment.protected && (
+                      <Tooltip label={t("api.env.protectedOne", { name: environment.name })} description={t("api.env.protectedHint")}>
+                        <Lock size={13} className="shrink-0 text-[var(--cf-warning)]" />
+                      </Tooltip>
+                    )}
                     {/* The count gives way to the row's actions under the pointer. */}
                     <span
                       className={`shrink-0 text-[11px] tabular-nums text-[var(--cf-text-faint)] ${
@@ -511,6 +517,26 @@ export function EnvironmentModal({ onClose }: { onClose: () => void }) {
                   the whole sentence in each tooltip. */}
               {tab === "variables" && (
                 <div className="flex shrink-0 flex-wrap items-center gap-1.5 pt-0.5">
+                  {!selected.is_global && (
+                    <Tooltip
+                      label={t(selected.protected ? "api.env.unprotect" : "api.env.protect", { name: selected.name })}
+                      description={t("api.env.protectedHint")}
+                    >
+                      <button
+                        type="button"
+                        aria-pressed={!!selected.protected}
+                        onClick={() => void useApiStore.getState().setEnvironmentProtected(selected.id, !selected.protected)}
+                        className={buttonClass({
+                          variant: "ghost",
+                          size: "sm",
+                          className: "aria-pressed:bg-[color-mix(in_oklab,var(--cf-warning)_14%,transparent)] aria-pressed:text-[var(--cf-warning)]",
+                        })}
+                      >
+                        <Lock size={13} />
+                        {t(selected.protected ? "api.env.protectedShort" : "api.env.protectShort")}
+                      </button>
+                    </Tooltip>
+                  )}
                   <Tooltip label={t("api.env.reset")}>
                     <button type="button" onClick={resetToInitial} className={buttonClass({ variant: "ghost", size: "sm" })}>
                       <RotateCcw size={13} />

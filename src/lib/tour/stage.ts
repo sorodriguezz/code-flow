@@ -6,6 +6,8 @@ import { useDiagramsStore } from "../../state/diagramsStore";
 import { useFlowRunsStore, type FlowPane } from "../../state/flowRunsStore";
 import { useFlowsStore } from "../../state/flowsStore";
 import { useLayoutStore } from "../../state/layoutStore";
+import { suspendPanes } from "../../state/panesStore";
+import { useShellFitStore } from "../../state/shellFitStore";
 import { useReviewerViewStore, type ReviewerSection, type StatusScope } from "../../state/reviewerViewStore";
 import { useTerminalStore, type DockView } from "../../state/terminalStore";
 import {
@@ -137,6 +139,8 @@ export interface AppSnapshot {
  */
 function setSidebarCollapsed(collapsed: boolean): void {
   useLayoutStore.setState((s) => ({ flags: { ...s.flags, sidebarCollapsed: collapsed } }));
+  // In a window too narrow for it the panel opens over the work, which is just as good to point at.
+  useShellFitStore.getState().setProjectsOver(!collapsed && useShellFitStore.getState().foldProjects);
 }
 
 export function captureAppState(): AppSnapshot {
@@ -168,6 +172,7 @@ export function captureAppState(): AppSnapshot {
 
 export function restoreAppState(snapshot: AppSnapshot): void {
   setSidebarCollapsed(snapshot.sidebarCollapsed);
+  useShellFitStore.getState().setProjectsOver(false);
   useUiStore.setState({
     activeView: snapshot.activeView,
     apiWorkspace: snapshot.apiWorkspace,
@@ -185,6 +190,8 @@ export function restoreAppState(snapshot: AppSnapshot): void {
   useFlowRunsStore.setState({ inspector: snapshot.flowsInspector, pane: snapshot.flowsPane });
   useArchitectureViewStore.setState(snapshot.arch);
   useReviewerViewStore.setState(snapshot.reviewer);
+  // Last: the app that was in front is back, so nothing of the tour is taken for a choice of app.
+  suspendPanes(false);
 }
 
 /** The node a tour step opens the inspector on: the first that is not a trigger, else the first. */
@@ -207,6 +214,7 @@ function tourInspectorNode(): string | null {
 export function applyStage(stage: TourStage | undefined): void {
   const current = useUiStore.getState();
   const settings = stage?.settings ?? null;
+  suspendPanes(true);
   setSidebarCollapsed(!(stage?.sidebar ?? true));
   useUiStore.setState({
     activeView: stage?.view ?? "graph",

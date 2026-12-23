@@ -7,9 +7,10 @@ import { useShortcutHint } from "../../lib/useShortcutHint";
 import { usePostitsStore } from "../../state/postitsStore";
 import { useClipboardHistoryStore } from "../../state/clipboardHistoryStore";
 import { isMac as platformIsMac, usePlatform } from "../../lib/platform";
-import { useLayoutStore } from "../../state/layoutStore";
+import { useProjectsFolded } from "../../state/shellFitStore";
 import { getWindowStatus, subscribeWindowStatus, toggleMaximize } from "../../lib/windowControls";
 import { ChromeScope } from "./TabBar";
+import { PanesButton, WaitingPanes } from "./PanesMenu";
 import { useT } from "../../state/languageStore";
 
 const win = getCurrentWindow();
@@ -185,7 +186,7 @@ export function TitleBar() {
   const platform = usePlatform();
   const isMac = platform === "macos";
   const fullscreen = useIsFullscreen();
-  const sidebarFolded = useLayoutStore((s) => s.flags.sidebarCollapsed);
+  const sidebarFolded = useProjectsFolded();
   const lights = isMac && !fullscreen;
   // Which keyboard the key caps are drawn for (Settings › Atajos) — read once, here, because the
   // title bar is the one piece of the shell that is always mounted. See `lib/keyboardLayout`.
@@ -233,6 +234,8 @@ export function TitleBar() {
       <ChromeScope />
       <div className="min-w-0 flex-1 self-stretch" />
 
+      <WaitingPanes />
+      <PanesButton />
       <ClipboardButton />
       <PostitsButton beforeCaptionButtons={!isMac} />
 

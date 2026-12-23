@@ -2115,6 +2115,9 @@ pub fn run(conn: &Connection) -> rusqlite::Result<()> {
     add_effort_to_agents(conn)?;
     add_identity_to_agents(conn)?;
     add_roster_to_meetings(conn)?;
+    add_protection_to_api_environments(conn)?;
+    // The assistant's chats: decisions, plans and switches (`chat_iteration`).
+    crate::chat_iteration::migrate(conn)?;
     // «Relacionadas»: which notes follow or resemble which (`note_relations`).
     crate::note_relations::migrate(conn)?;
     allow_repo_only_review_runs(conn)?;
@@ -2220,6 +2223,14 @@ pub(crate) fn add_roster_to_meetings(conn: &Connection) -> rusqlite::Result<()> 
     Ok(())
 }
 
+/// «Proteger» on an API environment: ask before a request that writes is sent with it active.
+pub(crate) fn add_protection_to_api_environments(conn: &Connection) -> rusqlite::Result<()> {
+    if table_exists(conn, "api_environments")? && !has_column(conn, "api_environments", "protected")? {
+        conn.execute_batch("ALTER TABLE api_environments ADD COLUMN protected INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    Ok(())
+}
+
 /// An agent's reasoning level (`low`…`max`, `''` the CLI's own default), set in the roster's
 /// editor, and the copy each task takes when it is created — the same way it copies the agent's
 /// provider and model, so editing the roster never rewrites a task that already ran.
@@ -2240,7 +2251,7 @@ pub(crate) fn add_identity_to_agents(conn: &Connection) -> rusqlite::Result<()> 
     if !table_exists(conn, "workspace_agents")? {
         return Ok(());
     }
-    let columns: [(&str, &str); 13] = [
+    let columns: [(&str, &str); 14] = [
         ("icon", "TEXT NOT NULL DEFAULT ''"),
         ("color", "TEXT NOT NULL DEFAULT ''"),
         ("edits", "INTEGER NOT NULL DEFAULT 1"),
@@ -2256,6 +2267,8 @@ pub(crate) fn add_identity_to_agents(conn: &Connection) -> rusqlite::Result<()> 
         ("voice", "TEXT NOT NULL DEFAULT ''"),
         // The model it talks with in a call; empty follows the call's own choice.
         ("call_model", "TEXT NOT NULL DEFAULT ''"),
+        // The face it has in a call, `<head>/<body>`; empty is «Automático».
+        ("face", "TEXT NOT NULL DEFAULT ''"),
     ];
     for (name, definition) in columns {
         if !has_column(conn, "workspace_agents", name)? {
@@ -4086,7 +4099,7 @@ fn add_board_state_to_story_drafts(conn: &Connection) -> rusqlite::Result<()> {
     if !table_exists(conn, "story_drafts")? {
         return Ok(());
     }
-    for column in ["board_state", "board_state_at"] {
+    for column in ["board_state", "board_state_at", "origin", "edited_at"] {
         if !has_column(conn, "story_drafts", column)? {
             conn.execute_batch(&format!("ALTER TABLE story_drafts ADD COLUMN {column} TEXT NOT NULL DEFAULT '';"))?;
         }
@@ -4190,6 +4203,9 @@ fn add_resume_at_to_agent_chains(conn: &Connection) -> rusqlite::Result<()> {
 fn add_wiki_etag_to_doc_pages(conn: &Connection) -> rusqlite::Result<()> {
     if table_exists(conn, "doc_pages")? && !has_column(conn, "doc_pages", "wiki_etag")? {
         conn.execute_batch("ALTER TABLE doc_pages ADD COLUMN wiki_etag TEXT NOT NULL DEFAULT '';")?;
+    }
+    if table_exists(conn, "doc_pages")? && !has_column(conn, "doc_pages", "wiki_hash")? {
+        conn.execute_batch("ALTER TABLE doc_pages ADD COLUMN wiki_hash TEXT NOT NULL DEFAULT '';")?;
     }
     Ok(())
 }

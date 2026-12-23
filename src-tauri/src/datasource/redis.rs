@@ -2131,6 +2131,28 @@ fn cell(cells: &[DbCell], column: &str) -> Option<String> {
 }
 
 impl RedisSession {
+    /// One staged edit as the commands that make it. Reads the key's type, writes nothing.
+    async fn plan_edit(&self, node: &DbNodeRef, edit: &DbRowEdit) -> Result<Vec<Vec<Vec<u8>>>, String> {
+        match node.kind {
+            DbNodeKind::Table => {
+                let key = full_key(node, &self.separator);
+                let kind = self.key_type(&key).await?;
+                plan_value_edit(&key, &kind, edit)
+            }
+            _ => plan_key_edit(edit),
+        }
+    }
+
+    /// The statements [`Self::apply_edits`] would run for these edits, without running any — what
+    /// the confirmation shows before anything is written.
+    pub async fn edit_statements(&self, node: &DbNodeRef, edits: &[DbRowEdit]) -> Result<Vec<String>, String> {
+        let mut statements = Vec::new();
+        for edit in edits {
+            statements.extend(self.plan_edit(node, edit).await?.iter().map(|argv| render_command(argv)));
+        }
+        Ok(statements)
+    }
+
     /// Applies the grid's staged edits.
     ///
     /// Each edit becomes one or two commands, and the two-command idioms (renaming a hash field,
@@ -2149,14 +2171,7 @@ impl RedisSession {
         let mut statements: Vec<String> = Vec::new();
 
         for edit in edits {
-            let plan = match node.kind {
-                DbNodeKind::Table => {
-                    let key = full_key(node, &self.separator);
-                    let kind = self.key_type(&key).await?;
-                    plan_value_edit(&key, &kind, edit)
-                }
-                _ => plan_key_edit(edit),
-            };
+            let plan = self.plan_edit(node, edit).await;
             let commands = match plan {
                 Ok(commands) => commands,
                 Err(error) => {

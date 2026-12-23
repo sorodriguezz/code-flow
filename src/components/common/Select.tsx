@@ -94,6 +94,11 @@ export function Select({
   style,
   ariaLabel,
   popupOwnerId,
+  bare = false,
+  chevron = true,
+  autoFocus,
+  triggerRef: exposeTrigger,
+  onClosedKeyDown,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -112,8 +117,18 @@ export function Select({
   ariaLabel?: string;
   /** Associates the portaled list with a parent popover for outside-click dismissal. */
   popupOwnerId?: string;
+  /** Drops the field's frame, fill and height, for a select that *is* a cell of a grid or a matrix.
+   * What it looks like there is `className` and `style`. */
+  bare?: boolean;
+  /** `false` hides the chevron, for a cell with room for its value and nothing else. */
+  chevron?: boolean;
+  autoFocus?: boolean;
+  /** The trigger's node, for a caller that moves the focus between cells itself. */
+  triggerRef?: (node: HTMLElement | null) => void;
+  /** Sees each key first while the list is closed; `preventDefault` keeps the select from acting. */
+  onClosedKeyDown?: (event: KeyboardEvent<HTMLButtonElement>) => void;
 }) {
-  const triggerRef = useRef<HTMLButtonElement>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
@@ -242,6 +257,8 @@ export function Select({
   const onKeyDown = (e: KeyboardEvent<HTMLButtonElement>) => {
     if (disabled) return;
     if (!open) {
+      onClosedKeyDown?.(e);
+      if (e.defaultPrevented) return;
       if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Enter" || e.key === " ") {
         e.preventDefault();
         openMenu();
@@ -328,7 +345,11 @@ export function Select({
     <>
       <button
         type="button"
-        ref={triggerRef}
+        ref={(node) => {
+          triggerRef.current = node;
+          exposeTrigger?.(node);
+        }}
+        autoFocus={autoFocus}
         disabled={disabled || loading}
         aria-busy={loading || undefined}
         aria-haspopup="listbox"
@@ -341,10 +362,14 @@ export function Select({
         onClick={() => (open ? setOpen(false) : openMenu())}
         onKeyDown={onKeyDown}
         style={style}
-        className={`flex w-full items-center justify-between gap-2 rounded-md border bg-[var(--cf-field)] text-left text-[var(--cf-text)] outline-none transition-[border-color,box-shadow] duration-100 ${
+        className={`flex w-full items-center justify-between gap-2 text-[var(--cf-text)] outline-none ${
           loading ? "cursor-progress" : "disabled:cursor-not-allowed disabled:opacity-50"
-        } ${SIZE[size]} ${
-          open
+        } ${
+          bare ? "" : `rounded-md border bg-[var(--cf-field)] text-left transition-[border-color,box-shadow] duration-100 ${SIZE[size]}`
+        } ${
+          bare
+            ? ""
+            : open
             ? "border-[var(--cf-accent)] shadow-[0_0_0_3px_color-mix(in_oklab,var(--cf-accent)_20%,transparent)]"
             : "border-[var(--cf-field-border)] hover:border-[var(--cf-border-strong)] focus-visible:border-[var(--cf-accent)] focus-visible:shadow-[0_0_0_3px_color-mix(in_oklab,var(--cf-accent)_20%,transparent)]"
         } ${className}`}
@@ -354,16 +379,16 @@ export function Select({
         >
           {selected?.leading}
           {SelectedIcon && <SelectedIcon size={13} className="shrink-0 opacity-70" />}
-          <span className="truncate">{label}</span>
+          <span className={chevron ? "truncate" : "w-full truncate"}>{label}</span>
         </span>
         {loading ? (
           <Loader2 size={13} className="shrink-0 animate-spin text-[var(--cf-text-muted)]" />
-        ) : (
+        ) : chevron ? (
           <ChevronDown
             size={14}
             className={`shrink-0 text-[var(--cf-text-faint)] transition-transform ${open ? "rotate-180" : ""}`}
           />
-        )}
+        ) : null}
       </button>
 
       {open &&

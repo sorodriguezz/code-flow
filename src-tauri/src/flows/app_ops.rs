@@ -889,7 +889,8 @@ async fn pr_review(host: &AppHost, args: &Value, cancel: CancellationToken) -> R
 
     // Same commit, nothing new said on the pull request: the last review still holds, and is what
     // the flow gets — status `unchanged`, so it can tell.
-    let unchanged = text.starts_with('🔁');
+    // Not the emoji alone: a re-review's report opens with it too (`review_memory::delta_banner`).
+    let unchanged = text.starts_with("🔁 Sin cambios");
     let run = {
         let state = db(host);
         let conn = state.0.lock().map_err(|e| e.to_string())?;

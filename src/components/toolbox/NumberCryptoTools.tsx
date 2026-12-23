@@ -124,7 +124,7 @@ export function CertTool() {
   const prints = useAsyncResult(async () => Promise.all((certs.value ?? []).map(async (c) => [await fingerprint(c.der, "SHA-256"), await fingerprint(c.der, "SHA-1")] as const)), [certs.value]);
   const now = Date.now();
   return (
-    <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 xl:grid-cols-2">
+    <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 fit-xl:grid-cols-2">
       <TextPane label={t("toolbox.cert.input")} value={input} onChange={setInput} error={certs.error} placeholder="-----BEGIN CERTIFICATE-----" />
       <div className="flex min-h-0 flex-col gap-3 overflow-auto">
         {(certs.value ?? []).map((c, i) => {

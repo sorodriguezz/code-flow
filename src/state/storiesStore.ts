@@ -1,9 +1,11 @@
 import { create } from "zustand";
 import {
   addStoryDraft,
+  countStoryDrafts,
   createStoryBatch,
   deleteStoryBatch,
   deleteStoryDraft,
+  duplicateStoryBatch,
   generateStories,
   getStoryBatch,
   listStoryBatches,
@@ -14,16 +16,21 @@ import {
   saveStoryDraft,
   setStoryBatchAnswers,
   setStoryBatchInstructions,
+  setStoryBatchSource,
   setStoryBatchTarget,
   setStoryBatchFeatureProject,
   setStoryBatchVerifyProjects,
+  specRestore,
+  specSnapshot,
   updateStoryOnBoard,
   verifyStories,
   writeStoryFeatureFile,
 } from "../lib/tauri/commands";
 import { featureFileName, parseCriteria, toFeatureFile } from "../lib/gherkin";
 import { boardLabelKey } from "../lib/boardLabel";
-import { chooseAction, useConfirmStore } from "./confirmStore";
+import { useConfirmStore } from "./confirmStore";
+import { flushEdits } from "../lib/pendingEdits";
+import { offerUndo, removeWithUndo } from "../components/stories/shared/undo";
 import { isCancellation, newRunId, useAiRunStore } from "./aiRunStore";
 import { translate } from "./languageStore";
 import { pushErrorToast, useToastStore } from "./toastStore";
@@ -35,6 +42,7 @@ import type {
   CriterionVerdict,
   QuestionAnswer,
   StoryBatch,
+  StoryBatchCounts,
   StoryDraft,
   StorySourceKind,
 } from "../types/domain";
@@ -170,6 +178,23 @@ export function isPublishable(batch: StoryBatch): boolean {
   );
 }
 
+/** The five steps of a set, in order. */
+export const STORY_STEPS = ["source", "questions", "stories", "check", "publish"] as const;
+export type StoryStep = (typeof STORY_STEPS)[number];
+
+export type StoryPart = "story" | "criteria" | "tests";
+
+/** The questions nobody has answered yet: neither on the set's answer sheet nor blank on it. */
+export function unanswered(batch: Pick<StoryBatch, "open_questions" | "question_answers">): string[] {
+  const answered = new Set(parseQuestionAnswers(batch.question_answers).map((qa) => qa.question.trim()));
+  return parseOpenQuestions(batch.open_questions).filter((question) => !answered.has(question.trim()));
+}
+
+/** Where a set opens: on what it is waiting for. */
+export function firstStep(batch: StoryBatch, stories: number): StoryStep {
+  return stories === 0 && batch.generated_at === "" ? "source" : "stories";
+}
+
 const NO_STORIES: StoryDraft[] = [];
 const NO_SELECTION: string[] = [];
 
@@ -204,15 +229,39 @@ interface StoriesState {
    * value is a fact about a write still in flight, not about the screen. */
   publishingByBatch: Record<string, true>;
   selectedId: string | null;
-  query: string;
-  /** Whether the target rail is open. View state, so it lives here rather than in `uiStore`. */
-  targetOpen: boolean;
   loading: boolean;
+  /** Why the list could not be read. Empty when it was, which is what tells «no sets» from «unknown». */
+  loadError: string;
+  /** The same, per set. A set with one here has stories this screen has not seen. */
+  detailErrors: Record<string, string>;
+  /** What the list says about the sets nobody has opened yet. */
+  counts: Record<string, StoryBatchCounts>;
+  stepByBatch: Record<string, StoryStep>;
+  /** The story on screen, per set. */
+  openStoryByBatch: Record<string, string>;
+  /** Which part of a story is open; the same one from story to story, which is how they are gone
+   *  through. */
+  storyPart: StoryPart;
+  /** Whether the set's last change reached the disk. Absent: nothing changed yet. */
+  saveByBatch: Record<string, "saving" | "saved" | "error">;
+  /** The set as it was before its last generation, while the app stays open. */
+  previousByBatch: Record<string, string>;
+  /** How far the publish in flight has got. */
+  publishProgress: Record<string, { done: number; total: number }>;
+  /** What each story looks like on the board already, per set. */
+  duplicatesByBatch: Record<string, Record<string, string>>;
 
   setWorkspace: (id: string | null) => Promise<void>;
+  /** Reads the list again, keeping what is open. */
+  reload: () => Promise<void>;
   select: (batchId: string | null) => Promise<void>;
-  setQuery: (query: string) => void;
-  toggleTarget: () => void;
+  /** Reads one set again; resolves to whether it could. */
+  loadBatch: (batchId: string) => Promise<boolean>;
+  setStep: (batchId: string, step: StoryStep) => void;
+  openStory: (batchId: string, storyId: string | null) => void;
+  setStoryPart: (part: StoryPart) => void;
+  /** Runs the save that failed last once more. */
+  retrySave: (batchId: string) => void;
   create: (input: {
     projectId: string | null;
     title: string;
@@ -223,6 +272,8 @@ interface StoriesState {
   }) => Promise<StoryBatch>;
   rename: (batchId: string, title: string) => Promise<void>;
   remove: (batchId: string) => Promise<void>;
+  duplicate: (batchId: string) => Promise<void>;
+  setSource: (batchId: string, text: string) => Promise<void>;
   setTarget: (batchId: string, target: BoardsTarget) => Promise<void>;
   setInstructions: (batchId: string, instructions: string) => Promise<void>;
   /** The whole answer sheet at once. Blank answers are dropped rather than stored empty. */
@@ -232,13 +283,11 @@ interface StoriesState {
   setFeatureProject: (batchId: string, projectId: string | null) => Promise<void>;
   /** How many stories come out is the documentation's business, not the caller's — see the
    *  "CUÁNTAS HISTORIAS" block in the prompt. There is deliberately no count to pass. */
-  generate: (batchId: string, agent?: { provider: string; model: string }) => Promise<void>;
-  /**
-   * Asks before a regeneration deletes the set's unpublished stories, saying how many and which
-   * kinds (edited, added by hand, verified). `true` when there is nothing to lose or the user said
-   * yes. The Wiki asks the same question before its regeneration replaces a body.
-   */
-  confirmRegenerate: (batchId: string) => Promise<boolean>;
+  /** `keep`: the unpublished stories to leave as they are. Everything else unpublished is replaced,
+   *  and `goBack` undoes it. */
+  generate: (batchId: string, agent?: { provider: string; model: string }, keep?: string[]) => Promise<void>;
+  /** Puts back the stories the last generation replaced. */
+  goBack: (batchId: string) => Promise<void>;
   /**
    * "Update on the board": shows what would change on a published story's item (against the item as
    * it is now), and on a yes writes the draft over it. Editing a published story used to change
@@ -249,9 +298,12 @@ interface StoriesState {
   verify: (batchId: string, storyIds?: string[]) => Promise<void>;
   stopVerify: (batchId: string) => Promise<void>;
   exportFeature: (batchId: string) => Promise<string | null>;
-  addStory: (batchId: string) => Promise<void>;
+  /** Adds an empty story and opens it. Resolves to its id. */
+  addStory: (batchId: string) => Promise<string | null>;
   saveStory: (batchId: string, storyId: string, edits: StoryEdits) => Promise<void>;
   removeStory: (batchId: string, storyId: string) => Promise<void>;
+  /** Looks on the board for stories like these, and takes the ones it finds out of the selection. */
+  findDuplicates: (batchId: string) => Promise<void>;
   publish: (batchId: string) => Promise<void>;
   toggleSelected: (batchId: string, storyId: string) => void;
   selectAll: (batchId: string, selected: boolean) => void;
@@ -259,34 +311,17 @@ interface StoriesState {
   selectionFor: (batchId: string | null) => string[];
 }
 
-/**
- * What "generate again" would throw away: every story of the set that is not on the board yet —
- * including the ones the user edited and the ones they added by hand, which the backend's
- * `replace_story_drafts` deletes along with the untouched proposals.
- *
- * `handAdded` is a story created after the set's last generation (or in a set never generated);
- * `edited` is a generated one saved since it was written; `verified` carries verdicts against the
- * code that go with it. Counted apart because they are different losses to the person reading the
- * confirmation, and the untouched proposals are the only ones a regeneration really replaces.
- */
-export function regenerationLoss(
-  batch: Pick<StoryBatch, "generated_at"> | null | undefined,
-  stories: StoryDraft[],
-): { deleted: number; edited: number; handAdded: number; verified: number } {
-  const generatedAt = Date.parse(batch?.generated_at ?? "");
-  const unpublished = stories.filter((story) => story.work_item_id === 0);
-  const handAdded = unpublished.filter(
-    (story) => !Number.isFinite(generatedAt) || Date.parse(story.created_at) > generatedAt,
-  );
-  const edited = unpublished.filter(
-    (story) => !handAdded.includes(story) && Date.parse(story.updated_at) > Date.parse(story.created_at),
-  );
-  return {
-    deleted: unpublished.length,
-    edited: edited.length,
-    handAdded: handAdded.length,
-    verified: unpublished.filter((story) => story.verified_at !== "").length,
-  };
+/** What a person did to an unpublished story, which is what decides whether replacing it loses
+ * anything: wrote it, edited it, or nothing. Rows from before the two were recorded go by their
+ * dates. */
+export function handOf(batch: Pick<StoryBatch, "generated_at">, story: StoryDraft): "added" | "edited" | null {
+  if (story.origin === "hand") return "added";
+  if (story.edited_at) return "edited";
+  const generatedAt = Date.parse(batch.generated_at);
+  if (!Number.isFinite(generatedAt) || Date.parse(story.created_at) > generatedAt) return "added";
+  return Date.parse(story.updated_at) > Date.parse(story.created_at) && story.status !== "error" && !story.verified_at
+    ? "edited"
+    : null;
 }
 
 /** Everything that isn't already published — the default selection, and the only thing a publish
@@ -314,12 +349,21 @@ export const useStoriesStore = create<StoriesState>((set, get) => ({
   runStartedAt: {},
   publishingByBatch: {},
   selectedId: null,
-  query: "",
-  targetOpen: true,
   loading: false,
+  loadError: "",
+  detailErrors: {},
+  counts: {},
+  stepByBatch: {},
+  openStoryByBatch: {},
+  storyPart: "story",
+  saveByBatch: {},
+  previousByBatch: {},
+  publishProgress: {},
+  duplicatesByBatch: {},
 
   setWorkspace: async (id) => {
     if (get().workspaceId === id) return;
+    await flushEdits();
     // Runs still in flight are kept, everything else is dropped — batch ids are UUIDs, so nothing
     // collides across workspaces, and a generation does not stop because the user looked elsewhere.
     // A publish in flight is listed here for exactly the same reason: it is a fact about a batch,
@@ -334,30 +378,74 @@ export const useStoriesStore = create<StoriesState>((set, get) => ({
       runStartedAt: s.runStartedAt,
       publishingByBatch: s.publishingByBatch,
       selectedId: null,
-      query: "",
       loading: id !== null,
+      loadError: "",
+      detailErrors: {},
+      counts: {},
     }));
+    if (id) await get().reload();
+  },
+
+  reload: async () => {
+    const id = get().workspaceId;
     if (!id) return;
-    const batches = await listStoryBatches(id).catch(() => [] as StoryBatch[]);
-    set((s) => (s.workspaceId === id ? { batches, loading: false } : s));
+    set({ loading: true });
+    try {
+      const [batches, counts] = await Promise.all([listStoryBatches(id), countStoryDrafts(id).catch(() => [])]);
+      set((s) =>
+        s.workspaceId === id
+          ? { batches, counts: Object.fromEntries(counts.map((c) => [c.batch_id, c])), loading: false, loadError: "" }
+          : s,
+      );
+    } catch (e: unknown) {
+      // Said, not shown as an empty list: «no sets» over sets that exist invites starting again.
+      set((s) => (s.workspaceId === id ? { loading: false, loadError: String(e) } : s));
+    }
   },
 
   select: async (batchId) => {
+    if (batchId !== get().selectedId) await flushEdits();
     set({ selectedId: batchId });
     if (!batchId || get().storiesByBatch[batchId]) return;
-    const detail = await getStoryBatch(batchId).catch(() => null);
-    if (!detail) return;
-    set((s) => ({
-      // The row is refreshed too: it may have been generated in a session that has since been
-      // reloaded, and the list's copy would be the pre-generation one.
-      batches: s.batches.map((b) => (b.id === batchId ? detail.batch : b)),
-      storiesByBatch: { ...s.storiesByBatch, [batchId]: detail.stories },
-      selectionByBatch: { ...s.selectionByBatch, [batchId]: publishableIds(detail.stories) },
-    }));
+    await get().loadBatch(batchId);
   },
 
-  setQuery: (query) => set({ query }),
-  toggleTarget: () => set((s) => ({ targetOpen: !s.targetOpen })),
+  loadBatch: async (batchId) => {
+    try {
+      const detail = await getStoryBatch(batchId);
+      if (!detail) throw new Error(translate("stories.gone"));
+      set((s) => {
+        const { [batchId]: _error, ...detailErrors } = s.detailErrors;
+        const before = s.storiesByBatch[batchId];
+        const left = publishableIds(detail.stories);
+        return {
+          detailErrors,
+          // The row is refreshed too: it may have been generated in a session that has since been
+          // reloaded, and the list's copy would be the pre-generation one.
+          batches: s.batches.map((b) => (b.id === batchId ? detail.batch : b)),
+          storiesByBatch: { ...s.storiesByBatch, [batchId]: detail.stories },
+          // Read again, the ticks stay as the person left them; what was not there comes in ticked.
+          selectionByBatch: {
+            ...s.selectionByBatch,
+            [batchId]: before
+              ? left.filter((id) => (s.selectionByBatch[batchId] ?? []).includes(id) || !before.some((b) => b.id === id))
+              : left,
+          },
+        };
+      });
+      return true;
+    } catch (e: unknown) {
+      set((s) => ({ detailErrors: { ...s.detailErrors, [batchId]: String(e) } }));
+      return false;
+    }
+  },
+
+  setStep: (batchId, step) => set((s) => ({ stepByBatch: { ...s.stepByBatch, [batchId]: step } })),
+  openStory: (batchId, storyId) =>
+    set((s) => ({ openStoryByBatch: { ...s.openStoryByBatch, [batchId]: storyId ?? "" } })),
+  setStoryPart: (storyPart) => set({ storyPart }),
+  retrySave: (batchId) => failedSaves.get(batchId)?.(),
+
 
   storiesFor: (batchId) => (batchId ? (get().storiesByBatch[batchId] ?? NO_STORIES) : NO_STORIES),
   selectionFor: (batchId) => (batchId ? (get().selectionByBatch[batchId] ?? NO_SELECTION) : NO_SELECTION),
@@ -387,7 +475,7 @@ export const useStoriesStore = create<StoriesState>((set, get) => ({
     const trimmed = title.trim();
     if (!trimmed) return;
     set((s) => ({ batches: s.batches.map((b) => (b.id === batchId ? { ...b, title: trimmed } : b)) }));
-    await renameStoryBatch(batchId, trimmed).catch((e: unknown) => pushErrorToast(String(e)));
+    await track(set, batchId, () => renameStoryBatch(batchId, trimmed));
   },
 
   remove: async (batchId) => {
@@ -397,17 +485,45 @@ export const useStoriesStore = create<StoriesState>((set, get) => ({
     if (runId) await useAiRunStore.getState().cancel(runId);
     const verifyRunId = get().verifyRunByBatch[batchId];
     if (verifyRunId) await useAiRunStore.getState().cancel(verifyRunId);
-    set((s) => {
-      const { [batchId]: _stories, ...storiesByBatch } = s.storiesByBatch;
-      const { [batchId]: _selection, ...selectionByBatch } = s.selectionByBatch;
-      return {
-        batches: s.batches.filter((b) => b.id !== batchId),
-        storiesByBatch,
-        selectionByBatch,
-        selectedId: s.selectedId === batchId ? null : s.selectedId,
-      };
+    await flushEdits();
+    const title = get().batches.find((b) => b.id === batchId)?.title ?? "";
+    const wasOpen = get().selectedId === batchId;
+    await removeWithUndo({
+      kind: "batch",
+      id: batchId,
+      message: translate("stories.batchRemoved", { title }),
+      remove: async () => {
+        await deleteStoryBatch(batchId);
+        set((s) => {
+          const { [batchId]: _stories, ...storiesByBatch } = s.storiesByBatch;
+          const { [batchId]: _selection, ...selectionByBatch } = s.selectionByBatch;
+          return {
+            batches: s.batches.filter((b) => b.id !== batchId),
+            storiesByBatch,
+            selectionByBatch,
+            selectedId: s.selectedId === batchId ? null : s.selectedId,
+          };
+        });
+      },
+      restored: async () => {
+        await get().reload();
+        if (wasOpen && get().batches.some((b) => b.id === batchId)) await get().select(batchId);
+      },
     });
-    await deleteStoryBatch(batchId).catch((e: unknown) => pushErrorToast(String(e)));
+  },
+
+  duplicate: async (batchId) => {
+    const batch = get().batches.find((b) => b.id === batchId);
+    if (!batch) return;
+    await flushEdits();
+    try {
+      const copy = await duplicateStoryBatch(batchId, translate("stories.copyOf", { title: batch.title }));
+      if (get().workspaceId !== copy.workspace_id) return;
+      set((s) => ({ batches: [copy, ...s.batches] }));
+      await get().select(copy.id);
+    } catch (e: unknown) {
+      pushErrorToast(String(e));
+    }
   },
 
   setTarget: async (batchId, target) => {
@@ -427,27 +543,35 @@ export const useStoriesStore = create<StoriesState>((set, get) => ({
           : b,
       ),
     }));
-    await setStoryBatchTarget(
-      batchId,
-      target.provider,
-      target.org,
-      target.project,
-      target.workItemType,
-      target.areaPath,
-      target.iterationPath,
-      target.tags,
-    ).catch((e: unknown) => pushErrorToast(String(e)));
+    await track(set, batchId, () =>
+      setStoryBatchTarget(
+        batchId,
+        target.provider,
+        target.org,
+        target.project,
+        target.workItemType,
+        target.areaPath,
+        target.iterationPath,
+        target.tags,
+      ),
+    );
   },
 
   setInstructions: async (batchId, instructions) => {
     set((s) => ({
       batches: s.batches.map((b) => (b.id === batchId ? { ...b, instructions } : b)),
     }));
-    await setStoryBatchInstructions(batchId, instructions).catch((e: unknown) => pushErrorToast(String(e)));
+    await track(set, batchId, () => setStoryBatchInstructions(batchId, instructions));
   },
 
-  generate: async (batchId, agent) => {
-    if (get().runByBatch[batchId]) return;
+  setSource: async (batchId, text) => {
+    set((s) => ({ batches: s.batches.map((b) => (b.id === batchId ? { ...b, source_text: text } : b)) }));
+    await track(set, batchId, () => setStoryBatchSource(batchId, text));
+  },
+
+  generate: async (batchId, agent, keep = []) => {
+    // A set whose stories did not load is one this would empty without anybody having seen them.
+    if (get().runByBatch[batchId] || !get().storiesByBatch[batchId]) return;
     const runId = newRunId("stories");
     // The run's home, read off the batch and read before anything is awaited.
     //
@@ -476,7 +600,16 @@ export const useStoriesStore = create<StoriesState>((set, get) => ({
     }));
 
     try {
-      const detail = await generateStories(batchId, runId, agent);
+      await flushEdits();
+      const replaced = get().storiesFor(batchId).filter((story) => story.work_item_id === 0 && !keep.includes(story.id));
+      const copy = replaced.length > 0 ? await specSnapshot("batch", batchId) : null;
+      const detail = await generateStories(batchId, runId, agent, keep);
+      if (copy) {
+        set((s) => ({ previousByBatch: { ...s.previousByBatch, [batchId]: copy } }));
+        if (get().workspaceId === startedIn) {
+          offerUndo(translate("stories.regenerated", { n: detail.stories.length }), () => get().goBack(batchId), translate("stories.goBack"));
+        }
+      }
       set((s) => ({
         batches: s.batches.map((b) => (b.id === batchId ? detail.batch : b)),
         storiesByBatch: { ...s.storiesByBatch, [batchId]: detail.stories },
@@ -518,7 +651,11 @@ export const useStoriesStore = create<StoriesState>((set, get) => ({
                 ...b,
                 // A stopped run leaves the batch exactly as it was — the backend already restored
                 // the row, and treating it as a failure would put an error on a non-event.
-                status: cancelled ? ("draft" as const) : ("error" as const),
+                status: !cancelled
+                  ? ("error" as const)
+                  : b.generated_at !== "" || (s.storiesByBatch[batchId] ?? []).length > 0
+                    ? ("ready" as const)
+                    : ("draft" as const),
                 last_error: cancelled ? "" : String(e),
               }
             : b,
@@ -540,21 +677,21 @@ export const useStoriesStore = create<StoriesState>((set, get) => ({
     await useAiRunStore.getState().cancel(runId);
   },
 
-  confirmRegenerate: async (batchId) => {
-    const batch = get().batches.find((b) => b.id === batchId);
-    const loss = regenerationLoss(batch, get().storiesFor(batchId));
-    if (loss.deleted === 0) return true;
-    const items = [
-      loss.edited > 0 ? translate("stories.regenerateLossEdited", { n: loss.edited }) : "",
-      loss.handAdded > 0 ? translate("stories.regenerateLossHandAdded", { n: loss.handAdded }) : "",
-      loss.verified > 0 ? translate("stories.regenerateLossVerified", { n: loss.verified }) : "",
-    ].filter(Boolean);
-    return useConfirmStore.getState().ask({
-      message: translate("stories.regenerateConfirm", { n: loss.deleted }),
-      danger: true,
-      confirmLabel: translate("stories.regenerate"),
-      items: items.length > 0 ? items : undefined,
-    });
+  goBack: async (batchId) => {
+    const copy = get().previousByBatch[batchId];
+    if (!copy || get().runByBatch[batchId]) return;
+    try {
+      await flushEdits();
+      await specRestore(copy);
+      set((s) => {
+        const { [batchId]: _used, ...previousByBatch } = s.previousByBatch;
+        return { previousByBatch };
+      });
+      await get().loadBatch(batchId);
+      useToastStore.getState().pushToast(translate("stories.wentBack"), "success");
+    } catch (e: unknown) {
+      pushErrorToast(String(e));
+    }
   },
 
   updateOnBoard: async (batchId, storyId) => {
@@ -599,7 +736,7 @@ export const useStoriesStore = create<StoriesState>((set, get) => ({
         b.id === batchId ? { ...b, question_answers: JSON.stringify(kept) } : b,
       ),
     }));
-    await setStoryBatchAnswers(batchId, kept).catch((e: unknown) => pushErrorToast(String(e)));
+    await track(set, batchId, () => setStoryBatchAnswers(batchId, kept));
   },
 
   setVerifyProjects: async (batchId, projectIds) => {
@@ -615,14 +752,14 @@ export const useStoriesStore = create<StoriesState>((set, get) => ({
         return { ...b, verify_project_ids: json, feature_project_id: feature };
       }),
     }));
-    await setStoryBatchVerifyProjects(batchId, projectIds).catch((e: unknown) => pushErrorToast(String(e)));
+    await track(set, batchId, () => setStoryBatchVerifyProjects(batchId, projectIds));
   },
 
   setFeatureProject: async (batchId, projectId) => {
     set((s) => ({
       batches: s.batches.map((b) => (b.id === batchId ? { ...b, feature_project_id: projectId } : b)),
     }));
-    await setStoryBatchFeatureProject(batchId, projectId).catch((e: unknown) => pushErrorToast(String(e)));
+    await track(set, batchId, () => setStoryBatchFeatureProject(batchId, projectId));
   },
 
   /**
@@ -654,6 +791,7 @@ export const useStoriesStore = create<StoriesState>((set, get) => ({
     }));
 
     try {
+      await flushEdits();
       const detail = await verifyStories(batchId, runId, storyIds);
       set((s) => ({
         batches: s.batches.map((b) => (b.id === batchId ? detail.batch : b)),
@@ -717,109 +855,145 @@ export const useStoriesStore = create<StoriesState>((set, get) => ({
       pushErrorToast(String(e));
       return null;
     });
-    if (!story) return;
+    if (!story) return null;
     set((s) => ({
+      openStoryByBatch: { ...s.openStoryByBatch, [batchId]: story.id },
+      storyPart: "story",
+      stepByBatch: { ...s.stepByBatch, [batchId]: "stories" },
       storiesByBatch: { ...s.storiesByBatch, [batchId]: [...(s.storiesByBatch[batchId] ?? []), story] },
       selectionByBatch: {
         ...s.selectionByBatch,
         [batchId]: [...(s.selectionByBatch[batchId] ?? []), story.id],
       },
     }));
+    return story.id;
   },
 
   saveStory: async (batchId, storyId, edits) => {
-    const saved = await saveStoryDraft(storyId, edits).catch((e: unknown) => {
-      pushErrorToast(String(e));
-      return null;
+    await track(set, batchId, async () => {
+      const saved = await saveStoryDraft(storyId, edits);
+      if (!saved) return;
+      set((s) => ({
+        storiesByBatch: {
+          ...s.storiesByBatch,
+          [batchId]: (s.storiesByBatch[batchId] ?? []).map((story) => (story.id === storyId ? saved : story)),
+        },
+      }));
     });
-    if (!saved) return;
-    set((s) => ({
-      storiesByBatch: {
-        ...s.storiesByBatch,
-        [batchId]: (s.storiesByBatch[batchId] ?? []).map((story) => (story.id === storyId ? saved : story)),
-      },
-    }));
   },
 
   removeStory: async (batchId, storyId) => {
-    set((s) => ({
-      storiesByBatch: {
-        ...s.storiesByBatch,
-        [batchId]: (s.storiesByBatch[batchId] ?? []).filter((story) => story.id !== storyId),
+    await flushEdits();
+    const story = get().storiesFor(batchId).find((s) => s.id === storyId);
+    await removeWithUndo({
+      kind: "story",
+      id: storyId,
+      message: translate("stories.storyRemoved", { title: story?.title || translate("stories.untitled") }),
+      remove: async () => {
+        await deleteStoryDraft(storyId);
+        set((s) => {
+          const stories = s.storiesByBatch[batchId] ?? [];
+          const at = stories.findIndex((one) => one.id === storyId);
+          const left = stories.filter((one) => one.id !== storyId);
+          return {
+            storiesByBatch: { ...s.storiesByBatch, [batchId]: left },
+            openStoryByBatch: { ...s.openStoryByBatch, [batchId]: (left[at] ?? left[at - 1])?.id ?? "" },
+            selectionByBatch: {
+              ...s.selectionByBatch,
+              [batchId]: (s.selectionByBatch[batchId] ?? []).filter((id) => id !== storyId),
+            },
+          };
+        });
       },
-      selectionByBatch: {
-        ...s.selectionByBatch,
-        [batchId]: (s.selectionByBatch[batchId] ?? []).filter((id) => id !== storyId),
+      restored: async () => {
+        await get().loadBatch(batchId);
+        get().openStory(batchId, storyId);
       },
-    }));
-    await deleteStoryDraft(storyId).catch((e: unknown) => pushErrorToast(String(e)));
+    });
+  },
+
+  findDuplicates: async (batchId) => {
+    const batch = get().batches.find((b) => b.id === batchId);
+    const ids = publishableIds(get().storiesFor(batchId));
+    if (!batch || !isPublishable(batch) || ids.length === 0) return;
+    // A check that cannot run (no network, a token without search rights) says nothing: it does not
+    // stand in the way of a publish.
+    const found = await findStoryDuplicates(batchId, ids).catch(() => null);
+    if (!found) return;
+    const labels = Object.fromEntries(
+      found.map((dupe) => [
+        dupe.story_id,
+        dupe.matches
+          .map((match) =>
+            match.id === 0
+              ? translate("stories.dupeHere", { title: match.title })
+              : `${match.key || `#${match.id}`} «${match.title}»${match.state ? ` · ${match.state}` : ""}`,
+          )
+          .join(", "),
+      ]),
+    );
+    set((s) => {
+      const known = s.duplicatesByBatch[batchId] ?? {};
+      return {
+        duplicatesByBatch: { ...s.duplicatesByBatch, [batchId]: labels },
+        // Only what is newly found loses its tick: one the person ticked again knowing stays.
+        selectionByBatch: {
+          ...s.selectionByBatch,
+          [batchId]: (s.selectionByBatch[batchId] ?? []).filter((id) => !(id in labels) || id in known),
+        },
+      };
+    });
   },
 
   publish: async (batchId) => {
     // Per batch, not store-wide: the guard and the button it disables have to be asking the same
     // question, and "is anything publishing?" is not it.
     if (get().publishingByBatch[batchId]) return;
-    let ids = get().selectionFor(batchId);
+    await flushEdits();
+    const ids = get().selectionFor(batchId);
     if (ids.length === 0) return;
+    const progress = (done: number) =>
+      set((s) => ({ publishProgress: { ...s.publishProgress, [batchId]: { done, total: ids.length } } }));
     set((s) => ({ publishingByBatch: { ...s.publishingByBatch, [batchId]: true as const } }));
+    progress(0);
+    let published = 0;
+    let failed = 0;
     try {
-      // Looked for on the board first. A check that cannot run (no network, a token without search
-      // rights) does not stand in the way of a publish the user asked for — it only says nothing.
-      const duplicates = await findStoryDuplicates(batchId, ids).catch(() => []);
-      if (duplicates.length > 0) {
-        const items = duplicates.flatMap((dupe) =>
-          dupe.matches.map((match) =>
-            match.id === 0
-              ? translate("stories.duplicateInSelection", { title: dupe.story_title })
-              : translate("stories.duplicateOnBoard", {
-                  title: dupe.story_title,
-                  item: `${match.key || `#${match.id}`} «${match.title}»${match.state ? ` · ${match.state}` : ""}`,
-                }),
-          ),
-        );
-        const choice = await chooseAction({
-          message: translate("stories.duplicatesFound", { n: String(duplicates.length) }),
-          items: items.slice(0, 12),
-          choices: [
-            { id: "skip", label: translate("stories.publishSkipDuplicates"), variant: "primary" },
-            { id: "all", label: translate("stories.publishAnyway"), variant: "secondary" },
-          ],
-        });
-        if (choice === null) return;
-        if (choice === "skip") {
-          const flagged = new Set(duplicates.map((dupe) => dupe.story_id));
-          ids = ids.filter((id) => !flagged.has(id));
-          if (ids.length === 0) return;
-        }
+      // One at a time, so each story says how it went as it goes and one the board refuses does not
+      // decide for the rest.
+      for (const [at, id] of ids.entries()) {
+        const outcome = await publishStories(batchId, [id]);
+        published += outcome.published;
+        failed += outcome.failed;
+        set((s) => ({
+          storiesByBatch: { ...s.storiesByBatch, [batchId]: outcome.stories },
+          // A published story leaves the selection; one that failed stays in it, to be tried again.
+          selectionByBatch: {
+            ...s.selectionByBatch,
+            [batchId]: (s.selectionByBatch[batchId] ?? []).filter((one) => publishableIds(outcome.stories).includes(one)),
+          },
+        }));
+        progress(at + 1);
       }
-      const outcome = await publishStories(batchId, ids);
-      set((s) => ({
-        storiesByBatch: { ...s.storiesByBatch, [batchId]: outcome.stories },
-        // What is left to publish becomes the new selection: re-publishing what just succeeded is
-        // the one thing this screen must never make easy.
-        selectionByBatch: { ...s.selectionByBatch, [batchId]: publishableIds(outcome.stories) },
-      }));
-      if (outcome.failed > 0) {
-        pushErrorToast(
-          translate("stories.publishedPartial", {
-            ok: String(outcome.published),
-            failed: String(outcome.failed),
-          }),
-        );
+      if (failed > 0) {
+        pushErrorToast(translate("stories.publishedPartial", { ok: String(published), failed: String(failed) }));
       } else {
         const board = translate(boardLabelKey(get().batches.find((b) => b.id === batchId)?.board_provider));
         useToastStore
           .getState()
-          .pushToast(translate("stories.publishedOk", { n: String(outcome.published), board }), "success");
+          .pushToast(translate("stories.publishedOk", { n: String(published), board }), "success");
       }
     } catch (e: unknown) {
       pushErrorToast(String(e));
+      // What got through before it stopped is on the board, and has to be told apart from the rest.
+      await get().loadBatch(batchId);
     } finally {
       // Only this batch's key. Another publish may have started while this one was in flight — they
       // touch nothing shared — and clearing the map would hand that one's button back early.
       set((s) => {
         const { [batchId]: _done, ...publishingByBatch } = s.publishingByBatch;
-        return { publishingByBatch };
+        const { [batchId]: _progress, ...publishProgress } = s.publishProgress;
+        return { publishingByBatch, publishProgress };
       });
     }
   },
@@ -843,6 +1017,38 @@ export const useStoriesStore = create<StoriesState>((set, get) => ({
       },
     })),
 }));
+
+/** The save that failed last, per set, for «Reintentar». */
+const failedSaves = new Map<string, () => void>();
+const inFlight = new Map<string, number>();
+
+/** One write to a set, with its state on screen: saving while any is going, and what failed kept so
+ * it can be tried again. Never throws. */
+async function track(
+  set: (change: (s: StoriesState) => Partial<StoriesState>) => void,
+  batchId: string,
+  write: () => Promise<unknown>,
+): Promise<void> {
+  const say = (state: "saving" | "saved" | "error") =>
+    set((s) => ({ saveByBatch: { ...s.saveByBatch, [batchId]: state } }));
+  inFlight.set(batchId, (inFlight.get(batchId) ?? 0) + 1);
+  say("saving");
+  let failure: unknown = null;
+  try {
+    await write();
+  } catch (e: unknown) {
+    failure = e;
+    failedSaves.set(batchId, () => {
+      failedSaves.delete(batchId);
+      void track(set, batchId, write);
+    });
+    pushErrorToast(String(e));
+  }
+  const left = (inFlight.get(batchId) ?? 1) - 1;
+  inFlight.set(batchId, left);
+  if (failure !== null || failedSaves.has(batchId)) say("error");
+  else if (left === 0) say("saved");
+}
 
 /** Batches the island added while Historias was out, read again on the way back — see
  *  `lib/islandSync`. Through `setWorkspace`, which keeps the runs still in flight. */

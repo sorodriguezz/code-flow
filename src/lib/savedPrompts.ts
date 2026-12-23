@@ -20,7 +20,7 @@ const MAX_NAME = 40;
 
 /** The slash names the app answers itself: a prompt with one of these could never be picked by
  *  typing it, since Enter runs the command. */
-const RESERVED = new Set(["new", "export", "branch", "continue", "compact", "caveman", "clear", "move"]);
+const RESERVED = new Set(["new", "export", "branch", "continue", "compact", "caveman", "clear", "move", "alternatives"]);
 
 export const savedPromptsKey = (workspaceId: string) => `chat_prompts:${workspaceId}`;
 
@@ -68,6 +68,23 @@ export function parseSavedPrompts(json: string | null | undefined): SavedPrompt[
 /** `list` with `prompt` saved: a prompt of the same name is replaced, and the newest comes first. */
 export function upsertPrompt(list: readonly SavedPrompt[], prompt: SavedPrompt): SavedPrompt[] {
   return [prompt, ...list.filter((p) => p.name !== prompt.name)].slice(0, MAX_SAVED_PROMPTS);
+}
+
+/** `name`, or its first variant (`name-2`, `name-3`…) no prompt of `list` has. */
+export function freePromptName(list: readonly SavedPrompt[], name: string): string {
+  const taken = new Set(list.map((p) => p.name));
+  if (!taken.has(name)) return name;
+  for (let n = 2; ; n += 1) {
+    const next = `${name.slice(0, MAX_NAME - 4).replace(/-+$/, "")}-${n}`;
+    if (!taken.has(next)) return next;
+  }
+}
+
+/** `list` with the prompt called `from` changed, in its place — put back first if it was deleted
+ *  meanwhile. `null` when another prompt has the new name. */
+export function editPrompt(list: readonly SavedPrompt[], from: string, prompt: SavedPrompt): SavedPrompt[] | null {
+  if (prompt.name !== from && list.some((p) => p.name === prompt.name)) return null;
+  return list.some((p) => p.name === from) ? list.map((p) => (p.name === from ? prompt : p)) : upsertPrompt(list, prompt);
 }
 
 /** The prompts whose name holds `query` (what was typed after the `/`), names that start with it first. */

@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { AiSparkles } from "../common/AiGlyph";
 import { ThinkingOrb } from "../common/ThinkingOrb";
+import { Select } from "../common/Select";
 import { ChatModelPicker } from "../ai/ChatModelPicker";
 import { diagramsFillRowsWithAi } from "../../lib/tauri/diagramsCommands";
 import {
@@ -260,17 +261,13 @@ export function SandboxAiFill({
             <div className="mt-2.5 flex items-center gap-2">
               <label className="flex items-center gap-1.5 text-[10.5px] text-[var(--cf-text-muted)]">
                 {t("dbml.sandbox.aiFillRows")}
-                <select
-                  value={rows}
-                  onChange={(event) => setRows(Number(event.target.value))}
-                  className="rounded-md border border-[var(--cf-border)] bg-[var(--cf-field)] px-1.5 py-[3px] font-mono text-[10.5px] tabular-nums text-[var(--cf-text)] outline-none focus:border-[var(--cf-accent)]"
-                >
-                  {[5, 10, 20, 50].map((count) => (
-                    <option key={count} value={count}>
-                      {count}
-                    </option>
-                  ))}
-                </select>
+                <Select
+                  size="sm"
+                  style={{ width: "auto" }}
+                  value={String(rows)}
+                  onChange={(count) => setRows(Number(count))}
+                  options={[5, 10, 20, 50].map((count) => ({ value: String(count), label: String(count) }))}
+                />
               </label>
 
               <span className="flex-1" />

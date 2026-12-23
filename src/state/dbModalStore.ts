@@ -35,7 +35,15 @@ export type DbModal =
    * right-clicked, and the dialog neither asks about it nor offers to change it. */
   | { kind: "objectFilter"; connectionId: string; target: DbFilterTarget }
   /** One cell's full value, for the ones a grid row can't show. */
-  | { kind: "cell"; column: string; value: string | null; editable: boolean; onSave?: (value: string | null) => void }
+  | {
+      kind: "cell";
+      column: string;
+      /** The column's type, when known: a JSON column only takes well-formed JSON. */
+      type?: string;
+      value: string | null;
+      editable: boolean;
+      onSave?: (value: string | null) => void;
+    }
   /**
    * Rows read down instead of across — one field per line.
    *
@@ -78,8 +86,22 @@ export type DbModal =
       mode: "edit" | "clone";
       onSave: (text: string) => void;
     }
-  /** The statements a pending batch of edits would run, before it runs them. */
-  | { kind: "preview"; title: string; statements: string[]; onConfirm: () => void; warning?: string }
+  /** A data tab's staged edits, value by value and as the exact statements, before they run.
+   *  `onDone` hears whether they were saved — `false` too when the dialog is simply closed. */
+  | { kind: "preview"; tabId: string; reload?: boolean; onDone?: (saved: boolean) => void }
+  /** A console statement that writes on production, or one with no `WHERE`, before it is sent. */
+  | {
+      kind: "confirmRun";
+      tabId: string;
+      statement: string;
+      production: boolean;
+      /** The statements that would touch every row of their table. */
+      unguarded: string[];
+      /** Whether «Ejecutar y confirmar después» is on offer. */
+      canHold: boolean;
+      /** `null` when it was closed without an answer. */
+      onAnswer: (answer: "run" | "hold" | null) => void;
+    }
   /** A CSV file into the table a data tab shows; the tab reloads when rows were kept. */
   | { kind: "importCsv"; connectionId: string; node: DbNodeRef; tabId: string }
   /** The values for a console statement's placeholders (`:name`, `${name}`, `?`), before it runs. */
@@ -104,14 +126,42 @@ export type DbModal =
   /** Two schemas side by side, and the script that makes one look like the other. */
   | { kind: "schemaCompare"; connectionId: string; database: string | null; schema: string | null };
 
+/** How many `DatabaseView`s are drawing these modals. With none, a question asked from elsewhere —
+ *  Codi running a statement with the client closed — would wait for an answer nobody can give. */
+let hosts = 0;
+
+export function registerDbModalHost(): () => void {
+  hosts += 1;
+  return () => {
+    hosts -= 1;
+  };
+}
+
+export const hasDbModalHost = () => hosts > 0;
+
+/** Tells whoever is waiting on a dialog that it is gone. Harmless after a real answer: a promise
+ *  only takes its first. */
+function dismiss(modal: DbModal | null) {
+  if (modal?.kind === "confirmRun") modal.onAnswer(null);
+  if (modal?.kind === "preview") modal.onDone?.(false);
+}
+
 interface DbModalState {
   modal: DbModal | null;
   openDbModal: (modal: DbModal) => void;
   closeDbModal: () => void;
 }
 
-export const useDbModalStore = create<DbModalState>((set) => ({
+export const useDbModalStore = create<DbModalState>((set, get) => ({
   modal: null,
-  openDbModal: (modal) => set({ modal }),
-  closeDbModal: () => set({ modal: null }),
+  openDbModal: (modal) => {
+    const before = get().modal;
+    set({ modal });
+    dismiss(before);
+  },
+  closeDbModal: () => {
+    const before = get().modal;
+    set({ modal: null });
+    dismiss(before);
+  },
 }));

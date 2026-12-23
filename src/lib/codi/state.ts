@@ -2,7 +2,7 @@ import { useUiStore, type MainView } from "../../state/uiStore";
 import { useWorkspaceStore } from "../../state/workspaceStore";
 import { useRepoStore } from "../../state/repoStore";
 import { useTerminalStore } from "../../state/terminalStore";
-import { useLayoutStore } from "../../state/layoutStore";
+import { projectsFolded } from "../../state/shellFitStore";
 import { useWindowStore } from "../../state/windowStore";
 import { useNotificationStore } from "../../state/notificationStore";
 import { useEditorStatusStore } from "../../state/editorStatusStore";
@@ -170,7 +170,7 @@ export function readUiState(): Omit<UiStateSnapshot, "summary"> {
   if (tab) snapshot.aiPanel = { tab };
   const terminal = useTerminalStore.getState();
   if (terminal.panelOpen) snapshot.dock = terminal.dockView;
-  if (WINDOW.main && useLayoutStore.getState().flags.sidebarCollapsed) snapshot.sidebarCollapsed = true;
+  if (WINDOW.main && projectsFolded()) snapshot.sidebarCollapsed = true;
   const modals = openModals();
   if (modals.length) snapshot.modals = modals;
   const tour = useTourStore.getState();

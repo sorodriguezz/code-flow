@@ -75,7 +75,7 @@ export function TimestampTool() {
       </OptionsRow>
       <ErrorLine error={parsed.error} />
       {d ? (
-        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 xl:grid-cols-2">
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 fit-xl:grid-cols-2">
           <FactTable
             rows={[
               [t("toolbox.timestamp.seconds"), String(Math.floor(ms / 1000))],
@@ -161,7 +161,7 @@ export function DateCalcTool() {
   const days = diff ? Math.floor(Math.abs(diff.totalDays)) : 0;
   const durationText = DURATION_FIELDS.filter((f) => dur[f]).map((f) => `${dur[f]} ${t(`toolbox.duration.${f}`).toLowerCase()}`).join(", ");
   return (
-    <div className="grid min-h-0 flex-1 grid-cols-1 content-start items-start gap-4 overflow-auto xl:grid-cols-2">
+    <div className="grid min-h-0 flex-1 grid-cols-1 content-start items-start gap-4 overflow-auto fit-xl:grid-cols-2">
       <CalcCard title={t("toolbox.date.between")}>
         <div className="flex flex-wrap items-center gap-2">
           <DateField withTime value={from} onChange={setFrom} ariaLabel={t("toolbox.from")} />
@@ -277,7 +277,7 @@ export function DurationTool() {
   const parsed = useMemo(() => (input.trim() ? attempt(() => parseIsoDuration(input)) : { value: null, error: null }), [input]);
   const fromSeconds = seconds.trim() && Number.isFinite(Number(seconds)) ? secondsToDuration(Number(seconds)) : null;
   return (
-    <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 xl:grid-cols-2">
+    <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 fit-xl:grid-cols-2">
       <div className="flex min-h-0 flex-col gap-3">
         <input className={`${smallInput} h-[34px] font-mono text-[15px]`} value={input} spellCheck={false} onChange={(e) => setInput(e.target.value)} />
         <ErrorLine error={parsed.error} />

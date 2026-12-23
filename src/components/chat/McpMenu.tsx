@@ -33,6 +33,11 @@ function roomAround(node: HTMLElement): { left: number; right: number } {
   return { left: left + EDGE, right: right - EDGE };
 }
 
+/** CodeFlow's own servers before the CLI's, each group in the order it came. */
+export function appServersFirst(servers: readonly McpServerView[]): McpServerView[] {
+  return [...servers].sort((a, b) => Number(b.source === "app") - Number(a.source === "app"));
+}
+
 /**
  * The user's own MCP servers — the CLI's, not the app's — switched on or off for this conversation
  * (a free chat) or this repository (the panel's chat).
@@ -55,9 +60,7 @@ export function McpMenu({
   scope,
   unavailableReason,
   held,
-  embedded = false,
-  visible = true,
-  onActive,
+  round = false,
 }: {
   provider: string;
   scope: {
@@ -70,15 +73,8 @@ export function McpMenu({
   unavailableReason?: string;
   /** Switches for a conversation that does not exist yet, kept by the caller until it does. */
   held?: { switches: Record<string, boolean>; onSet: (server: string, enabled: boolean) => void };
-  /**
-   * Drawn as a section of someone else's menu — the composer's «+» — rather than as its own button
-   * and popover: just the heading and the switches. Nothing at all when there is nothing to switch.
-   */
-  embedded?: boolean;
-  /** With `embedded`: the host menu is open — the list is read again, as an open of its own is. */
-  visible?: boolean;
-  /** How many servers are on, for the host's button to show while its menu is shut. */
-  onActive?: (active: number) => void;
+  /** The panel's round buttons rather than the Chat app's square ones. */
+  round?: boolean;
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
@@ -121,18 +117,11 @@ export function McpMenu({
     };
   }, [open]);
 
-  useEffect(() => {
-    if (embedded && visible) reload();
-  }, [embedded, visible]);
-
   const shownServers = holding
     ? servers.map((server) => (server.key in holding.switches ? { ...server, enabled: holding.switches[server.key] } : server))
     : servers;
   const activeCount = shownServers.filter((server) => server.enabled).length;
   const reachable = servers.length > 0 && Boolean(conversationId || projectId || holding);
-  useEffect(() => {
-    onActive?.(reachable ? activeCount : 0);
-  }, [onActive, reachable, activeCount]);
 
   useLayoutEffect(() => {
     if (!open || !box.current) {
@@ -149,7 +138,7 @@ export function McpMenu({
   // Nothing to show, or nowhere yet to keep a switch (a chat before its first message, unless the
   // caller holds them).
   if (!reachable) return null;
-  const shown = shownServers;
+  const shown = appServersFirst(shownServers);
   const active = activeCount;
 
   const toggle = (server: McpServerView, enabled: boolean) => {
@@ -192,17 +181,17 @@ export function McpMenu({
       </div>
     </>
   );
-  if (embedded) return list;
 
   return (
     <div ref={box} className="relative">
       <button
         type="button"
+        onMouseDown={(e) => e.preventDefault()}
         onClick={() => setOpen((v) => !v)}
         title={t("chat.mcpTitle")}
         aria-label={t("chat.mcpTitle")}
         aria-expanded={open}
-        className={`flex h-[26px] items-center gap-1 rounded-md px-1.5 text-[11px] transition-colors hover:bg-[var(--cf-hover)] ${
+        className={`flex items-center justify-center gap-1 px-1.5 text-[11px] transition-colors hover:bg-[var(--cf-hover)] ${round ? "h-6 min-w-6 rounded-full" : "h-[26px] rounded-md"} ${
           open || active > 0 ? "text-[var(--cf-accent)]" : "text-[var(--cf-text-muted)] hover:text-[var(--cf-text)]"
         }`}
       >

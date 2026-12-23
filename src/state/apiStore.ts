@@ -120,7 +120,20 @@ export interface ApiTab {
    * that arrived, which is the one outcome collaboration must never produce silently.
    */
   staleAgainst?: string;
+  /**
+   * A past send being looked at. The next one opened from the history takes this tab's place, the
+   * way a folder's preview does; it stays once something is edited in it or it is kept on purpose.
+   */
+  preview?: boolean;
+  /** Which send of the history this tab shows, and the saved request it was of, if it still is one. */
+  fromHistory?: { at: string; requestId: string | null };
 }
+
+/** A tab that was closed, whole, and where it sat — what «Reabrir» puts back. */
+type ClosedTab = { index: number } & ({ kind: "request"; tab: ApiTab } | { kind: "entity"; tab: ApiEntityTab });
+
+/** How many closed tabs can be brought back. */
+const CLOSED_TABS_MAX = 20;
 
 /**
  * The editable state of a collection or folder open in a tab.
@@ -205,6 +218,8 @@ interface ApiState {
   /** Every open tab's id, both kinds, in strip order — the only place that order lives. */
   tabOrder: string[];
   activeTabId: string | null;
+  /** Closed in this session, newest last. In memory only: a draft can hold credentials. */
+  closedTabs: ClosedTab[];
   loading: boolean;
 
   init: (workspaceId: string) => Promise<void>;
@@ -258,8 +273,10 @@ interface ApiState {
   deleteEnvironment: (id: string) => Promise<void>;
   duplicateEnvironment: (id: string) => Promise<void>;
   setActiveEnvironment: (id: string | null) => void;
+  /** «Proteger»: while it is active, a request that writes asks before it is sent. */
+  setEnvironmentProtected: (id: string, on: boolean) => Promise<void>;
   /** Writes one variable's `currentValue`, creating the row if the scope doesn't define it yet. */
-  setVariable: (scope: VariableScope, key: string, value: string, collectionId?: string | null) => Promise<void>;
+  setVariable: (scope: VariableScope, key: string, value: string, collectionId?: string | null, secret?: boolean) => Promise<void>;
 
   addHistory: (entry: ApiHistoryEntry) => Promise<void>;
   deleteHistory: (id: string) => Promise<void>;
@@ -301,6 +318,19 @@ interface ApiState {
   /** Writes the draft back to the row. The only way auth, scripts or variables reach a parent. */
   saveEntityTab: (tabId: string) => Promise<void>;
   closeTab: (tabId: string) => void;
+  /** Closes several at once, keeping the focus where it is while that tab survives. */
+  closeTabs: (tabIds: string[]) => void;
+  /** Puts back the tab closed last, where it was. `false` when there is none. */
+  reopenClosedTab: () => boolean;
+  /** Moves a tab to a slot of the strip (`0` = first), counted before the move. */
+  moveTab: (tabId: string, index: number) => void;
+  /** Shows a past send in the history's one preview tab, opening it if there is none. */
+  openHistoryTab: (
+    entry: { name: string; at: string; requestId: string | null },
+    draft: ApiRequestSpec,
+  ) => string;
+  /** Turns a history preview into a tab that stays. */
+  keepTab: (tabId: string) => void;
   setActiveTab: (tabId: string) => void;
   renameTab: (tabId: string, name: string) => void;
   updateDraft: (tabId: string, patch: Partial<ApiRequestSpec>) => void;
@@ -412,6 +442,7 @@ export const useApiStore = create<ApiState>((set, get) => ({
   entityTabs: [],
   tabOrder: [],
   activeTabId: null,
+  closedTabs: [],
   loading: false,
 
   init: async (workspaceId) => {
@@ -524,6 +555,7 @@ export const useApiStore = create<ApiState>((set, get) => ({
       entityTabs: [],
       tabOrder: [],
       activeTabId: null,
+      closedTabs: [],
     });
 
     const promise = get().init(workspaceId).then(async () => {
@@ -852,11 +884,16 @@ export const useApiStore = create<ApiState>((set, get) => ({
     void setSetting(activeEnvironmentKey(workspaceId), id ?? "").catch(() => {});
   },
 
-  setVariable: async (scope, key, value, collectionId) => {
+  setEnvironmentProtected: async (id, on) => {
+    const environment = get().environments.find((e) => e.id === id);
+    if (environment) await get().updateEnvironment({ ...environment, protected: on });
+  },
+
+  setVariable: async (scope, key, value, collectionId, secret = false) => {
     if (scope === "collection") {
       const collection = get().collections.find((c) => c.id === collectionId);
       if (!collection) return;
-      const variables = upsertVariable(parseVariables(collection.variables), key, value);
+      const variables = upsertVariable(parseVariables(collection.variables), key, value, secret);
       await get().updateCollection({ ...collection, variables: JSON.stringify(variables) });
       return;
     }
@@ -866,7 +903,7 @@ export const useApiStore = create<ApiState>((set, get) => ({
         ? environments.find((e) => e.is_global)
         : environments.find((e) => e.id === activeEnvironmentId);
     if (!target) return;
-    const variables = upsertVariable(parseVariables(target.variables), key, value);
+    const variables = upsertVariable(parseVariables(target.variables), key, value, secret);
     await get().updateEnvironment({ ...target, variables: JSON.stringify(variables) });
   },
 
@@ -1133,20 +1170,117 @@ export const useApiStore = create<ApiState>((set, get) => ({
     persistTabs(get);
   },
 
-  closeTab: (tabId) => {
-    const index = get().tabOrder.indexOf(tabId);
-    if (index < 0) return;
-    const tabOrder = get().tabOrder.filter((id) => id !== tabId);
+  closeTab: (tabId) => get().closeTabs([tabId]),
+
+  closeTabs: (tabIds) => {
+    const { openTabs, entityTabs, tabOrder: before, activeTabId } = get();
+    const closing = new Set(tabIds.filter((id) => before.includes(id)));
+    if (closing.size === 0) return;
+    const tabOrder = before.filter((id) => !closing.has(id));
     // Focus the neighbour that visually takes the closed tab's place, browser-style.
-    const successor = tabOrder[Math.min(index, tabOrder.length - 1)];
-    set({
-      openTabs: get().openTabs.filter((tab) => tab.id !== tabId),
-      entityTabs: get().entityTabs.filter((tab) => tab.id !== tabId),
-      tabOrder,
-      activeTabId: get().activeTabId === tabId ? (successor ?? null) : get().activeTabId,
+    const successor =
+      activeTabId !== null && closing.has(activeTabId)
+        ? (before.slice(before.indexOf(activeTabId)).find((id) => !closing.has(id)) ?? tabOrder[tabOrder.length - 1] ?? null)
+        : activeTabId;
+    const closed: ClosedTab[] = [];
+    before.forEach((id, index) => {
+      if (!closing.has(id)) return;
+      const request = openTabs.find((tab) => tab.id === id);
+      const entity = entityTabs.find((tab) => tab.id === id);
+      if (request) closed.push({ index, kind: "request", tab: request });
+      else if (entity) closed.push({ index, kind: "entity", tab: entity });
     });
+    set((s) => ({
+      openTabs: openTabs.filter((tab) => !closing.has(tab.id)),
+      entityTabs: entityTabs.filter((tab) => !closing.has(tab.id)),
+      tabOrder,
+      activeTabId: successor,
+      closedTabs: [...s.closedTabs, ...closed].slice(-CLOSED_TABS_MAX),
+    }));
     persistTabs(get);
-    releaseTab(tabId);
+    for (const id of closing) releaseTab(id);
+  },
+
+  reopenClosedTab: () => {
+    for (;;) {
+      const { closedTabs, openTabs, entityTabs, requests } = get();
+      const last = closedTabs[closedTabs.length - 1];
+      if (!last) return false;
+      set({ closedTabs: closedTabs.slice(0, -1) });
+      // Opened again some other way since: going to it is what was asked for.
+      const already =
+        last.kind === "entity"
+          ? entityTabs.find((tab) => tab.kind === last.tab.kind && tab.entityId === last.tab.entityId)
+          : openTabs.find((tab) => last.tab.requestId !== null && tab.requestId === last.tab.requestId);
+      if (already) {
+        get().setActiveTab(already.id);
+        return true;
+      }
+      // Its collection or folder was deleted: there is nothing left to edit, so the one before it.
+      if (last.kind === "entity" && readEntity(get(), last.tab.kind, last.tab.entityId) === null) continue;
+      const id = newId();
+      const at = Math.min(last.index, get().tabOrder.length);
+      set((s) => {
+        const tabOrder = [...s.tabOrder];
+        tabOrder.splice(at, 0, id);
+        if (last.kind === "entity") {
+          return { entityTabs: [...s.entityTabs, { ...last.tab, id, preview: undefined }], tabOrder, activeTabId: id };
+        }
+        const gone = last.tab.requestId !== null && !requests.some((r) => r.id === last.tab.requestId);
+        const tab: ApiTab = gone
+          ? { ...last.tab, id, requestId: null, collectionId: null, folderId: null, dirty: true }
+          : { ...last.tab, id };
+        return { openTabs: [...s.openTabs, tab], tabOrder, activeTabId: id };
+      });
+      // A clean tab is a view of its row, which may have moved on while it was closed.
+      get().adoptRemoteChanges();
+      persistTabs(get);
+      return true;
+    }
+  },
+
+  moveTab: (tabId, index) => {
+    const { tabOrder } = get();
+    const from = tabOrder.indexOf(tabId);
+    if (from < 0) return;
+    const next = tabOrder.filter((id) => id !== tabId);
+    // Taking the tab out first shifts every later slot down by one.
+    next.splice(Math.max(0, Math.min(index > from ? index - 1 : index, next.length)), 0, tabId);
+    if (next.every((id, at) => id === tabOrder[at])) return;
+    set({ tabOrder: next });
+    persistTabs(get);
+  },
+
+  openHistoryTab: (entry, draft) => {
+    const tab: ApiTab = {
+      id: newId(),
+      requestId: null,
+      draft: { ...defaultRequestSpec(draft.protocol), ...draft },
+      name: entry.name,
+      // Nothing of the user's is in it yet: closing it, or opening the next one, loses nothing.
+      dirty: false,
+      collectionId: null,
+      folderId: null,
+      preview: true,
+      fromHistory: { at: entry.at, requestId: entry.requestId },
+    };
+    const replaced = get().openTabs.find((open) => open.preview && !open.dirty);
+    set((s) => ({
+      openTabs: replaced ? s.openTabs.map((open) => (open.id === replaced.id ? tab : open)) : [...s.openTabs, tab],
+      tabOrder: replaced ? s.tabOrder.map((id) => (id === replaced.id ? tab.id : id)) : [...s.tabOrder, tab.id],
+      activeTabId: tab.id,
+    }));
+    persistTabs(get);
+    if (replaced) releaseTab(replaced.id);
+    return tab.id;
+  },
+
+  keepTab: (tabId) => {
+    if (!get().openTabs.some((tab) => tab.id === tabId && tab.preview)) return;
+    set((s) => ({
+      openTabs: s.openTabs.map((tab) => (tab.id === tabId ? { ...tab, preview: undefined, dirty: true } : tab)),
+    }));
+    persistTabs(get);
   },
 
   setActiveTab: (tabId) => {
@@ -1157,7 +1291,7 @@ export const useApiStore = create<ApiState>((set, get) => ({
 
   renameTab: (tabId, name) => {
     set((s) => ({
-      openTabs: s.openTabs.map((tab) => (tab.id === tabId ? { ...tab, name, dirty: requestDirty(s.requests, { ...tab, name }) } : tab)),
+      openTabs: s.openTabs.map((tab) => (tab.id === tabId ? { ...tab, name, preview: undefined, dirty: requestDirty(s.requests, { ...tab, name }) } : tab)),
     }));
     schedulePersistTabs(get);
   },
@@ -1166,7 +1300,8 @@ export const useApiStore = create<ApiState>((set, get) => ({
     set((s) => ({
       openTabs: s.openTabs.map((tab) => {
         if (tab.id !== tabId) return tab;
-        const next = { ...tab, draft: { ...tab.draft, ...patch } };
+        // Editing a preview keeps it: the next one opened must not take the edits away.
+        const next = { ...tab, draft: { ...tab.draft, ...patch }, preview: undefined };
         return { ...next, dirty: requestDirty(s.requests, next) };
       }),
     }));
@@ -1253,6 +1388,8 @@ export const useApiStore = create<ApiState>((set, get) => ({
                 folderId,
                 rowUpdatedAt: created.updated_at,
                 staleAgainst: undefined,
+                preview: undefined,
+                fromHistory: undefined,
               }
             : t,
         ),
@@ -2041,7 +2178,7 @@ export function parseVariables(json: string | undefined): ApiVariable[] {
   return Array.isArray(parsed) ? parsed : [];
 }
 
-function upsertVariable(variables: ApiVariable[], key: string, value: string): ApiVariable[] {
+function upsertVariable(variables: ApiVariable[], key: string, value: string, secret = false): ApiVariable[] {
   const index = variables.findIndex((variable) => variable.key === key);
   if (index < 0) {
     return [
@@ -2051,14 +2188,15 @@ function upsertVariable(variables: ApiVariable[], key: string, value: string): A
         key,
         initialValue: "",
         currentValue: value,
-        secret: false,
+        secret,
         enabled: true,
         description: "",
       },
     ];
   }
   const next = [...variables];
-  next[index] = { ...next[index], currentValue: value, enabled: true };
+  // One already secret stays so, whatever the caller knows of the new value.
+  next[index] = { ...next[index], currentValue: value, enabled: true, secret: next[index].secret || secret };
   return next;
 }
 
@@ -2161,7 +2299,15 @@ registerIslandApp(["api:requests"], {
     useApiModalStore.getState().closeApiModal();
     pendingLoad = null;
     loadGeneration++;
-    useApiStore.setState({ workspaceId: null, loading: false, openTabs: [], entityTabs: [], tabOrder: [], activeTabId: null });
+    useApiStore.setState({
+      workspaceId: null,
+      loading: false,
+      openTabs: [],
+      entityTabs: [],
+      tabOrder: [],
+      activeTabId: null,
+      closedTabs: [],
+    });
   },
   reload: () => {
     pendingLoad = null;

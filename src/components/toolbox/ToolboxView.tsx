@@ -29,8 +29,7 @@ import { explorerClass, fieldClass, rowClass, sectionLabelClass } from "../commo
 import { iconButtonClass } from "../common/Button";
 import { Tooltip } from "../common/Tooltip";
 import { ErrorBoundary } from "../common/ErrorBoundary";
-import { ResizeHandle } from "../common/ResizeHandle";
-import { CollapsedPanelBar, useCollapsiblePanel } from "../common/CollapsedPanelBar";
+import { CollapsedPanelBar, PanelSeam, useCollapsiblePanel } from "../common/CollapsedPanelBar";
 import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import { TOOL_COMPONENTS } from "./registry";
 import { ToolGuide, ToolHeader } from "./ToolFrame";
@@ -69,10 +68,10 @@ export function ToolboxView() {
   const [unfolded, setUnfolded] = useToolField<ToolCategory[]>("_view", "unfolded", []);
   const searchRef = useRef<HTMLInputElement>(null);
   const navRef = useRef<HTMLElement>(null);
-  const listWidth = Math.max(LIST_MIN, useLayoutStore((s) => s.sizes.toolboxListWidth));
   const setSize = useLayoutStore((s) => s.setSize);
   const commitSize = useLayoutStore((s) => s.commitSize);
   const fold = useCollapsiblePanel("toolboxListWidth");
+  const listWidth = fold.width;
   /** Which result the arrow keys are on; -1 is none, and Enter then opens the first. */
   const [cursor, setCursor] = useState(-1);
 
@@ -226,7 +225,7 @@ export function ToolboxView() {
         <CollapsedPanelBar label={t("tabbar.toolbox")} title={t("common.expandPanel")} onExpand={fold.expand} />
       ) : (
         <>
-          <aside style={{ width: listWidth }} className={explorerClass}>
+          <aside {...fold.panelProps} className={explorerClass}>
             <div className="flex shrink-0 items-center gap-2 pb-2 pl-3.5 pr-2 pt-3">
               <Wrench size={15} className="shrink-0 text-[var(--cf-text)]" aria-hidden />
               <div className="min-w-0 flex-1">
@@ -312,14 +311,13 @@ export function ToolboxView() {
               )}
             </nav>
           </aside>
-          <ResizeHandle
+          <PanelSeam fold={fold}
             axis="x"
             value={listWidth}
             min={LIST_MIN}
             max={LIST_MAX}
             onChange={(value) => setSize("toolboxListWidth", value)}
             onCommit={(value) => commitSize("toolboxListWidth", value)}
-            {...fold.handleProps}
             // The explorer draws its own right border; a second line a pixel away read as doubled.
             seamless
           />

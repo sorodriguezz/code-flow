@@ -96,7 +96,7 @@ import { useLanguageStore, useT } from "../../state/languageStore";
 import { promptAction } from "../../state/promptStore";
 import { pushErrorToast } from "../../state/toastStore";
 import { useLiveNow } from "../../lib/useLiveNow";
-import { useUiStore } from "../../state/uiStore";
+import { useViewShown } from "../../state/uiStore";
 import { chordLabel, isModClick, isTypingTarget } from "../../lib/keys";
 import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import { isShiftedZero } from "../../lib/shortcutCatalog/docs";
@@ -258,7 +258,7 @@ function Editor() {
   );
   const inspector = useFlowRunsStore((s) => s.inspector);
   // `activeView` is "flows" in a detached Flujos window too — `AppWindow` writes it there.
-  const onScreen = useUiStore((s) => s.activeView === "flows");
+  const onScreen = useViewShown("flows");
   const logOpen = useFlowRunsStore((s) => s.logOpen);
   const pane = useFlowRunsStore((s) => s.pane);
   const running = live?.run.status === "running";

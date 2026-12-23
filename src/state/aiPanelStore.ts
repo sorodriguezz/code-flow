@@ -88,13 +88,13 @@ export type PanelTarget =
   | { kind: "analysis"; projectId: string; jobId?: string | null; finding?: string | null }
   | { kind: "wsChat"; workspaceId: string; conversationId?: string | null; focusChainId?: string | null; fresh?: boolean };
 
-export type DocSegment = "findings" | "comments" | "summary";
+export type DocSegment = "findings" | "comments" | "resolved";
 
 /** What a tab remembers about how it was left. Plain JSON on purpose (records, not sets). */
 export interface TabView {
   segment?: DocSegment;
-  /** Finding id → open. */
-  expanded?: Record<string, boolean>;
+  /** Narrow layout: the finding being read takes the list's place. */
+  detailOpen?: boolean;
   /** Publishing mode: the checkboxes only exist while choosing what to publish. */
   selecting?: boolean;
   /** Finding id → left out of the next publish. Absent means included, so a new finding starts
@@ -111,11 +111,13 @@ export interface TabView {
   scroll?: number;
   /** Which findings the list shows: by fine severity (`Blocker` … `Info`; empty = all), by file, and
    *  by words in their text. A view, never a ruling — publishing and the gate ignore it. */
-  findingFilter?: { severities?: string[]; file?: string | null; query?: string };
+  findingFilter?: { severities?: string[]; file?: string | null; query?: string; delta?: "new" | "kept" };
+  /** How the findings list is grouped; by severity when absent. */
+  groupBy?: "severity" | "file";
   /** Finding id → the comment text the human rewrote before publishing it (what gets posted
    *  instead of the generated one). */
   commentEdits?: Record<string, string>;
-  /** Finding id → ticked to be fixed together (the change analysis' "fix the selected ones"). */
+  /** Finding id → ticked to be fixed together ("fix the selected ones"). */
   fixPicked?: Record<string, boolean>;
 }
 
@@ -191,6 +193,9 @@ interface AiPanelState {
   open: (target: PanelTarget, opts?: { focus?: boolean }) => string;
   focus: (key: string, workspaceId?: string) => void;
   close: (key: string, workspaceId?: string) => void;
+  /** The tab shown beside the active one, in a panel wide enough for two. In memory only. */
+  besideByWorkspace: Record<string, string>;
+  setBeside: (key: string | null, workspaceId?: string) => void;
   setView: (key: string, patch: Partial<TabView>) => void;
   setDraft: (key: string, text: string) => void;
   /** Files a finished result as unread — unless its tab is the one on screen right now. */
@@ -386,7 +391,8 @@ export function isTabVisible(key: string, workspaceId: string | null): boolean {
   if (!useUiStore.getState().aiPanelOpen) return false;
   const active = useWorkspaceStore.getState().activeWorkspaceId ?? NO_WORKSPACE;
   if ((workspaceId ?? NO_WORKSPACE) !== active) return false;
-  return (useAiPanelStore.getState().activeByWorkspace[active] ?? INBOX_KEY) === key;
+  const { activeByWorkspace, besideByWorkspace } = useAiPanelStore.getState();
+  return (activeByWorkspace[active] ?? INBOX_KEY) === key || besideByWorkspace[active] === key;
 }
 
 /**
@@ -533,7 +539,7 @@ export const useAiPanelStore = create<AiPanelState>((set, get) => ({
               segment: "findings" as const,
               runId: null,
               picked: finding,
-              expanded: { ...s.view[tab.key]?.expanded, [finding]: true },
+              detailOpen: true,
             },
           }
         : s.view;
@@ -548,6 +554,21 @@ export const useAiPanelStore = create<AiPanelState>((set, get) => ({
     if (focus) useUiStore.getState().openAiPanel();
     persistWorkspace(workspaceId);
     return tab.key;
+  },
+
+  besideByWorkspace: {},
+  setBeside: (key, workspaceId) => {
+    const ws = workspaceId ?? useWorkspaceStore.getState().activeWorkspaceId ?? NO_WORKSPACE;
+    set((s) => {
+      if (!key || key === INBOX_KEY) return { besideByWorkspace: omit(s.besideByWorkspace, ws) };
+      const patch = { besideByWorkspace: { ...s.besideByWorkspace, [ws]: key }, unread: omit(s.unread, key) };
+      if ((s.activeByWorkspace[ws] ?? INBOX_KEY) !== key) return patch;
+      // Asked for the one already in front: it moves over, and the one used before it takes its place.
+      const other = (s.tabsByWorkspace[ws] ?? [])
+        .filter((tab) => tab.key !== key)
+        .sort((a, b) => (s.lastUsed[b.key] ?? 0) - (s.lastUsed[a.key] ?? 0))[0];
+      return { ...patch, activeByWorkspace: { ...s.activeByWorkspace, [ws]: other?.key ?? INBOX_KEY } };
+    });
   },
 
   focus: (key, workspaceId) => {
@@ -730,6 +751,18 @@ export function tabsOfProject(projectId: string): PanelTab[] {
     .flat()
     .filter((tab) => projectOf(tab) === projectId);
 }
+
+// Going to the tab that is beside swaps the two, rather than showing it twice or losing the split.
+useAiPanelStore.subscribe((now, before) => {
+  if (now.activeByWorkspace === before.activeByWorkspace) return;
+  for (const [ws, beside] of Object.entries(now.besideByWorkspace)) {
+    const was = before.activeByWorkspace[ws] ?? INBOX_KEY;
+    if (now.activeByWorkspace[ws] !== beside || was === beside) continue;
+    const next = omit(now.besideByWorkspace, ws);
+    if (was !== INBOX_KEY) next[ws] = was;
+    useAiPanelStore.setState({ besideByWorkspace: next });
+  }
+});
 
 // Opening the panel is looking at whatever it lands on.
 useUiStore.subscribe((state, previous) => {

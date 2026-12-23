@@ -714,6 +714,16 @@ impl MongoSession {
             .unwrap_or_default())
     }
 
+    /// The statements [`Self::apply_edits`] would run for these edits, without running any — what
+    /// the confirmation shows before anything is written.
+    pub fn edit_statements(&self, node: &DbNodeRef, edits: &[DbRowEdit]) -> Result<Vec<String>, String> {
+        let collection = node.name()?;
+        edits
+            .iter()
+            .map(|edit| Ok(bson_to_json_text(&Bson::Document(edit_command(collection, edit)?), true)))
+            .collect()
+    }
+
     /// Applies the grid's pending edits, one command each.
     ///
     /// Not a transaction: Mongo only has them on a replica set, and a standalone server rejects the

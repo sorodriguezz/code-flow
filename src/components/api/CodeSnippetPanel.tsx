@@ -1,3 +1,4 @@
+import { CollapsedPanelBar, PanelSeam, useCollapsiblePanel } from "../common/CollapsedPanelBar";
 import {
   useCallback,
   useEffect,
@@ -21,7 +22,6 @@ import { writeClipboardText } from "../../lib/clipboard";
 import { getSetting, setSetting } from "../../lib/tauri/commands";
 import { resolveRequest } from "../../lib/api/send";
 import { SNIPPET_TARGETS, defaultSnippetOptions, generateSnippet } from "../../lib/api/codegen";
-import { ResizeHandle } from "../common/ResizeHandle";
 import { Checkbox } from "../common/Checkbox";
 import { Select } from "../common/Select";
 import { Tooltip } from "../common/Tooltip";
@@ -47,7 +47,6 @@ const INDENT_VALUES: Record<string, SnippetOptions["indentWith"]> = {
 
 export function CodeSnippetPanel({ tabId }: { tabId: string }) {
   const t = useT();
-  const width = useLayoutStore((s) => s.sizes.apiSnippetWidth);
   const setSize = useLayoutStore((s) => s.setSize);
   const commitSize = useLayoutStore((s) => s.commitSize);
   const monacoTheme = useThemeStore((s) => s.monacoTheme);
@@ -65,6 +64,8 @@ export function CodeSnippetPanel({ tabId }: { tabId: string }) {
   // sit open. The switch is the "Code" button at the end of the request's section tabs, and the
   // choice is remembered, like the target and the options below it (see `snippetPanelState`).
   const open = useSnippetPanelStore((s) => s.open);
+  const fold = useCollapsiblePanel("apiSnippetWidth", open, open);
+  const width = fold.width;
   const setOpen = useSnippetPanelStore((s) => s.setOpen);
   const [targetId, setTargetId] = useState(DEFAULT_TARGET);
   const [options, setOptions] = useState<SnippetOptions>(defaultSnippetOptions);
@@ -180,11 +181,15 @@ export function CodeSnippetPanel({ tabId }: { tabId: string }) {
   // leave behind. The way back in is the "Code" button in the request's name row.
   if (!open) return null;
 
+  if (fold.collapsed) {
+    return <CollapsedPanelBar side="right" label={t("api.snippet.title")} title={t("common.expandPanel")} onExpand={fold.expand} />;
+  }
+
   return (
     <>
       {/* Seamless: the panel draws its own left hairline (the inspector's), and the handle's seam a
           pixel beside it would read as a doubled edge. */}
-      <ResizeHandle
+      <PanelSeam fold={fold}
         axis="x"
         value={width}
         min={MIN_WIDTH}
@@ -198,7 +203,7 @@ export function CodeSnippetPanel({ tabId }: { tabId: string }) {
           the width, which would relay out the builder beside it on every frame. */}
       <div
         data-tour="api-snippet"
-        style={{ width }}
+        {...fold.panelProps}
         className={`${inspectorClass} cf-panel-in h-full overflow-hidden`}
       >
         <div className={explorerHeadClass}>

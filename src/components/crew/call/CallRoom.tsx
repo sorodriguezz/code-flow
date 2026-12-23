@@ -3,14 +3,15 @@
  * the few things a call is controlled with.
  *
  * Laid out as a call is: whoever leads the team large on one side, everybody else — the user
- * first — in a mosaic beside it. Where a face would be, each agent shows the mark of the provider
- * it answers with, and the app's accent frames whoever is speaking. A participant waiting for
+ * first — in a mosaic beside it. Each agent has a face of its own (`AgentFace`) with the mark of the
+ * provider it answers with in a corner — or that mark alone, with faces off in Settings — and the
+ * app's accent frames whoever is speaking. A participant waiting for
  * the word shows its hand, numbered by who asked first. The user gives the word by pressing it.
  * Under them the conversation is written as it is said. When
  * the call ends the same room shows what was agreed and the team starting on it.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type HTMLAttributes, type ReactNode } from "react";
-import { AudioLines, Captions, CaptionsOff, Check, ChevronUp, Copy, Hand, Headphones, Loader2, MessageSquareText, Mic, MicOff, MoreHorizontal, PhoneOff, Search, SendHorizontal, User, Users, X } from "lucide-react";
+import { AudioLines, Captions, CaptionsOff, Check, ChevronUp, Copy, Hand, Headphones, Loader2, MessageSquareText, Mic, MicOff, MoreHorizontal, PhoneOff, Search, Smile, SendHorizontal, User, Users, X } from "lucide-react";
 import type { CallLine, CallSeat, CallState } from "../../../lib/tauri/teamCallCommands";
 import { voiceLevel } from "../../../lib/thinking/voice";
 import { agentColorVar } from "../../../lib/agents/agentColors";
@@ -29,6 +30,10 @@ import { AgentAvatar, type AgentState } from "../kit/Avatar";
 import { Btn, Seg } from "../kit/ui";
 import { shortModel } from "../kit/modelName";
 import { useAgentStates, useL } from "../state";
+import { castFaces, faceKey, type FaceShape } from "../../../lib/visi/cast";
+import { useCallFacesStore } from "../../../state/callFacesStore";
+import { AgentFace } from "./AgentFace";
+import { FaceDialog } from "./FacePicker";
 import { CallWrapUp } from "./CallWrapUp";
 import { VoiceBars } from "./VoiceBars";
 
@@ -119,11 +124,12 @@ function HandButton({ seat, waiting, l, large = false }: { seat: CallSeat; waiti
   );
 }
 
-/** What can be done with one participant: give it the word, lower its hand, speak to it. */
-function SeatMenu({ seat, onAddress, className = "" }: { seat: CallSeat; onAddress: (name: string) => void; className?: string }) {
+/** What can be done with one participant: give it the word, lower its hand, speak to it, change its face. */
+function SeatMenu({ seat, face, onAddress, className = "" }: { seat: CallSeat; face?: Face; onAddress: (name: string) => void; className?: string }) {
   const l = useL();
   const button = useRef<HTMLButtonElement>(null);
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
+  const [choosing, setChoosing] = useState(false);
   const { grant, lower } = useTeamCallStore.getState();
   const items: MenuItem[] = [
     ...(seat.hand > 0
@@ -133,6 +139,7 @@ function SeatMenu({ seat, onAddress, className = "" }: { seat: CallSeat; onAddre
         ]
       : []),
     { label: l(`Hablarle a ${seat.name}`, `Speak to ${seat.name}`), icon: MessageSquareText, onClick: () => onAddress(seat.name), separated: seat.hand > 0 },
+    ...(face ? [{ label: l("Cambiar rostro…", "Change face…"), icon: Smile, onClick: () => setChoosing(true) }] : []),
   ];
   const label = l(`Opciones de ${seat.name}`, `Options for ${seat.name}`);
   return (
@@ -159,6 +166,7 @@ function SeatMenu({ seat, onAddress, className = "" }: { seat: CallSeat; onAddre
           onClose={() => setAnchor(null)}
         />
       )}
+      {choosing && face && <FaceDialog seat={seat} worn={faceKey(face.shape)} onClose={() => setChoosing(false)} />}
     </>
   );
 }
@@ -213,15 +221,23 @@ export function enteredSeats(before: readonly string[], seats: readonly CallSeat
   return entered;
 }
 
+/** What a tile needs to draw its agent's face; absent with faces off, or where none can be drawn. */
+interface Face {
+  shape: FaceShape;
+  saying: string;
+  talker: { readonly current: Element | null } | null;
+}
+
 /** The accent marks the tile of whoever is speaking. */
 const speakingFrame = { borderColor: "var(--cf-accent)", boxShadow: "0 0 0 1px var(--cf-accent), 0 10px 26px -16px var(--cf-accent)" };
 
 /**
- * A participant, small: where a face would be, the mark of the provider it answers with — whose
- * model is speaking is seen without reading — and under it who it is and what it is doing.
+ * A participant, small: its face, with the mark of the provider it answers with — whose model is
+ * speaking is seen without reading — and under it who it is and what it is doing.
  */
-function SeatTile({ seat, waiting, working, speaking, level, l, onAddress }: {
+function SeatTile({ seat, face, waiting, working, speaking, level, l, onAddress }: {
   seat: CallSeat;
+  face?: Face;
   /** How many participants are waiting for the word. */
   waiting: number;
   working: boolean;
@@ -238,17 +254,27 @@ function SeatTile({ seat, waiting, working, speaking, level, l, onAddress }: {
   const short = seat.state === "hand" ? l("Mano alzada", "Hand up") : seat.state === "looking" ? l("En el código", "In the code") : status.label;
   return (
     <div
+      data-seat={seat.memberId}
       title={[seat.name, seat.role, status.label, seat.voiceLabel ? l(`Voz: ${seat.voiceLabel}`, `Voice: ${seat.voiceLabel}`) : "", engineTitle(seat, l), seat.note].filter(Boolean).join(" · ")}
       className="group relative flex min-h-[80px] min-w-0 flex-col overflow-hidden rounded-xl border bg-[var(--cf-surface)] transition-[border-color,box-shadow] duration-200"
       style={speaking ? speakingFrame : seat.hand > 0 ? { borderColor: "var(--cf-warning)" } : { borderColor: "var(--cf-border)" }}
     >
       <div className="relative grid min-h-[24px] flex-1 place-items-center" style={{ background: `color-mix(in oklab, ${color} ${speaking ? 16 : 9}%, var(--cf-sunken))` }}>
-        <span className={`grid aspect-square h-[46%] max-h-[56px] min-h-[20px] place-items-center ${steppedBack(speaking)}`}>
-          <ProviderGlyph providerId={seat.provider} size={22} className={`h-full w-full ${seat.state !== "listening" ? "" : "opacity-80"}`} />
-        </span>
-        <VoiceOver speaking={speaking} level={level} />
+        {face ? (
+          <>
+            <AgentFace {...face} color={color} seat={seat} working={working} speaking={speaking} level={level} />
+            <span className="absolute bottom-1 left-1.5"><ProviderGlyph providerId={seat.provider} size={12} /></span>
+          </>
+        ) : (
+          <>
+            <span className={`grid aspect-square h-[46%] max-h-[56px] min-h-[20px] place-items-center ${steppedBack(speaking)}`}>
+              <ProviderGlyph providerId={seat.provider} size={22} className={`h-full w-full ${seat.state !== "listening" ? "" : "opacity-80"}`} />
+            </span>
+            <VoiceOver speaking={speaking} level={level} />
+          </>
+        )}
         {seat.hand > 0 && <span className="absolute left-1.5 top-1.5"><HandButton seat={seat} waiting={waiting} l={l} /></span>}
-        <SeatMenu seat={seat} onAddress={onAddress} className="absolute right-1 top-1" />
+        <SeatMenu seat={seat} face={face} onAddress={onAddress} className="absolute right-1 top-1" />
       </div>
       <div className="flex shrink-0 items-center gap-1 border-t border-[var(--cf-border)] py-1.5 pl-1.5 pr-1">
         <AgentAvatar agent={{ id: seat.agentId, icon: seat.icon, color: seat.color }} size={20} state={state} />
@@ -266,6 +292,7 @@ function YouTile({ call, status, level, l }: { call: CallState; status: string; 
   const speaking = call.phase === "live" && call.hearing;
   return (
     <div
+      data-seat="user"
       title={l(`Tú · Diriges el equipo y das la palabra · ${call.mic ? "Micrófono activo" : "Micrófono apagado"}`, `You · You lead the team and give the word · ${call.mic ? "Microphone on" : "Microphone off"}`)}
       className="relative flex min-h-[80px] min-w-0 flex-col overflow-hidden rounded-xl border bg-[var(--cf-surface)] transition-[border-color,box-shadow] duration-200"
       style={speaking ? speakingFrame : { borderColor: "var(--cf-border)" }}
@@ -288,11 +315,12 @@ function YouTile({ call, status, level, l }: { call: CallState; status: string; 
 }
 
 /**
- * Whoever leads the team, large: the one the room is arranged around. Its provider's mark where a
- * face would be, what it is doing over it, and under it who it is. What it says is the transcript's.
+ * Whoever leads the team, large: the one the room is arranged around. Its face — or its provider's
+ * mark, with faces off —, what it is doing over it, and under it who it is. What it says is the transcript's.
  */
-function LeadTile({ seat, waiting, working, speaking, level, l, onAddress }: {
+function LeadTile({ seat, face, waiting, working, speaking, level, l, onAddress }: {
   seat: CallSeat;
+  face?: Face;
   waiting: number;
   working: boolean;
   speaking: boolean;
@@ -306,6 +334,7 @@ function LeadTile({ seat, waiting, working, speaking, level, l, onAddress }: {
   const state: AgentState = seat.state === "thinking" || seat.state === "looking" || (seat.state === "listening" && working) ? "thinking" : seat.state === "hand" ? "waiting" : "idle";
   return (
     <div
+      data-seat={seat.memberId}
       className="group relative flex min-h-[132px] min-w-0 flex-col overflow-hidden rounded-2xl border bg-[var(--cf-surface)] transition-[border-color,box-shadow] duration-200 @[640px]:min-h-[190px]"
       style={speaking ? speakingFrame : seat.hand > 0 ? { borderColor: "var(--cf-warning)" } : { borderColor: "var(--cf-border)" }}
     >
@@ -313,6 +342,7 @@ function LeadTile({ seat, waiting, working, speaking, level, l, onAddress }: {
         className="relative grid min-h-[72px] flex-1 place-items-center"
         style={{ background: `radial-gradient(120% 90% at 50% 35%, color-mix(in oklab, ${color} ${speaking ? 24 : 15}%, var(--cf-sunken)), color-mix(in oklab, ${color} 5%, var(--cf-sunken)))` }}
       >
+        {face ? <AgentFace {...face} large color={color} seat={seat} working={working} speaking={speaking} level={level} /> : <>
         <span
           className={`grid aspect-square h-[62%] max-h-[132px] min-h-[44px] place-items-center rounded-[28%] @[640px]:h-[38%] @[640px]:min-h-[64px] ${steppedBack(speaking)}`}
           style={{ background: "color-mix(in oklab, var(--cf-surface-solid, var(--cf-surface)) 70%, transparent)", boxShadow: `0 0 0 1px color-mix(in oklab, ${color} 30%, transparent), 0 18px 40px -22px ${color}` }}
@@ -320,6 +350,7 @@ function LeadTile({ seat, waiting, working, speaking, level, l, onAddress }: {
           <ProviderGlyph providerId={seat.provider} size={56} className="h-[56%] w-[56%]" />
         </span>
         <VoiceOver speaking={speaking} level={level} size="lg" />
+        </>}
         <span className="absolute left-2.5 top-2.5 flex max-w-[calc(100%-44px)] flex-wrap items-center gap-1.5">
           {seat.hand === 0 && <span
             role="status"
@@ -331,7 +362,7 @@ function LeadTile({ seat, waiting, working, speaking, level, l, onAddress }: {
           </span>}
           {seat.hand > 0 && <HandButton seat={seat} waiting={waiting} l={l} large />}
         </span>
-        <SeatMenu seat={seat} onAddress={onAddress} className="absolute right-2 top-2.5 !h-6 !w-6" />
+        <SeatMenu seat={seat} face={face} onAddress={onAddress} className="absolute right-2 top-2.5 !h-6 !w-6" />
       </div>
       <div className="shrink-0 border-t border-[var(--cf-border)] px-3 pb-3 pt-2.5">
         <div className="flex items-center gap-2.5">
@@ -677,6 +708,23 @@ export function CallRoom({ call, grip, controls, shown = true, onClose }: {
   const speech = useCallback(() => voiceLevel(), []);
   // The bars move with the one voice that is playing: a seat's, when it is its turn.
   const voiced = (seat: CallSeat) => seat.state === "speaking" && (speakingOrigin === `call:${seat.memberId}` || speakingOrigin === "");
+  // The faces: one per agent, looking at the tile of whoever is speaking — the user included.
+  const facesOn = useCallFacesStore((s) => s.on && !s.unavailable);
+  useEffect(() => useCallFacesStore.getState().load(), []);
+  const room = useRef<HTMLDivElement>(null);
+  const team = call.seats.map((seat) => `${seat.memberId}:${seat.agentId}:${seat.face}`).join("|");
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const faces = useMemo(() => (facesOn ? castFaces(call.seats) : null), [facesOn, team]);
+  const talking = !live ? null : speaker ? speaker.memberId : call.hearing ? "user" : null;
+  const talker = useMemo(
+    () => (talking ? { get current() { return room.current?.querySelector(`[data-seat="${CSS.escape(talking)}"]`) ?? null; } } : null),
+    [talking],
+  );
+  const saying = speaker ? ([...lines].reverse().find((line) => line.who === speaker.memberId && line.kind === "say")?.text ?? "") : "";
+  const faceOf = (seat: CallSeat): Face | undefined => {
+    const shape = faces?.get(seat.memberId);
+    return shape && { shape, saying: seat === speaker ? saying : "", talker: talking === seat.memberId ? null : talker };
+  };
   const you = !live ? l("Fuera de la llamada", "Off the call")
     : call.hearing ? l("Hablando", "Speaking")
     : call.mic ? l("Micrófono activo", "Microphone on")
@@ -724,11 +772,12 @@ export function CallRoom({ call, grip, controls, shown = true, onClose }: {
         {/* Whoever leads, large, and the rest beside it — under it where the window is narrow. With
             the transcript folded the participants take the room it leaves. */}
         <div
+          ref={room}
           className={`grid min-h-0 grid-rows-[auto_minmax(0,1fr)] gap-2.5 @[640px]:grid-cols-[minmax(230px,34%)_minmax(0,1fr)] @[640px]:grid-rows-1 ${live && !captions ? "flex-1" : "shrink-0"}`}
           style={live && !captions ? undefined : { height: live ? "clamp(230px, 50%, 480px)" : "clamp(200px, 34%, 320px)" }}
         >
           {lead && (
-            <LeadTile seat={lead} waiting={waiting} working={working.get(lead.agentId) === "thinking"} speaking={voiced(lead)} level={speech} l={l} onAddress={address} />
+            <LeadTile seat={lead} face={faceOf(lead)} waiting={waiting} working={working.get(lead.agentId) === "thinking"} speaking={voiced(lead)} level={speech} l={l} onAddress={address} />
           )}
           <div className="flex min-h-0 flex-col gap-2">
             <div
@@ -737,7 +786,7 @@ export function CallRoom({ call, grip, controls, shown = true, onClose }: {
             >
               <YouTile call={call} status={live && !call.hearing && call.listening === "ready" ? (call.mic ? l("Mic activo", "Mic on") : l("Mic apagado", "Mic off")) : you} level={micLevel} l={l} />
               {inRoom.map((seat) => (
-                <SeatTile key={seat.memberId} seat={seat} waiting={waiting} working={working.get(seat.agentId) === "thinking"} speaking={voiced(seat)} level={speech} l={l} onAddress={address} />
+                <SeatTile key={seat.memberId} seat={seat} face={faceOf(seat)} waiting={waiting} working={working.get(seat.agentId) === "thinking"} speaking={voiced(seat)} level={speech} l={l} onAddress={address} />
               ))}
             </div>
             {/* The rest of the team is on the call and listening: a tile comes when one of them is

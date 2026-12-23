@@ -10,6 +10,7 @@ import { useNaturalVoices } from "./naturalVoices";
 import { useDictationStore } from "../../state/dictationStore";
 import { useLanguageStore, useT } from "../../state/languageStore";
 import { pushErrorToast } from "../../state/toastStore";
+import { useCallFacesStore } from "../../state/callFacesStore";
 import { useTeamCallStore } from "../../state/teamCallStore";
 import { useUiStore } from "../../state/uiStore";
 
@@ -71,9 +72,11 @@ export function CallSettings() {
     setRevision((n) => n + 1);
   });
   const engine = natural.engine;
+  const faces = useCallFacesStore((s) => s.on);
 
   useEffect(() => {
     void useDictationStore.getState().load();
+    useCallFacesStore.getState().load();
     void getSettings(Object.values(KEY)).then(setValues).catch(() => setValues({}));
   }, []);
   // What «recommended» comes down to on this computer, read again when the choice changes.
@@ -243,6 +246,16 @@ export function CallSettings() {
             ]}
           />
         </Row>
+      </PaneBlock>
+
+      <PaneBlock title={t("teamCall.settings.facesBlock")}>
+        <div className="py-1.5">
+          <label className="flex cursor-pointer items-center gap-2 text-[12.5px] text-[var(--cf-text)]">
+            <Checkbox checked={faces} onChange={(on) => useCallFacesStore.getState().set(on)} />
+            {t("teamCall.settings.faces")}
+          </label>
+          <p className="mt-1 max-w-[62ch] text-[11.5px] leading-snug text-[var(--cf-text-muted)]">{t("teamCall.settings.facesHint")}</p>
+        </div>
       </PaneBlock>
     </div>
   );

@@ -22,6 +22,7 @@ import { taskForCwd } from "../../lib/agents/terminalTask";
 import { buttonClass } from "../common/Button";
 import { fieldClass } from "../common/recipes";
 import { Segmented } from "../common/Segmented";
+import { Select } from "../common/Select";
 import { useGitToolsStore } from "../../state/gitToolsStore";
 import { useRepoStore } from "../../state/repoStore";
 import { useUiStore } from "../../state/uiStore";
@@ -487,18 +488,14 @@ function AddWorktreeModal({ onClose }: { onClose: () => void }) {
           ]}
         />
         {mode === "existing" ? (
-          <select
+          <Select
+            size="field"
+            className="mt-3"
             value={branch}
-            onChange={(e) => setBranch(e.target.value)}
-            aria-label={t("worktrees.existingBranch")}
-            className={fieldClass({ className: "mt-3 w-full" })}
-          >
-            {available.map((b) => (
-              <option key={b.name} value={b.name}>
-                {b.name}
-              </option>
-            ))}
-          </select>
+            onChange={setBranch}
+            ariaLabel={t("worktrees.existingBranch")}
+            options={available.map((b) => ({ value: b.name, label: b.name }))}
+          />
         ) : (
           <div className="mt-3 space-y-2">
             <input
@@ -510,19 +507,13 @@ function AddWorktreeModal({ onClose }: { onClose: () => void }) {
               onChange={(e) => setNewName(e.target.value)}
               className={fieldClass({ className: "w-full font-mono" })}
             />
-            <select
+            <Select
+              size="field"
               value={start}
-              onChange={(e) => setStart(e.target.value)}
-              title={t("worktrees.startPoint")}
-              aria-label={t("worktrees.startPoint")}
-              className={fieldClass({ className: "w-full" })}
-            >
-              {branches.map((b) => (
-                <option key={`${b.is_remote}:${b.name}`} value={b.name}>
-                  {b.name}
-                </option>
-              ))}
-            </select>
+              onChange={setStart}
+              ariaLabel={t("worktrees.startPoint")}
+              options={branches.map((b) => ({ value: b.name, label: b.name }))}
+            />
           </div>
         )}
         <div className="mt-3 flex gap-2">

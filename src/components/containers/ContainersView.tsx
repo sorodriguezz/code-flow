@@ -1,8 +1,7 @@
-import { ResizeHandle } from "../common/ResizeHandle";
-import { CollapsedPanelBar, useCollapsiblePanel } from "../common/CollapsedPanelBar";
+import { CollapsedPanelBar, PanelSeam, useCollapsiblePanel } from "../common/CollapsedPanelBar";
 import { explorerClass } from "../common/recipes";
 import { useLayoutStore } from "../../state/layoutStore";
-import { useUiStore } from "../../state/uiStore";
+import { useViewShown } from "../../state/uiStore";
 import { useT } from "../../state/languageStore";
 import { ContainersList, ContainersPane, useContainersPulse } from "./ContainersPanel";
 import { refreshContainers } from "./ContainersNav";
@@ -22,12 +21,12 @@ export function ContainersView() {
   const t = useT();
   // Views stay mounted once visited (see `App`): the engines are read only while this one is on
   // screen. A satellite's `activeView` is the app it holds, so the same test covers an island.
-  const visible = useUiStore((s) => s.activeView === "containers");
+  const visible = useViewShown("containers");
   useContainersPulse(visible);
-  const width = useLayoutStore((s) => s.sizes.containersListWidth);
   const setSize = useLayoutStore((s) => s.setSize);
   const commitSize = useLayoutStore((s) => s.commitSize);
   const fold = useCollapsiblePanel("containersListWidth");
+  const width = fold.width;
   // The whole app's ⌘R — the nav's refresh, which also works with the nav folded away. ⌘I with no
   // container or workload open asks the telemetry about nothing in particular, as the palette does.
   // Tied to no element on purpose: handlers tied to one on screen are asked first, so a page with a
@@ -44,17 +43,16 @@ export function ContainersView() {
         <CollapsedPanelBar label={t("containers.m.providers")} title={t("common.expandPanel")} onExpand={fold.expand} />
       ) : (
         <>
-          <aside aria-label={t("containers.m.providers")} style={{ width }} className={`${explorerClass} flex min-h-0 shrink-0 flex-col`}>
+          <aside aria-label={t("containers.m.providers")} {...fold.panelProps} className={`${explorerClass} flex min-h-0 shrink-0 flex-col`}>
             <ContainersList />
           </aside>
-          <ResizeHandle
+          <PanelSeam fold={fold}
             axis="x"
             value={width}
             min={200}
             max={520}
             onChange={(value) => setSize("containersListWidth", value)}
             onCommit={(value) => commitSize("containersListWidth", value)}
-            {...fold.handleProps}
           />
         </>
       )}

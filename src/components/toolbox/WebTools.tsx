@@ -44,7 +44,7 @@ export function UrlParseTool() {
     <>
       <TextPane className="h-44 shrink-0" label="URL" value={input} onChange={setInput} error={parsed.error} />
       {p ? (
-        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 xl:grid-cols-2">
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 fit-xl:grid-cols-2">
           <div className="flex flex-col gap-2">
             {field(t("toolbox.urlparse.protocol"), "protocol")}
             {field(t("toolbox.urlparse.username"), "username")}
@@ -94,7 +94,7 @@ export function CidrTool() {
       </OptionsRow>
       <ErrorLine error={result.error} />
       {result.value ? (
-        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 xl:grid-cols-2">
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 fit-xl:grid-cols-2">
           {"netmask" in result.value ? (
             <FactTable
               rows={[
@@ -293,7 +293,7 @@ export function ColorTool() {
     <span className={chipClass(ok ? "ok" : "bad")}>{ok ? <CheckCircle2 size={12} /> : <XCircle size={12} />}{label}</span>
   );
   return (
-    <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 xl:grid-cols-2">
+    <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 fit-xl:grid-cols-2">
       <div className="flex min-h-0 flex-col gap-3">
         <OptionsRow>
           <input type="color" aria-label={t("toolbox.color.picker")} className="h-[30px] w-10 cursor-pointer rounded border border-[var(--cf-border)] bg-transparent" value={formats?.hex.slice(0, 7) ?? "#000000"} onChange={(e) => setInput(e.target.value)} />

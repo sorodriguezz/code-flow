@@ -1,39 +1,33 @@
 /**
- * Static, read-only manual for the user-stories workspace — what it does, how to work with it, and
- * what it cannot do. Same shape as the Agents guide: not editable, not stored per workspace, picked
- * by the app's language.
- *
- * The limits section is the part worth the space. "The review never writes to Azure", "no run ever
- * sees two repositories at once" and "the session is not saved" are three answers to the same
- * question — what is this actually responsible for — and a user who meets them one surprise at a
- * time never assembles the picture.
+ * The manual of Especificación: how to work with it and what it does not do. Static, not stored per
+ * workspace, picked by the app's language.
  */
 
-export const STORIES_GUIDE_ES = `# Historias de usuario — Manual
+export const STORIES_GUIDE_ES = `# Especificación — Manual
 
-Esta vista trabaja en **tres direcciones**, una por pestaña.
+Una sola lista reúne lo que tienes en el espacio de trabajo: **conjuntos de historias**, **revisiones** de ítems del tablero y **documentos** de la wiki. Cada fila dice en qué está. Los filtros **Redactar**, **Revisar** y **Wiki** muestran solo un tipo.
 
-- **Redactar** parte de documentación y produce un backlog nuevo, que puedes publicar en Azure Boards.
-- **Revisar** parte de un work item que **ya existe** y te dice qué le falta. Lo que decidas subir vuelve al tablero desde la tercera columna.
-- **Wiki** va al revés que las dos anteriores: lee el código y escribe la documentación técnica que las otras dan por hecho que alguien redactó.
+Sin nada abierto, el inicio muestra lo que espera por ti y las tres formas de empezar. **Nuevo** (\`Ctrl/⌘+N\`) ofrece lo mismo.
 
-Las tres comparten el espacio de trabajo, la conexión de Azure DevOps y los repositorios.
+## Escribir historias
 
-## Redactar
+Un conjunto tiene cinco pasos. Puedes saltar a cualquiera cuando quieras.
 
-1. **Nuevo conjunto** (o \`Ctrl/⌘+N\`): eliges de dónde sale el material — una wiki de Azure DevOps, archivos Markdown locales o texto pegado — y añades instrucciones extra si quieres.
-2. **Generar**. Salen historias con su narrativa, sus criterios en Gherkin y sus preguntas abiertas.
-3. Edita lo que haga falta. Cada historia se guarda al salir del campo, sin botón de guardar.
-4. **Verificar** comprueba los criterios **contra el código** de un repositorio: cada criterio recibe un veredicto (\`cumple\`, \`no cumple\`, \`parcial\`, \`no se sabe\`) con evidencia citando archivo y línea.
-5. **Publicar** crea un work item por historia en el proyecto de Azure Boards que elijas en el panel derecho.
+1. **Fuente** — pega un texto o un enlace, suelta un archivo, o elige páginas de la wiki o archivos del repositorio. Si el enlace es de un ítem del tablero, te ofrece revisarlo. Aquí también van las indicaciones para la IA.
+2. **Preguntas** — lo que el documento no aclara. Responde lo que sepas, o agrega aclaraciones propias, y **Actualizar historias** las usa.
+3. **Historias** — una a la vez, con su texto, sus criterios y sus pruebas. Todo se guarda solo mientras escribes.
+4. **Comprobar** — compara cada criterio con el código de los repositorios que elijas: ya existe, está a medias, falta o no se pudo determinar, con el archivo y la línea. Es opcional.
+5. **Publicar** — eliges el tablero y ves qué se publica. Cada historia dice si salió bien; si una falla, reintentas solo esa.
 
-El **puntaje** de cada historia es una comprobación local, sin modelo: mide cosas verificables sobre el texto — que la narrativa tenga las tres partes, que un escenario no tenga dos «Cuando», que haya criterios. No es una opinión de la IA.
+**Generar de nuevo** muestra qué historias se reemplazan y cuáles conservar. Las que editaste o escribiste a mano vienen marcadas para conservarse, las publicadas no se tocan, y después puedes **volver a las anteriores** mientras la app siga abierta.
 
-Puedes exportar los criterios como **archivo \`.feature\`** de Cucumber dentro del repositorio, para que QA los ejecute en vez de leerlos.
+La **calidad de redacción** es una comprobación local, sin IA: que la historia tenga sus partes, que un escenario no tenga dos «Cuando», que haya criterios.
+
+Los criterios se exportan como **archivo \`.feature\`** de Cucumber, dentro del repositorio si quieres.
 
 ### De la historia a la prueba
 
-Cada historia abierta tiene **Casos de prueba**, debajo de sus criterios.
+Cada historia abierta tiene una parte **Pruebas**, junto a sus criterios.
 
 1. **Generar casos** propone casos por cada criterio — unitarios, de integración, de punta a punta o manuales. Son propuestas: cada una se acepta, se edita o se descarta, y también puedes escribir un caso a mano.
 2. **Escribir la prueba** le pasa un caso aceptado al chat del repositorio, que la escribe con Playwright, Vitest o Jest siguiendo las convenciones del repositorio. Si el repositorio prueba con otra cosa, lo dice. El archivo se encuentra solo, por una marca en un comentario, o lo indicas tú.
@@ -43,84 +37,72 @@ Cada historia abierta tiene **Casos de prueba**, debajo de sus criterios.
 
 Un resultado vale para el commit en que corrió: después de un commit nuevo, el caso dice «pasó en un commit anterior» y el criterio vuelve a «sin probar en este commit» hasta que lo corras otra vez. Un criterio sin casos aceptados aparece como «sin cubrir».
 
-## Revisar
+## Revisar un ítem
 
-Para historias, bugs o cualquier work item que ya esté escrito en el tablero.
+Para historias, bugs o cualquier ítem que ya esté en el tablero.
 
-1. Elige la **organización** (sale de Ajustes → Azure DevOps) y pega el **enlace** del work item o su número.
-2. Elige **uno o más repositorios**. Es lo que ancla la revisión al código que existe hoy.
-3. Las tres etapas van en orden, y las lanzas tú:
-   - **Analizar** — qué le falta a la historia. INVEST, BDD y testabilidad Gherkin. Para un **bug** la vara es otra: reproducible, esperado, obtenido, contexto, alcance y verificable.
-   - **Criterios** — escenarios Gherkin que faltan, escritos sobre la historia *tal como la tengas en ese momento*.
-   - **Tareas** — el desglose en \`[DEV]\` y \`[QA]\`, mirando las tareas que ya tiene para no repetirlas.
-4. Cada propuesta trae **Insertar** (la mete en tu copia local) o **Copiar**. Nada se aplica solo.
+1. Búscalo, elige uno asignado a ti, o pega su enlace o su número.
+2. Elige qué lee la IA: repositorios y notas del espacio. Sin repositorios, revisa solo el texto.
+3. Pide propuestas de **descripción**, **criterios** o **tareas**. A la izquierda está lo que tiene el tablero y a la derecha la propuesta.
+4. Acepta, edita o descarta cada una. También puedes escribir las tuyas.
+5. **Revisar y publicar** muestra qué va a cambiar. Solo se publica lo que marques.
 
-Se lanzan por separado a propósito: la etapa 2 lee lo que dejaste después de la 1. Pedir las tres de golpe sería proponer tareas para una historia que aún no has aceptado.
+Si alguien cambió el ítem en el tablero después de que lo leíste, te avisa antes de escribir. Puedes traer lo nuevo o reemplazarlo.
 
-## Wiki
+## Documentar
 
-Documentación **técnica** generada leyendo el código, y publicable en una wiki de Azure DevOps.
+Un documento se escribe en blanco o con la IA, que lee el código:
 
-Dos alcances, que responden preguntas distintas:
+- **Repositorio** — cómo se levanta, se configura y se despliega una cosa.
+- **Workspace** — cómo encajan varios repositorios. Se escribe a partir de sus documentos, no del código.
 
-- **Repositorio** — cómo se levanta, se configura y se despliega *una* cosa: stack y arquitectura, **variables de entorno**, **desarrollo local**, **integraciones**, **base de datos**, build y despliegue. El repositorio queda fijado al crear el documento, para que regenerarlo describa lo mismo.
-- **Workspace** — cómo encajan **varios** repositorios y qué resuelven como sistema: quién llama a quién, los contratos, el flujo de datos y los puntos de acoplamiento.
+También puedes traer una página que ya existe. Se guarda solo, y al publicar eliges la página de la wiki una vez. **Crear historias** abre un conjunto con ese texto como fuente.
 
-El documento del workspace no lee código: se escribe a partir de los documentos de repositorio, uno por cada repositorio que elijas. Es la única forma honesta de hacerlo — ninguna corrida ve dos repositorios a la vez — y por eso una integración que ningún documento menciona se reporta como dudosa en vez de inventarse.
+## Deshacer
 
-Lo generado es Markdown editable. Cuando esté como lo quieres, eliges organización, proyecto, wiki y ruta de página, y publicas.
+Eliminar no pregunta: aparece un aviso con **Deshacer** durante unos segundos. En el tablero y en la wiki no se borra nada.
 
 ## Límites — léelos
 
-**Revisar sí puede escribir en Azure DevOps, pero solo desde la tercera columna.** Leer y proponer no cambian nada. Lo único que sale de la app es lo que prepares en «Por publicar» y confirmes, paso a paso: descripción, criterios y tareas se publican por separado. Los criterios se **reemplazan** enteros, no se fusionan.
+**Los criterios se publican todos juntos.** En el tablero son un solo campo: publicar escribe la lista completa como la ves. Un criterio que quites desaparece del ítem. Las tareas se crean como ítems hijos y nunca se borran.
 
-**Criterios y tareas se publican al revés, y el borrador lo refleja.** Los criterios de aceptación son **un solo campo** en Azure: publicarlos reescribe el campo entero. Por eso, la primera vez que mandas un criterio al borrador, la lista se **siembra con los que la HU ya tenía** — lo que ves ahí no es «lo nuevo», es cómo va a quedar el campo. La consecuencia: si borras del borrador un criterio que ya existía y publicas, **ese criterio desaparece del work item**. Una propuesta que dice reescribir el criterio 3 aterriza *sobre* el 3, en su sitio; una que no nombra ninguno se agrega al final.
+**Ninguna corrida ve dos repositorios a la vez.** Se leen de a uno y los hallazgos se juntan. Una inconsistencia **entre** repositorios no se detecta así.
 
-Las **tareas** funcionan al contrario: se crean como work items **hijos**, así que el borrador solo lleva las nuevas. Quitar una de ahí significa que no se crea — no borra ninguna tarea que ya esté en el tablero.
+**La IA lee el repositorio, nunca lo modifica.** Si un agente lo está usando, la corrida espera o te avisa.
 
-Y como la sesión es una foto del momento en que la abriste: si alguien edita los criterios en Azure mientras la tienes abierta, publicar pisa ese cambio. Recargar el work item está a un clic.
+**Un bug guarda su texto en «Pasos para reproducir»** en Azure DevOps, no en la descripción. La revisión usa el campo correcto.
 
-**Las sesiones de revisión se guardan.** Cada etapa que produce algo guarda la sesión completa, y el **Historial** las lista. Una sesión guardada es una **foto**: no se sincroniza con el tablero, así que el work item puede haber cambiado desde entonces. La pantalla lo dice al abrir una, y volver a cargarlo desde Azure está a un clic.
+**Una historia publicada no se vuelve a crear.** Si la editas después, **Actualizar en el tablero** muestra qué cambia y la actualiza.
 
-**Ninguna corrida ve dos repositorios a la vez.** Con varios repositorios se hace una corrida por cada uno y los hallazgos se fusionan aquí, etiquetados con su repositorio. La consecuencia importante: una inconsistencia **entre** repos —el front llamando a un endpoint que el back no expone— no se detecta así.
+**Publicar en la wiki reemplaza la página.** Si alguien la editó desde la última vez, no se escribe nada y tú eliges qué versión queda.
 
-**La IA lee el repositorio, nunca lo modifica.** Ni en Verificar ni en Revisar. Se toma el mismo candado que usan los agentes, así que un repositorio ocupado por un agente rechaza la revisión en vez de pisarse con él.
+**La IA se equivoca.** El archivo y la línea están para que lo compruebes.`;
 
-**Un bug guarda su texto en «Pasos para reproducir»**, no en la descripción — el formulario de bug de Azure no tiene caja de descripción. La revisión lee el campo correcto según el tipo.
+export const STORIES_GUIDE_EN = `# Specification — Manual
 
-**Publicar un conjunto crea elementos nuevos**, en Azure Boards, Jira o monday; una historia ya publicada queda marcada y no se vuelve a crear. Si la editas después, **Actualizar en el tablero** (dentro de la tarjeta) le lleva los cambios — antes te muestra qué campos cambian contra lo que el tablero tiene *ahora*, incluido lo que otra persona haya editado allí.
+One list holds what you have in the workspace: **sets of stories**, **reviews** of board items and wiki **documents**. Each row says where it stands. The **Write**, **Review** and **Wiki** filters show one kind only.
 
-**Generar de nuevo borra las historias sin publicar**, también las que editaste o añadiste a mano; te pregunta antes y te dice cuántas son. Las publicadas se quedan.
+With nothing open, the home screen shows what is waiting for you and the three ways to begin. **New** (\`Ctrl/⌘+N\`) offers the same.
 
-**Publicar una página de wiki sí sobrescribe.** Si la página existe, su contenido se reemplaza — salvo que alguien la haya editado desde que la importaste o la publicaste por última vez: entonces no se escribe nada y eliges **sobrescribirla**, **cargar la versión de la wiki** (descartando lo tuyo) o **seguir editando**.
+## Write stories
 
-**El modelo se equivoca.** La evidencia con archivo y línea está para que la compruebes, no para que te fíes. Un veredicto sin evidencia citable es una opinión.`;
+A set has five steps. You can jump to any of them at any time.
 
-export const STORIES_GUIDE_EN = `# User stories — Manual
+1. **Source** — paste a text or a link, drop a file, or choose wiki pages or repository files. If the link is a board item, it offers to review it. Instructions for the AI go here too.
+2. **Questions** — what the document leaves open. Answer what you know, or add clarifications of your own, and **Update stories** uses them.
+3. **Stories** — one at a time, with its text, its criteria and its tests. Everything saves itself as you type.
+4. **Check** — compares each criterion with the code of the repositories you choose: already there, half done, missing or undetermined, with the file and line. It is optional.
+5. **Publish** — you choose the board and see what gets published. Each story says how it went; if one fails, you retry only that one.
 
-This view works in **three directions**, one per tab.
+**Generate again** shows which stories are replaced and which are kept. The ones you edited or wrote by hand come ticked to be kept, published ones are not touched, and afterwards you can **go back to the earlier ones** while the app stays open.
 
-- **Write** starts from documentation and produces a new backlog you can publish to Azure Boards.
-- **Review** starts from a work item that **already exists** and tells you what it is missing. What you decide to send goes back to the board from the third column.
-- **Wiki** runs the other way round from both: it reads the code and writes the technical documentation the other two assume somebody wrote.
+The **writing quality** is a local check, with no AI: that the story has its parts, that a scenario does not carry two "When" steps, that there are criteria.
 
-All three share the workspace, the Azure DevOps connection and the repositories.
-
-## Write
-
-1. **New set** (or \`Ctrl/⌘+N\`): pick where the material comes from — an Azure DevOps wiki, local Markdown files, or pasted text — and add extra instructions if you want.
-2. **Generate**. You get stories with their narrative, their Gherkin criteria and their open questions.
-3. Edit what needs it. Each story saves on blur; there is no save button.
-4. **Verify** checks the criteria **against the code** of a repository: every criterion gets a verdict (\`pass\`, \`fail\`, \`partial\`, \`unknown\`) with evidence citing file and line.
-5. **Publish** creates one work item per story in the Azure Boards project you pick in the right rail.
-
-Each story's **score** is a local check with no model involved: it measures verifiable things about the text — that the narrative has its three parts, that a scenario does not carry two "When" steps, that criteria exist at all. It is not the AI's opinion.
-
-You can export the criteria as a Cucumber **\`.feature\` file** inside the repository, so QA runs them instead of reading them.
+Criteria export as a Cucumber **\`.feature\` file**, inside the repository if you want.
 
 ### From the story to the test
 
-Every open story has **Test cases**, under its criteria.
+Every open story has a **Tests** part, beside its criteria.
 
 1. **Generate cases** proposes cases for each criterion — unit, integration, end to end or manual. They are proposals: each one is accepted, edited or discarded, and you can also write a case by hand.
 2. **Write the test** hands an accepted case to the repository's chat, which writes it with Playwright, Vitest or Jest following the repository's conventions. When the repository tests with something else, it says so. The file is found by itself, by a marker in a comment, or you name it.
@@ -130,55 +112,43 @@ Every open story has **Test cases**, under its criteria.
 
 A result holds for the commit it ran on: after a new commit the case says «passed on an earlier commit» and the criterion goes back to «not proved on this commit» until you run it again. A criterion with no accepted case shows as «not covered».
 
-## Review
+## Review an item
 
-For stories, bugs, or any work item already written on the board.
+For stories, bugs, or any item already on the board.
 
-1. Pick the **organisation** (it comes from Settings → Azure DevOps) and paste the work item **link** or its number.
-2. Pick **one or more repositories**. That is what grounds the review in the code that exists today.
-3. The three stages run in order, and you start each one:
-   - **Analyse** — what the story is missing. INVEST, BDD and Gherkin testability. A **bug** is measured differently: reproducible, expected, actual, context, scope and verifiable.
-   - **Criteria** — the Gherkin scenarios that are missing, written against the story *as you have it at that moment*.
-   - **Tasks** — the breakdown into \`[DEV]\` and \`[QA]\`, reading the tasks it already has so it does not propose them twice.
-4. Every proposal offers **Insert** (into your local copy) or **Copy**. Nothing applies itself.
+1. Search for it, pick one assigned to you, or paste its link or number.
+2. Choose what the AI reads: repositories and workspace notes. With no repositories, it reviews the text alone.
+3. Ask for proposals of **description**, **criteria** or **tasks**. The left side is what the board has and the right side is the proposal.
+4. Accept, edit or discard each one. You can also write your own.
+5. **Review and publish** shows what will change. Only what you tick is published.
 
-They are separate on purpose: stage 2 reads what you left after stage 1. Asking for all three at once would be proposing tasks for a story nobody has agreed to yet.
+If somebody changed the item on the board after you read it, you are told before anything is written. You can bring in the new version or replace it.
 
-## Wiki
+## Document
 
-**Technical** documentation, generated by reading the code and publishable to an Azure DevOps wiki.
+A document starts blank or is written by the AI, which reads the code:
 
-Two scopes, answering different questions:
+- **Repository** — how one thing is run, configured and deployed.
+- **Workspace** — how several repositories fit together. It is written from their documents, not from code.
 
-- **Repository** — how *one* thing runs, is configured and is deployed: stack and architecture, **environment variables**, **local development**, **integrations**, **database**, build and deploy. The repository is fixed when the document is created, so regenerating describes the same thing.
-- **Workspace** — how **several** repositories fit together and what they solve as a system: who calls whom, the contracts, the data flow and the coupling points.
+You can also bring in a page that already exists. It saves itself, and you choose its wiki page once, when publishing. **Create stories** opens a set with that text as its source.
 
-The workspace document reads no code: it is written from the repository documents, one per repository you pick. That is the only honest way to do it — no run ever sees two repositories at once — which is also why an integration no document mentions is reported as unclear rather than invented.
+## Undo
 
-What comes out is editable Markdown. When it says what you want, pick organisation, project, wiki and page path, and publish.
+Deleting does not ask: a notice with **Undo** stays for a few seconds. Nothing is deleted from the board or the wiki.
 
-## Limits — read these
+## Limits — read them
 
-**Review can write to Azure DevOps, but only from the third column.** Reading and proposing change nothing. The only thing that leaves the app is what you stage in "To publish" and confirm, step by step: description, criteria and tasks publish separately. The criteria are **replaced** whole, never merged.
+**Criteria are published all together.** On the board they are a single field: publishing writes the whole list as you see it. A criterion you remove disappears from the item. Tasks are created as child items and are never deleted.
 
-**Criteria and tasks publish in opposite ways, and the draft shows it.** Acceptance criteria are **one field** in Azure: publishing rewrites the whole of it. That is why the first criterion you stage **seeds the list with the ones the story already had** — what you see there is not "the new ones", it is what the field will look like. The consequence: delete an existing criterion from the draft and publish, and **that criterion is gone from the work item**. A proposal that says it rewrites criterion 3 lands *on* criterion 3, in place; one that names none is appended.
+**No run ever sees two repositories at once.** They are read one at a time and the findings are put together. An inconsistency **between** repositories is not found this way.
 
-**Tasks** are the other way round: they are created as **child** work items, so the draft only ever holds the new ones. Removing one there means it is not created — nothing already on the board is touched.
+**The AI reads the repository and never changes it.** If an agent is using it, the run waits or tells you.
 
-And since the session is a snapshot of the moment you opened it: if somebody edits the criteria in Azure while you have it open, publishing tramples that edit. Reloading the work item is one click away.
+**A bug keeps its text in "Repro Steps"** on Azure DevOps, not in the description. The review uses the right field.
 
-**Review sessions are saved.** Every stage that produces something saves the whole session, and **History** lists them. A saved session is a **snapshot**: it is not reconciled with the board, so the work item may have changed since. The screen says so when you open one, and reloading from Azure is one click away.
+**A published story is not created again.** If you edit it later, **Update on the board** shows what changes and updates it.
 
-**No run ever sees two repositories at once.** With several repositories there is one run per repository and the findings are merged here, tagged with where they came from. The consequence that matters: an inconsistency *between* repositories — the front calling an endpoint the back does not expose — cannot be found this way.
+**Publishing to the wiki replaces the page.** If somebody edited it since the last time, nothing is written and you choose which version stays.
 
-**The AI reads the repository, never edits it.** Neither in Verify nor in Review. It takes the same lease the agents take, so a repository an agent is working in refuses the review rather than colliding with it.
-
-**A bug keeps its prose in "Steps to reproduce"**, not in the description — Azure's bug form has no description box. The review reads the right field for the type.
-
-**Publishing a set creates new items**, on Azure Boards, Jira or monday; a story that has been published is marked and will not be created twice. If you edit it afterwards, **Update on the board** (inside the card) sends the changes — first showing which fields change against what the board holds *now*, including anything someone else edited there.
-
-**Generating again deletes the unpublished stories**, including the ones you edited or added by hand; it asks first and says how many. Published ones stay.
-
-**Publishing a wiki page does overwrite.** If the page exists its content is replaced — unless somebody edited it since you imported or last published it: then nothing is written and you choose to **overwrite it**, **load the wiki's version** (discarding yours) or **keep editing**.
-
-**The model gets things wrong.** Evidence with file and line is there for you to check, not to trust. A verdict with no citable evidence is an opinion.`;
+**The AI makes mistakes.** The file and line are there for you to check.`;

@@ -773,6 +773,20 @@ pub async fn db_schema_diagram(
         .await
 }
 
+/// The statements `db_apply_edits` would run for these edits, in order. Runs none of them.
+#[tauri::command]
+pub async fn db_preview_edits(
+    db: State<'_, Db>,
+    registry: State<'_, DbRegistry>,
+    connection_id: String,
+    node: DbNodeRef,
+    edits: Vec<DbRowEdit>,
+) -> Result<Vec<String>, String> {
+    let config = resolve_config(&db, &connection_id)?;
+    let session = registry.session(&config, node.database.as_deref()).await?;
+    session.edit_statements(&node, &edits).await
+}
+
 #[tauri::command]
 pub async fn db_apply_edits(
     db: State<'_, Db>,

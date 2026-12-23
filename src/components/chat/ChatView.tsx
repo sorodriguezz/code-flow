@@ -1,3 +1,4 @@
+import { CollapsedPanelBar, PanelSeam, useCollapsiblePanel } from "../common/CollapsedPanelBar";
 import { plainReply } from "../../lib/followUps";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
@@ -12,7 +13,6 @@ import { ConversationSidebar } from "./ConversationSidebar";
 import { GroupView } from "./GroupView";
 import { COLUMN_GUTTER, READING_COLUMN } from "./chatChrome";
 import type { ChatAppCommand } from "./CommandMenu";
-import { ResizeHandle } from "../common/ResizeHandle";
 import { openTerminal, writeFileBytes } from "../../lib/tauri/commands";
 import { chatAttachBytes, chatAttachFile, type ChatAttachment, type SkillPick } from "../../lib/tauri/chatCommands";
 import { EMPTY_CONVERSATION, effortKey, useConversationStore } from "../../state/conversationStore";
@@ -217,7 +217,7 @@ export function ChatView() {
     [attachPendingBytes],
   );
 
-  const sidebarWidth = useLayoutStore((s) => s.sizes.chatSidebarWidth);
+  const sidebarFold = useCollapsiblePanel("chatSidebarWidth");
   const setSize = useLayoutStore((s) => s.setSize);
   const commitSize = useLayoutStore((s) => s.commitSize);
   // Read here rather than passed down: the badge is the only thing in this view that changes with
@@ -858,27 +858,27 @@ export function ChatView() {
   return (
     // `data-chat-surface`: the Chat app, for the keys it shares with the assistant panel (`chatKeys`).
     <div ref={viewRef} className="flex h-full min-h-0 bg-[var(--cf-surface)]" data-tour="chat-view" data-chat-surface="view">
+      {sidebarFold.collapsed ? (
+        <CollapsedPanelBar label={t("chat.conversations")} title={t("common.expandPanel")} onExpand={sidebarFold.expand} />
+      ) : (
+        <>
       <div
-        // The stored width, capped at a share of the window. The handle below lets it reach 420px,
-        // which is a third of a comfortable window and two fifths of the smallest one the app
-        // allows — a width chosen on a wide monitor should not follow you onto a narrow one and
-        // leave the transcript with less room than the list of its own titles. `%` rather than a
-        // media query because there is nothing to switch: the cap simply stops applying once the
-        // window is wide enough for the number the user picked.
-        style={{ width: sidebarWidth, maxWidth: "34%" }}
+        {...sidebarFold.panelProps}
         className="flex shrink-0 flex-col border-r border-[var(--cf-border)]"
       >
         <ConversationSidebar />
       </div>
 
-      <ResizeHandle
+      <PanelSeam fold={sidebarFold}
         axis="x"
-        value={sidebarWidth}
+        value={sidebarFold.width}
         min={200}
         max={420}
         onChange={(value) => setSize("chatSidebarWidth", value)}
         onCommit={(value) => commitSize("chatSidebarWidth", value)}
       />
+        </>
+      )}
 
       <div className="flex min-w-0 flex-1 flex-col">
         {/* The header is one line and carries exactly two facts: what this conversation is called,

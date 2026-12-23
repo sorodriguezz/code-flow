@@ -53,6 +53,7 @@ import { buttonClass } from "../common/Button";
 import { Checkbox } from "../common/Checkbox";
 import { chipClass, fieldClass } from "../common/recipes";
 import { Skeleton } from "../common/Skeleton";
+import { Select } from "../common/Select";
 import {
   CUSTOM_MODEL,
   Field,
@@ -843,11 +844,18 @@ function SubagentModel({ setting, models }: {
 
   return (
     <Field label={t("settings.subagentModel")} hint={hint}>
-      <select value={value} onChange={(e) => save(e.target.value)} className={fieldClass({ size: "sm", className: "w-56" })}>
-        <option value={DEFAULT_SUBAGENT_SETTING}>{defaultLabel}</option>
-        {value && !known && <option value={value}>{value}</option>}
-        {models.map((model) => <option key={model.id} value={model.id}>{model.label ?? model.id}</option>)}
-      </select>
+      <Select
+        size="compact"
+        style={{ width: 224 }}
+        value={value}
+        onChange={save}
+        ariaLabel={t("settings.subagentModel")}
+        options={[
+          { value: DEFAULT_SUBAGENT_SETTING, label: defaultLabel },
+          ...(value && !known ? [{ value, label: value }] : []),
+          ...models.map((model) => ({ value: model.id, label: model.label ?? model.id })),
+        ]}
+      />
     </Field>
   );
 }
@@ -881,9 +889,14 @@ function SubagentMax({ setting }: { setting: typeof CLAUDE_SUBAGENT_MAX_KEY | ty
 
   return (
     <Field label={t("settings.subagentMax")} hint={hint}>
-      <select value={value} onChange={(e) => save(e.target.value)} className={fieldClass({ size: "sm", className: "w-56" })}>
-        {SUBAGENT_LIMITS.map((limit) => <option key={limit} value={limit}>{limit || defaultLabel}</option>)}
-      </select>
+      <Select
+        size="compact"
+        style={{ width: 224 }}
+        value={value}
+        onChange={save}
+        ariaLabel={t("settings.subagentMax")}
+        options={SUBAGENT_LIMITS.map((limit) => ({ value: limit, label: limit || defaultLabel }))}
+      />
     </Field>
   );
 }
@@ -1252,17 +1265,17 @@ function BackupModelsField() {
       {entries.map((entry, at) => (
         <div key={at} className="flex items-center gap-1.5">
           <span className="w-4 shrink-0 text-center text-[11px] text-[var(--cf-text-faint)]">{at + 1}</span>
-          <select
+          <Select
+            size="compact"
+            className="shrink-0"
+            style={{ width: 160 }}
             value={entry.provider}
-            onChange={(e) => save(entries.map((x, i) => (i === at ? { ...x, provider: e.target.value } : x)))}
-            className={fieldClass({ size: "sm", className: "w-40" })}
-          >
-            {choices.map((provider) => (
-              <option key={provider.id} value={provider.id}>
-                {provider.label ?? (provider.labelKey ? t(provider.labelKey) : provider.id)}
-              </option>
-            ))}
-          </select>
+            onChange={(provider) => save(entries.map((x, i) => (i === at ? { ...x, provider } : x)))}
+            options={choices.map((provider) => ({
+              value: provider.id,
+              label: provider.label ?? (provider.labelKey ? t(provider.labelKey) : provider.id),
+            }))}
+          />
           <input
             value={entry.model}
             placeholder={t("settings.backupModelsModel")}

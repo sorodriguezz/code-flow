@@ -1,12 +1,13 @@
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Mic } from "lucide-react";
 import { Tooltip } from "../common/Tooltip";
 import { aiFieldOf, type DictationField } from "../../lib/dictation/insert";
+import { BAR_ROOM, clippers, intersect, placeBar, placeMic, type Box } from "../../lib/dictation/place";
 import { pressedShortcut } from "./pressedShortcut";
 import { useT } from "../../state/languageStore";
 import { dictationReady, useDictationStore } from "../../state/dictationStore";
-import { DictationBar, useDictationChord } from "./DictationControls";
+import { DictationBar, MicChooser, useDictationChord } from "./DictationControls";
 
 /**
  * «Dictar» for every AI field that has no microphone of its own — the Flows builder, the diagram,
@@ -14,36 +15,54 @@ import { DictationBar, useDictationChord } from "./DictationControls";
  *
  * A field takes part by carrying `data-ai-input`; one that draws the microphone and the bar itself
  * says `data-ai-input="inline"` and is left alone here. While such a field has the focus a small
- * microphone sits in its bottom-right corner; while it records, the bar floats under it (over it,
- * when there is no room below). Nothing is drawn while focus is anywhere else — the feature is
- * global, but it only wakes up in a field whose text goes to a model.
+ * microphone, with the choice of which one, sits in its bottom-right corner; while it records, the
+ * bar sits inside it (`lib/dictation/place`). Nothing is drawn while focus is anywhere else — the
+ * feature is global, but it only wakes up in a field whose text goes to a model.
+ *
+ * It also takes over for a field that draws its own bar but is no longer on screen: a microphone
+ * that is open is never left without a visible way to close it.
  */
 
-function useRect(element: DictationField | null): DOMRect | null {
-  const [rect, setRect] = useState<DOMRect | null>(null);
+/** Where the field is and what of the window its scrollers leave it; `"away"` when it is not on
+ *  screen at all (its tab is hidden, or it was taken down). */
+type Spot = { field: Box; clip: Box } | "away" | null;
+
+/**
+ * Read every frame while there is something to draw, and only then. A field moves for many reasons
+ * no event tells of — something above it grew, a panel was resized, a log streamed in — and a bar
+ * placed once stayed where the field had been, over whatever was there by then.
+ */
+function useSpot(element: DictationField | null): Spot {
+  const [spot, setSpot] = useState<Spot>(null);
   useLayoutEffect(() => {
     if (!element) {
-      setRect(null);
+      setSpot(null);
       return;
     }
+    const around = clippers(element);
+    let last = "";
     let frame = 0;
     const measure = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => setRect(element.getBoundingClientRect()));
+      frame = requestAnimationFrame(measure);
+      const field = element.getBoundingClientRect();
+      const away = !element.isConnected || field.width === 0;
+      const clip = around.reduce<Box>((box, node) => intersect(box, node.getBoundingClientRect()), {
+        left: 0,
+        top: 0,
+        right: window.innerWidth,
+        bottom: window.innerHeight,
+      });
+      const key = away
+        ? `away ${window.innerWidth} ${window.innerHeight}`
+        : [field.left, field.top, field.right, field.bottom, clip.left, clip.top, clip.right, clip.bottom].join(" ");
+      if (key === last) return;
+      last = key;
+      setSpot(away ? "away" : { field: { left: field.left, top: field.top, right: field.right, bottom: field.bottom }, clip });
     };
-    setRect(element.getBoundingClientRect());
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    window.addEventListener("scroll", measure, true);
-    window.addEventListener("resize", measure);
-    return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-      window.removeEventListener("scroll", measure, true);
-      window.removeEventListener("resize", measure);
-    };
+    measure();
+    return () => cancelAnimationFrame(frame);
   }, [element]);
-  return rect;
+  return spot;
 }
 
 const floating = (field: DictationField | null) => !!field && field.closest("[data-ai-input]")?.getAttribute("data-ai-input") !== "inline";
@@ -62,12 +81,18 @@ export function DictationOverlay({ shortcut = false }: { shortcut?: boolean }) {
   const start = useDictationStore((s) => s.start);
   const chord = useDictationChord();
   const [focused, setFocused] = useState<DictationField | null>(null);
+  /** The microphone menu is open: pressing one of its rows takes the focus, and following it would
+   *  take the menu down before the press became a choice. */
+  const choosing = useRef(false);
 
   useEffect(() => {
     void load();
-    const onIn = (event: FocusEvent) => setFocused(aiFieldOf(event.target));
+    const follow = (node: EventTarget | null) => {
+      if (!choosing.current) setFocused(aiFieldOf(node));
+    };
+    const onIn = (event: FocusEvent) => follow(event.target);
     // After the move settles: focus going to the corner microphone is cancelled, so it stays put.
-    const onOut = () => setTimeout(() => setFocused(aiFieldOf(document.activeElement)), 0);
+    const onOut = () => setTimeout(() => follow(document.activeElement), 0);
     document.addEventListener("focusin", onIn);
     document.addEventListener("focusout", onOut);
     return () => {
@@ -89,16 +114,31 @@ export function DictationOverlay({ shortcut = false }: { shortcut?: boolean }) {
     return () => window.removeEventListener("keydown", onKey, true);
   }, [shortcut]);
 
-  const anchor = phase !== "idle" ? (!inline ? target : null) : floating(focused) && focused?.isConnected ? focused : null;
-  const rect = useRect(ready ? anchor : null);
-  if (!ready || !anchor || !rect || rect.width === 0) return null;
+  const recording = phase !== "idle";
+  const anchor = recording ? target : floating(focused) ? focused : null;
+  const spot = useSpot(ready ? anchor : null);
 
-  if (phase === "idle") {
-    const single = rect.height < 44;
+  // Room for the bar inside a text area, for as long as it records — and the field brought into view.
+  const roomy = recording && !inline && target instanceof HTMLTextAreaElement ? target : null;
+  useLayoutEffect(() => {
+    if (!roomy) return;
+    const before = roomy.style.paddingBottom;
+    roomy.style.paddingBottom = `${BAR_ROOM}px`;
+    roomy.scrollIntoView({ block: "nearest" });
+    return () => {
+      roomy.style.paddingBottom = before;
+    };
+  }, [roomy]);
+
+  if (!ready || !anchor || !spot) return null;
+
+  if (!recording) {
+    const at = spot === "away" ? null : placeMic(spot.field, spot.clip);
+    if (!at) return null;
     return createPortal(
       <div
-        className="fixed z-[70]"
-        style={{ left: rect.right - 30, top: single ? rect.top + (rect.height - 24) / 2 : rect.bottom - 30 }}
+        className="fixed z-[70] flex h-6 items-center rounded-full border border-[var(--cf-border)] bg-[var(--cf-surface-raised)] pr-1 shadow-[var(--cf-shadow)]"
+        style={at}
       >
         <Tooltip label={t("dictation.dictate")} trailing={chord ? <span className="opacity-70">{chord}</span> : undefined}>
           <button
@@ -106,22 +146,30 @@ export function DictationOverlay({ shortcut = false }: { shortcut?: boolean }) {
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => void start(anchor, false)}
             aria-label={t("dictation.dictate")}
-            className="flex h-6 w-6 items-center justify-center rounded-full border border-[var(--cf-border)] bg-[var(--cf-surface-raised)] text-[var(--cf-text-muted)] shadow-[var(--cf-shadow)] transition-colors hover:text-[var(--cf-text)]"
+            className="flex h-full w-6 items-center justify-center rounded-full text-[var(--cf-text-muted)] transition-colors hover:text-[var(--cf-text)]"
           >
             <Mic size={13} />
           </button>
         </Tooltip>
+        <MicChooser
+          onOpenChange={(open) => {
+            choosing.current = open;
+            if (!open) anchor.focus();
+          }}
+        />
       </div>,
       document.body,
     );
   }
 
-  const width = Math.max(260, Math.min(rect.width, 440));
-  const below = rect.bottom + 48 <= window.innerHeight;
+  // A field that draws its own bar needs this one only when it cannot be seen.
+  if (inline && spot !== "away") return null;
+  const view = { width: window.innerWidth, height: window.innerHeight };
+  const at = spot === "away" ? placeBar(null, { left: 0, top: 0, right: view.width, bottom: view.height }, view, false) : placeBar(spot.field, spot.clip, view, roomy !== null);
   return createPortal(
     <div
       className="fixed z-[70] flex items-center rounded-full border border-[var(--cf-border)] bg-[var(--cf-surface-raised)] p-1.5 shadow-[var(--cf-shadow)]"
-      style={{ left: Math.min(rect.left, window.innerWidth - width - 8), top: below ? rect.bottom + 6 : rect.top - 44, width }}
+      style={at}
     >
       <DictationBar />
     </div>,

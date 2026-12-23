@@ -1,5 +1,5 @@
 import { WINDOW } from "./windowIdentity";
-import { useUiStore, type MainView } from "../state/uiStore";
+import { useUiStore, type MainView, viewShown } from "../state/uiStore";
 
 /**
  * "Is the user looking at it?" — the question a notification's `seenHere` answers, asked the same
@@ -19,5 +19,5 @@ export function viewOnScreen(view: MainView): boolean {
   const satellite = WINDOW.satellite;
   if (satellite?.kind === "app") return satellite.refId === view || satellite.refId.startsWith(`${view}:`);
   const ui = useUiStore.getState();
-  return !ui.settingsOpen && ui.activeView === view;
+  return !ui.settingsOpen && viewShown(ui, view);
 }

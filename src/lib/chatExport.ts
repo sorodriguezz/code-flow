@@ -1,3 +1,4 @@
+import { readableBlocks } from "./chatBlocks";
 import { plainReply } from "./followUps";
 import type { AiRunLine } from "../state/aiRunStore";
 import { splitSteers } from "./chatSteer";
@@ -114,7 +115,7 @@ export function conversationToMarkdown(conversation: ExportConversation, labels:
     } else if (turn.content.trim()) {
       // A question that took messages mid-turn (`lib/chatSteer`): each one under it, marked as such —
       // the joining comment means nothing outside the app.
-      const { question, steers } = turn.role === "user" ? splitSteers(turn.content) : { question: plainReply(turn.content), steers: [] };
+      const { question, steers } = turn.role === "user" ? splitSteers(turn.content) : { question: readableBlocks(plainReply(turn.content)), steers: [] };
       lines.push(question.trim(), "");
       for (const steer of steers) lines.push(`> ↳ ${labels.steered ? `${labels.steered}: ` : ""}${steer.replace(/\n/g, "\n> ")}`, "");
     }

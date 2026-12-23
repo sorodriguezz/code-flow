@@ -26,11 +26,14 @@ export type ApiSettingsTab =
   | "general"
   | "collab";
 
+/** The formats a collection can be exported in. */
+export type ApiExportFormat = "postman" | "bruno" | "datadog" | "openapi" | "codeflow";
+
 export type ApiModal =
   | { kind: "environments" }
   | { kind: "import" }
   | { kind: "cookies" }
-  | { kind: "export"; collectionId: string }
+  | { kind: "export"; collectionId: string; format?: ApiExportFormat }
   /** The same collection written for a reader instead of for another tool — Markdown, HTML or PDF. */
   | { kind: "docs"; collectionId: string }
   | { kind: "runner"; collectionId: string; folderId: string | null }

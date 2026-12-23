@@ -768,16 +768,19 @@ impl MysqlSession {
         Ok(self.scalar(&sql).await?.and_then(|value| value.parse().ok()).unwrap_or_default())
     }
 
+    /// The statements [`Self::apply_edits`] would run for these edits, without running any — what
+    /// the confirmation shows before anything is written.
+    pub fn edit_statements(&self, node: &DbNodeRef, edits: &[DbRowEdit]) -> Result<Vec<String>, String> {
+        let node = self.qualified(node)?;
+        edits.iter().map(|edit| sqlgen::edit_statement(&node, self.dialect, edit)).collect()
+    }
+
     /// Applies the grid's edits as one transaction.
     pub async fn apply_edits(&self, node: &DbNodeRef, edits: &[DbRowEdit]) -> Result<DbEditResult, String> {
         if self.read_only {
             return Err(read_only_refusal());
         }
-        let node = self.qualified(node)?;
-        let statements = edits
-            .iter()
-            .map(|edit| sqlgen::edit_statement(&node, self.dialect, edit))
-            .collect::<Result<Vec<String>, String>>()?;
+        let statements = self.edit_statements(node, edits)?;
         let mut conn = self.conn.lock().await;
         if let Err(e) = conn.query_drop("START TRANSACTION").await {
             self.note_failure(&e);

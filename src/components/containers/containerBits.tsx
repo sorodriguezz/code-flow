@@ -1,4 +1,4 @@
-import { useUiStore } from "../../state/uiStore";
+import { useViewShown } from "../../state/uiStore";
 import { useEffect, useRef, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import Editor from "@monaco-editor/react";
 import type { editor as MonacoEditorNS } from "monaco-editor";
@@ -256,7 +256,7 @@ export function SectionTitle({ children }: { children: ReactNode }) {
  * looking at. A satellite's `activeView` is the app it holds, so the same test covers an island.
  */
 export function useContainersOnScreen(): boolean {
-  return useUiStore((s) => s.activeView === "containers");
+  return useViewShown("containers");
 }
 
 /**

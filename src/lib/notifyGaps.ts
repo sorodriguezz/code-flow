@@ -1,6 +1,6 @@
 import { humanizeRaw } from "./rawErrors";
 import { useLanguageStore } from "../state/languageStore";
-import { useUiStore, type MainView, type SettingsSectionId } from "../state/uiStore";
+import { useUiStore, type MainView, type SettingsSectionId, viewShown } from "../state/uiStore";
 import { registerNotificationAction, type NotificationAction } from "../state/notificationStore";
 import { useWorkspaceStore } from "../state/workspaceStore";
 
@@ -17,7 +17,7 @@ export const windowVisible = (): boolean => typeof document !== "undefined" && !
 export function viewOnScreen(view: MainView): boolean {
   if (!windowVisible()) return false;
   const ui = useUiStore.getState();
-  return !ui.settingsOpen && ui.activeView === view;
+  return !ui.settingsOpen && viewShown(ui, view);
 }
 
 /** A repository's tab is on screen: `view` showing and `projectId` the open repository. */

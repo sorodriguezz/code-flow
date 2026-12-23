@@ -28,7 +28,7 @@ import { ContextMenu, type MenuItem } from "../common/ContextMenu";
 import { ArchifyTopicDialog, type TopicKind } from "../diagrams/ArchifyTopicDialog";
 import { chipClass, fieldClass, rowClass, sectionLabelClass } from "../common/recipes";
 import { useT } from "../../state/languageStore";
-import { useUiStore } from "../../state/uiStore";
+import { useUiStore, useViewShown } from "../../state/uiStore";
 import { useWorkspaceStore } from "../../state/workspaceStore";
 import { useAiRunStore, isCancellation, newRunId } from "../../state/aiRunStore";
 import { notify } from "../../state/notificationStore";
@@ -205,7 +205,7 @@ const ARCHIFY_RUN_KIND = "codemap.archify.runKind" as const;
 function CodeMap() {
   const t = useT();
   const project = useWorkspaceStore((s) => s.activeProject());
-  const onScreen = useUiStore((s) => s.activeView === "codemap");
+  const onScreen = useViewShown("codemap");
   const root = project?.local_path ?? null;
   /** The architecture map being written for this repository, if one is. Read from the run store
    *  rather than kept here: the run outlives this view — leaving the tab, or switching repository

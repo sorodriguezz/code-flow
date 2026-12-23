@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useState } from "react";
-import { AlertCircle, Check, ChevronDown, ChevronRight, ExternalLink, FileDiff, FolderGit2, Loader2, RotateCcw, Undo2 } from "lucide-react";
+import { AlertCircle, Check, ChevronDown, ChevronRight, ExternalLink, FileDiff, FolderGit2, Loader2, MessageSquare, Pencil, Plus, RotateCcw, Trash2, Undo2 } from "lucide-react";
 import { aiCheckpointFile, restoreAiCheckpointPaths, restoreAiTurn, type ReviewedEdit, type TurnFile } from "../../lib/tauri/commands";
 import { shortRepoNames } from "../../lib/repoShortNames";
 import { lineHunks, type LineHunk } from "../../lib/liveGutter";
@@ -11,6 +11,9 @@ import { confirmAction } from "../../state/confirmStore";
 import { focusEditorOn } from "../../lib/editorIslands";
 import { recordExperience } from "../../lib/tauri/experiencesCommands";
 import { useT } from "../../state/languageStore";
+import { isStale, type TurnComment } from "../../lib/turnComments";
+import { useChatIterationContext } from "../chat/iterate/context";
+import { CommentForm } from "../chat/iterate/PlanCard";
 
 /** What a restore point that is gone answers with (`git/checkpoint.rs`'s `CHECKPOINT_GONE`). */
 const CHECKPOINT_GONE = "CHECKPOINT_GONE:";
@@ -81,6 +84,18 @@ interface Stats {
   removed: number;
 }
 
+/** The mark of a file accepted whole, among its turn's kept hunks. */
+const wholeKey = (path: string, revision: string) => `${path}:${revision}:file`;
+const hunkKeyOf = (path: string, revision: string, hunk: LineHunk) => `${path}:${revision}:${hunk.baseStart}:${hunk.bufferStart}`;
+
+/** Whether nothing of what the turn did to a file is left to look at: every hunk kept or put back,
+ *  or the file accepted whole — the only way for one with no hunks to go through. */
+export function fileReviewed(path: string, file: TurnFile, kept: ReadonlySet<string>): boolean {
+  if (kept.has(wholeKey(path, file.revision))) return true;
+  if (file.binary) return false;
+  return lineHunks(file.before ?? "", file.after ?? "").every((hunk) => kept.has(hunkKeyOf(path, file.revision, hunk)));
+}
+
 /** A repository's files listed before «Ver N más». */
 const SHOWN_FILES = 8;
 
@@ -121,6 +136,9 @@ export const TurnChangesCard = memo(function TurnChangesCard({ parts, projectId 
   /** Bumped after «Deshacer todo», so every section reads what is on disk now. */
   const [epoch, setEpoch] = useState(0);
   const [stats, setStats] = useState<Record<string, Stats | null>>({});
+  /** Files with nothing left to look at, per repository. Stays while the card is folded. */
+  const [reviewedBy, setReviewedBy] = useState<Record<string, number>>({});
+  const reviewedFiles = parts.reduce((n, part) => n + (reviewedBy[part.repoPath] ?? 0), 0);
   const activeProjectId = useWorkspaceStore((s) => s.activeProjectId);
   const projectsByWorkspace = useWorkspaceStore((s) => s.projectsByWorkspace);
   const multi = parts.length > 1;
@@ -208,6 +226,16 @@ export const TurnChangesCard = memo(function TurnChangesCard({ parts, projectId 
           <ChevronDown size={12} className={`transition-transform ${open ? "rotate-180" : ""}`} />
         </button>
       </div>
+      {(open || Object.keys(reviewedBy).length > 0) && (
+        <div className="flex items-center gap-2 px-2.5 pb-1.5 text-[11px]">
+          <span aria-hidden className="h-[3px] flex-1 overflow-hidden rounded-full bg-[var(--cf-border)]">
+            <span className="block h-full rounded-full bg-[var(--cf-success)] transition-[width] duration-200" style={{ width: `${files > 0 ? (reviewedFiles / files) * 100 : 0}%` }} />
+          </span>
+          <span role="status" className={`shrink-0 tabular-nums ${reviewedFiles === files ? "text-[var(--cf-success)]" : "text-[var(--cf-text-muted)]"}`}>
+            {t("turnReview.reviewed", { done: reviewedFiles, total: files })}
+          </span>
+        </div>
+      )}
       {!open && (
         // What changed, before anything is read: the first few files by name, per repository.
         <div className="flex min-w-0 flex-wrap gap-1 px-2.5 pb-2">
@@ -247,6 +275,7 @@ export const TurnChangesCard = memo(function TurnChangesCard({ parts, projectId 
               // One repository: its files straight away. Several: one line each, opened on a click —
               // a long list of every repository's files at once was the noise (user ask, 2026-11-23).
               startOpen={!multi}
+              onReviewed={(n) => setReviewedBy((was) => (was[part.repoPath] === n ? was : { ...was, [part.repoPath]: n }))}
               onStats={(next) => setStats((was) => (was[part.repoPath] === next ? was : { ...was, [part.repoPath]: next }))}
             />
           ))}
@@ -284,6 +313,7 @@ function TurnRepoSection({
   openProjectId,
   startOpen,
   onStats,
+  onReviewed,
 }: {
   repoPath: string;
   startOpen: boolean;
@@ -293,6 +323,7 @@ function TurnRepoSection({
   canOpen: boolean;
   openProjectId?: string;
   onStats: (stats: Stats | null) => void;
+  onReviewed: (files: number) => void;
 }) {
   const t = useT();
   const [kept, setKept] = useState(() => readKept(changes.checkpointId));
@@ -362,6 +393,15 @@ function TurnRepoSection({
     // `onStats` is a fresh closure each render of the card; what it reports is `totals`.
   }, [totals]);
 
+  // Only once every file is read: a count that grows on its own while loading is not progress.
+  const reviewedCount = useMemo(
+    () => (allReady ? changes.paths.filter((path) => fileReviewed(path, reviewed[path].file, kept)).length : null),
+    [allReady, changes.paths, reviewed, kept],
+  );
+  useEffect(() => {
+    if (reviewedCount !== null) onReviewed(reviewedCount);
+  }, [reviewedCount]);
+
   // One flat list, sorted by path so a folder's files sit together — each row names its folder in
   // grey beside the file, where a heading per folder (most holding one file) doubled the rows.
   const sorted = useMemo(() => [...changes.paths].sort((a, b) => a.localeCompare(b)), [changes.paths]);
@@ -373,9 +413,9 @@ function TurnRepoSection({
   return (
     <div className="min-w-0">
       {label && (
-        // The repository as one line: its name, how many files, its totals once read — and, on
-        // hover, putting all of its files back (which asks first).
-        <div className="group/repo flex h-[28px] min-w-0 items-center gap-1.5 rounded-md px-1.5 hover:bg-[var(--cf-hover)]">
+        // The repository as one line: its name, how many files, its totals once read, and putting
+        // all of its files back (which asks first).
+        <div className="flex h-[28px] min-w-0 items-center gap-1.5 rounded-md px-1.5 hover:bg-[var(--cf-hover)]">
           <button
             type="button"
             onClick={() => setOpen((v) => !v)}
@@ -394,7 +434,7 @@ function TurnRepoSection({
             disabled={busy || !allReady}
             title={t("turnReview.discardRepoHint")}
             aria-label={t("turnReview.discardRepoHint")}
-            className="hidden h-[22px] w-[22px] shrink-0 items-center justify-center rounded-md text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)] hover:text-[var(--cf-danger)] disabled:opacity-50 group-focus-within/repo:flex group-hover/repo:flex"
+            className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-md text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)] hover:text-[var(--cf-danger)] disabled:opacity-50"
           >
             {busy ? <Loader2 size={12} className="animate-spin" /> : <Undo2 size={12} />}
           </button>
@@ -418,6 +458,7 @@ function TurnRepoSection({
               repoPath={repoPath}
               checkpointId={changes.checkpointId}
               path={path}
+              repo={label ? fullLabel : undefined}
               version={version}
               kept={kept}
               onKeep={keep}
@@ -480,6 +521,7 @@ function TurnFileRow({
   repoPath,
   checkpointId,
   path,
+  repo,
   version,
   kept,
   onKeep,
@@ -496,6 +538,8 @@ function TurnFileRow({
   repoPath: string;
   checkpointId: string;
   path: string;
+  /** The repository's name, when the turn touched several. */
+  repo?: string;
   version: number;
   kept: Set<string>;
   onKeep: (key: string) => void;
@@ -538,8 +582,20 @@ function TurnFileRow({
     () => (file && !file.binary ? lineHunks(file.before ?? "", file.after ?? "") : []),
     [file],
   );
-  const hunkKey = (h: LineHunk) => `${path}:${file?.revision}:${h.baseStart}:${h.bufferStart}`;
-  const open_ = hunks.filter((h) => !kept.has(hunkKey(h)));
+  const hunkKey = (h: LineHunk) => hunkKeyOf(path, file?.revision ?? "", h);
+  const whole = !!file && kept.has(wholeKey(path, file.revision));
+  const open_ = whole ? [] : hunks.filter((h) => !kept.has(hunkKey(h)));
+  const reviewed = !!file && fileReviewed(path, file, kept);
+
+  // Comments on this turn's lines, a draft until they go together as the next message.
+  const chat = useChatIterationContext();
+  const [editingComment, setEditingComment] = useState<string | null>(null);
+  const mine = (chat?.comments ?? []).filter((c) => c.checkpointId === checkpointId && c.path === path && samePath(c.repoPath, repoPath));
+  const addComment = (side: TurnComment["side"], from: number, to: number, text: string) => {
+    if (!chat || !file) return;
+    const code = splitLines((side === "new" ? file.after : file.before) ?? "").slice(from - 1, to).join("\n");
+    chat.setComments([...chat.comments, { id: crypto.randomUUID(), checkpointId, repoPath, repo, path, side, from, to, code, text }]);
+  };
   const added = hunks.reduce((n, h) => n + h.bufferEnd - h.bufferStart, 0);
   const removed = hunks.reduce((n, h) => n + h.baseEnd - h.baseStart, 0);
   // Reported once the hunks are known, so the section can add them up.
@@ -597,7 +653,7 @@ function TurnFileRow({
             {status ?? <Loader2 size={10} className="animate-spin text-[var(--cf-text-faint)]" />}
           </span>
           <span
-            className={`shrink-0 truncate font-mono text-[11.5px] ${
+            className={`min-w-[4rem] shrink truncate font-mono text-[11.5px] ${
               unchanged || status === "D" ? "text-[var(--cf-text-faint)] line-through" : "text-[var(--cf-text)]"
             }`}
           >
@@ -614,11 +670,25 @@ function TurnFileRow({
         ) : (
           <Totals stats={{ added, removed }} />
         )}
-        {/* On hover, over the end of the row: the diff, the editor, and putting this file back. */}
-        <span className="absolute right-1 top-1/2 z-[1] hidden -translate-y-1/2 items-center gap-px rounded-md bg-[var(--cf-surface-raised)] p-px shadow-[0_0_0_1px_var(--cf-border)] group-focus-within:flex group-hover:flex">
-          {canDiff && (
-            <button type="button" onClick={() => setOpen((v) => !v)} title={t("turnReview.showDiff")} aria-label={t("turnReview.showDiff")} className={`${action} hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)]`}>
-              <FileDiff size={12} />
+        {mine.length > 0 && (
+          <span title={t("iterate.comments.count", { n: mine.length })} className="flex shrink-0 items-center gap-0.5 text-[10.5px] font-semibold text-[var(--cf-accent)]">
+            <MessageSquare size={11} />
+            {mine.length}
+          </span>
+        )}
+        {/* Always there, not on hover: accepting the file, the editor, and putting it back. The diff
+            is a click on the row itself. */}
+        <span className="flex shrink-0 items-center gap-px">
+          {file && !unchanged && (
+            <button
+              type="button"
+              onClick={() => onKeep(wholeKey(path, file.revision))}
+              disabled={busy || reviewed}
+              title={t(reviewed ? "turnReview.fileReviewed" : "turnReview.keepFile")}
+              aria-label={t(reviewed ? "turnReview.fileReviewed" : "turnReview.keepFile")}
+              className={`${action} ${reviewed ? "!text-[var(--cf-success)]" : "hover:bg-[var(--cf-hover)] hover:text-[var(--cf-success)]"}`}
+            >
+              <Check size={12} />
             </button>
           )}
           {canOpen && file && !file.binary && file.after !== null && (
@@ -680,30 +750,78 @@ function TurnFileRow({
               onKeep={() => onKeep(hunkKey(hunk))}
               onDiscard={() => void discardHunk(hunk)}
               busy={busy}
+              comments={chat ? mine : undefined}
+              onComment={chat ? addComment : undefined}
             />
           ))}
+          {/* Under the hunks rather than inside them: a comment outlives its hunk being kept. */}
+          {mine.map((comment) => {
+            const label = comment.from === comment.to ? t("iterate.comments.atOne", { n: comment.from }) : t("iterate.comments.at", { lines: `${comment.from}-${comment.to}` });
+            const stale = comment.side === "new" && isStale(comment, file.after);
+            const without = () => chat!.comments.filter((c) => c.id !== comment.id);
+            return (
+              <div key={comment.id} className="rounded-md bg-[var(--cf-accent-soft)] px-2 py-1.5 text-[12px]">
+                <div className="flex items-center gap-1 text-[10.5px] text-[var(--cf-text-muted)]">
+                  <MessageSquare size={10} className="shrink-0 text-[var(--cf-accent)]" />
+                  <span className="min-w-0 flex-1 truncate">
+                    {label}
+                    {comment.side === "old" && ` · ${t("iterate.comments.removed")}`}
+                    {stale && <span className="text-[var(--cf-warning)]"> · {t("iterate.comments.stale")}</span>}
+                  </span>
+                  <button type="button" title={t("iterate.comments.edit")} aria-label={t("iterate.comments.edit")} onClick={() => setEditingComment(comment.id)} className={`${action} hover:text-[var(--cf-text)]`}>
+                    <Pencil size={11} />
+                  </button>
+                  <button type="button" title={t("iterate.comments.remove")} aria-label={t("iterate.comments.remove")} onClick={() => chat!.setComments(without())} className={`${action} hover:text-[var(--cf-danger)]`}>
+                    <Trash2 size={11} />
+                  </button>
+                </div>
+                {editingComment === comment.id ? (
+                  <CommentForm
+                    label={label}
+                    initial={comment.text}
+                    onCancel={() => setEditingComment(null)}
+                    onSave={(text) => {
+                      setEditingComment(null);
+                      chat!.setComments(text ? chat!.comments.map((c) => (c.id === comment.id ? { ...c, text } : c)) : without());
+                    }}
+                  />
+                ) : (
+                  <p className="whitespace-pre-wrap leading-snug text-[var(--cf-text)] [overflow-wrap:anywhere]">{comment.text}</p>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
     </div>
   );
 }
 
-function HunkView({
+/** One hunk. Without `onKeep`/`onDiscard` it only shows (`RewindDialog`); with `onComment`, a click
+ *  on a line's number starts a comment there and a Shift+click takes it to another line. */
+export function HunkView({
   hunk,
   before,
   after,
   onKeep,
   onDiscard,
-  busy,
+  busy = false,
+  comments,
+  onComment,
 }: {
   hunk: LineHunk;
   before: string;
   after: string;
-  onKeep: () => void;
-  onDiscard: () => void;
-  busy: boolean;
+  onKeep?: () => void;
+  onDiscard?: () => void;
+  busy?: boolean;
+  comments?: readonly TurnComment[];
+  onComment?: (side: TurnComment["side"], from: number, to: number, text: string) => void;
 }) {
   const t = useT();
+  const [picked, setPicked] = useState<{ side: TurnComment["side"]; from: number; to: number } | null>(null);
+  const pick = (side: TurnComment["side"], line: number, extend: boolean) =>
+    setPicked((was) => (extend && was?.side === side ? { side, from: Math.min(was.from, line), to: Math.max(was.to, line) } : { side, from: line, to: line }));
   const removed = splitLines(before).slice(hunk.baseStart, hunk.baseEnd);
   const added = splitLines(after).slice(hunk.bufferStart, hunk.bufferEnd);
   const rows = (lines: string[], sign: "-" | "+", from: number) => {
@@ -712,18 +830,39 @@ function HunkView({
       sign === "-"
         ? "bg-[color-mix(in_oklab,var(--cf-danger)_13%,transparent)] text-[var(--cf-text)]"
         : "bg-[color-mix(in_oklab,var(--cf-success)_13%,transparent)] text-[var(--cf-text)]";
+    const side = sign === "-" ? ("old" as const) : ("new" as const);
     return (
       <>
-        {shown.map((line, i) => (
+        {shown.map((line, i) => {
+          const at = from + i;
+          const on = picked?.side === side && at >= picked.from && at <= picked.to;
+          const commented = comments?.some((c) => c.side === side && at >= c.from && at <= c.to);
+          return (
           // The line's number before the turn (removed) or after it (added), in the gutter that
           // side has — so a hunk can be found in the file, and read against it.
-          <div key={`${sign}${i}`} className={`flex ${tone}`}>
-            <span className="w-9 shrink-0 select-none pr-1.5 text-right text-[var(--cf-text-faint)]">{sign === "-" ? from + i : ""}</span>
-            <span className="w-9 shrink-0 select-none pr-1.5 text-right text-[var(--cf-text-faint)]">{sign === "+" ? from + i : ""}</span>
+          <div key={`${sign}${i}`} className={`group/line flex ${tone} ${on || commented ? "shadow-[inset_2px_0_0_var(--cf-accent)]" : ""}`}>
+            {onComment ? (
+              <button
+                type="button"
+                onClick={(e) => pick(side, at, e.shiftKey)}
+                aria-label={t("iterate.comments.line", { n: at })}
+                title={t("iterate.comments.lineHint")}
+                className={`flex w-[72px] shrink-0 cursor-pointer select-none items-center pr-1.5 ${on ? "text-[var(--cf-accent)]" : "text-[var(--cf-text-faint)]"}`}
+              >
+                <Plus size={10} className="ml-0.5 shrink-0 text-[var(--cf-accent)] opacity-0 group-hover/line:opacity-100 group-focus-within/line:opacity-100" />
+                <span className={`flex-1 text-right ${sign === "-" ? "pr-9" : ""}`}>{at}</span>
+              </button>
+            ) : (
+              <>
+                <span className="w-9 shrink-0 select-none pr-1.5 text-right text-[var(--cf-text-faint)]">{sign === "-" ? at : ""}</span>
+                <span className="w-9 shrink-0 select-none pr-1.5 text-right text-[var(--cf-text-faint)]">{sign === "+" ? at : ""}</span>
+              </>
+            )}
             <span className={`w-3.5 shrink-0 select-none ${sign === "-" ? "text-[var(--cf-danger)]" : "text-[var(--cf-success)]"}`}>{sign === "-" ? "−" : "+"}</span>
             <span className="whitespace-pre pr-2">{line || " "}</span>
           </div>
-        ))}
+          );
+        })}
         {lines.length > shown.length && (
           <div className="px-1.5 text-[var(--cf-text-faint)]">{t("turnReview.moreLines", { count: lines.length - shown.length })}</div>
         )}
@@ -736,6 +875,7 @@ function HunkView({
         <span className="min-w-0 flex-1 truncate font-mono">
           {t("turnReview.lines", { from: hunk.bufferStart + 1, to: Math.max(hunk.bufferEnd, hunk.bufferStart + 1) })}
         </span>
+        {onKeep && (
         <button
           type="button"
           onClick={onKeep}
@@ -745,6 +885,8 @@ function HunkView({
           <Check size={10} />
           {t("turnReview.keep")}
         </button>
+        )}
+        {onDiscard && (
         <button
           type="button"
           onClick={onDiscard}
@@ -754,6 +896,7 @@ function HunkView({
           <Undo2 size={10} />
           {t("turnReview.discard")}
         </button>
+        )}
       </div>
       <div className="select-text overflow-x-auto font-mono text-[11px] leading-[1.5]">
         {/* As wide as its longest line, so a row's tint runs under the whole line while scrolling. */}
@@ -762,6 +905,19 @@ function HunkView({
           {rows(added, "+", hunk.bufferStart + 1)}
         </div>
       </div>
+      {picked && onComment && (
+        // Outside the scrolling lines, so it is as wide as the card and not as the longest line.
+        <CommentForm
+          key={`${picked.side}`}
+          className="border-t border-[var(--cf-border)] p-1.5"
+          label={picked.from === picked.to ? t("iterate.comments.line", { n: picked.from }) : t("iterate.comments.range", { lines: `${picked.from}-${picked.to}` })}
+          onCancel={() => setPicked(null)}
+          onSave={(text) => {
+            setPicked(null);
+            if (text) onComment(picked.side, picked.from, picked.to, text);
+          }}
+        />
+      )}
     </div>
   );
 }

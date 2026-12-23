@@ -57,6 +57,8 @@ import { useRemovedProjectsStore } from "../../state/removedProjectsStore";
 import { useLanguageStore, useT } from "../../state/languageStore";
 import { ChatPauseBanner, SessionGuardSwitchNote } from "../chat/ChatPauseBanner";
 import { useSessionGuardStore } from "../../state/sessionGuardStore";
+import { ChatIterationContext } from "../chat/iterate/context";
+import { useChatIteration } from "../chat/iterate/useChatIteration";
 
 const NO_PROJECTS: readonly { id: string; name: string; local_path: string }[] = [];
 
@@ -396,8 +398,9 @@ export function PanelChat({
   /** The handlers the bubbles' actions call — read through a ref, so the actions themselves can be
    *  memoised on the transcript: `ChatMessageBubble` compares its props by reference, and a fresh
    *  object per render would re-draw every turn on every token of the one being written. */
-  const handlers = useRef({ setDraft, pickEngine, answerQuestion, branchAt, provider, model, account });
-  handlers.current = { setDraft, pickEngine, answerQuestion, branchAt, provider, model, account };
+  const openRewind = (index: number) => iteration.openRewind(index);
+  const handlers = useRef({ setDraft, pickEngine, answerQuestion, branchAt, openRewind, provider, model, account });
+  handlers.current = { setDraft, pickEngine, answerQuestion, branchAt, openRewind, provider, model, account };
   const actions = useMemo(
     () => {
       // The answer whose questions are still open — past a `/compact`, which answers nothing.
@@ -443,6 +446,7 @@ export function PanelChat({
                   useChatStore.getState().beginEdit(conversationId, index);
                   requestAnimationFrame(() => boxRef.current?.focus());
                 },
+                onRewind: () => handlers.current.openRewind(index),
               }
             : undefined;
         }
@@ -485,6 +489,34 @@ export function PanelChat({
       ),
     [session.messages, project],
   );
+
+  // ── Plan, comments, going back, alternatives, decisions ───────────────────────────────────
+  const iteration = useChatIteration({
+    conversationId,
+    workspaceId,
+    projectId,
+    repos: project ? [project] : NO_PROJECTS,
+    messages: session.messages,
+    sending: session.sending,
+    blocked: queuedMessages.length > 0 || !!removedRepo || !!pause,
+    planMode,
+    changes: turnParts,
+    contentRef,
+    send: answerQuestion,
+    setPlanMode: (on) => useChatStore.getState().setPlan(conversationId, on),
+    draft: onDraft,
+    rewindTo: (index) => useChatStore.getState().rewindTo(projectId, conversationId, index),
+    saveCopy: session.persisted
+      ? async () => {
+          const last = [...session.messages].reverse().find((m) => m.role === "assistant" && !m.isCancelled && m.createdAt);
+          if (!last?.createdAt) return;
+          const title = session.title || session.messages[0]?.content.slice(0, 60) || "";
+          await branchChatConversation(projectId, conversationId, crypto.randomUUID(), last.createdAt, t("iterate.rewind.copyTitle", { title }));
+          await useChatHistoryStore.getState().load(projectId);
+          if (workspaceId) await useChatLineageStore.getState().load(workspaceId, { force: true });
+        }
+      : undefined,
+  });
 
   // Where a pinned file may come from: this chat's repository.
   const pinProjects = useMemo(() => (project ? [project] : []), [project]);
@@ -640,6 +672,7 @@ export function PanelChat({
           </span>
         )}
         <span className="ml-auto" />
+        {iteration.decisionsMenu}
         <ChatArtifactsMenu workspaceId={workspaceId ?? null} conversationId={conversationId} projectId={projectId} />
         {session.messages.length > 0 && (
           <button
@@ -695,6 +728,7 @@ export function PanelChat({
           void startSubchat(lineage, text).then((made) => made || startPanelChatWith({ projectId }, text));
         }}
         newChatLabel={t("chat.quoteSubchat")}
+        onDecision={(passage) => void iteration.addDecision(passage, "selection")}
       />
       <div
         ref={scrollRef}
@@ -716,6 +750,7 @@ export function PanelChat({
         )}
 
         {/* `wrap-anywhere`: see the same class on the Chat app's column (`ChatTranscript`). */}
+        <ChatIterationContext.Provider value={iteration.context}>
         <div ref={contentRef} className="space-y-2.5 wrap-anywhere [&>[data-turn=question]:not(:first-child)]:mt-6">
           {session.messages.map((message, i) => {
             const day = dayDivider(message, session.messages[i - 1], locale);
@@ -772,6 +807,7 @@ export function PanelChat({
                   message.plan &&
                   !message.isError &&
                   i === session.messages.length - 1 &&
+                  (message.guide || iteration.planIndex !== i) &&
                   !session.sending && (
                     <button
                       type="button"
@@ -807,7 +843,9 @@ export function PanelChat({
             </>
           )}
         </div>
+        </ChatIterationContext.Provider>
       </div>
+      {iteration.dialogs}
 
       <div className="relative shrink-0 border-t border-[var(--cf-border)] px-2.5 pb-2.5 pt-2">
         <JumpToLatest show={showJump} newBelow={newBelow} working={busy} onJump={() => toBottom(true)} />
@@ -863,6 +901,7 @@ export function PanelChat({
           <RemovedRepoNotice />
         ) : (
           <>
+            {iteration.strip}
             <PanelComposer
               surface="panel"
               tabKey={tabKey}
@@ -917,6 +956,7 @@ export function PanelChat({
               onPermissions={(next) => useChatStore.getState().setPermissions(conversationId, next)}
               subagents={subagents}
               onSubagents={(next) => useChatStore.getState().setSubagents(conversationId, next)}
+              iterate={iteration.iteratePicker}
               contextReading={contextReading}
             />
           </>

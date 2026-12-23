@@ -32,12 +32,12 @@ export const PUT_AWAY_AFTER_MS = 10 * 60_000;
  */
 export function viewsToPutAway(
   mounted: ReadonlySet<MainView>,
-  active: MainView,
+  onScreen: readonly MainView[],
   lastSeen: ReadonlyMap<MainView, number>,
   now: number,
 ): MainView[] {
   return [...mounted].filter((view) => {
-    if (view === active || !PUT_AWAY_VIEWS.has(view)) return false;
+    if (onScreen.includes(view) || !PUT_AWAY_VIEWS.has(view)) return false;
     const seen = lastSeen.get(view);
     return seen !== undefined && now - seen >= PUT_AWAY_AFTER_MS;
   });

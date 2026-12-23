@@ -128,6 +128,82 @@ pub fn restore_ai_turn(parts: Vec<TurnPart>) -> Result<Vec<String>, String> {
     Ok(restored)
 }
 
+/// One repository's files to put back, from one restore point, as the person saw them.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RewindPart {
+    pub repo_path: String,
+    pub checkpoint_id: String,
+    pub files: Vec<RewindFile>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RewindFile {
+    pub path: String,
+    /// [`TurnFile::revision`] when it was shown: a file written since is not overwritten.
+    pub revision: String,
+}
+
+/// What a rewind left to take it back: each repository's restore point from just before it, with
+/// the files it touched — the shape [`restore_ai_turn`] takes.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RewindUndo {
+    pub repo_path: String,
+    pub checkpoint_id: String,
+    pub paths: Vec<String>,
+}
+
+/// «Volver a este punto»: puts the chosen files back as they were before the turns being undone,
+/// after taking a restore point of how they are now.
+///
+/// Everything is checked before anything is written, in every repository: a restore point already
+/// rotated away or a file changed since the preview refuses the whole of it. A repository may come
+/// more than once, with a different restore point — a file first touched by a later turn comes from
+/// that turn's. The new restore points are taken without pruning, which could otherwise rotate away
+/// the very one being restored from; the cap is applied at the end.
+#[tauri::command(async)]
+pub fn restore_chat_files(parts: Vec<RewindPart>) -> Result<Vec<RewindUndo>, String> {
+    let guards = crate::git::write_locks(parts.iter().map(|part| part.repo_path.as_str()));
+    let mut seen = std::collections::HashSet::new();
+    let mut undo: Vec<RewindUndo> = Vec::new();
+    for part in &parts {
+        for file in &part.files {
+            if !seen.insert((part.repo_path.as_str(), file.path.as_str())) {
+                return Err(format!("duplicate path: {}", file.path));
+            }
+            checkpoint::file_at(&part.repo_path, &part.checkpoint_id, &file.path)?;
+            let current = crate::fsops::read_bytes_in_repo(&part.repo_path, &file.path)?;
+            if checkpoint::file_revision(current.as_deref()) != file.revision {
+                return Err(format!("CHECKPOINT_CONFLICT:{}", file.path));
+            }
+        }
+        let paths = part.files.iter().map(|file| file.path.clone());
+        match undo.iter_mut().find(|entry| entry.repo_path == part.repo_path) {
+            Some(entry) => entry.paths.extend(paths),
+            None => undo.push(RewindUndo { repo_path: part.repo_path.clone(), checkpoint_id: String::new(), paths: paths.collect() }),
+        }
+    }
+    for entry in &mut undo {
+        entry.checkpoint_id = checkpoint::create_unpruned(&entry.repo_path, "rewind")?;
+    }
+    for part in &parts {
+        let edits: Vec<checkpoint::ReviewedEdit> = part
+            .files
+            .iter()
+            .map(|file| checkpoint::ReviewedEdit { path: file.path.clone(), expected_revision: file.revision.clone(), content: None })
+            .collect();
+        let done = checkpoint::restore_reviewed(&part.repo_path, &part.checkpoint_id, &edits)?;
+        record_revert(&part.repo_path, &part.checkpoint_id, &done);
+    }
+    for entry in &undo {
+        checkpoint::prune_path(&entry.repo_path);
+    }
+    drop(guards);
+    Ok(undo)
+}
+
 /// Puts the named files back as the checkpoint has them — "discard" on a file of the per-turn
 /// review. Sync, like [`restore_ai_checkpoint`]: a write.
 #[tauri::command(async)]
@@ -184,6 +260,62 @@ mod tests {
         assert_eq!(fs::read_to_string(a.join("a.txt")).unwrap(), "before a\n");
         assert_eq!(fs::read_to_string(b.join("b.txt")).unwrap(), "before b\n");
         let _ = (fs::remove_dir_all(&a), fs::remove_dir_all(&b));
+    }
+
+    fn seen(repo: &str, path: &str) -> RewindFile {
+        let now = crate::fsops::read_bytes_in_repo(repo, path).unwrap();
+        RewindFile { path: path.into(), revision: checkpoint::file_revision(now.as_deref()) }
+    }
+
+    /// Going back takes each file from its own restore point — created ones go, deleted ones come
+    /// back — and leaves the way to return.
+    #[test]
+    fn a_rewind_restores_every_file_and_can_be_undone() {
+        let dir = repo_with("a.txt", "one\n");
+        let repo = dir.to_str().unwrap().to_string();
+        let first = checkpoint::create(&repo, "chat").unwrap();
+        fs::write(dir.join("a.txt"), "two\n").unwrap();
+        fs::write(dir.join("b.txt"), "b\n").unwrap();
+        let second = checkpoint::create(&repo, "chat").unwrap();
+        fs::remove_file(dir.join("a.txt")).unwrap();
+        fs::write(dir.join("c.txt"), "c\n").unwrap();
+
+        let undo = restore_chat_files(vec![
+            RewindPart { repo_path: repo.clone(), checkpoint_id: first, files: vec![seen(&repo, "a.txt"), seen(&repo, "b.txt")] },
+            RewindPart { repo_path: repo.clone(), checkpoint_id: second, files: vec![seen(&repo, "c.txt")] },
+        ])
+        .unwrap();
+        assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "one\n");
+        assert!(!dir.join("b.txt").exists() && !dir.join("c.txt").exists());
+
+        assert_eq!(undo.len(), 1);
+        let back = undo.into_iter().map(|u| TurnPart { repo_path: u.repo_path, checkpoint_id: u.checkpoint_id, paths: u.paths }).collect();
+        restore_ai_turn(back).unwrap();
+        assert!(!dir.join("a.txt").exists());
+        assert_eq!(fs::read_to_string(dir.join("b.txt")).unwrap(), "b\n");
+        assert_eq!(fs::read_to_string(dir.join("c.txt")).unwrap(), "c\n");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A restore point that is gone, or a file written since it was shown, writes nothing at all.
+    #[test]
+    fn a_rewind_that_cannot_be_whole_writes_nothing() {
+        let dir = repo_with("a.txt", "one\n");
+        let repo = dir.to_str().unwrap().to_string();
+        let point = checkpoint::create(&repo, "chat").unwrap();
+        fs::write(dir.join("a.txt"), "two\n").unwrap();
+        fs::write(dir.join("b.txt"), "b\n").unwrap();
+        let gone = restore_chat_files(vec![
+            RewindPart { repo_path: repo.clone(), checkpoint_id: point.clone(), files: vec![seen(&repo, "a.txt")] },
+            RewindPart { repo_path: repo.clone(), checkpoint_id: "gone".into(), files: vec![seen(&repo, "b.txt")] },
+        ]);
+        assert!(gone.is_err());
+        let stale = RewindFile { path: "b.txt".into(), revision: "sha256:other".into() };
+        let conflict = restore_chat_files(vec![RewindPart { repo_path: repo.clone(), checkpoint_id: point, files: vec![seen(&repo, "a.txt"), stale] }]);
+        assert!(conflict.unwrap_err().starts_with("CHECKPOINT_CONFLICT:"));
+        assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "two\n");
+        assert!(dir.join("b.txt").exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Two paths on one stripe are locked once, not twice (which would wait forever).

@@ -271,6 +271,9 @@ interface WsChatState {
     text: string,
     opts?: { skill?: SkillPick | null },
   ) => Promise<boolean>;
+  /** «Volver a este punto»: the conversation as it was before the question at `index` — what an edit
+   *  does, without sending anything. `false` when it was refused (a turn is running). */
+  rewindTo: (conversationId: string, index: number) => Promise<boolean>;
   /** Sends now, or queues behind the turn that is running. */
   /** `files`: what this message carries instead of the composer's staged files (`[]` for none) —
    *  passed by every send that is not the composer's own, so it never takes what was staged. */
@@ -788,6 +791,59 @@ export const useWorkspaceChatStore = create<WsChatState>((set, get) => {
       return { byConversation: { ...s.byConversation, [conversationId]: change(current) } };
     });
 
+  /** Takes the question at `index` and everything after it out of a conversation, on disk and here.
+   *  Shared by «Editar y reenviar», which asks something in its place, and «Volver a este punto». */
+  const cut = async (conversationId: string, index: number): Promise<boolean> => {
+    const current = get().byConversation[conversationId];
+    if (
+      !current ||
+      current.sending ||
+      current.messages[index]?.role !== "user"
+    )
+      return false;
+    let contextResets = current.contextResets;
+    if (current.persisted) {
+      try {
+        let cutId = wsEditPlan(current.messages, index).cutId;
+        if (!cutId) {
+          // Neither message of the exchange has met its row id in this window (a stopped or failed
+          // turn): its row on disk. Matched by turn and words first — a question that failed
+          // before reaching the engine is not on disk, which shifts any count of user rows — then
+          // by its words alone, and only then by position.
+          const rows = await chatGetConversation(conversationId, false);
+          const asked = current.messages[index];
+          const questions = rows.filter((row) => row.role === "user");
+          const sameWords = asked?.content.trim() ? questions.filter((row) => (row.content ?? "").trim() === asked.content.trim()) : [];
+          cutId =
+            sameWords.find((row) => row.turn === asked?.turn)?.id ??
+            sameWords[sameWords.length - 1]?.id ??
+            questions[wsEditPlan(current.messages, index).userOrdinal]?.id ??
+            null;
+        }
+        if (cutId)
+          contextResets =
+            (await chatTruncateFrom(conversationId, cutId)).contextResets ??
+            contextResets;
+      } catch (e) {
+        pushErrorToast(String(e));
+        return false;
+      }
+    }
+    patch(conversationId, (s) => ({
+      ...s,
+      messages: s.messages.slice(0, index),
+      contextResets,
+      // What was measured, and the session it was measured in, described the removed turns.
+      contextTokens: null,
+      contextStale: false,
+      engineSessionId: null,
+    }));
+    set((s) => ({
+      editing: { ...s.editing, [conversationId]: undefined },
+    }));
+    return true;
+  };
+
   return {
     byConversation: {},
     listByWorkspace: {},
@@ -1280,55 +1336,18 @@ export const useWorkspaceChatStore = create<WsChatState>((set, get) => {
           );
           if (!ok) return false;
         }
-        const current = get().byConversation[conversationId];
-        if (
-          !current ||
-          current.sending ||
-          current.messages[edit.index]?.role !== "user"
-        )
-          return false;
-        let contextResets = current.contextResets;
-        if (current.persisted) {
-          try {
-            let cutId = wsEditPlan(current.messages, edit.index).cutId;
-            if (!cutId) {
-              // Neither message of the exchange has met its row id in this window (a stopped or failed
-              // turn): its row on disk. Matched by turn and words first — a question that failed
-              // before reaching the engine is not on disk, which shifts any count of user rows — then
-              // by its words alone, and only then by position.
-              const rows = await chatGetConversation(conversationId, false);
-              const asked = current.messages[edit.index];
-              const questions = rows.filter((row) => row.role === "user");
-              const sameWords = asked?.content.trim() ? questions.filter((row) => (row.content ?? "").trim() === asked.content.trim()) : [];
-              cutId =
-                sameWords.find((row) => row.turn === asked?.turn)?.id ??
-                sameWords[sameWords.length - 1]?.id ??
-                questions[plan.userOrdinal]?.id ??
-                null;
-            }
-            if (cutId)
-              contextResets =
-                (await chatTruncateFrom(conversationId, cutId)).contextResets ??
-                contextResets;
-          } catch (e) {
-            pushErrorToast(String(e));
-            return false;
-          }
-        }
-        patch(conversationId, (s) => ({
-          ...s,
-          messages: s.messages.slice(0, edit.index),
-          contextResets,
-          // What was measured, and the session it was measured in, described the removed turns.
-          contextTokens: null,
-          contextStale: false,
-          engineSessionId: null,
-        }));
-        set((s) => ({
-          editing: { ...s.editing, [conversationId]: undefined },
-        }));
+        if (!(await cut(conversationId, edit.index))) return false;
         get().send(conversationId, text, undefined, opts?.skill ?? null);
         return true;
+      }),
+
+    rewindTo: (conversationId, index) =>
+      guardedEdit(conversationId, async () => {
+        if (get().byConversation[conversationId]?.sending) {
+          pushErrorToast(translate("chat.editBusy"));
+          return false;
+        }
+        return cut(conversationId, index);
       }),
 
     submit: (conversationId, text, opts) => {

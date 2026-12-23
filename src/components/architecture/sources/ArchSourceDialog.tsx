@@ -47,6 +47,7 @@ import { buttonClass, iconButtonClass } from "../../common/Button";
 import { Segmented } from "../../common/Segmented";
 import { ThinkingOrb } from "../../common/ThinkingOrb";
 import { chipClass, fieldClass } from "../../common/recipes";
+import { Select } from "../../common/Select";
 import { mutate, currentDoc } from "../edits";
 import { useArchAskStore } from "../ai/archAi";
 import { ConnectionsPreview } from "./ConnectionsPreview";
@@ -397,18 +398,26 @@ function Dialog({ mode }: { mode: Mode }) {
         <div className="grid grid-cols-2 gap-x-4 gap-y-3">
           <label className="grid content-start gap-1.5 text-[11.5px] font-medium text-[var(--cf-text-muted)]">
             {t(`arch.gen.cloudContext.${cloud.provider}` as TranslationKey)}
-            <select value={cloud.context} onChange={(e) => { const context = e.target.value; setCloud((c) => ({ ...c, context, scopes: c.provider === "aws" ? c.scopes : null, scope: c.provider === "aws" ? c.scope : "", snapshot: null })); }} className={fieldClass({ size: "sm", className: "w-full" })}>
-              {ctxList.map((c) => <option key={c.id} value={c.id}>{c.name}{c.detail ? ` — ${c.detail}` : ""}</option>)}
-            </select>
+            <Select
+              size="compact"
+              value={cloud.context}
+              onChange={(context) => setCloud((c) => ({ ...c, context, scopes: c.provider === "aws" ? c.scopes : null, scope: c.provider === "aws" ? c.scope : "", snapshot: null }))}
+              options={ctxList.map((c) => ({ value: c.id, label: c.detail ? `${c.name} — ${c.detail}` : c.name }))}
+            />
           </label>
           {cloud.provider !== "gcp" ? (
             <label className="grid content-start gap-1.5 text-[11.5px] font-medium text-[var(--cf-text-muted)]">
               {t(`arch.gen.cloudScope.${cloud.provider}` as TranslationKey)}
               {cloud.scopes ? (
-                <select value={cloud.scope} onChange={(e) => setCloud((c) => ({ ...c, scope: e.target.value, snapshot: null }))} className={fieldClass({ size: "sm", className: "w-full" })}>
-                  {cloud.provider === "azure" ? <option value="">{t("arch.gen.cloudAllGroups")}</option> : null}
-                  {cloud.scopes.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-                </select>
+                <Select
+                  size="compact"
+                  value={cloud.scope}
+                  onChange={(scope) => setCloud((c) => ({ ...c, scope, snapshot: null }))}
+                  options={[
+                    ...(cloud.provider === "azure" ? [{ value: "", label: t("arch.gen.cloudAllGroups") }] : []),
+                    ...cloud.scopes.map((s) => ({ value: s.id, label: s.name })),
+                  ]}
+                />
               ) : (
                 <button type="button" disabled={cloud.busy === "scopes"} className={buttonClass({ size: "sm", className: "justify-self-start" })} onClick={() => void readScopes()}>
                   {cloud.busy === "scopes" ? <Loader2 size={13} className="animate-spin" /> : <ShieldCheck size={13} />}{t("arch.gen.cloudReadGroups")}

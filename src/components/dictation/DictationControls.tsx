@@ -65,7 +65,7 @@ export function DictationMic({
         <Mic size={iconSize} />
       </button>
     </Tooltip>
-    <MicPicker disabled={busy} />
+    <MicChooser disabled={busy} />
     </span>
   );
 }
@@ -76,7 +76,16 @@ export function DictationMic({
  * the field where you notice the wrong one is on (user report, 2026-11-18). The same setting
  * (`dictation_device`): a choice here is the choice there.
  */
-function MicPicker({ disabled }: { disabled: boolean }) {
+export function MicChooser({
+  disabled = false,
+  icon = false,
+  onOpenChange,
+}: {
+  disabled?: boolean;
+  /** Draws the microphone too, where no other mark says what the chevron chooses. */
+  icon?: boolean;
+  onOpenChange?: (open: boolean) => void;
+}) {
   const t = useT();
   const device = useDictationStore((s) => s.device);
   const setDevice = useDictationStore((s) => s.setDevice);
@@ -85,6 +94,7 @@ function MicPicker({ disabled }: { disabled: boolean }) {
 
   const open = (rect: DOMRect) => {
     setMenu({ top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right });
+    onOpenChange?.(true);
     // Read on every open: a headset plugged in since the last look is the usual reason to be here.
     void dictationInputs()
       .then(setInputs)
@@ -127,8 +137,9 @@ function MicPicker({ disabled }: { disabled: boolean }) {
           aria-label={t("dictation.chooseMic")}
           aria-haspopup="menu"
           aria-expanded={menu !== null}
-          className="-ml-1 flex h-[22px] w-[14px] shrink-0 items-center justify-center rounded text-[var(--cf-text-faint)] transition-colors hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)] disabled:opacity-40"
+          className={`flex h-[22px] shrink-0 items-center justify-center rounded ${icon ? "gap-0.5 px-1" : "-ml-1 w-[14px]"} text-[var(--cf-text-faint)] transition-colors hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)] disabled:opacity-40`}
         >
+          {icon && <Mic size={13} />}
           <ChevronDown size={11} />
         </button>
       </Tooltip>
@@ -139,7 +150,10 @@ function MicPicker({ disabled }: { disabled: boolean }) {
           anchor={{ ...menu, align: "end" }}
           heading={inputs === null ? t("dictation.micLoading") : t("dictation.microphone")}
           items={inputs === null ? [] : items}
-          onClose={() => setMenu(null)}
+          onClose={() => {
+            setMenu(null);
+            onOpenChange?.(false);
+          }}
         />
       )}
     </>
@@ -206,6 +220,11 @@ function RoundButton({
   );
 }
 
+/** Levels kept before silence is worth a word — about three seconds. */
+const SILENT_AFTER = 70;
+/** Under this a buffer holds no speech: a muted input, or one nobody is talking into. */
+const SILENT_LEVEL = 0.003;
+
 /** The recording, in the place of a field's toolbar row. */
 export function DictationBar() {
   const t = useT();
@@ -215,6 +234,8 @@ export function DictationBar() {
   const finish = useDictationStore((s) => s.finish);
   const cancel = useDictationStore((s) => s.cancel);
   const recording = phase === "recording";
+  // Said while it can still be put right: the wrong microphone draws the same flat line as a pause.
+  const silent = recording && levels.length >= SILENT_AFTER && levels.every((level) => level < SILENT_LEVEL);
   return (
     <div className="flex h-[26px] min-w-0 flex-1 items-center gap-2" role="group" aria-label={t("dictation.recording")}>
       <RoundButton label={t("dictation.discard")} onClick={cancel}>
@@ -222,9 +243,15 @@ export function DictationBar() {
       </RoundButton>
       {phase === "transcribing" ? (
         <span className="min-w-0 flex-1 animate-pulse truncate text-[12px] text-[var(--cf-text-muted)]">{t("dictation.transcribing")}</span>
+      ) : silent ? (
+        <span role="status" className="min-w-0 flex-1 truncate text-[12px] text-[var(--cf-warning)]" title={t("dictation.silentHint")}>
+          {t("dictation.silent")}
+        </span>
       ) : (
         <DictationWave levels={levels} />
       )}
+      {/* Changed without stopping: what was said so far stays in the recording. */}
+      <MicChooser icon disabled={!recording} />
       <RoundButton label={t("dictation.stop")} onClick={() => void finish(false)} disabled={!recording} tone="press">
         <Square size={10} className="fill-current" />
       </RoundButton>

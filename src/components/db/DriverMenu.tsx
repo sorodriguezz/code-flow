@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { Check, ClipboardPaste, Download, Search, Settings2 } from "lucide-react";
 import { DriverGlyph } from "./DbLogo";
 import { useDismissOnOutside } from "../../lib/useDismissOnOutside";
+import { useTriggerCloses } from "../../lib/useTriggerCloses";
 import {
   availableHere,
   driverGroup,
@@ -89,6 +90,8 @@ export function DriverMenu({
     });
   }, [x, y]);
 
+  // First: see `useTriggerCloses`.
+  useTriggerCloses([panelRef]);
   useDismissOnOutside(true, onClose, [panelRef]);
 
   // Keeps the row the keyboard is on in view.

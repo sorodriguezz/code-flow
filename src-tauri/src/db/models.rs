@@ -190,6 +190,9 @@ pub struct WorkspaceAgent {
     /// provider's fast model, or the agent's own (`team::call::stage::talk_config`).
     #[serde(default)]
     pub call_model: String,
+    /// The face it has in a call, `<head>/<body>` (`src/lib/visi/cast.ts`); empty is «Automático».
+    #[serde(default)]
+    pub face: String,
 }
 
 fn default_true() -> bool {
@@ -231,6 +234,7 @@ pub struct AgentDraft {
     pub perms: Vec<String>,
     pub voice: Option<crate::speech::Voice>,
     pub call_model: String,
+    pub face: String,
 }
 
 /// A folder the user files agent work into. Not a repository: a task still names the `Project` its
@@ -440,6 +444,10 @@ pub struct DocPage {
     pub wiki_name: String,
     /// Wiki-absolute, e.g. `/Servicios/Checkout API`.
     pub page_path: String,
+    /// Whether that page holds this body: `current`, `behind` (it holds another one), or `""` when
+    /// this document has never been read from it nor written to it.
+    #[serde(default)]
+    pub wiki_state: String,
     pub published_at: String,
     pub published_url: String,
     pub engine: String,
@@ -525,6 +533,21 @@ pub struct StoryDraft {
     pub board_state: String,
     #[serde(default)]
     pub board_state_at: String,
+    /// `""` for a story the model proposed, `hand` for one a person added.
+    #[serde(default)]
+    pub origin: String,
+    /// When a person last changed it. Empty while it says what the model wrote.
+    #[serde(default)]
+    pub edited_at: String,
+}
+
+/// How many stories a set has and how many of them reached the board.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoryBatchCounts {
+    pub batch_id: String,
+    pub stories: i64,
+    pub published: i64,
+    pub failed: i64,
 }
 
 /// A batch and its stories in one round trip — what the detail pane renders.
@@ -1174,6 +1197,11 @@ pub struct ApiEnvironment {
     pub created_at: String,
     #[serde(default)]
     pub updated_at: String,
+    /// Asks before a request that writes is sent with it active («Proteger»). Always `Some` when read;
+    /// `None` on the way in means "leave it as it is", so a caller that writes an environment without
+    /// knowing about protection — an older backup, a chat's model — cannot switch it off by omission.
+    #[serde(default)]
+    pub protected: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

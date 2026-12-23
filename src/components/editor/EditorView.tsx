@@ -1,3 +1,4 @@
+import { PanelSeam, useCollapsiblePanel } from "../common/CollapsedPanelBar";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as monaco from "monaco-editor";
 // Stated here as well as in `EditorPane`, because this view reaches Monaco directly (model lookups
@@ -141,7 +142,7 @@ import { useWorkspaceStore } from "../../state/workspaceStore";
 import { useActiveScheme, useThemeStore } from "../../state/themeStore";
 import { useLayoutStore } from "../../state/layoutStore";
 import { useRepoStore } from "../../state/repoStore";
-import { useUiStore } from "../../state/uiStore";
+import { useUiStore, useViewShown } from "../../state/uiStore";
 import { addressLabel, openInBrowserWindow } from "../../lib/webPreview";
 import { previewFileUrl } from "../../lib/tauri/browserCommands";
 import { useDebugStore, normalizePath } from "../../state/debugStore";
@@ -400,8 +401,6 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
   const clearPendingEditorPath = useUiStore((s) => s.clearPendingEditorPath);
   const pendingWebPage = useUiStore((s) => s.pendingWebPage);
   const clearPendingWebPage = useUiStore((s) => s.clearPendingWebPage);
-  const treeWidth = useLayoutStore((s) => s.sizes.editorTreeWidth);
-  const changesWidth = useLayoutStore((s) => s.sizes.editorChangesWidth);
   const panelHeight = useLayoutStore((s) => s.sizes.editorPanelHeight);
   // The three sized columns, for `ResizeHandle`'s `live`: a drag writes their size here and reaches
   // the store — and so a render of this component — once, when it ends.
@@ -470,11 +469,14 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
    * search with what it had found — the column is only out of sight. Session-only, like `sidePanel`.
    */
   const [sideHidden, setSideHidden] = useState(false);
+  /** Counts the times a panel of that column was asked for, so it shows even where it had folded. */
+  const [sideAsked, setSideAsked] = useState(0);
   /** Every road to a panel that is not the rail's own toggle — a shortcut, "reveal in explorer", the
    *  tree's commands — has to open the column as well, or it would switch a panel nobody can see. */
   const showSidePanel = useCallback((panel: SidePanel) => {
     setSidePanel(panel);
     setSideHidden(false);
+    setSideAsked((n) => n + 1);
   }, []);
   // A service's debug session stopped at a breakpoint (`debugStore.wantsPanel`): the Debug panel
   // comes up beside the line, with the stack and the variables.
@@ -488,6 +490,10 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
    * session-only: each is a mode you step into, not a layout preference — the editor's resting
    * state is code. */
   const [rightPanel, setRightPanel] = useState<RightPanel | null>(null);
+  // The two columns beside the code, given the room there is (`FitArea`): in a narrow one they fold,
+  // and the rail that already opens them opens them over the code instead.
+  const treeFold = useCollapsiblePanel("editorTreeWidth", !sideHidden, sideAsked);
+  const rightFold = useCollapsiblePanel("editorChangesWidth", rightPanel !== null, rightPanel);
   /** Git has something half done, or files in conflict: the Conflicts button is on the rail. */
   const conflictCount = useRepoStore((s) => s.conflicts.length);
   const conflictsActive = useRepoStore((s) => s.conflicts.length > 0 || s.operation !== null);
@@ -539,6 +545,10 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
   // this component re-registers whenever the visible view changes.
   const activeViewRef = useRef(activeView);
   activeViewRef.current = activeView;
+  // On screen is another question than being worked in: the editor may be beside another app.
+  const onScreen = useViewShown("editor");
+  const onScreenRef = useRef(onScreen);
+  onScreenRef.current = onScreen;
   // Read by the file-drop listener, which is registered once and must not be torn down and
   // re-registered every time the open project changes.
   const projectRef = useRef(project);
@@ -2462,7 +2472,7 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
       // This panel stays mounted behind every other view (that is what keeps its Monaco
       // instances and their undo stacks alive), so a `git` command run from the terminal tab
       // would otherwise re-read every open file while nobody is looking at any of them.
-      if (activeViewRef.current !== "editor") {
+      if (!onScreenRef.current) {
         missedFsChangeRef.current = true;
         return;
       }
@@ -2478,10 +2488,10 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
   // would sit stale in its pane until it was closed and reopened — which is exactly the bug the
   // sweep exists to prevent.
   useEffect(() => {
-    if (activeView !== "editor" || !missedFsChangeRef.current) return;
+    if (!onScreen || !missedFsChangeRef.current) return;
     missedFsChangeRef.current = false;
     noteFsChange();
-  }, [activeView, noteFsChange]);
+  }, [onScreen, noteFsChange]);
 
   /** The tree's two open gestures, as stable identities. Inline arrows here would re-identify on
    * every render of this view and defeat the `memo` on every row of `FileTree`. */
@@ -3205,7 +3215,7 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
           ).map(({ id, icon: Icon, label, shortcut }) => {
             // With the column put away nothing is open, so nothing wears the mark — VS Code's
             // activity bar does the same, and a lit icon over an absent panel would be a lie.
-            const open = !sideHidden && sidePanel === id;
+            const open = !sideHidden && !treeFold.collapsed && sidePanel === id;
             return (
               // A full-width row around the button, so the marker can stand on the rail's own left
               // edge, where VS Code's activity bar marks the open view.
@@ -3221,7 +3231,8 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
                   <button
                     // The open panel's own icon puts the column away; any other icon — or this one
                     // again — brings it back showing that panel.
-                    onClick={() => (open ? setSideHidden(true) : showSidePanel(id))}
+                    data-fit-door="editorTreeWidth"
+                    onClick={() => (!open ? showSidePanel(id) : treeFold.overlay ? treeFold.close() : setSideHidden(true))}
                     aria-label={label}
                     aria-pressed={open}
                     className={railButtonClass(open)}
@@ -3276,7 +3287,8 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
           ref={treeColRef}
           // Put away with `display`, not unmounted — see `sideHidden`. A class would have to win
           // against whatever `display` `explorerClass` sets, and an inline style simply does.
-          style={{ width: treeWidth, display: sideHidden ? "none" : undefined }}
+          {...treeFold.panelProps}
+          style={{ ...treeFold.panelProps.style, display: sideHidden || treeFold.collapsed ? "none" : undefined }}
           data-tour="editor-tree"
           // The explorer column of the shared anatomy: a half-step into the sunken tone, with its
           // own hairline on the right — which is why the handle beside it draws none. The tree owns
@@ -3326,7 +3338,7 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
               projectId={project.id}
               activePath={activePath}
               tabSelectionVersion={tabSelectionVersion}
-              visible={activeView === "editor" && !sideHidden}
+              visible={onScreen && !sideHidden && !treeFold.collapsed}
               onSelectFile={selectFileInTree}
               onOpenFile={openFileInTree}
               onPathMoved={handlePathMoved}
@@ -3344,10 +3356,11 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
           )}
         </div>
         {/* Nothing to resize while the column is put away; its width is kept for when it returns. */}
-        {!sideHidden && (
-          <ResizeHandle
+        {!sideHidden && !treeFold.collapsed && (
+          <PanelSeam
+            fold={treeFold}
             axis="x"
-            value={treeWidth}
+            value={treeFold.width}
             min={TREE_MIN}
             max={TREE_MAX}
             onChange={(w) => setSize("editorTreeWidth", w)}
@@ -3356,6 +3369,8 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
               if (treeColRef.current) treeColRef.current.style.width = `${w}px`;
             }}
             seamless
+            // Put away, not folded to a bar: the rail beside it is already the way back.
+            onCollapse={() => setSideHidden(true)}
           />
         )}
         {/* Every group but the last carries an explicit width; the last takes the remainder, so
@@ -3460,11 +3475,12 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
 
             The panel appears at its width with its contents fading in (`cf-panel-in`, opacity
             only): a width tween relaid out the whole window — Monaco included — on every frame. */}
-        {rightPanel && (
+        {rightPanel && !rightFold.collapsed && (
           <div className="cf-panel-in flex min-h-0 shrink-0">
-            <ResizeHandle
+            <PanelSeam
+              fold={rightFold}
               axis="x"
-              value={changesWidth}
+              value={rightFold.width}
               min={CHANGES_MIN}
               max={CHANGES_MAX}
               // Anchored to the right, so dragging left — toward the code — has to grow it.
@@ -3474,11 +3490,12 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
               live={(w) => {
                 if (changesColRef.current) changesColRef.current.style.width = `${w}px`;
               }}
+              onCollapse={() => setRightPanel(null)}
               // The inspector draws its own hairline on the left; a second one here, a pixel away,
               // read as a doubled edge.
               seamless
             />
-            <div ref={changesColRef} style={{ width: changesWidth }} className={`${inspectorClass} overflow-hidden`}>
+            <div ref={changesColRef} {...rightFold.panelProps} className={`${inspectorClass} overflow-hidden`}>
               {rightPanel === "changes" ? (
                 <ChangesPanel onOpenFile={openChangedFile} onOpenDiff={(path) => void openDiffTab(path)} activePath={activePath} />
               ) : rightPanel === "outline" ? (
@@ -3506,7 +3523,7 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
                 : []),
             ] as const
           ).map(({ id, icon: Icon, label, shortcut, badge, tone }) => {
-            const open = rightPanel === id;
+            const open = rightPanel === id && !rightFold.collapsed;
             return (
               <div key={id} className="relative flex w-full justify-center">
                 {open && (
@@ -3514,7 +3531,8 @@ export function EditorView({ island }: { island?: { path: string } } = {}) {
                 )}
                 <Tooltip side="left" label={label} trailing={shortcut ? keyCap(shortcut) : undefined}>
                   <button
-                    onClick={() => setRightPanel(open ? null : (id as RightPanel))}
+                    data-fit-door="editorChangesWidth"
+                    onClick={() => (rightPanel === id && rightFold.collapsed ? rightFold.expand() : setRightPanel(open ? null : (id as RightPanel)))}
                     aria-label={label}
                     aria-pressed={open}
                     className={railButtonClass(open)}

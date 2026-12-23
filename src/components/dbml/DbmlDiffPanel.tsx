@@ -3,7 +3,7 @@ import { ArrowLeftRight, Minus, Pencil, Plus } from "lucide-react";
 import { iconButtonClass } from "../common/Button";
 import { Segmented } from "../common/Segmented";
 import { Tooltip } from "../common/Tooltip";
-import { fieldClass } from "../common/recipes";
+import { Select } from "../common/Select";
 import { diffSchemas, type DiffStatus, type SchemaDiff } from "../../lib/dbml/diff";
 import { migrationSql, type MigrationDialect } from "../../lib/dbml/migration";
 import type { DbmlSchema } from "../../lib/dbml/types";
@@ -169,21 +169,19 @@ export function DbmlDiffPanel({
           ariaLabel={t("dbml.diff.other")}
         />
         {source === "version" && versions && versions.length > 0 && (
-          <select
+          <Select
+            size="compact"
             value={versionId}
-            onChange={(event) => {
-              setVersionId(event.target.value);
-              void load("version", event.target.value);
+            onChange={(id) => {
+              setVersionId(id);
+              void load("version", id);
             }}
-            className={fieldClass({ size: "sm", className: "w-full" })}
-            aria-label={t("dbml.diff.sourceVersion")}
-          >
-            {versions.map((version) => (
-              <option key={version.id} value={version.id}>
-                {new Date(version.created_at).toLocaleString(language)}
-              </option>
-            ))}
-          </select>
+            ariaLabel={t("dbml.diff.sourceVersion")}
+            options={versions.map((version) => ({
+              value: version.id,
+              label: new Date(version.created_at).toLocaleString(language),
+            }))}
+          />
         )}
         {sourceError && <p className="text-[11.5px] text-[var(--cf-warning)]">{sourceError}</p>}
         <textarea

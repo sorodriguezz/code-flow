@@ -30,7 +30,7 @@ import { useFlowRunsStore } from "../../state/flowRunsStore";
 import { useFlowsStore } from "../../state/flowsStore";
 import { useLanguageStore, useT } from "../../state/languageStore";
 import { pushErrorToast, pushSuccessToast } from "../../state/toastStore";
-import { useUiStore } from "../../state/uiStore";
+import { useViewShown } from "../../state/uiStore";
 import { useLiveNow } from "../../lib/useLiveNow";
 
 /**
@@ -254,7 +254,7 @@ function RunDetail({ runId, flowId }: { runId: string; flowId: string }) {
   const waits = useMemo(() => openWaits.filter((wait) => wait.runId === runId), [openWaits, runId]);
   // A quarter second while something is executing; a waiting run only has its clock to move, and
   // can wait for days — once a second does for that. Neither ticks while Flujos is out of sight.
-  const onScreen = useUiStore((s) => s.activeView === "flows");
+  const onScreen = useViewShown("flows");
   const now = useLiveNow(running && onScreen, detail?.run.status === "waiting" ? 1000 : 250);
 
   const nodes = useMemo(() => [...(detail?.nodes ?? [])].sort((a, b) => a.seq - b.seq || a.nodeName.localeCompare(b.nodeName)), [detail]);

@@ -711,4 +711,19 @@ mod tests {
         assert!(!agent_read_only(&conn, &task.conversation_id));
         assert!(!agent_read_only(&conn, "agent-nobody"));
     }
+
+    #[test]
+    fn an_agents_face_is_kept_alone_or_with_the_rest_and_a_made_up_one_is_automatic() {
+        use crate::db::queries::{get_workspace_agent, save_workspace_agent, set_workspace_agent_face};
+        let (conn, ws) = conn();
+        let draft = crate::db::models::AgentDraft { workspace_id: ws, name: "Revisor".into(), role: "Revisa".into(), face: "big/slight".into(), ..Default::default() };
+        let agent = save_workspace_agent(&conn, &draft).unwrap();
+        assert_eq!(get_workspace_agent(&conn, &agent.id).unwrap().unwrap().face, "big/slight");
+        let changed = set_workspace_agent_face(&conn, &agent.id, "drop/taper").unwrap().unwrap();
+        assert_eq!((changed.face.as_str(), changed.role.as_str()), ("drop/taper", "Revisa"));
+        for automatic in ["", "drop", "/taper", "<b>/x"] {
+            assert_eq!(set_workspace_agent_face(&conn, &agent.id, automatic).unwrap().unwrap().face, "");
+        }
+        assert!(set_workspace_agent_face(&conn, "nobody", "drop/taper").unwrap().is_none());
+    }
 }

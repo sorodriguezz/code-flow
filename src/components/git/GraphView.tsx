@@ -1,3 +1,4 @@
+import { CollapsedPanelBar, PanelSeam, useCollapsiblePanel } from "../common/CollapsedPanelBar";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { create } from "zustand";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
@@ -114,6 +115,9 @@ const FILE_INDENT = 8;
  * author column or opening the diff beside the table eats the same room a small window does.
  */
 const NARROW_MESSAGE = 420;
+
+/** The least the message gives way to before the table scrolls sideways. */
+const MESSAGE_FLOOR = 180;
 
 /** A column heading: the app's section-label voice — 11px uppercase, faint — left-aligned over the
  *  cells it heads, where centred labels sat over left-aligned text and named the middle of nothing. */
@@ -909,9 +913,11 @@ const CommitTable = memo(function CommitTable() {
     const publish = (available: number) => {
       // Floored, so the content can equal the viewport but never exceed it by a fraction and
       // summon a scrollbar that would change the width again.
-      const slack = Math.max(0, Math.floor(available - fixedWidth - colMessage));
-      el.style.setProperty("--cf-graph-msg", `${colMessage + slack}px`);
-      el.toggleAttribute("data-narrow", colMessage + slack < NARROW_MESSAGE);
+      // In a small window the message gives way down to its floor before the table scrolls sideways:
+      // a shorter summary beats a commit id that is out of sight.
+      const message = Math.max(Math.min(colMessage, MESSAGE_FLOOR), Math.floor(available - fixedWidth));
+      el.style.setProperty("--cf-graph-msg", `${message}px`);
+      el.toggleAttribute("data-narrow", message < NARROW_MESSAGE);
     };
     publish(el.clientWidth);
     const observer = new ResizeObserver(([entry]) => publish(entry.contentRect.width));
@@ -1827,7 +1833,6 @@ export function GraphView() {
   const commitFileDiff = useRepoStore((s) => s.commitFileDiff);
   const commitFileDiffLoading = useRepoStore((s) => s.commitFileDiffLoading);
   const selectCommitFile = useRepoStore((s) => s.selectCommitFile);
-  const diffWidth = useLayoutStore((s) => s.sizes.graphDiffWidth);
   const setSize = useLayoutStore((s) => s.setSize);
   const commitSize = useLayoutStore((s) => s.commitSize);
   const t = useT();
@@ -1841,6 +1846,8 @@ export function GraphView() {
     return stash ? stashCommit(stash) : null;
   }, [commits, stashes, selectedCommitId]);
   const open = selectedCommit !== null && selectedCommitPath !== null;
+  // Where it does not fit beside the graph it opens over it, once per file picked.
+  const diffFold = useCollapsiblePanel("graphDiffWidth", open, open ? `${selectedCommitId}:${selectedCommitPath}` : null);
 
   // Both handed to the memoised `DiffView`, so both have to keep their identity across the renders
   // this component makes on every tick of a drag of the panel's seam — a fresh arrow or a fresh
@@ -1874,11 +1881,14 @@ export function GraphView() {
         <CommitTable />
       </div>
 
-      {open && (
+      {open && diffFold.collapsed && (
+        <CollapsedPanelBar side="right" label={t("graph.diffPane")} title={t("common.expandPanel")} onExpand={diffFold.expand} />
+      )}
+      {open && !diffFold.collapsed && (
         <>
-          <ResizeHandle
+          <PanelSeam fold={diffFold}
             axis="x"
-            value={diffWidth}
+            value={diffFold.width}
             min={DIFF_MIN}
             max={DIFF_MAX}
             invert
@@ -1886,7 +1896,7 @@ export function GraphView() {
             onCommit={(w) => commitSize("graphDiffWidth", w)}
           />
           <div
-            style={{ width: diffWidth }}
+            {...diffFold.panelProps}
             className="flex shrink-0 flex-col overflow-hidden bg-[var(--cf-surface)]"
           >
             {commitFileDiffLoading ? (

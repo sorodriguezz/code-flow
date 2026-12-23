@@ -736,6 +736,7 @@ pub fn rename(conn: &Connection, id: &str, title: &str) -> rusqlite::Result<()> 
 /// deletes through a different statement.
 pub fn delete_conversation(conn: &Connection, id: &str) -> rusqlite::Result<()> {
     conn.execute("DELETE FROM chat_conversations WHERE id = ?1", params![id])?;
+    crate::chat_iteration::forget(conn, id)?;
     Ok(())
 }
 
@@ -1014,6 +1015,9 @@ pub fn truncate_from_turn(conn: &Connection, conversation_id: &str, turn: i64) -
             now()
         ],
     )?;
+    let last: Option<String> =
+        tx.query_row("SELECT MAX(created_at) FROM chat_messages WHERE conversation_id = ?1", params![conversation_id], |row| row.get(0))?;
+    crate::chat_iteration::truncate(&tx, conversation_id, last.as_deref())?;
     tx.commit()?;
     Ok(removed)
 }

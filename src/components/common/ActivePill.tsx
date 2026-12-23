@@ -51,6 +51,7 @@ export function ActivePill({
   radius = "rounded-md",
   variant = "soft",
   mark = false,
+  layoutDependency,
 }: {
   layoutId: string;
   inset?: string;
@@ -63,12 +64,16 @@ export function ActivePill({
    * stretched by the pill's scale while two rows of different heights trade places.
    */
   mark?: boolean;
+  /** With it, the pill only slides when this changes — not when whatever holds the group moves (a
+   *  centred dialog that grows), which left the pill a moment behind its own button. */
+  layoutDependency?: unknown;
 }) {
   const transition = useSlide();
   return (
     <>
       <motion.span
         layoutId={layoutId}
+        layoutDependency={layoutDependency}
         aria-hidden
         className={`absolute ${inset} ${radius} ${
           variant === "raised"

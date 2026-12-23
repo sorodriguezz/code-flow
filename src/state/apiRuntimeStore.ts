@@ -133,6 +133,15 @@ interface ApiRuntimeState {
    */
   exampleViews: Record<string, ExampleView>;
   sending: Record<string, boolean>;
+  /** When the send in flight started, for the running clock beside the response it will replace.
+   *  Gone the moment something arrives, which is what tells waiting from receiving. */
+  sendStartedAt: Record<string, number>;
+  /**
+   * What the tab showed before the response on screen, to say whether the new one differs. Only a
+   * body small enough to compare at a glance is kept (`PREVIOUS_LIMIT`): this doubles what a tab
+   * holds, and the history has the rest.
+   */
+  previousResponses: Record<string, ApiResponse>;
   connections: Record<string, TabConnection>;
   messages: Record<string, StreamMessage[]>;
   grpcServices: Record<string, GrpcServiceInfo[]>;
@@ -162,6 +171,8 @@ interface ApiRuntimeState {
 
   setResponse: (tabId: string, response: ApiResponse | null) => void;
   setSending: (tabId: string, sending: boolean) => void;
+  /** Files the response on screen as the previous one, as a new one is about to be asked for. */
+  keepPrevious: (tabId: string) => void;
 
   /** Shows a saved example in `tabId`'s response panel. */
   showExample: (tabId: string, example: SavedExample) => void;
@@ -194,12 +205,17 @@ interface ApiRuntimeState {
   disposeTab: (tabId: string) => void;
 }
 
+/** Bodies past this are not kept as "the previous response". */
+const PREVIOUS_LIMIT = 1024 * 1024;
+
 let subscribed = false;
 
 export const useApiRuntimeStore = create<ApiRuntimeState>((set, get) => ({
   responses: {},
   exampleViews: {},
   sending: {},
+  sendStartedAt: {},
+  previousResponses: {},
   connections: {},
   messages: {},
   grpcServices: {},
@@ -240,15 +256,34 @@ export const useApiRuntimeStore = create<ApiRuntimeState>((set, get) => ({
   setResponse: (tabId, response) =>
     set((s) => {
       const { [tabId]: _viewed, ...exampleViews } = s.exampleViews;
-      return { responses: { ...s.responses, [tabId]: response }, exampleViews };
+      // It has arrived: from here on it is the response, not a wait for one.
+      const { [tabId]: _started, ...sendStartedAt } = s.sendStartedAt;
+      return { responses: { ...s.responses, [tabId]: response }, exampleViews, sendStartedAt };
     }),
 
   // A tab that is sending is showing live: the skeleton, and then whatever comes back.
   setSending: (tabId, sending) =>
     set((s) => {
-      if (!sending) return { sending: { ...s.sending, [tabId]: sending } };
+      if (!sending) {
+        const { [tabId]: _started, ...sendStartedAt } = s.sendStartedAt;
+        return { sending: { ...s.sending, [tabId]: sending }, sendStartedAt };
+      }
       const { [tabId]: _viewed, ...exampleViews } = s.exampleViews;
-      return { sending: { ...s.sending, [tabId]: sending }, exampleViews };
+      return {
+        sending: { ...s.sending, [tabId]: sending },
+        sendStartedAt: { ...s.sendStartedAt, [tabId]: Date.now() },
+        exampleViews,
+      };
+    }),
+
+  keepPrevious: (tabId) =>
+    set((s) => {
+      const { [tabId]: _older, ...previousResponses } = s.previousResponses;
+      const shown = s.responses[tabId];
+      if (!shown || shown.body_text.length > PREVIOUS_LIMIT || (shown.body_base64?.length ?? 0) > PREVIOUS_LIMIT) {
+        return { previousResponses };
+      }
+      return { previousResponses: { ...previousResponses, [tabId]: shown } };
     }),
 
   showExample: (tabId, example) =>
@@ -346,6 +381,8 @@ export const useApiRuntimeStore = create<ApiRuntimeState>((set, get) => ({
       const { [tabId]: _response, ...responses } = s.responses;
       const { [tabId]: _example, ...exampleViews } = s.exampleViews;
       const { [tabId]: _sending, ...sending } = s.sending;
+      const { [tabId]: _started, ...sendStartedAt } = s.sendStartedAt;
+      const { [tabId]: _previous, ...previousResponses } = s.previousResponses;
       const { [tabId]: _connection, ...connections } = s.connections;
       const { [tabId]: _messages, ...messages } = s.messages;
       const { [tabId]: _services, ...grpcServices } = s.grpcServices;
@@ -358,6 +395,8 @@ export const useApiRuntimeStore = create<ApiRuntimeState>((set, get) => ({
         responses,
         exampleViews,
         sending,
+        sendStartedAt,
+        previousResponses,
         connections,
         messages,
         grpcServices,

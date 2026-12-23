@@ -179,7 +179,7 @@ export function defectDraft(t: Translate, input: DefectInput): { title: string; 
 }
 
 /** The value a board's create call takes for one of its types: the name on Azure, which
- *  addresses a type by what its form shows, and the id everywhere else (`StoryTargetPanel`). */
+ *  addresses a type by what its form shows, and the id everywhere else (`TargetFields`). */
 export function defectTypeValue(type: { name: string; reference_name: string }, provider: string): string {
   return provider === "" || provider === "azure" ? type.name : type.reference_name;
 }

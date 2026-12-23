@@ -57,6 +57,10 @@ import { LiveOtherTurn, OtherTurn, SharedChatBar, SharedChatMenu } from "./Share
 import { useLiveStore } from "../../state/liveStore";
 import { interleave } from "../../lib/sharedChat";
 import { othersOf, useSharedChatStore } from "../../state/sharedChatStore";
+import { useChatLineageStore } from "../../state/chatLineageStore";
+import { chatBranchConversation } from "../../lib/tauri/chatCommands";
+import { ChatIterationContext } from "../chat/iterate/context";
+import { useChatIteration } from "../chat/iterate/useChatIteration";
 
 const NO_FILES: ChatAttachment[] = [];
 const NO_SWITCHES: Record<string, boolean> = {};
@@ -377,8 +381,9 @@ export function WorkspaceChat({
   /** The handlers the bubbles' actions call, read through a ref so the actions can be memoised on
    *  the transcript: `ChatMessageBubble` compares its props by reference, and a fresh object per
    *  render would re-draw every turn on every streamed token of the one being written. */
-  const handlers = useRef({ setDraft, pickEngine, answerQuestion, provider, model, account });
-  handlers.current = { setDraft, pickEngine, answerQuestion, provider, model, account };
+  const openRewind = (index: number) => iteration.openRewind(index);
+  const handlers = useRef({ setDraft, pickEngine, answerQuestion, openRewind, provider, model, account });
+  handlers.current = { setDraft, pickEngine, answerQuestion, openRewind, provider, model, account };
   const actionsByMessage = useMemo(
     () => {
       // The answer whose questions are still open — past a `/compact`, which answers nothing.
@@ -426,6 +431,7 @@ export function WorkspaceChat({
                   useWorkspaceChatStore.getState().beginEdit(conversationId, index);
                   requestAnimationFrame(() => boxRef.current?.focus());
                 },
+                onRewind: () => handlers.current.openRewind(index),
               }
             : undefined;
         }
@@ -453,6 +459,34 @@ export function WorkspaceChat({
 
   const queueKey = wsChatQueueKey(conversationId);
   const queuedMessages = useChatQueue(queueKey);
+
+  // ── Plan, comments, going back, alternatives, decisions ───────────────────────────────────
+  const turnParts = useMemo(() => session.messages.map((m) => (m.role === "assistant" ? m.changes : undefined)), [session.messages]);
+  const iteration = useChatIteration({
+    conversationId,
+    workspaceId,
+    projectId: null,
+    repos: projects,
+    messages: session.messages,
+    sending: session.sending,
+    blocked: queuedMessages.length > 0 || compacting,
+    planMode: session.plan,
+    changes: turnParts,
+    contentRef,
+    send: answerQuestion,
+    setPlanMode: (on) => useWorkspaceChatStore.getState().setPlan(conversationId, on),
+    draft: onDraft,
+    rewindTo: (index) => useWorkspaceChatStore.getState().rewindTo(conversationId, index),
+    saveCopy: session.persisted
+      ? async () => {
+          const last = session.messages[session.messages.length - 1];
+          if (!last) return;
+          await chatBranchConversation(conversationId, last.turn);
+          await useWorkspaceChatStore.getState().loadList(workspaceId);
+          await useChatLineageStore.getState().load(workspaceId, { force: true });
+        }
+      : undefined,
+  });
   /** What the shared composer asks of this chat's store — see `ComposerOps`. */
   const composerOps: ComposerOps = {
     send: (text, skill) => useWorkspaceChatStore.getState().submit(conversationId, text, { skill }),
@@ -538,6 +572,7 @@ export function WorkspaceChat({
         )}
         <ChatModeBadge mode={chatModeOf(session.plan, session.guide)} />
         <span className="ml-auto" />
+        {iteration.decisionsMenu}
         <ChatArtifactsMenu workspaceId={workspaceId} conversationId={conversationId} />
         <SharedChatMenu workspaceId={workspaceId} chatId={conversationId} title={session.title} persisted={session.persisted && session.messages.length > 0} />
         {session.messages.length > 0 && (
@@ -596,6 +631,7 @@ export function WorkspaceChat({
           void startSubchat(lineage, text).then((made) => made || startPanelChatWith({ workspaceId }, text));
         }}
         newChatLabel={t("chat.quoteSubchat")}
+        onDecision={(passage) => void iteration.addDecision(passage, "selection")}
       />
       <div ref={scrollRef} onScroll={onScroll} tabIndex={-1} onContextMenu={textMenu.onText} className="cf-paper-scroll cf-scroll-fade relative min-h-0 flex-1 overflow-auto px-3 pb-3 pt-2.5 outline-none">
         {exportMenu && (
@@ -609,6 +645,7 @@ export function WorkspaceChat({
           />
         )}
 
+        <ChatIterationContext.Provider value={iteration.context}>
         <div ref={contentRef} className="space-y-2.5 wrap-anywhere [&>[data-turn=question]:not(:first-child)]:mt-6">
           {loading && (
             <p role="status" className="flex items-center justify-center gap-1.5 pt-10 text-[12px] text-[var(--cf-text-muted)]">
@@ -664,6 +701,7 @@ export function WorkspaceChat({
                   message.plan &&
                   !message.isError &&
                   i === session.messages.length - 1 &&
+                  (message.guide || iteration.planIndex !== i) &&
                   !session.sending && (
                     <button
                       type="button"
@@ -696,11 +734,14 @@ export function WorkspaceChat({
             />
           )}
         </div>
+        </ChatIterationContext.Provider>
       </div>
+      {iteration.dialogs}
 
       <div className="relative shrink-0 border-t border-[var(--cf-border)] px-2.5 pb-2.5 pt-2">
         <JumpToLatest show={showJump} newBelow={newBelow} working={busy} onJump={() => toBottom(true)} />
         {textMenu.menu}
+        {iteration.strip}
         <PanelComposer
           surface="workspace"
           tabKey={tabKey}
@@ -756,6 +797,7 @@ export function WorkspaceChat({
           onPermissions={(next) => useWorkspaceChatStore.getState().setPermissions(conversationId, next)}
           subagents={session.subagents}
           onSubagents={(next) => useWorkspaceChatStore.getState().setSubagents(conversationId, next)}
+          iterate={iteration.iteratePicker}
           contextReading={contextReading}
           extra={
             <CavemanChip

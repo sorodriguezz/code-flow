@@ -1,6 +1,8 @@
 import {
   defaultAuth,
   defaultBody,
+  defaultRequestSettings,
+  type ApiAssertion,
   type ApiCollection,
   type ApiEnvironment,
   type ApiFolder,
@@ -13,6 +15,7 @@ import {
   type KeyValue,
   type RawLanguage,
   type RequestBody,
+  type RequestSettings,
   type SavedExample,
 } from "../../types/api";
 
@@ -122,6 +125,8 @@ export interface ExportView {
   postScript: string;
   description: string;
   examples: SavedExample[];
+  assertions: ApiAssertion[];
+  settings: RequestSettings;
 }
 
 function readKeyValues(v: unknown): KeyValue[] {
@@ -262,6 +267,12 @@ export function readSpec(row: ApiRequestRow): ExportView {
     postScript: str(spec.postScript),
     description: str(spec.description),
     examples: readExamples(spec.examples),
+    assertions: Array.isArray(spec.assertions)
+      ? (spec.assertions.filter(isObj).filter((a) => typeof a.source === "string" && typeof a.operator === "string") as unknown as ApiAssertion[]).map(
+          (a) => ({ ...a, enabled: a.enabled !== false, property: str(a.property), expected: str(a.expected) }),
+        )
+      : [],
+    settings: { ...defaultRequestSettings(), ...(isObj(spec.settings) ? (spec.settings as unknown as RequestSettings) : {}) },
   };
 }
 

@@ -28,7 +28,7 @@ export function resolutionRunKey(projectId: string, key: string): string {
 
 interface ResolutionsState {
   /** `byProject[projectId][resolutionKey]` — the key is a stable, caller-chosen id for the
-   * finding/comment (see the `resolutionKey` props threaded through `FindingCard` /
+   * finding/comment (see the `resolutionKey` props threaded through `FindingDetail` /
    * `PrCommentCard`), so the same finding maps to the same record across reloads. */
   byProject: Record<string, ProjectResolutions>;
   loaded: Record<string, boolean>;

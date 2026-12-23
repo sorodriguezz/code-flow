@@ -20,6 +20,7 @@ import { buttonClass } from "../common/Button";
  * checkpoint, a kind added later) falls back to showing the raw key rather than nothing. */
 const KIND_LABELS: Record<string, TranslationKey> = {
   chat: "checkpoints.kindChat",
+  rewind: "checkpoints.kindRewind",
   "fix-finding": "checkpoints.kindFix",
   "replace-all": "checkpoints.kindReplace",
   // A project-wide rename that wrote to files nobody had open (`create_editor_checkpoint`).

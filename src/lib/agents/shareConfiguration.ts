@@ -68,7 +68,7 @@ const AGENT_SHAPE: SharedAgent = {
   name: EMPTY_TEXT, role: EMPTY_TEXT, provider: EMPTY_TEXT, model: EMPTY_TEXT,
   prompt: EMPTY_TEXT, enabled: true, effort: EMPTY_TEXT, icon: EMPTY_TEXT,
   color: EMPTY_TEXT, edits: true, repos: [EMPTY_TEXT], run_in: HEADLESS_MODE,
-  max_parallel: ONE, model_ladder: [EMPTY_TEXT], perms: [EMPTY_TEXT],
+  max_parallel: ONE, model_ladder: [EMPTY_TEXT], perms: [EMPTY_TEXT], face: EMPTY_TEXT,
 };
 const memberDefaults = emptyMember();
 const MEMBER_SHAPE = { ...memberDefaults, repos: [EMPTY_TEXT], talks_to: [EMPTY_TEXT], model_ladder: [EMPTY_TEXT] };
@@ -129,6 +129,15 @@ function readShape(value: unknown, shape: unknown): unknown {
     if (!finite || numeric < ZERO) fail();
   }
   return value;
+}
+
+/** Agents exported before they could have a face, with the automatic one. */
+function withFaces(agents: unknown): unknown {
+  if (!Array.isArray(agents)) return agents;
+  return agents.map((agent) => {
+    const entry = record(agent);
+    return { ...entry, configuration: { face: EMPTY_TEXT, ...record(entry.configuration) } };
+  });
 }
 
 /** A team policy with the settings added after the file was exported filled in with their
@@ -252,7 +261,7 @@ export function parseConfiguration(text: string): ConfigurationFile {
   const source = record(parsed);
   if (source.format !== CONFIGURATION_FORMAT) fail();
   if (source.version !== CONFIGURATION_VERSION) fail(CONFIGURATION_ERRORS.version);
-  const base = readShape(source, FILE_SHAPE) as Omit<ConfigurationFile, "team">;
+  const base = readShape({ ...source, agents: withFaces(source.agents) }, FILE_SHAPE) as Omit<ConfigurationFile, "team">;
   requireChoice(base.kind, [AGENT_CONFIGURATION, TEAM_CONFIGURATION]);
   const team = source.team === null ? null : readShape(withPolicyDefaults(source.team), TEAM_SHAPE) as SharedTeam;
   const file: ConfigurationFile = { ...base, team };
@@ -279,7 +288,7 @@ function sharedAgent(agent: WorkspaceAgent): SharedAgent {
     prompt: agent.prompt, enabled: agent.enabled, effort: agent.effort ?? EMPTY_TEXT,
     icon: agent.icon ?? EMPTY_TEXT, color: agent.color ?? EMPTY_TEXT, edits: agent.edits ?? true,
     repos: agent.repos ?? [], run_in: agent.run_in ?? HEADLESS_MODE,
-    max_parallel: agent.max_parallel ?? ONE, model_ladder: agent.model_ladder ?? [], perms: agent.perms ?? [],
+    max_parallel: agent.max_parallel ?? ONE, model_ladder: agent.model_ladder ?? [], perms: agent.perms ?? [], face: agent.face ?? EMPTY_TEXT,
   };
 }
 

@@ -10,10 +10,10 @@
  * the user is *looking at the keyring*. It is throttled in the store to one call every 30 seconds.
  */
 
+import { CollapsedPanelBar, PanelSeam, useCollapsiblePanel } from "../common/CollapsedPanelBar";
 import { useEffect } from "react";
 import { KeyRound, Lock, Settings2, Trash2 } from "lucide-react";
 
-import { ResizeHandle } from "../common/ResizeHandle";
 import { useLayoutStore } from "../../state/layoutStore";
 import { useT } from "../../state/languageStore";
 import { confirmAction } from "../../state/confirmStore";
@@ -34,7 +34,7 @@ export function VaultView() {
   const items = useVaultStore((s) => s.items);
   const trashOpen = useVaultStore((s) => s.trashOpen);
   const modal = useVaultModalStore((s) => s.modal);
-  const sidebarWidth = useLayoutStore((s) => s.sizes.vaultSidebarWidth);
+  const sidebarFold = useCollapsiblePanel("vaultSidebarWidth");
   const setSize = useLayoutStore((s) => s.setSize);
   const commitSize = useLayoutStore((s) => s.commitSize);
   const t = useT();
@@ -94,9 +94,13 @@ export function VaultView() {
 
   return (
     <div className="flex h-full min-h-0" data-tour="vault-view" data-codi-private>
+      {sidebarFold.collapsed ? (
+        <CollapsedPanelBar tour="vault-tree" label={t("tabbar.vault")} title={t("common.expandPanel")} onExpand={sidebarFold.expand} />
+      ) : (
+        <>
       <div
         className={`flex min-h-0 shrink-0 flex-col border-r border-[var(--cf-border)] ${CARD}`}
-        style={{ width: sidebarWidth }}
+        {...sidebarFold.panelProps}
         data-tour="vault-tree"
       >
         <div className="flex items-center justify-between border-b border-[var(--cf-border)] px-3 py-2">
@@ -134,14 +138,16 @@ export function VaultView() {
         </div>
       </div>
 
-      <ResizeHandle
+      <PanelSeam fold={sidebarFold}
         axis="x"
-        value={sidebarWidth}
+        value={sidebarFold.width}
         min={220}
         max={480}
         onChange={(value) => setSize("vaultSidebarWidth", value)}
         onCommit={(value) => commitSize("vaultSidebarWidth", value)}
       />
+        </>
+      )}
 
       <div className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${CARD}`} data-tour="vault-item">
         {trashOpen ? (

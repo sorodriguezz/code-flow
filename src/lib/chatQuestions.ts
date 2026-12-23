@@ -116,6 +116,14 @@ export function answerMessage(questions: ChatQuestion[], answers: string[][]): s
     .join("\n\n");
 }
 
+/** What answering was a decision about, one line per question answered: «question → answer». */
+export function answersAsDecisions(questions: ChatQuestion[], answers: string[][]): string[] {
+  return questions.flatMap((q, i) => {
+    const chosen = (answers[i] ?? []).join(", ").trim();
+    return chosen ? [`${q.question} → ${chosen}`] : [];
+  });
+}
+
 /**
  * What `reply` — the message that followed the questions — chose, read back the way `answerMessage`
  * writes it: per question, the options it names, `[]` for one it does not answer.

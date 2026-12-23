@@ -1,95 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Loader2, Search } from "lucide-react";
 import { nodeIcon } from "./dbChrome";
-import { parseSpec, useDbStore } from "../../state/dbStore";
+import { useDbStore } from "../../state/dbStore";
 import { useT } from "../../state/languageStore";
-import { dbSchemaCatalog, dbSchemaObjects } from "../../lib/tauri/dbCommands";
-import { engineInfo, type DbNodeKind, type DbNodeRef } from "../../types/database";
-
-/** One object any connected server has, as the search lists it. */
-interface FoundObject {
-  connectionId: string;
-  database: string | null;
-  schema: string | null;
-  name: string;
-  kind: DbNodeKind;
-}
-
-/**
- * Per connection, what was read and when — so ⌘O a second time is instant. Five minutes: long
- * enough to search repeatedly while working, short enough that a table made meanwhile turns up.
- */
-const cache = new Map<string, { at: number; objects: FoundObject[] }>();
-const CACHE_MS = 5 * 60_000;
-
-/**
- * Reads every object of every schema a connection shows — the catalog, then one objects query per
- * schema. Only connected connections are searched: dialling every saved server to answer a search
- * would be the surprise, and the slow part.
- */
-async function indexConnection(connectionId: string): Promise<FoundObject[]> {
-  const hit = cache.get(connectionId);
-  if (hit && Date.now() - hit.at < CACHE_MS) return hit.objects;
-  const row = useDbStore.getState().connections.find((c) => c.id === connectionId);
-  if (!row) return [];
-  const engine = engineInfo(row.kind);
-  const config = parseSpec(row);
-  const visible = config?.schemas_filtered ? new Set(config.visible_schemas) : null;
-  const groups = await dbSchemaCatalog(connectionId);
-  const scopes: DbNodeRef[] = [];
-  for (const group of groups) {
-    if (engine.sql && !engine.databaseIsSchema && group.schemas.length > 0) {
-      for (const schema of group.schemas) {
-        if (visible && !visible.has(schema)) continue;
-        scopes.push({ kind: "schema", database: group.database, schema, name: schema });
-      }
-    } else {
-      scopes.push({ kind: "database", database: group.database, schema: null, name: group.database });
-    }
-  }
-  const objects: FoundObject[] = [];
-  // A few schemas at a time: a server with hundreds of them should not get hundreds of queries at once.
-  for (let at = 0; at < scopes.length; at += 4) {
-    const batch = await Promise.all(
-      scopes.slice(at, at + 4).map((scope) =>
-        dbSchemaObjects(connectionId, scope, crypto.randomUUID())
-          .then((found) => ({ scope, found }))
-          .catch(() => ({ scope, found: [] })),
-      ),
-    );
-    for (const { scope, found } of batch) {
-      for (const object of found) {
-        objects.push({
-          connectionId,
-          database: scope.database,
-          schema: scope.kind === "schema" ? scope.schema : engine.databaseIsSchema ? scope.database : null,
-          name: object.name,
-          kind: object.kind,
-        });
-      }
-    }
-  }
-  cache.set(connectionId, { at: Date.now(), objects });
-  return objects;
-}
-
-/** Subsequence match with a score: an exact or prefix match first, then the tighter the better. */
-function score(name: string, query: string): number | null {
-  const lower = name.toLowerCase();
-  if (lower === query) return 0;
-  if (lower.startsWith(query)) return 1 + lower.length / 1000;
-  const contains = lower.indexOf(query);
-  if (contains >= 0) return 2 + contains / 100;
-  let at = 0;
-  let gaps = 0;
-  for (const char of query) {
-    const next = lower.indexOf(char, at);
-    if (next < 0) return null;
-    gaps += next - at;
-    at = next + 1;
-  }
-  return 3 + gaps / 100;
-}
+import { indexConnection, score, type FoundObject } from "../../lib/db/objectSearch";
+import { type DbNodeRef } from "../../types/database";
 
 /**
  * Go to any table, view, collection or routine of the connected servers by typing part of its name —

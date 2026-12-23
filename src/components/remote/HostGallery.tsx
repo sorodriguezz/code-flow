@@ -529,7 +529,7 @@ function HostListRow({ host, at, onMenu }: { host: RemoteHostRow; at: number; on
       <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-[var(--cf-text-muted)]">
         {describeHost(spec)}
       </span>
-      <span className="hidden shrink-0 items-center gap-1 sm:flex">
+      <span className="hidden shrink-0 items-center gap-1 fit-sm:flex">
         {host.group_name && (
           <Pill icon={Folder} title={t("remote.fieldGroup")}>
             {host.group_name}

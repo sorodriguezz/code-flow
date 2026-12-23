@@ -1022,15 +1022,18 @@ impl MssqlSession {
         Ok(self.scalar(&sql).await?.and_then(|v| v.parse().ok()).unwrap_or_default())
     }
 
+    /// The statements [`Self::apply_edits`] would run for these edits, without running any — what
+    /// the confirmation shows before anything is written.
+    pub fn edit_statements(&self, node: &DbNodeRef, edits: &[DbRowEdit]) -> Result<Vec<String>, String> {
+        edits.iter().map(|edit| sqlgen::edit_statement(node, DIALECT, edit)).collect()
+    }
+
     pub async fn apply_edits(
         &self,
         node: &DbNodeRef,
         edits: &[DbRowEdit],
     ) -> Result<DbEditResult, String> {
-        let mut statements = Vec::with_capacity(edits.len());
-        for edit in edits {
-            statements.push(sqlgen::edit_statement(node, DIALECT, edit)?);
-        }
+        let statements = self.edit_statements(node, edits)?;
         if self.read_only {
             return Err(read_only_refusal());
         }

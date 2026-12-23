@@ -90,6 +90,10 @@ export interface KeyValueTableProps {
   variableContext?: VariableContext | null;
   /** Enables bulk edit and gives an example specific to these rows. */
   bulkPlaceholder?: string;
+  /** Names worth offering for the key while it is typed. */
+  keyOptions?: string[];
+  /** The values a given key usually takes. */
+  valueOptions?: (key: string) => string[];
 }
 
 export function KeyValueTable({
@@ -101,9 +105,12 @@ export function KeyValueTable({
   valuePlaceholder,
   variableContext = null,
   bulkPlaceholder,
+  keyOptions,
+  valueOptions,
 }: KeyValueTableProps) {
   const t = useT();
   const bulkHintId = useId();
+  const listId = useId();
   const [bulk, setBulk] = useState(false);
   const [bulkText, setBulkText] = useState("");
   /** The rows as they stood when bulk edit opened — the pool `fromBulkText` reuses ids from. */
@@ -183,6 +190,14 @@ export function KeyValueTable({
         </div>
       )}
 
+      {keyOptions && (
+        <datalist id={`${listId}-keys`}>
+          {keyOptions.map((name) => (
+            <option key={name} value={name} />
+          ))}
+        </datalist>
+      )}
+
       <div className="min-w-0 overflow-hidden rounded-lg border border-[var(--cf-border)]">
         <div
           style={{ gridTemplateColumns: columns }}
@@ -225,6 +240,7 @@ export function KeyValueTable({
                   variableContext={variableContext}
                   placeholder={keyPlaceholder ?? t("api.key")}
                   ariaLabel={t("api.key")}
+                  list={keyOptions ? `${listId}-keys` : undefined}
                   fieldClassName={CODE_CELL}
                 />
               )}
@@ -272,8 +288,17 @@ export function KeyValueTable({
                   variableContext={variableContext}
                   placeholder={valuePlaceholder ?? t("api.value")}
                   ariaLabel={t("api.value")}
+                  list={valueOptions ? `${listId}-${row.id}` : undefined}
                   fieldClassName={CODE_CELL}
                 />
+              )}
+
+              {valueOptions && (
+                <datalist id={`${listId}-${row.id}`}>
+                  {valueOptions(row.key).map((value) => (
+                    <option key={value} value={value} />
+                  ))}
+                </datalist>
               )}
 
               {readOnlyKeys ? (

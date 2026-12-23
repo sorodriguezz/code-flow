@@ -9,7 +9,8 @@ import { AiSparkles } from "../common/AiGlyph";
 import { iconButtonClass } from "../common/Button";
 import { ResizeHandle } from "../common/ResizeHandle";
 import { Tooltip } from "../common/Tooltip";
-import { fieldClass, inspectorClass, tabCountClass, underlineStripClass, underlineTabClass } from "../common/recipes";
+import { inspectorClass, tabCountClass, underlineStripClass, underlineTabClass } from "../common/recipes";
+import { Select } from "../common/Select";
 import { ArchDocumentToolbar } from "./ArchDocumentToolbar";
 import { RelatedChips } from "../links/RelatedChips";
 import { ArchNavigator } from "./ArchNavigator";
@@ -97,9 +98,15 @@ export function ArchEditor({ documentsControl }: { documentsControl: ReactNode }
             <ArchNavigator scene={model.scene} />
             {envs.length > 1 && variesByEnvironment(model.doc) ? (
               <Tooltip label={t("arch.meta.environment")} description={t("arch.meta.environmentHint")}>
-                <select className={fieldClass({ size: "sm", className: "max-w-[120px] @max-[520px]:max-w-[85px]" })} value={model.env} aria-label={t("arch.meta.environment")} onChange={(event) => useArchitectureViewStore.getState().setEnv(event.target.value)}>
-                  {envs.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-                </select>
+                <Select
+                  size="compact"
+                  className="max-w-[120px] @max-[520px]:max-w-[85px]"
+                  style={{ width: "auto" }}
+                  value={model.env}
+                  onChange={(env) => useArchitectureViewStore.getState().setEnv(env)}
+                  ariaLabel={t("arch.meta.environment")}
+                  options={envs.map(([value, label]) => ({ value, label }))}
+                />
               </Tooltip>
             ) : null}
             <Tooltip label={panelLabel}>

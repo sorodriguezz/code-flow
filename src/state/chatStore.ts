@@ -971,6 +971,9 @@ interface ChatState {
     message: string,
     opts?: { skill?: ChatSkillPick | null },
   ) => Promise<boolean>;
+  /** «Volver a este punto»: the conversation as it was before the question at `index` — what an edit
+   *  does, without sending anything. `false` when it was refused (a turn is running). */
+  rewindTo: (projectId: string, conversationId: string, index: number) => Promise<boolean>;
   /** Sends the next queued message if the conversation is free and its queue is not held. */
   drainQueue: (conversationId: string, projectId?: string) => void;
   /** Lets a held queue go again, starting with its oldest message. `projectId` lets it send into a
@@ -1028,6 +1031,63 @@ export function engineFor(session: ChatSession | undefined, picked: ChatEngine |
   if (picked) return picked;
   const last = [...(session?.messages ?? [])].reverse().find((m) => m.role === "assistant" && m.provider);
   return last?.provider ? { provider: last.provider, model: last.model ?? "" } : null;
+}
+
+/** Takes the question at `index` and everything after it out of a conversation, on disk and here.
+ *  Shared by «Editar y reenviar», which asks something in its place, and «Volver a este punto». */
+async function cutChat(
+  set: (change: (s: ChatState) => Partial<ChatState>) => void,
+  get: () => ChatState,
+  projectId: string,
+  conversationId: string,
+  index: number,
+): Promise<boolean> {
+  const current = get().byConversation[conversationId];
+  if (
+    !current ||
+    current.sending ||
+    current.messages[index]?.role !== "user"
+  )
+    return false;
+  // Disk first: if the cut is refused (a turn is running in another window) the transcript must
+  // keep what the store still holds.
+  const cutRowId = editPlan(current.messages, index).cutRowId;
+  if (current.persisted && cutRowId) {
+    try {
+      await truncateChatFrom(projectId, conversationId, cutRowId);
+    } catch (e) {
+      pushErrorToast(String(e));
+      return false;
+    }
+  }
+  // Bumped before the state changes, so a `reconcile` that read the disk before the cut cannot
+  // add the removed rows back when it lands.
+  truncationEpoch.set(
+    conversationId,
+    (truncationEpoch.get(conversationId) ?? 0) + 1,
+  );
+  const resetsBefore = current.messages[index].contextReset === true;
+  set((s) => {
+    const live = s.byConversation[conversationId];
+    if (!live) return s;
+    return {
+      editing: { ...s.editing, [conversationId]: undefined },
+      byConversation: {
+        ...s.byConversation,
+        [conversationId]: {
+          ...live,
+          messages: live.messages.slice(0, index),
+          // The session holds the removed turns; with none, the backend replays the survivors.
+          sessionId: null,
+          contextTokens: null,
+          // A `/clear` that preceded the edited question still precedes its replacement.
+          resetPending: resetsBefore,
+          updatedAt: Date.now(),
+        },
+      },
+    };
+  });
+  return true;
 }
 
 export const useChatStore = create<ChatState>((set, get) => ({
@@ -1677,52 +1737,20 @@ export const useChatStore = create<ChatState>((set, get) => ({
         );
         if (!ok) return false;
       }
-      const current = get().byConversation[conversationId];
-      if (
-        !current ||
-        current.sending ||
-        current.messages[edit.index]?.role !== "user"
-      )
-        return false;
-      // Disk first: if the cut is refused (a turn is running in another window) the transcript must
-      // keep what the store still holds.
-      const cutRowId = editPlan(current.messages, edit.index).cutRowId;
-      if (current.persisted && cutRowId) {
-        try {
-          await truncateChatFrom(projectId, conversationId, cutRowId);
-        } catch (e) {
-          pushErrorToast(String(e));
-          return false;
-        }
-      }
-      // Bumped before the state changes, so a `reconcile` that read the disk before the cut cannot
-      // add the removed rows back when it lands.
-      truncationEpoch.set(
-        conversationId,
-        (truncationEpoch.get(conversationId) ?? 0) + 1,
-      );
-      const resetsBefore = current.messages[edit.index].contextReset === true;
-      set((s) => {
-        const live = s.byConversation[conversationId];
-        if (!live) return s;
-        return {
-          editing: { ...s.editing, [conversationId]: undefined },
-          byConversation: {
-            ...s.byConversation,
-            [conversationId]: {
-              ...live,
-              messages: live.messages.slice(0, edit.index),
-              // The session holds the removed turns; with none, the backend replays the survivors.
-              sessionId: null,
-              contextTokens: null,
-              // A `/clear` that preceded the edited question still precedes its replacement.
-              resetPending: resetsBefore,
-              updatedAt: Date.now(),
-            },
-          },
-        };
-      });
+      if (!(await cutChat(set, get, projectId, conversationId, edit.index))) return false;
       get().send(projectId, conversationId, message, opts?.skill ?? null);
+      return true;
+    }),
+
+  rewindTo: (projectId, conversationId, index) =>
+    guardedEdit(conversationId, async () => {
+      if (get().byConversation[conversationId]?.sending) {
+        pushErrorToast(translate("chat.editBusy"));
+        return false;
+      }
+      if (!(await cutChat(set, get, projectId, conversationId, index))) return false;
+      // A paused turn that was just undone has nothing left to carry on.
+      if (get().pauses[conversationId]) await get().dismissPause(conversationId).catch(() => {});
       return true;
     }),
 

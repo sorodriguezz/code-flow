@@ -90,6 +90,7 @@ const RULES: Record<string, Rule> = {
   review_pull_request: simple("review", "pr_review"),
   review_pr_from_link: simple("review", "pr_review"),
   preview_pr_review: simple("review", "pr_review"),
+  get_pr_changes_since_review: simple("review", "pr_review"),
   resolve_finding_with_ai: simple("review", "finding_fixed"),
   discard_pr_finding: simple("review", "finding_discarded"),
   reviewer_run: simple("quality", "run"),

@@ -15,6 +15,7 @@ import { Checkbox } from "../common/Checkbox";
 import { Skeleton } from "../common/Skeleton";
 import { buttonClass } from "../common/Button";
 import { chipClass, fieldClass } from "../common/recipes";
+import { Select } from "../common/Select";
 import { Group } from "../api/settingsChrome";
 import { DeterministicSettings } from "./DeterministicSettings";
 
@@ -356,17 +357,18 @@ export function ReviewEngineSettings() {
                 <span className="block break-words text-[12px] leading-snug text-[var(--cf-text)]">{t("settings.engineEffort")}</span>
                 <span className="block break-words text-[11px] leading-snug text-[var(--cf-text-muted)]">{t("settings.engineEffortHint")}</span>
               </span>
-              <select
+              <Select
+                size="compact"
+                className="shrink-0"
+                style={{ width: 112 }}
                 value={level.effort ?? ""}
-                onChange={(e) => patchLevel(level.level, { effort: e.target.value })}
-                className={fieldClass({ size: "sm", className: "w-28 shrink-0" })}
-              >
-                {EFFORTS.map((effort) => (
-                  <option key={effort} value={effort}>
-                    {effort ? t(`settings.engineEffort.${effort}` as never) : t("settings.engineEffort.default")}
-                  </option>
-                ))}
-              </select>
+                onChange={(effort) => patchLevel(level.level, { effort })}
+                ariaLabel={t("settings.engineEffort")}
+                options={EFFORTS.map((effort) => ({
+                  value: effort,
+                  label: effort ? t(`settings.engineEffort.${effort}` as never) : t("settings.engineEffort.default"),
+                }))}
+              />
             </label>
             <p className="mt-1.5 text-[12px] text-[var(--cf-text)]">{t("settings.engineVerify")}</p>
             <p className="text-[11px] leading-snug text-[var(--cf-text-muted)]">{t("settings.engineVerifyHint")}</p>

@@ -7,7 +7,7 @@ use super::models::{
     ChainRepo, ChainStepBrief, ChainTemplate, ChainTemplateStep, ReviewSpec, ChatConversationSummary, DocPage,
     GatedChain, HarvestOutcome, ParkedChain,
     JobHistoryEntry, NewChainStep, NewProject, NewStoryWorkItem, Project, RemovedProject, ReviewContext, ReviewRunDetail,
-    ReviewRunSummary, StoryBatch, StoryBatchDetail, StoryDraft, Workspace, WorkspaceActivityEntry,
+    ReviewRunSummary, StoryBatch, StoryBatchCounts, StoryBatchDetail, StoryDraft, Workspace, WorkspaceActivityEntry,
     WorkspaceAgent, WorkspaceSkill, WorkspaceTerminal, WorkItemReviewRow,
 };
 
@@ -1247,7 +1247,7 @@ pub fn delete_workspace_skill(conn: &Connection, id: &str) -> rusqlite::Result<(
 // ---------- workspace SDD/Harness agents ----------
 
 const AGENT_COLUMNS: &str = "id, workspace_id, name, role, provider, model, prompt, enabled, sort_order, created_at, account_id, effort,
-    icon, color, edits, repos, run_in, max_parallel, model_ladder, template_id, template_version, overrides, perms, voice, call_model";
+    icon, color, edits, repos, run_in, max_parallel, model_ladder, template_id, template_version, overrides, perms, voice, call_model, face";
 
 fn json_list(raw: String) -> Vec<String> {
     serde_json::from_str::<Vec<String>>(&raw).unwrap_or_default()
@@ -1257,6 +1257,14 @@ fn json_list(raw: String) -> Vec<String> {
 /// no choice, and the agent is given one like the rest.
 fn agent_voice(raw: &str) -> Option<crate::speech::Voice> {
     serde_json::from_str::<crate::speech::Voice>(raw).ok().filter(|voice| !voice.id.trim().is_empty())
+}
+
+/// An agent's face as it is kept: `<head>/<body>`, or nothing for «Automático». Which heads and bodies
+/// there are is the window's to know; one it does not know is drawn as automatic.
+fn agent_face(raw: &str) -> String {
+    let raw = raw.trim();
+    let part = |name: &str| !name.is_empty() && name.len() <= 24 && name.bytes().all(|b| b.is_ascii_lowercase());
+    if raw.split_once('/').is_some_and(|(head, body)| part(head) && part(body)) { raw.to_string() } else { String::new() }
 }
 
 fn map_workspace_agent(row: &rusqlite::Row) -> rusqlite::Result<WorkspaceAgent> {
@@ -1286,6 +1294,7 @@ fn map_workspace_agent(row: &rusqlite::Row) -> rusqlite::Result<WorkspaceAgent> 
         perms: json_list(row.get(22)?),
         voice: agent_voice(&row.get::<_, String>(23)?),
         call_model: row.get(24)?,
+        face: row.get(25)?,
     })
 }
 
@@ -1363,18 +1372,19 @@ pub fn save_workspace_agent(conn: &Connection, draft: &crate::db::models::AgentD
         perms: clean(&draft.perms),
         voice: draft.voice.clone().filter(|voice| !voice.id.trim().is_empty()),
         call_model: draft.call_model.trim().to_string(),
+        face: agent_face(&draft.face),
     };
     let to_json = |list: &Vec<String>| serde_json::to_string(list).unwrap_or_else(|_| "[]".into());
     conn.execute(
         "INSERT INTO workspace_agents (id, workspace_id, name, role, provider, model, prompt, enabled, sort_order, created_at,
-            account_id, effort, icon, color, edits, repos, run_in, max_parallel, model_ladder, template_id, template_version, overrides, perms, voice, call_model)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)
+            account_id, effort, icon, color, edits, repos, run_in, max_parallel, model_ladder, template_id, template_version, overrides, perms, voice, call_model, face)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
          ON CONFLICT(id) DO UPDATE SET name = excluded.name, role = excluded.role, provider = excluded.provider,
             model = excluded.model, prompt = excluded.prompt, enabled = excluded.enabled, account_id = excluded.account_id,
             effort = excluded.effort, icon = excluded.icon, color = excluded.color, edits = excluded.edits, repos = excluded.repos,
             run_in = excluded.run_in, max_parallel = excluded.max_parallel, model_ladder = excluded.model_ladder,
             template_id = excluded.template_id, template_version = excluded.template_version, overrides = excluded.overrides,
-            perms = excluded.perms, voice = excluded.voice, call_model = excluded.call_model",
+            perms = excluded.perms, voice = excluded.voice, call_model = excluded.call_model, face = excluded.face",
         params![
             agent.id, agent.workspace_id, agent.name, agent.role, agent.provider, agent.model, agent.prompt, agent.enabled,
             agent.sort_order, agent.created_at, agent.account_id, agent.effort, agent.icon, agent.color, agent.edits,
@@ -1382,6 +1392,7 @@ pub fn save_workspace_agent(conn: &Connection, draft: &crate::db::models::AgentD
             agent.template_version, to_json(&agent.overrides), to_json(&agent.perms),
             agent.voice.as_ref().and_then(|voice| serde_json::to_string(voice).ok()).unwrap_or_default(),
             agent.call_model,
+            agent.face,
         ],
     )?;
     Ok(agent)
@@ -1396,6 +1407,13 @@ pub fn reorder_workspace_agents(conn: &Connection, workspace_id: &str, ids: &[St
         )?;
     }
     Ok(())
+}
+
+/// Gives an agent a face, or — with nothing — hands it back to «Automático». The agent as it is after;
+/// none when it is gone. Its own write, so a call's window needs no copy of the rest of the agent.
+pub fn set_workspace_agent_face(conn: &Connection, id: &str, face: &str) -> rusqlite::Result<Option<WorkspaceAgent>> {
+    conn.execute("UPDATE workspace_agents SET face = ?2 WHERE id = ?1", params![id, agent_face(face)])?;
+    get_workspace_agent(conn, id)
 }
 
 /// Sets an agent's reasoning level — `""` hands it back to the CLI's own default. Its own write
@@ -1455,6 +1473,7 @@ pub fn upsert_workspace_agent(
         perms: Vec::new(),
         voice: None,
         call_model: String::new(),
+        face: String::new(),
     };
     conn.execute(
         "INSERT INTO workspace_agents (id, workspace_id, name, role, provider, model, prompt, enabled, sort_order, created_at, account_id)
@@ -5273,6 +5292,7 @@ pub fn delete_chat_conversation(conn: &Connection, project_id: &str, session_id:
         params![project_id, session_id],
     )?;
     clear_panel_compaction(conn, session_id)?;
+    crate::chat_iteration::forget(conn, session_id)?;
     // The last chat of a removed repository takes the record of it along.
     let removed = conn.query_row("SELECT EXISTS(SELECT 1 FROM removed_projects WHERE id = ?1)", params![project_id], |row| row.get::<_, bool>(0))?;
     if removed && !repo_chats_left(conn, project_id)? {
@@ -5332,6 +5352,7 @@ pub fn branch_chat_conversation(
     if let Some(compaction) = panel_compaction(conn, from)?.filter(|c| c.through.as_str() <= last.created_at.as_str()) {
         set_panel_compaction(conn, project_id, to, &compaction.summary, &compaction.through, compaction.turns)?;
     }
+    crate::chat_iteration::branch(conn, from, to, &last.created_at)?;
     if !title.trim().is_empty() {
         rename_chat_conversation(conn, project_id, to, title.trim())?;
     }
@@ -5382,6 +5403,12 @@ pub fn truncate_chat_from(conn: &Connection, project_id: &str, session_id: &str,
     )?;
     // A summary that covered a removed turn says things that are no longer in the conversation.
     tx.execute("DELETE FROM conversation_compactions WHERE session_id = ?1 AND through >= ?2", params![session_id, created_at])?;
+    let last: Option<String> = tx.query_row(
+        "SELECT MAX(created_at) FROM activity_log WHERE project_id = ?1 AND session_id = ?2",
+        params![project_id, session_id],
+        |row| row.get(0),
+    )?;
+    crate::chat_iteration::truncate(&tx, session_id, last.as_deref())?;
     tx.commit()?;
     Ok(Some(removed))
 }
@@ -5906,7 +5933,7 @@ fn map_batch(row: &rusqlite::Row) -> rusqlite::Result<StoryBatch> {
 const DRAFT_COLUMNS: &str = "id, batch_id, seq, title, narrative, description, acceptance_criteria, \
     priority, story_points, tags, notes, work_item_id, work_item_url, status, last_error, created_at, \
     updated_at, verify_status, verify_summary, verify_criteria, verified_at, work_item_key, \
-    original_estimate, board_state, board_state_at";
+    original_estimate, board_state, board_state_at, origin, edited_at";
 
 fn map_draft(row: &rusqlite::Row) -> rusqlite::Result<StoryDraft> {
     Ok(StoryDraft {
@@ -5935,6 +5962,8 @@ fn map_draft(row: &rusqlite::Row) -> rusqlite::Result<StoryDraft> {
         original_estimate: row.get(22)?,
         board_state: row.get(23)?,
         board_state_at: row.get(24)?,
+        origin: row.get(25)?,
+        edited_at: row.get(26)?,
     })
 }
 
@@ -5944,22 +5973,39 @@ fn map_draft(row: &rusqlite::Row) -> rusqlite::Result<StoryDraft> {
 
 const DOC_PAGE_COLUMNS: &str = "id, workspace_id, project_id, scope, title, content, ado_org, \
     ado_project, wiki_id, wiki_name, page_path, published_at, published_url, engine, model, \
-    version, status, last_error, created_at, updated_at";
+    version, status, last_error, created_at, updated_at, wiki_etag, wiki_hash";
+
+/// What identifies a body, so the row can say whether the wiki holds the same one.
+fn body_hash(content: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(content.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
+}
 
 fn map_doc_page(row: &rusqlite::Row) -> rusqlite::Result<DocPage> {
+    let content: String = row.get(5)?;
+    let (published_at, updated_at): (String, String) = (row.get(11)?, row.get(19)?);
+    let (etag, hash): (String, String) = (row.get(20)?, row.get(21)?);
+    // A row from before the hash was kept only has its dates to go by.
+    let same = if hash.is_empty() { updated_at <= published_at } else { hash == body_hash(&content) };
+    let wiki_state = match (etag.is_empty() && hash.is_empty(), same) {
+        (true, _) => "",
+        (false, true) => "current",
+        (false, false) => "behind",
+    };
     Ok(DocPage {
+        wiki_state: wiki_state.to_string(),
         id: row.get(0)?,
         workspace_id: row.get(1)?,
         project_id: row.get(2)?,
         scope: row.get(3)?,
         title: row.get(4)?,
-        content: row.get(5)?,
+        content,
         ado_org: row.get(6)?,
         ado_project: row.get(7)?,
         wiki_id: row.get(8)?,
         wiki_name: row.get(9)?,
         page_path: row.get(10)?,
-        published_at: row.get(11)?,
+        published_at,
         published_url: row.get(12)?,
         engine: row.get(13)?,
         model: row.get(14)?,
@@ -5967,7 +6013,7 @@ fn map_doc_page(row: &rusqlite::Row) -> rusqlite::Result<DocPage> {
         status: row.get(16)?,
         last_error: row.get(17)?,
         created_at: row.get(18)?,
-        updated_at: row.get(19)?,
+        updated_at,
     })
 }
 
@@ -6094,6 +6140,8 @@ pub fn set_doc_page_target(
         "UPDATE doc_pages SET \
             wiki_etag = CASE WHEN ado_org = ?2 AND ado_project = ?3 AND wiki_id = ?4 AND page_path = ?6 \
                              THEN wiki_etag ELSE '' END, \
+            wiki_hash = CASE WHEN ado_org = ?2 AND ado_project = ?3 AND wiki_id = ?4 AND page_path = ?6 \
+                             THEN wiki_hash ELSE '' END, \
             ado_org = ?2, ado_project = ?3, wiki_id = ?4, wiki_name = ?5, \
             page_path = ?6, updated_at = ?7 WHERE id = ?1",
         params![id, org, project, wiki_id, wiki_name, page_path, now()],
@@ -6114,6 +6162,12 @@ pub fn doc_page_etag(conn: &Connection, id: &str) -> rusqlite::Result<String> {
 /// Records the version a document now corresponds to — after an import, a publish, or a reload.
 pub fn set_doc_page_etag(conn: &Connection, id: &str, etag: &str) -> rusqlite::Result<()> {
     conn.execute("UPDATE doc_pages SET wiki_etag = ?2 WHERE id = ?1", params![id, etag])?;
+    Ok(())
+}
+
+/// Records the body the wiki holds, as this document last read or wrote it.
+pub fn set_doc_page_wiki_body(conn: &Connection, id: &str, content: &str) -> rusqlite::Result<()> {
+    conn.execute("UPDATE doc_pages SET wiki_hash = ?2 WHERE id = ?1", params![id, body_hash(content)])?;
     Ok(())
 }
 
@@ -6378,6 +6432,28 @@ pub fn set_story_batch_instructions(conn: &Connection, id: &str, instructions: &
     Ok(())
 }
 
+/// Saves the text the set's stories are derived from, as the person has corrected it.
+pub fn set_story_batch_source(conn: &Connection, id: &str, source_text: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE story_batches SET source_text = ?2, updated_at = ?3 WHERE id = ?1",
+        params![id, source_text, now()],
+    )?;
+    Ok(())
+}
+
+/// How many stories each set of a workspace has, and how far they got: what the list says about a
+/// set without reading every story in it.
+pub fn count_story_drafts(conn: &Connection, workspace_id: &str) -> rusqlite::Result<Vec<StoryBatchCounts>> {
+    let mut stmt = conn.prepare(
+        "SELECT d.batch_id, COUNT(*), SUM(d.work_item_id <> 0), SUM(d.work_item_id = 0 AND d.status = 'error')
+         FROM story_drafts d JOIN story_batches b ON b.id = d.batch_id WHERE b.workspace_id = ?1 GROUP BY d.batch_id",
+    )?;
+    let rows = stmt.query_map(params![workspace_id], |row| {
+        Ok(StoryBatchCounts { batch_id: row.get(0)?, stories: row.get(1)?, published: row.get(2)?, failed: row.get(3)? })
+    })?;
+    rows.collect()
+}
+
 pub fn set_story_batch_status(
     conn: &Connection,
     id: &str,
@@ -6442,23 +6518,28 @@ pub struct NewStoryDraft {
 /// **Published stories are kept.** A re-run is "propose these again from the same documentation",
 /// and a work item that already exists on Azure Boards is not a proposal any more — deleting its
 /// row would strip the only record that it was published and let the next publish create a
-/// duplicate. Fresh stories are appended after them.
+/// duplicate. So are the ones in `keep`: the stories the person said to leave as they wrote them.
+/// Fresh stories are appended after them.
 pub fn replace_story_drafts(
     conn: &Connection,
     batch_id: &str,
     stories: &[NewStoryDraft],
+    keep: &[String],
 ) -> rusqlite::Result<Vec<StoryDraft>> {
-    conn.execute(
-        "DELETE FROM story_drafts WHERE batch_id = ?1 AND work_item_id = 0",
-        params![batch_id],
-    )?;
-    let kept: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM story_drafts WHERE batch_id = ?1",
+    let replaced: Vec<String> = conn
+        .prepare("SELECT id FROM story_drafts WHERE batch_id = ?1 AND work_item_id = 0")?
+        .query_map(params![batch_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for id in replaced.iter().filter(|id| !keep.contains(id)) {
+        delete_story_draft(conn, id)?;
+    }
+    let next: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(seq), -1) + 1 FROM story_drafts WHERE batch_id = ?1",
         params![batch_id],
         |row| row.get(0),
     )?;
     for (i, story) in stories.iter().enumerate() {
-        insert_story_draft(conn, batch_id, kept + i as i64, story)?;
+        insert_story_draft(conn, batch_id, next + i as i64, story)?;
     }
     list_story_drafts(conn, batch_id)
 }
@@ -6495,6 +6576,8 @@ fn insert_story_draft(
         updated_at: now(),
         board_state: String::new(),
         board_state_at: String::new(),
+        origin: String::new(),
+        edited_at: String::new(),
     };
     conn.execute(
         "INSERT INTO story_drafts (id, batch_id, seq, title, narrative, description, acceptance_criteria,
@@ -6519,7 +6602,7 @@ pub fn add_story_draft(conn: &Connection, batch_id: &str) -> rusqlite::Result<St
         params![batch_id],
         |row| row.get(0),
     )?;
-    insert_story_draft(
+    let mut draft = insert_story_draft(
         conn,
         batch_id,
         next,
@@ -6534,7 +6617,10 @@ pub fn add_story_draft(conn: &Connection, batch_id: &str) -> rusqlite::Result<St
             tags: String::new(),
             notes: String::new(),
         },
-    )
+    )?;
+    conn.execute("UPDATE story_drafts SET origin = 'hand' WHERE id = ?1", params![draft.id])?;
+    draft.origin = "hand".to_string();
+    Ok(draft)
 }
 
 /// Saves the user's edits to one story. Never touches `work_item_id`/`status`: editing a published
@@ -6567,7 +6653,8 @@ pub fn save_story_draft(
         .optional()?;
     conn.execute(
         "UPDATE story_drafts SET title = ?2, narrative = ?3, description = ?4, acceptance_criteria = ?5,
-            priority = ?6, story_points = ?7, original_estimate = ?8, tags = ?9, notes = ?10, updated_at = ?11
+            priority = ?6, story_points = ?7, original_estimate = ?8, tags = ?9, notes = ?10, updated_at = ?11,
+            edited_at = ?11
          WHERE id = ?1",
         params![
             id, title, narrative, description, acceptance_criteria, priority, story_points,
@@ -6748,6 +6835,26 @@ mod tests {
         )
         .unwrap();
         (conn, project.id)
+    }
+
+    #[test]
+    fn a_document_knows_whether_the_wiki_holds_what_it_says() {
+        let (conn, project) = fixture();
+        let ws: String = conn.query_row("SELECT workspace_id FROM projects WHERE id = ?1", [&project], |r| r.get(0)).unwrap();
+        let id = create_doc_page(&conn, &ws, None, "workspace", "Doc").unwrap().id;
+        let state = || get_doc_page(&conn, &id).unwrap().unwrap().wiki_state;
+        set_doc_page_content(&conn, &id, "uno", "ready", "").unwrap();
+        set_doc_page_target(&conn, &id, "o", "p", "w", "W", "/Doc").unwrap();
+        assert_eq!(state(), "");
+        set_doc_page_etag(&conn, &id, "v1").unwrap();
+        set_doc_page_wiki_body(&conn, &id, "uno").unwrap();
+        assert_eq!(state(), "current");
+        set_doc_page_content(&conn, &id, "dos", "ready", "").unwrap();
+        assert_eq!(state(), "behind");
+        set_doc_page_content(&conn, &id, "uno", "ready", "").unwrap();
+        assert_eq!(state(), "current");
+        set_doc_page_target(&conn, &id, "o", "p", "w", "W", "/Otra").unwrap();
+        assert_eq!(state(), "");
     }
 
     /// A repository conversation is titled once, at its first answer, and never over a title it
@@ -8174,13 +8281,13 @@ ok", "").unwrap().unwrap();
     #[test]
     fn regenerating_keeps_published_stories_and_appends_the_rest() {
         let (conn, batch) = story_fixture();
-        let first = replace_story_drafts(&conn, &batch.id, &[proposal("Pagar"), proposal("Cancelar")]).unwrap();
+        let first = replace_story_drafts(&conn, &batch.id, &[proposal("Pagar"), proposal("Cancelar")], &[]).unwrap();
         assert_eq!(first.len(), 2);
 
         mark_story_published(&conn, &first[0].id, 4321, "", "https://dev.azure.com/x/_workitems/edit/4321")
             .unwrap();
 
-        let second = replace_story_drafts(&conn, &batch.id, &[proposal("Reembolsar")]).unwrap();
+        let second = replace_story_drafts(&conn, &batch.id, &[proposal("Reembolsar")], &[]).unwrap();
         assert_eq!(second.len(), 2, "the published story is kept, the unpublished one replaced");
         assert_eq!(second[0].title, "Pagar");
         assert_eq!(second[0].work_item_id, 4321);
@@ -8195,7 +8302,7 @@ ok", "").unwrap().unwrap();
     #[test]
     fn editing_a_published_story_keeps_its_work_item() {
         let (conn, batch) = story_fixture();
-        let stories = replace_story_drafts(&conn, &batch.id, &[proposal("Pagar")]).unwrap();
+        let stories = replace_story_drafts(&conn, &batch.id, &[proposal("Pagar")], &[]).unwrap();
         mark_story_published(&conn, &stories[0].id, 99, "", "https://x/99").unwrap();
 
         let saved = save_story_draft(
@@ -8217,7 +8324,7 @@ ok", "").unwrap().unwrap();
     #[test]
     fn editing_the_criteria_drops_the_verdicts_but_renaming_does_not() {
         let (conn, batch) = story_fixture();
-        let stories = replace_story_drafts(&conn, &batch.id, &[proposal("Pagar")]).unwrap();
+        let stories = replace_story_drafts(&conn, &batch.id, &[proposal("Pagar")], &[]).unwrap();
         let id = &stories[0].id;
         let verdicts = r#"[{"verdict":"pass","evidence":["src/pago.ts:12"],"note":"","covered_by_test":true}]"#;
         save_story_verification(&conn, id, "pass", "Implementada", verdicts).unwrap();
@@ -8250,7 +8357,7 @@ ok", "").unwrap().unwrap();
     #[test]
     fn a_batch_and_its_stories_cascade() {
         let (conn, batch) = story_fixture();
-        replace_story_drafts(&conn, &batch.id, &[proposal("Pagar")]).unwrap();
+        replace_story_drafts(&conn, &batch.id, &[proposal("Pagar")], &[]).unwrap();
         assert_eq!(get_story_batch(&conn, &batch.id).unwrap().unwrap().stories.len(), 1);
 
         delete_story_batch(&conn, &batch.id).unwrap();

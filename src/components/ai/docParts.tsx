@@ -75,11 +75,24 @@ export function useElementWidth(ref: RefObject<HTMLElement | null>): number {
   return width;
 }
 
+/** The visible height of a scroll box, kept current — how tall a sticky column inside it may be. */
+export function useElementHeight(ref: RefObject<HTMLElement | null>): number {
+  const [height, setHeight] = useState(0);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => setHeight(el.clientHeight));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [ref]);
+  return height;
+}
+
 /** From this width on, a document shows its findings as a list beside the one being read. */
 export const SPLIT_MIN_WIDTH = 620;
 
 /**
- * The sticky top of a document: what it is, and the one strip of state that matters now.
+ * The top of a document, above its scroll box: what it is, and the one strip of state that matters now.
  *
  * `tabs` is the document's section strip, drawn edge to edge under the rest. Its hairline is then
  * the header's bottom edge — the header draws its own only when there is no strip, so the two never
@@ -87,7 +100,7 @@ export const SPLIT_MIN_WIDTH = 620;
  */
 export function DocHeader({ children, tabs }: { children: ReactNode; tabs?: ReactNode }) {
   return (
-    <div className={`sticky top-0 z-10 bg-[var(--cf-surface)] ${tabs ? "" : "border-b border-[var(--cf-border)]"}`}>
+    <div className={`relative z-10 shrink-0 bg-[var(--cf-surface)] ${tabs ? "" : "border-b border-[var(--cf-border)]"}`}>
       <div className={`space-y-2 px-3.5 pt-3 ${tabs ? "pb-1.5" : "pb-3"}`}>{children}</div>
       {tabs}
     </div>
@@ -95,7 +108,7 @@ export function DocHeader({ children, tabs }: { children: ReactNode; tabs?: Reac
 }
 
 /**
- * Findings · Comments · Summary — the sections of one document, so the underlined tabs rather than
+ * Findings · Resolved · Comments — the sections of one document, so the underlined tabs rather than
  * a segmented control. `count` is omitted for a segment with nothing to count.
  *
  * `layoutId` is the underline's and must be unique per document: several reviews stay mounted

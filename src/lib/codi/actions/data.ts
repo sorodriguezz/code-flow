@@ -19,6 +19,7 @@ import {
   text,
   waitFor,
 } from "./shared";
+import type { DbTab } from "../../../state/dbStore";
 
 /**
  * The API client and the database client — the two sides of the API tab, each its own rail app
@@ -243,6 +244,12 @@ async function consoleOn(connectionId: string): Promise<string> {
   return store.getState().activeTabId ?? "";
 }
 
+/** What a console is showing, to tell a new result from the one that was already there. */
+function resultOf(tabs: DbTab[], tabId: string) {
+  const tab = tabs.find((candidate) => candidate.id === tabId);
+  return tab?.kind === "console" ? tab.result : null;
+}
+
 /**
  * A statement run on a connection without the database client on screen: connected if it is not, in a
  * console of that connection (the store's own run — its questions about risky statements included),
@@ -262,6 +269,7 @@ async function runOutOfSight(statement: string, connection: unknown): Promise<Co
   const tabId = await consoleOn(row.id);
   if (!tabId) throw new CodiError("no console could be opened on the connection", say("codi.say.dbNoConsole"));
   const work = (async (): Promise<CodiOutcome> => {
+    const before = resultOf(store.getState().tabs, tabId);
     await store.getState().runConsole(tabId, statement);
     await waitFor(() => {
       const now = store.getState().tabs.find((candidate) => candidate.id === tabId);
@@ -269,7 +277,8 @@ async function runOutOfSight(statement: string, connection: unknown): Promise<Co
     }, 10 * 60 * 1000, 200);
     const done = store.getState().tabs.find((candidate) => candidate.id === tabId);
     if (!done || done.kind !== "console") return { result: { ran: true } };
-    const results = done.result?.results ?? [];
+    // The result before stays on screen when a run is declined or stopped: that one is not an answer.
+    const results = done.result && done.result !== before ? done.result.results : [];
     if (results.length === 0) return { result: { ran: false }, say: say("codi.say.queryNotRun") };
     const failed = results.find((r) => r.error);
     if (failed) throw new CodiError(`the statement failed: ${failed.error}`, say("codi.say.queryFailedWhy", { reason: spokenReason(failed.error) }));
@@ -412,6 +421,7 @@ export function dbActions(): CodiAction[] {
         const tabId = tab.id;
         const statement = sql ? String(sql) : undefined;
         if (!statement && !tab.body.trim()) throw new CodiError("the console is empty — give the SQL to run");
+        const before = resultOf(store.getState().tabs, tabId);
         await store.getState().runConsole(tabId, statement);
         await waitFor(() => {
           const now = store.getState().tabs.find((candidate) => candidate.id === tabId);
@@ -420,7 +430,7 @@ export function dbActions(): CodiAction[] {
         const done = store.getState().tabs.find((candidate) => candidate.id === tabId);
         if (!done || done.kind !== "console") return { result: { ran: true } };
         if (done.running) return { result: { running: true }, say: say("codi.say.queryRunning") };
-        const results = done.result?.results ?? [];
+        const results = done.result && done.result !== before ? done.result.results : [];
         if (results.length === 0) return { result: { ran: false }, say: say("codi.say.queryNotRun") };
         const failed = results.find((r) => r.error);
         if (failed) throw new CodiError(`the statement failed: ${failed.error}`, say("codi.say.queryFailed"));

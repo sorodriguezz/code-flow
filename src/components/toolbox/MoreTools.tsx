@@ -510,7 +510,7 @@ export function QrReadTool() {
         </button>
         <span className="text-[11.5px] text-[var(--cf-text-faint)]">{t("toolbox.qrRead.hint")}</span>
       </OptionsRow>
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 xl:grid-cols-2">
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 fit-xl:grid-cols-2">
         <div
           onDragOver={(e) => {
             e.preventDefault();

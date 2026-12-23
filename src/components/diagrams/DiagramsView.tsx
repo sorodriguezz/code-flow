@@ -2,8 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import { ArrowLeft, Download, FileWarning, GitBranch, GitCompare, History, Undo2, Workflow, X } from "lucide-react";
 import { AiSparkles } from "../common/AiGlyph";
 import { EmptyState } from "../common/EmptyState";
-import { ResizeHandle } from "../common/ResizeHandle";
-import { CollapsedPanelBar, useCollapsiblePanel } from "../common/CollapsedPanelBar";
+import { CollapsedPanelBar, PanelSeam, useCollapsiblePanel } from "../common/CollapsedPanelBar";
 import { ViewSkeleton } from "../common/ViewSkeleton";
 import { DiagramExplorer } from "./DiagramExplorer";
 import { DiagramGallery } from "./DiagramGallery";
@@ -139,9 +138,8 @@ export function DiagramsView() {
   const isArchify = openFormat === FORMAT_ARCHIFY;
   const isMermaid = openFormat === FORMAT_MERMAID;
 
-  const sidebarWidth = useLayoutStore((s) => s.sizes.diagramsSidebarWidth);
-
   const sidebarFold = useCollapsiblePanel("diagramsSidebarWidth");
+  const sidebarWidth = sidebarFold.width;
   const setSize = useLayoutStore((s) => s.setSize);
   const commitSize = useLayoutStore((s) => s.commitSize);
   const language = useLanguageStore((s) => s.language);
@@ -440,20 +438,19 @@ export function DiagramsView() {
       ) : (
         <>
           <div
-            style={{ width: sidebarWidth }}
+            {...sidebarFold.panelProps}
             className="flex shrink-0 flex-col border-r border-[var(--cf-border)]"
           >
             {loading ? <ViewSkeleton /> : <DiagramExplorer />}
           </div>
 
-          <ResizeHandle
+          <PanelSeam fold={sidebarFold}
             axis="x"
             value={sidebarWidth}
             min={200}
             max={480}
             onChange={(value) => setSize("diagramsSidebarWidth", value)}
             onCommit={(value) => commitSize("diagramsSidebarWidth", value)}
-            {...sidebarFold.handleProps}
           />
         </>
       )}

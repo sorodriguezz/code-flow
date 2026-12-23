@@ -101,7 +101,7 @@ function Base64File() {
   const dataUri = file ? `data:${file.mime};base64,${file.base64}` : "";
   const previewSrc = file?.mime.startsWith("image/") ? dataUri : data?.mime.startsWith("image/") ? pasted.trim() : null;
   return (
-    <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 xl:grid-cols-2">
+    <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 fit-xl:grid-cols-2">
       <div className="flex min-h-0 flex-col gap-3">
         <OptionsRow>
           <input ref={input} type="file" className="hidden" onChange={(e) => e.target.files?.[0] && void pick(e.target.files[0])} />

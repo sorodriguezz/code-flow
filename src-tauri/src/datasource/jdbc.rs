@@ -859,17 +859,20 @@ impl JdbcSession {
         Ok(result.rows.first().map(|row| cell(row, 0)).and_then(|value| value.trim().parse().ok()).unwrap_or_default())
     }
 
+    /// The statements [`Self::apply_edits`] would run for these edits, without running any — what
+    /// the confirmation shows before anything is written.
+    pub fn edit_statements(&self, node: &DbNodeRef, edits: &[DbRowEdit]) -> Result<Vec<String>, String> {
+        let target = self.qualify(node)?;
+        edits.iter().map(|edit| sqlgen::edit_statement_for(&target, self.dialect, edit)).collect()
+    }
+
     /// The grid's edits as one JDBC transaction, through the bridge's `batch` — every UPDATE and
     /// DELETE expected to touch exactly one row, or the batch rolls back.
     pub async fn apply_edits(&self, node: &DbNodeRef, edits: &[DbRowEdit]) -> Result<DbEditResult, String> {
         if self.read_only {
             return Err(read_only_refusal());
         }
-        let target = self.qualify(node)?;
-        let statements = edits
-            .iter()
-            .map(|edit| sqlgen::edit_statement_for(&target, self.dialect, edit))
-            .collect::<Result<Vec<String>, String>>()?;
+        let statements = self.edit_statements(node, edits)?;
         let request = jvm::edit_batch_request(&statements, edits);
         let answer = self.bridge.call("batch", &self.session_id, request).await?;
         Ok(jvm::edit_batch_result(&answer, statements))

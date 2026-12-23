@@ -1,5 +1,6 @@
 import { useMemo, type ReactNode } from "react";
 import Editor from "@monaco-editor/react";
+import { confirmProtectedWrite } from "./protectedEnv";
 import { OVERFLOW_SAFE_OPTIONS } from "../../lib/monacoSetup";
 import {
   AlertTriangle,
@@ -166,6 +167,8 @@ export function GrpcPanel({ tabId }: { tabId: string }) {
 
   const invoke = async () => {
     if (!tab || !grpc) return;
+    // A gRPC method does not say whether it only reads, so a protected environment asks for all of them.
+    if (!(await confirmProtectedWrite(`gRPC · ${grpc.method}`))) return;
     // Held so Cancel can reach this call: the backend registers gRPC invocations under the same
     // cancellation registry as HTTP, so `api_cancel_http` aborts them by id.
     const callId = `grpc-${tabId}-${Date.now().toString(36)}`;

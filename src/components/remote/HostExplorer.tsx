@@ -26,8 +26,7 @@ import {
 } from "lucide-react";
 import { ContextMenu, type MenuItem } from "../common/ContextMenu";
 import { useShortcutHandlers } from "../../lib/shortcutHandlers";
-import { ResizeHandle } from "../common/ResizeHandle";
-import { CollapsedPanelBar, useCollapsiblePanel } from "../common/CollapsedPanelBar";
+import { CollapsedPanelBar, PanelSeam, useCollapsiblePanel } from "../common/CollapsedPanelBar";
 import { Tooltip } from "../common/Tooltip";
 import { buttonClass, iconButtonClass } from "../common/Button";
 import {
@@ -96,10 +95,10 @@ const WIDTH_MAX = 480;
  * they appear on hover so twelve idle hosts don't show thirty-six buttons.
  */
 export function HostExplorer({ onImport }: { onImport: () => void }) {
-  const width = useLayoutStore((s) => s.sizes.remoteSidebarWidth);
   const setSize = useLayoutStore((s) => s.setSize);
   const commitSize = useLayoutStore((s) => s.commitSize);
   const fold = useCollapsiblePanel("remoteSidebarWidth");
+  const width = fold.width;
   const t = useT();
   // Folded away, ⌘N and ⌘P unfold the hosts first — the list is where both of them happen — and
   // then do what they do there, once it has been drawn.
@@ -128,13 +127,13 @@ export function HostExplorer({ onImport }: { onImport: () => void }) {
 
   return (
     <>
-      <div data-tour="remote-hosts" style={{ width }} className={`${explorerClass} overflow-hidden`}>
+      <div data-tour="remote-hosts" {...fold.panelProps} className={`${explorerClass} overflow-hidden`}>
         <HostList onImport={onImport} />
         <HistoryList />
         <SnippetList />
       </div>
       {/* `seamless`: the explorer draws its own hairline, and a seam a pixel beside it doubled it. */}
-      <ResizeHandle
+      <PanelSeam fold={fold}
         axis="x"
         value={width}
         min={WIDTH_MIN}
@@ -142,7 +141,6 @@ export function HostExplorer({ onImport }: { onImport: () => void }) {
         seamless
         onChange={(value) => setSize("remoteSidebarWidth", value)}
         onCommit={(value) => void commitSize("remoteSidebarWidth", value)}
-        {...fold.handleProps}
       />
     </>
   );

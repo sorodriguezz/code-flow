@@ -97,6 +97,8 @@ export function liveView(view: string): MainView {
 
 /** The three directions the stories section works in. Its own sub-tab, one level under the view. */
 export type StoriesMode = "batches" | "review" | "wiki";
+/** What the list of Especificación shows: everything, or one of its three kinds. */
+export type StoriesFilter = "all" | StoriesMode;
 
 export type SettingsSectionId =
   | "appearance"
@@ -156,12 +158,39 @@ export type ApiWorkspace = "requests" | "database";
  */
 export type DatabasePart = "data" | "messaging";
 
+/** The rail's key for a view: the API tab's two halves are two apps. */
+export function viewKeyOf(view: MainView, workspace: ApiWorkspace): string {
+  return view === "api" ? `api:${workspace}` : view;
+}
+
+/** Whether a view can be seen in this window — the one being worked in, or one beside it. */
+export function viewShown(
+  ui: { activeView: MainView; apiWorkspace: ApiWorkspace; beside: string[] },
+  view: MainView,
+  workspace?: ApiWorkspace,
+): boolean {
+  if (ui.activeView === view && (workspace === undefined || ui.apiWorkspace === workspace)) return true;
+  return ui.beside.some((key) => (workspace ? key === `${view}:${workspace}` : key === view || key.startsWith(`${view}:`)));
+}
+
+/** `viewShown` as a hook. */
+export function useViewShown(view: MainView, workspace?: ApiWorkspace): boolean {
+  return useUiStore((s) => viewShown(s, view, workspace));
+}
+
 /** Which group the command palette lists. Scoped openings come from the keyboard shortcuts —
  * "switch repository" wants a list of repositories, not everything the app can do. */
 export type PaletteScope = "all" | "workspaces" | "projects";
 
 interface UiState {
   activeView: MainView;
+  /**
+   * Every app on screen when the window shows more than one at once (`panesStore`), by the key the
+   * rail knows it by — `activeView` is the one being worked in and is among them. Empty with one app
+   * on screen. Whether an app *can be seen* is asked through `viewShown`; `activeView` alone answers
+   * where the keyboard is.
+   */
+  beside: string[];
   /**
    * The repository tab last on screen — what going back to the repository from an app returns to.
    * It always went to the graph, so an hour in the editor, a minute in Notas and back left the
@@ -180,6 +209,7 @@ interface UiState {
    * have to go looking for.
    */
   storiesMode: StoriesMode;
+  storiesFilter: StoriesFilter;
   /** Settings is a modal overlaid on top of the current view, not a view itself — closing
    * it just reveals whatever was already showing underneath. */
   settingsOpen: boolean;
@@ -252,6 +282,7 @@ interface UiState {
   chatComposerFocus: number;
   setActiveView: (view: MainView) => void;
   setStoriesMode: (mode: StoriesMode) => void;
+  setStoriesFilter: (filter: StoriesFilter) => void;
   /** Opens the stories section on a given sub-tab, in one move. */
   openStories: (mode: StoriesMode) => void;
   /**
@@ -321,10 +352,12 @@ interface UiState {
 
 export const useUiStore = create<UiState>((set, get) => ({
   activeView: "graph",
+  beside: [],
   lastRepoView: "graph",
   // A conditional tab that has gone meanwhile (Pipelines, Revisor) is App's to send to the graph.
   returnToRepo: () => set({ activeView: get().lastRepoView, settingsOpen: false }),
   storiesMode: "batches",
+  storiesFilter: "all",
   settingsOpen: false,
   settingsSection: "general",
   settingsHostingProvider: "azure",
@@ -348,6 +381,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   projectInitOpen: false,
   setActiveView: (view) => set({ activeView: liveView(view), settingsOpen: false }),
   setStoriesMode: (mode) => set({ storiesMode: mode }),
+  setStoriesFilter: (filter) => set({ storiesFilter: filter }),
   // Settings closed too: it covers the whole app, and landing behind it looks like nothing
   // happened. Same reason `setActiveView` does it.
   openStories: (mode) => set({ activeView: "stories", storiesMode: mode, settingsOpen: false }),

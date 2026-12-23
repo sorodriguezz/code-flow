@@ -56,6 +56,7 @@ import { useUiStore } from "../../state/uiStore";
 import { useTerminalStore } from "../../state/terminalStore";
 import { deriveRunning, ensureServicesSync, useServicesStore } from "../../state/servicesStore";
 import { useLayoutStore } from "../../state/layoutStore";
+import { projectsFolded, toggleProjects, useProjectsFolded, useShellFitStore } from "../../state/shellFitStore";
 import { usePrStore } from "../../state/prStore";
 import { useAiPanelStore, useVisiblePrId } from "../../state/aiPanelStore";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -2707,14 +2708,18 @@ export function Sidebar() {
   useEffect(() => {
     void useExternalEditorStore.getState().load();
   }, []);
-  const collapsed = useLayoutStore((s) => s.flags.sidebarCollapsed);
+  const collapsed = useProjectsFolded();
+  // In a window with no room for it beside the work, it opens over it (`shellFitStore`).
+  const over = useShellFitStore((s) => s.foldProjects && s.projectsOver);
+  const widest = useShellFitStore((s) => s.projectsMax);
+  const lifted = useShellFitStore((s) => s.foldProjects);
   const activeWorkspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
   const projectsByWorkspace = useWorkspaceStore((s) => s.projectsByWorkspace);
   const loadWorkspaces = useWorkspaceStore((s) => s.loadWorkspaces);
   const addProject = useWorkspaceStore((s) => s.addProject);
   const reorderProject = useWorkspaceStore((s) => s.reorderProject);
   // Never under the floor, for a width saved before the floor was raised.
-  const sidebarWidth = Math.max(SIDEBAR_MIN, useLayoutStore((s) => s.sizes.sidebarWidth));
+  const sidebarWidth = Math.max(SIDEBAR_MIN, Math.min(useLayoutStore((s) => s.sizes.sidebarWidth), widest));
   /** The width when the current drag began: what the panel comes back at if that drag folds it. */
   const sidebarDragFrom = useRef(sidebarWidth);
   const setSize = useLayoutStore((s) => s.setSize);
@@ -2752,6 +2757,25 @@ export function Sidebar() {
   /** The column inside the panel that carries the same width — see the comment where it renders. */
   const asideBodyRef = useRef<HTMLDivElement>(null);
   const phase = useEdgeSlide(!collapsed, (opening) => slideSidebar(asideRef.current, sidebarWidth, opening));
+  useEffect(() => {
+    if (!over) return;
+    const close = () => useShellFitStore.getState().setProjectsOver(false);
+    const onPress = (event: PointerEvent) => {
+      const target = event.target instanceof Element ? event.target : null;
+      // Only a press on the window's own work: the panel's menus and dialogs are drawn on the page.
+      if (target?.closest("[data-shell-work]") && !target.closest("#cf-sidebar")) close();
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (document.activeElement === document.body || asideRef.current?.contains(document.activeElement)) close();
+    };
+    window.addEventListener("pointerdown", onPress, true);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointerdown", onPress, true);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [over]);
   const folded = collapsed;
   const chips = phase === "closed";
   const railWidth = folded ? SIDEBAR_COLLAPSED : sidebarWidth;
@@ -2989,7 +3013,11 @@ export function Sidebar() {
     // `relative` is kept as the containing block for anything the panel positions absolutely; the
     // fold toggle that used to ride the seam here was one such thing (it is in the status bar
     // now — `SidebarFoldButton`), the `aside` itself is not positioned.
-    <div className="relative flex shrink-0">
+    <div
+      className={`relative flex shrink-0 ${lifted ? "z-20" : ""}`}
+      // Over the work, the row keeps the room of the chips and the panel spills over what is beside.
+      style={lifted ? { width: SIDEBAR_COLLAPSED + 1 } : undefined}
+    >
       <aside
         id="cf-sidebar"
         // The fold is instant: a width tween relaid out the whole window on every frame of it, for a
@@ -3013,7 +3041,7 @@ export function Sidebar() {
         // is no sibling of either, so `index.css` reaches it through the frame with `:has()`, and a
         // shared class would have lit this button from that nav. See `index.css`.
         ref={asideRef}
-        className="cf-sidebar-zone flex shrink-0 flex-col overflow-hidden"
+        className={`cf-sidebar-zone flex shrink-0 flex-col overflow-hidden ${lifted && phase !== "closed" ? "cf-panel-over" : ""}`}
       >
         {/* Laid out at the width the panel is *heading for* rather than the width it currently is.
             The outer eases; this doesn't — so the contents are clipped by the fold instead of
@@ -3255,7 +3283,7 @@ export function Sidebar() {
           onCollapse={() => {
             setSize("sidebarWidth", sidebarDragFrom.current);
             commitSize("sidebarWidth", sidebarDragFrom.current);
-            if (!useLayoutStore.getState().flags.sidebarCollapsed) useLayoutStore.getState().toggleFlag("sidebarCollapsed");
+            if (!projectsFolded()) toggleProjects();
           }}
           seamless
         />

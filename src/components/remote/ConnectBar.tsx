@@ -174,7 +174,7 @@ export function ConnectBar() {
             className="min-w-0 flex-1 bg-transparent font-mono text-[13px] text-[var(--cf-text)] outline-none placeholder:font-sans placeholder:text-[12px] placeholder:text-[var(--cf-text-faint)]"
           />
           {(parsed || azure) && (
-            <span className="hidden shrink-0 items-center gap-1.5 text-[11px] text-[var(--cf-text-faint)] sm:flex">
+            <span className="hidden shrink-0 items-center gap-1.5 text-[11px] text-[var(--cf-text-faint)] fit-sm:flex">
               <Kbd>
                 <CornerDownLeft size={10} />
               </Kbd>

@@ -21,10 +21,11 @@ import { StageChip } from "../common/StageChip";
 import { setChromeSlot } from "./ChromeSlot";
 import { WORKSPACE_ICONS } from "./WorkspaceGlyph";
 import { useLayoutStore } from "../../state/layoutStore";
+import { useShellFitStore } from "../../state/shellFitStore";
 import { HoldProgress, useHoldReorder, type HoldReorder } from "../../lib/holdReorder";
 import { moveVisibleRepoTab, orderedRepoTabs } from "../../lib/repoTabOrder";
 
-interface Tab {
+export interface Tab {
   id: MainView;
   labelKey: TranslationKey;
   icon: LucideIcon;
@@ -58,7 +59,7 @@ const CODEMAP_TAB: Tab = { id: "codemap", labelKey: "tabbar.codemap", icon: Netw
 /** «Entorno», after the map: the repository's env files compared (user, 2026-10-23). */
 const ENV_TAB: Tab = { id: "env", labelKey: "tabbar.env", icon: SquareAsterisk, shortcut: "view.env" };
 
-const ALL_TABS = [...TABS, REVIEWER_TAB, CODEMAP_TAB, ENV_TAB, PIPELINES_TAB];
+export const ALL_TABS: Tab[] = [...TABS, REVIEWER_TAB, CODEMAP_TAB, ENV_TAB, PIPELINES_TAB];
 
 /**
  * The colour of the dot the Revisor tab wears: the selected repository's last review. Nothing while
@@ -88,8 +89,8 @@ function useUncommittedCount(): number {
   }, [status]);
 }
 
-function TabButton({ tab, active, badge, dot, reorder, index }: {
-  tab: Tab; active: boolean; badge?: number; dot?: string | null; reorder: HoldReorder; index: number;
+function TabButton({ tab, active, shown, compact, badge, dot, reorder, index }: {
+  tab: Tab; /** On screen beside the one being worked in. */ shown: boolean; /** Icon alone, for want of room. */ compact: boolean; active: boolean; badge?: number; dot?: string | null; reorder: HoldReorder; index: number;
 }) {
   const setActiveView = useUiStore((s) => s.setActiveView);
   const t = useT();
@@ -110,12 +111,13 @@ function TabButton({ tab, active, badge, dot, reorder, index }: {
         onClick={() => { if (!reorder.swallowsClick()) setActiveView(tab.id); }}
         data-tour={`tab-${tab.id}`}
         aria-current={active ? "page" : undefined}
+        aria-label={t(tab.labelKey)}
         style={reorder.drag?.key === tab.id ? {
           transform: `translateX(${reorder.drag.dx}px)`, zIndex: 2,
           background: "var(--cf-surface)", boxShadow: "0 0 0 1px var(--cf-accent), 0 4px 12px #0003",
         } : undefined}
         className={`relative flex h-7 shrink-0 touch-none select-none items-center gap-1.5 rounded-md px-2.5 text-[13px] font-medium transition-colors ${
-          active
+          active || shown
             ? "text-[var(--cf-text)]"
             : "text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)]"
         }`}
@@ -140,7 +142,7 @@ function TabButton({ tab, active, badge, dot, reorder, index }: {
         {active && <ActiveMarker layoutId="cf-tab-mark" color="var(--cf-accent-fill)" className="left-0 inset-y-1.5" />}
         <span className="relative flex items-center gap-1.5">
           <Icon size={14} />
-          {t(tab.labelKey)}
+          {(!compact || active) && t(tab.labelKey)}
           {tab.stage && (
             <StageChip stage={tab.stage} size="sm" title={tab.stageHintKey ? t(tab.stageHintKey) : undefined} />
           )}
@@ -159,10 +161,15 @@ function TabButton({ tab, active, badge, dot, reorder, index }: {
   );
 }
 
+/** Under this window width the tabs are their icons, and only the open one keeps its name. */
+const TABS_COMPACT_UNDER = 1180;
+
 function RepositoryTabs({ activeView, reviewerEnabled, pipelinesEnabled, uncommitted, reviewerDot }: {
   activeView: MainView; reviewerEnabled: boolean; pipelinesEnabled: boolean; uncommitted: number; reviewerDot: string | null;
 }) {
   const order = useLayoutStore((s) => s.repoTabOrder);
+  const beside = useUiStore((s) => s.beside);
+  const compact = useShellFitStore((s) => s.width > 0 && s.width < TABS_COMPACT_UNDER);
   const setOrder = useLayoutStore((s) => s.setRepoTabOrder);
   const all = orderedRepoTabs(ALL_TABS, order);
   const tabs = all.filter((tab) => (tab.id !== "reviewer" || reviewerEnabled) && (tab.id !== "pipelines" || pipelinesEnabled));
@@ -176,7 +183,7 @@ function RepositoryTabs({ activeView, reviewerEnabled, pipelinesEnabled, uncommi
       )}
       {tabs.map((tab, index) => (
         <TabButton key={tab.id} tab={tab} index={index} reorder={reorder}
-          active={tab.id === activeView} badge={tab.id === "changes" ? uncommitted : undefined}
+          active={tab.id === activeView} shown={beside.includes(tab.id)} compact={compact} badge={tab.id === "changes" ? uncommitted : undefined}
           dot={tab.id === "reviewer" ? reviewerDot : undefined} />
       ))}
     </div>
@@ -210,6 +217,8 @@ export function ChromeScope() {
     if (useReviewerStore.getState().suggestions[project.id]) return;
     void useReviewerStore.getState().loadProject(project).catch(() => {});
   }, [reviewerEnabled, project]);
+  const tight = useShellFitStore((s) => s.width > 0 && s.width < 900);
+  const several = useUiStore((s) => s.beside.length > 0);
   const t = useT();
 
   if (REPO_VIEWS.includes(activeView)) {
@@ -233,7 +242,7 @@ export function ChromeScope() {
             ) : (
               <FolderGit2 size={15} className="shrink-0 text-[var(--cf-text-muted)]" />
             )}
-            <span className="max-w-[220px] truncate">{project?.name ?? t("tabbar.scopeRepository")}</span>
+            <span className={`truncate ${tight ? "max-w-[110px]" : "max-w-[220px]"}`}>{project?.name ?? t("tabbar.scopeRepository")}</span>
           </span>
         </Tooltip>
         <ChevronRight size={14} className="shrink-0 text-[var(--cf-text-faint)]" />
@@ -290,7 +299,8 @@ export function ChromeScope() {
           )}
         </span>
       )}
-      <span ref={setChromeSlot} className="ml-2 flex min-w-0 items-center gap-2" />
+      {/* With several apps on screen each has its own strip for these. */}
+      {!several && <span ref={setChromeSlot} className="ml-2 flex min-w-0 items-center gap-2" />}
     </div>
   );
 }

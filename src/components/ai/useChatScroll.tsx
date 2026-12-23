@@ -48,7 +48,10 @@ export function useChatScroll({ conversationId, active, pulse }: { conversationI
     // `toBottom` only touches refs and state setters, none of which change between renders.
   }, [conversationId, active]);
   useLayoutEffect(() => {
-    if (atBottom.current) toBottom();
+    const el = scrollRef.current;
+    // Measured again for a transcript that got shorter (going back to a point): with nothing left
+    // below, there is nothing to jump to.
+    if (atBottom.current || (el && el.scrollHeight - el.scrollTop - el.clientHeight < STICK_PX)) toBottom();
     else {
       setShowJump(true);
       setNewBelow(true);

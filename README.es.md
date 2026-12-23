@@ -12,7 +12,7 @@ request y mira su build; prueba el endpoint, consulta la base de datos, mira den
 entra a la máquina o al contenedor donde corre, sin salir de la ventana. **Tú decides qué modelo
 hace qué.**
 
-![versión](https://img.shields.io/badge/versión-3.0.25-6C5CE7)
+![versión](https://img.shields.io/badge/versión-3.0.26-6C5CE7)
 ![plataforma](https://img.shields.io/badge/plataforma-Windows%20%7C%20macOS-2D3436)
 ![proveedores](https://img.shields.io/badge/IA-7%20motores-00B894)
 ![idiomas](https://img.shields.io/badge/idiomas-EN%20%7C%20ES-0984E3)
@@ -149,6 +149,10 @@ de datos en otra, y el repositorio que estás editando en el medio.
   agenda de respaldos — así que cuatro ventanas no significan cuatro de todo.
 - **Sin tope de cantidad**: abre las que tu máquina aguante. En macOS, el panel de CPU y memoria de
   la barra de estado lista las ventanas abiertas con lo que ocupa cada una.
+
+**Varias apps en una ventana.** «Disposición» pone hasta cuatro apps a la vez: lado a lado, una sobre
+otra, una grande con el resto al lado o abajo, o en cuadrícula. Se guardan con nombre. Depende del
+tamaño de la ventana y no del monitor: si no caben, esperan arriba y vuelven al agrandarla.
 
 ## ✨ Un vistazo
 
@@ -776,16 +780,16 @@ tu conexión al tablero y tus repositorios.
 
 ### Escribir
 
-Apúntalo a una página de wiki, a una carpeta de archivos Markdown o a texto que pegues, y recibe un
-conjunto de historias de usuario — narrativa, criterios de aceptación en **Gherkin** listos para
+Pega un texto o un enlace, suelta un archivo, o elige páginas de wiki o archivos del repositorio, y
+recibe un conjunto de historias de usuario — narrativa, criterios de aceptación en **Gherkin** listos para
 Cucumber, una estimación, etiquetas y las preguntas que la documentación dejó sin responder.
 
 - **Cada historia se puntúa localmente, sin ningún modelo de por medio.** La narrativa tiene sus tres
   partes, ningún escenario tiene dos «Cuando», cada criterio es testeable, la estimación está en la
   escala de Fibonacci. Es una comprobación en la que merece la pena confiar precisamente porque es la
   misma siempre — no una opinión que cambia en la siguiente ejecución.
-- **Verifica contra tu código.** Cada criterio recibe un veredicto — cumplido, no cumplido, parcial,
-  desconocido — respaldado por el archivo y la línea que lo demuestran. Así descubres qué está ya
+- **Verifica contra tu código.** Cada criterio recibe un veredicto — ya existe, a medias, falta, sin
+  determinar — respaldado por el archivo y la línea que lo demuestran. Así descubres qué está ya
   construido antes de planificarlo por segunda vez.
 - **Exporta un archivo `.feature`** al repositorio, para que QA ejecute los criterios en vez de
   leerlos.
@@ -794,24 +798,22 @@ Cucumber, una estimación, etiquetas y las preguntas que la documentación dejó
   etiquetas; en Jira sus labels y estimación; en monday, las columnas que tu tablero tenga de verdad,
   y el panel te dice cuáles emparejó antes de publicar.
 - Todo es editable antes de eso: corrige un título, reescribe un escenario, descarta una historia. Los
-  cambios se guardan al salir del campo. Y publicar no congela una historia: una que ya está en el
+  cambios se guardan solos, y generar de nuevo conserva las que elijas. Y publicar no congela una historia: una que ya está en el
   tablero se actualiza ahí desde su borrador, después de un antes y después de lo que va a cambiar.
 
 ### Revisar
 
 Para una historia, bug o ítem que **ya existe** en el tablero. Pega su enlace — un work item de Azure,
-un `PROJ-123` de Jira, un ítem de monday —, elige los repositorios que toca y descubre qué falta, en
-tres pasadas que lanzas tú:
+un `PROJ-123` de Jira, un ítem de monday — o búscalo, elige los repositorios que toca y pide
+propuestas:
 
-1. **Analizar** — qué le falta a la historia, juzgada por INVEST y testabilidad. Para un bug la vara es
-   otra: reproducible, esperado, actual, alcance.
-2. **Criterios** — los escenarios Gherkin que nadie escribió, basados en la historia *tal como está
-   ahora mismo*, incluidas tus ediciones del paso anterior.
+1. **Descripción** — reescrita con lo que le falta, o los pasos para reproducir si es un bug.
+2. **Criterios** — los escenarios que nadie escribió, o una versión mejor de los que ya tiene.
 3. **Tareas** — el desglose en trabajo de desarrollo y QA, consciente de las tareas que ya tiene para
    no proponerlas dos veces.
 
-Nada llega al tablero por su cuenta. Lo que quieras enviar pasa a una columna de publicación y lo
-confirmas campo por campo, viendo exactamente qué va a cambiar antes de que cambie.
+A la izquierda está lo que tiene el tablero y a la derecha la propuesta. Aceptas, editas o descartas
+cada una. Nada llega al tablero por su cuenta: antes de publicar ves exactamente qué va a cambiar.
 
 ### Construir
 
@@ -843,7 +845,7 @@ Cada historia lleva sus **casos de prueba** bajo los criterios, y de ahí sale l
 
 ### Wiki
 
-La dirección contraria: lee el código y escribe la documentación técnica que las otras tres pestañas
+La dirección contraria: lee el código y escribe la documentación técnica que las otras tres partes
 dan por hecho que alguien escribió.
 
 - **Por repositorio** — cómo se construye, se configura, se ejecuta en local y se despliega, incluidas
@@ -903,8 +905,9 @@ cambió.
 - **Scripts previos y tests** en JavaScript, para que un login alimente la llamada siguiente. Un
   script que llega en una importación o en una colección compartida espera tu aprobación antes de
   correr por primera vez.
-- **Trae lo que ya tienes**: importa desde Postman, OpenAPI/Swagger, Insomnia (v4 y v5), Bruno, HAR o
-  un comando cURL pelado. Exporta de vuelta a Postman, OpenAPI o al formato propio de CodeFlow.
+- **Trae lo que ya tienes**: importa desde Postman, Bruno, Insomnia (v4 y v5), Datadog (pruebas de API),
+  OpenAPI/Swagger, HAR, archivos .http o un comando cURL pelado. Exporta de vuelta a Postman, Bruno, Datadog,
+  OpenAPI o al formato propio de CodeFlow.
 - **Ejecuta una colección entera** y lee el resultado como un informe.
 - **Compara dos versiones de un contrato.** «Comparar contrato…» lee OpenAPI o Swagger 2, GraphQL y
   Protobuf, y clasifica cada cambio en «Rompe», «A saber» o «No rompe», según quién envía y quién
@@ -943,10 +946,13 @@ La consulta que necesitas comprobar está a una pestaña de la migración que ac
 - **Recorre el árbol** — esquemas, tablas, vistas, rutinas, secuencias, columnas, índices y claves.
 - **Consola SQL** con historial, `EXPLAIN`, un formateador (⇧⌥F) y resultados exportables — la página
   en pantalla o todas las filas. Cada consola es una sesión propia, y te avisa cuando está dentro de
-  una transacción.
+  una transacción. Los resultados van debajo o al lado del editor, y se pueden fijar para comparar.
+- **Busca en todo lo conectado**: tablas, vistas, columnas y rutinas, sin abrir el árbol.
+- **Producción pregunta antes de escribir**: cuántas filas cambian y si falta el WHERE. En los motores
+  que lo permiten, puedes ejecutar y confirmar después.
 - **Importa un CSV** a una tabla, todo en una transacción — o conserva lo que entra y lista lo que no.
 - **Edita filas en una grilla**: los cambios se preparan en local y ves las sentencias exactas antes de
-  que se ejecute nada.
+  que se ejecute nada. Se filtra desde la columna o la celda, sin escribir SQL.
 - **Lee el DDL** de cualquier objeto, y el **diagrama del esquema** con sus claves foráneas.
 - **Conexiones de solo lectura** para las que no debes tocar por accidente — rechazadas antes de enviar
   nada en todos los motores SQL, y además impuestas por el servidor en PostgreSQL — y un **túnel SSH**

@@ -19,6 +19,7 @@ import { BAR, Btn, Chip, Empty, Seg, field } from "../kit/ui";
 import { ago } from "../kit/time";
 import { money, useCrewStore, useL } from "../state";
 import { RUN_STATUS, isWorking } from "./look";
+import { useAreaAtLeast } from "../../common/FitArea";
 import { WorkGraph } from "./WorkGraph";
 import { TeamFlow } from "./TeamFlow";
 import { Lanes } from "./Lanes";
@@ -27,17 +28,6 @@ import { Insights } from "./Insights";
 import { GateCard, ItemPanel } from "./RunParts";
 import { GuestRunPage, RunShareControls, SharedWithYou } from "./SharedRun";
 import { useSharedRunStore } from "../../../state/sharedRunStore";
-
-function useWide(query = "(min-width: 1180px)") {
-  const [wide, setWide] = useState(() => (typeof window === "undefined" ? true : window.matchMedia(query).matches));
-  useEffect(() => {
-    const mq = window.matchMedia(query);
-    const on = () => setWide(mq.matches);
-    mq.addEventListener("change", on);
-    return () => mq.removeEventListener("change", on);
-  }, [query]);
-  return wide;
-}
 
 function waitingQuestions(state: TeamRunState | undefined): number {
   return state?.messages.filter((m) => m.kind === "question" && m.to_id === "user" && !m.answered_at).length ?? 0;
@@ -254,7 +244,7 @@ function RunPage({ state }: { state: TeamRunState }) {
   const l = useL();
   const crew = useCrewStore();
   const tab = useCrewStore((s) => s.liveTab);
-  const wide = useWide();
+  const wide = useAreaAtLeast(1180);
   const [selected, setSelected] = useState<string | null>(null);
   const [rail, setRail] = useState<"canal" | "panel">("canal");
   const item = state.items.find((i) => i.id === selected) ?? null;

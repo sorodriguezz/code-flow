@@ -84,6 +84,10 @@ export const dictationMicSettings = () => invoke<void>("dictation_mic_settings")
 export const dictationRecordStart = (session: string, device: string) =>
   invoke<void>("dictation_record_start", { session, device });
 
+/** Goes on recording `session` with another microphone, keeping what was heard so far. */
+export const dictationRecordSwitch = (session: string, device: string) =>
+  invoke<void>("dictation_record_switch", { session, device });
+
 /** Stops `session`'s recording and transcribes it. `language`: a code, or `"auto"`. */
 export const dictationRecordFinish = (session: string, modelId: string, language: string) =>
   invoke<string>("dictation_record_finish", { session, modelId, language });

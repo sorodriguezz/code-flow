@@ -10,6 +10,7 @@ import type { SandboxPage } from "../../lib/tauri/sandboxCommands";
 import { sandboxPage as fetchPage } from "../../lib/tauri/sandboxCommands";
 import type { DbmlSchema, DbmlTable } from "../../lib/dbml/types";
 import { buttonClass } from "../common/Button";
+import { Select } from "../common/Select";
 import { isModClick } from "../../lib/keys";
 
 /**
@@ -693,7 +694,7 @@ function Badge({ tone, children }: { tone: "warning" | "accent" | "violet"; chil
 }
 
 /**
- * One editable cell: an enum becomes a `<select>`, a foreign key becomes a picker over real parent
+ * One editable cell: an enum becomes a list, a foreign key becomes a picker over real parent
  * rows, and everything else is a text box.
  *
  * The foreign-key case is the one that answers a question the diagram cannot: *is this reference
@@ -770,26 +771,34 @@ function CellInput({
   };
 
   if (column.enumValues) {
+    // The trigger is a button, so it has no text of its own for `keys` to read: it is handed the
+    // cell's value instead. Space and the arrows are left to the list, which opens on them.
+    const enumKeys = (event: React.KeyboardEvent<HTMLButtonElement>) => {
+      if ((event.key === "Enter" && !isModClick(event)) || (event.key === "Tab" && !event.shiftKey)) {
+        const tab = event.key === "Tab";
+        if (!tab || !inline) event.preventDefault();
+        onCommit(value);
+        if (tab) onTabOut?.();
+        else onSubmit?.();
+        return;
+      }
+      keys(event);
+    };
     return (
-      <select
-        ref={register as React.Ref<HTMLSelectElement>}
-        value={value ?? ""}
+      <Select
+        bare
+        triggerRef={register}
         autoFocus={!inline}
-        onChange={(event) => {
-          const next = event.target.value || null;
+        value={value ?? ""}
+        onChange={(entry) => {
+          const next = entry || null;
           onChange?.(next);
           onCommit(next);
         }}
-        onKeyDown={keys}
-        className="w-full bg-transparent font-mono text-[12px] text-[var(--cf-text)] outline-none"
-      >
-        <option value="">—</option>
-        {column.enumValues.map((entry) => (
-          <option key={entry} value={entry}>
-            {entry}
-          </option>
-        ))}
-      </select>
+        onClosedKeyDown={enumKeys}
+        className="font-mono text-[12px]"
+        options={[{ value: "", label: "—" }, ...column.enumValues.map((entry) => ({ value: entry, label: entry }))]}
+      />
     );
   }
 

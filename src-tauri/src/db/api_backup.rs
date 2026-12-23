@@ -208,12 +208,13 @@ const REQUEST_UPSERT: &str = "\
 
 const ENVIRONMENT_UPSERT: &str = "\
     INSERT INTO api_environments
-        (id, workspace_id, name, variables, is_global, sort_order, created_at, updated_at)
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+        (id, workspace_id, name, variables, is_global, sort_order, created_at, updated_at, protected)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, COALESCE(?9, 0))
     ON CONFLICT(id) DO UPDATE SET
         workspace_id = excluded.workspace_id,
         name         = excluded.name,
         variables    = excluded.variables,
+        protected    = COALESCE(?9, api_environments.protected),
         sort_order   = excluded.sort_order,
         updated_at   = excluded.updated_at
     WHERE excluded.updated_at > api_environments.updated_at";
@@ -332,7 +333,8 @@ pub fn import_all(
                     e.is_global,
                     e.sort_order,
                     e.created_at,
-                    e.updated_at
+                    e.updated_at,
+                    e.protected
                 ],
             )? as i64;
         }
@@ -378,6 +380,26 @@ mod tests {
 
     fn scalar(conn: &Connection, sql: &str) -> i64 {
         conn.query_row(sql, [], |row| row.get(0)).unwrap()
+    }
+
+    #[test]
+    fn protection_survives_a_writer_that_does_not_know_about_it() {
+        let conn = seeded();
+        let list = || api_queries::list_environments(&conn, "w1").unwrap();
+        let mut dev = list().into_iter().find(|e| e.id == "e1").unwrap();
+        assert_eq!(dev.protected, Some(false));
+
+        dev.protected = Some(true);
+        api_queries::update_environment(&conn, &dev).unwrap();
+        // What an older backup or a chat's model sends: the same row, without the field.
+        dev.protected = None;
+        dev.name = "Prod".into();
+        api_queries::update_environment(&conn, &dev).unwrap();
+        let after = list().into_iter().find(|e| e.id == "e1").unwrap();
+        assert_eq!((after.name.as_str(), after.protected), ("Prod", Some(true)));
+
+        // A copy of a protected environment starts protected.
+        assert_eq!(api_queries::duplicate_environment(&conn, "e1").unwrap().protected, Some(true));
     }
 
     #[test]

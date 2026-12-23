@@ -11,6 +11,7 @@ import {
   GitPullRequest,
   MessageCircleMore,
   Play,
+  Scale,
   Plug,
   ScrollText,
   Target,
@@ -76,9 +77,9 @@ export type ChatAppCommand =
  * itself — they gather something from the repository or the app and attach it to the next question
  * (`useChatPrefixes`), or set how the conversation goes (`/goal`, `/btw`, `/repo`).
  */
-export type ComposerCommand = "goal" | "btw" | "diff" | "status" | "problems" | "term" | "run" | "test" | "pr" | "ci" | "logs" | "repo" | "mcp";
+export type ComposerCommand = "alternatives" | "goal" | "btw" | "diff" | "status" | "problems" | "term" | "run" | "test" | "pr" | "ci" | "logs" | "repo" | "mcp";
 
-export const COMPOSER_COMMANDS: readonly ComposerCommand[] = ["goal", "btw", "diff", "status", "problems", "term", "run", "test", "pr", "ci", "logs", "repo", "mcp"];
+export const COMPOSER_COMMANDS: readonly ComposerCommand[] = ["alternatives", "goal", "btw", "diff", "status", "problems", "term", "run", "test", "pr", "ci", "logs", "repo", "mcp"];
 
 export function isComposerCommand(id: ChatAppCommand): id is ComposerCommand {
   return (COMPOSER_COMMANDS as readonly string[]).includes(id);
@@ -86,7 +87,7 @@ export function isComposerCommand(id: ChatAppCommand): id is ComposerCommand {
 
 /** Composer commands that want words after them: picked from the menu, they are written in the box
  *  for the user to finish rather than run. */
-export const COMMANDS_WITH_ARGS: readonly ChatAppCommand[] = ["goal", "btw", "run", "logs", "repo", "mcp"];
+export const COMMANDS_WITH_ARGS: readonly ChatAppCommand[] = ["alternatives", "goal", "btw", "run", "logs", "repo", "mcp"];
 
 /**
  * Which composer the menu belongs to — they offer different app commands.
@@ -131,6 +132,7 @@ const APP_COMMANDS: AppCommand[] = [
   { id: "caveman", name: "/caveman", icon: SpellCheck, descriptionKey: "chat.cmdCaveman", takesArgs: true },
   { id: "clear", name: "/clear", icon: Eraser, descriptionKey: "chat.cmdClear" },
   { id: "move", name: "/move", icon: MessageSquareShare, descriptionKey: "chat.cmdMove" },
+  { id: "alternatives", name: "/alternatives", icon: Scale, descriptionKey: "chat.cmdAlternatives", takesArgs: true, fresh: true },
   { id: "goal", name: "/goal", icon: Target, descriptionKey: "chat.cmdGoal", takesArgs: true, fresh: true },
   { id: "btw", name: "/btw", icon: MessageCircleMore, descriptionKey: "chat.cmdBtw", takesArgs: true, fresh: true },
   { id: "diff", name: "/diff", icon: FileDiff, descriptionKey: "chat.cmdDiff", takesArgs: true, fresh: true },
@@ -158,11 +160,11 @@ const SURFACE_COMMANDS: Record<CommandSurface, ChatAppCommand[]> = {
   quick: [],
   // `/compact` is the app's here too, and routed by engine (`PanelChat`): Claude's own inside its
   // session, the app's for the rest — one command, never a terminal or a literal "/compact".
-  panel: ["new", "clear", "compact", "export", "move", "goal", "btw", "diff", "status", "problems", "term", "run", "test", "pr", "ci", "logs", "mcp"],
+  panel: ["new", "clear", "compact", "export", "move", "alternatives", "goal", "btw", "diff", "status", "problems", "term", "run", "test", "pr", "ci", "logs", "mcp"],
   // The workspace chat of the assistant: a new one, out as a file, `/clear`, and the app's own
   // compaction, branch and continuation — the same backend the free chat's use. `/move` acts on the
   // free chat's sidebar, which this one is not in.
-  workspace: ["new", "export", "clear", "compact", "branch", "continue", "caveman", "goal", "btw", "diff", "status", "problems", "term", "run", "test", "pr", "ci", "logs", "repo", "mcp"],
+  workspace: ["new", "export", "clear", "compact", "branch", "continue", "caveman", "alternatives", "goal", "btw", "diff", "status", "problems", "term", "run", "test", "pr", "ci", "logs", "repo", "mcp"],
 };
 
 function appCommandsOf(surface: CommandSurface): AppCommand[] {

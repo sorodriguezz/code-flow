@@ -5,7 +5,6 @@ import { ThinkingOrb } from "../common/ThinkingOrb";
 import { buttonClass } from "../common/Button";
 import { ChatModelPicker } from "../ai/ChatModelPicker";
 import { FloatingAiWindow } from "../ai/FloatingAiWindow";
-import { confirmAction } from "../../state/confirmStore";
 import { NO_DOC_PARAMS, useDocsStore } from "../../state/docsStore";
 import { useActiveProjects } from "../../state/workspaceStore";
 import { useT } from "../../state/languageStore";
@@ -18,8 +17,8 @@ const TASK = "wiki";
 /**
  * Generates the open document — everything the run reads, in the window it is started from.
  *
- * The same floating window as a note's "write with AI" (`FloatingAiWindow`), opened from the AI
- * button beside "link" in the editor's toolbar. It used to be a bar over the editor: the repositories,
+ * The same floating window as a note's "write with AI" (`FloatingAiWindow`), opened from
+ * «Escribir con IA» in the document's header. It used to be a bar over the editor: the repositories,
  * the project-context switch and a one-line instruction, then a model tag and a play button at the far
  * end. The instruction is the part that makes a generated document good — what to cover, who reads
  * it, what to leave out — and one line was too little room to write it in; the rest only matters in
@@ -29,7 +28,7 @@ const TASK = "wiki";
  * `generate` reads: closing the window keeps what was typed, and another document keeps its own.
  *
  * The run does not live here either. It is the document's (`runByDoc`), so this window can be closed
- * while it works — the toolbar's button shows the orb, and opening it again offers Stop.
+ * while it works — the header's button shows the orb, and opening it again offers Stop.
  */
 export function DocAiPanel({
   page,
@@ -69,22 +68,14 @@ export function DocAiPanel({
 
   const submit = () => {
     if (running || !canGenerate) return;
-    // Regenerating replaces the body outright, and nothing keeps the previous version — so a
-    // document that already says something asks first. An empty one does not.
-    if (!replacing) {
-      start();
-      return;
-    }
-    void confirmAction(t("docs.regenerateConfirm")).then((ok) => {
-      if (ok) start();
-    });
+    start();
   };
 
   const stop = () => void docs().stop(page.id);
 
   return (
     <FloatingAiWindow
-      title={replacing ? t("docs.aiTitleRegenerate") : t("docs.aiTitleGenerate")}
+      title={t("wiki.write")}
       onClose={onClose}
       footer={
         running ? (
@@ -121,7 +112,7 @@ export function DocAiPanel({
               className={buttonClass({ variant: "primary", size: "sm" })}
             >
               <AiGlyph size={11} onFill />
-              {replacing ? t("docs.regenerate") : t("docs.generate")}
+              {t("wiki.writeAction")}
             </button>
           </>
         )
@@ -202,6 +193,7 @@ export function DocAiPanel({
           is what Settings says, and the other way round. A generation keeps no session, so any
           provider can take the next one. */}
       <ChatModelPicker task={TASK} liveModel={null} chatActive={false} />
+      {replacing && <p className="text-[11px] leading-snug text-[var(--cf-text-muted)]">{t("wiki.replaces")}</p>}
     </FloatingAiWindow>
   );
 }

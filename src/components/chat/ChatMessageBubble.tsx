@@ -1,7 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { SteerTicks } from "./SteerTicks";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { Check, ChevronDown, Copy, FoldVertical, CornerDownRight, FileText, GitBranch, ImageIcon, Pencil, Puzzle, RefreshCw, Square, Volume2, type LucideIcon } from "lucide-react";
+import { Check, ChevronDown, Copy, FoldVertical, CornerDownRight, FileText, GitBranch, History, ImageIcon, Pencil, Puzzle, RefreshCw, Square, Volume2, type LucideIcon } from "lucide-react";
 import { speakNow } from "../../lib/speech/speakAnswer";
 import { useSpeechStore } from "../../state/speechStore";
 import { speakable } from "../../lib/speech/speakable";
@@ -33,6 +33,11 @@ import { CostChip, formatResponseTime, parseStamp, useCopy, useLocale } from "./
 import { ProviderGlyph } from "../ai/ProviderGlyph";
 import { fenceLabelOf, highlightCodeBlocks, languageOf } from "../../lib/codeHighlight";
 import { splitQuestions } from "../../lib/chatQuestions";
+import { splitPlan } from "../../lib/chatPlan";
+import { splitAlternatives } from "../../lib/chatAlternatives";
+import { hideOpenBlock, readableBlocks } from "../../lib/chatBlocks";
+import { PlanCard } from "./iterate/PlanCard";
+import { AlternativesCard } from "./iterate/AlternativesCard";
 import { splitArtifacts } from "../../lib/chatArtifacts";
 import { ArtifactCards } from "./ArtifactCards";
 import { QuestionCard } from "./QuestionCard";
@@ -118,6 +123,8 @@ export interface ChatBubbleMessage {
 export interface ChatBubbleActions {
   onRegenerate?: () => void;
   onEdit?: () => void;
+  /** «Volver a este punto», on a question: the conversation, the code or both, as before it. */
+  onRewind?: () => void;
   onBranch?: () => void;
   /** How many turns a regenerate/branch/edit from here would replay. */
   replayTurns?: number;
@@ -263,6 +270,7 @@ const Turn = memo(function Turn({
   turnChanges,
   turnProjectId,
   answeredLater = 0,
+  question,
 }: ChatMessageBubbleProps) {
   const t = useT();
   const [copied, copy] = useCopy();
@@ -316,11 +324,16 @@ const Turn = memo(function Turn({
     () => (message.role === "assistant" && !message.isError && !streaming ? splitArtifacts(copyText) : null),
     [message.role, message.isError, streaming, copyText],
   );
+  // Then the plan and the alternatives, which a card draws too (`iterate/`).
+  const planned = useMemo(() => (lifted ? splitPlan(lifted.text) : null), [lifted]);
+  const compared = useMemo(() => (planned ? splitAlternatives(planned.text) : null), [planned]);
   const asked = useMemo(
-    () => (lifted ? splitQuestions(lifted.text) : null),
-    [lifted],
+    () => (compared ? splitQuestions(compared.text) : null),
+    [compared],
   );
-  const body = streaming ? streamText : (asked?.text ?? copyText);
+  /** The answer in words, for the clipboard and the voice: no block's JSON. */
+  const wordsOf = () => (message.role === "assistant" ? readableBlocks(copyText) : copyText);
+  const body = streaming ? hideOpenBlock(streamText) : (asked?.text ?? copyText);
   // What `/context` printed, drawn as bars under it. Only an answer that says so — a table of tokens
   // in an ordinary answer is that answer's, not the CLI's.
   const contextBreakdown = useMemo(
@@ -507,6 +520,7 @@ const Turn = memo(function Turn({
    */
   const assistantTurn = (content: ReactNode) => (
     <div
+      data-at={message.createdAt}
       className={`group grid grid-cols-[auto_minmax(0,1fr)] ${reading ? "gap-x-3" : "gap-x-2.5"} ${
         message.isError ? "-ml-2 border-l-2 border-[var(--cf-danger)] pl-2" : ""
       }`}
@@ -601,7 +615,7 @@ const Turn = memo(function Turn({
         speakingHere ? "opacity-100" : "opacity-0 focus-within:opacity-100 group-hover:opacity-100 hover:opacity-100"
       } ${reading ? "" : "-my-1"}`}
     >
-      <BubbleAction icon={copied ? Check : Copy} label={t("chat.copyMessage")} onClick={() => copy(isUser && steers.length > 0 ? [copyText, ...steers.map((steer) => splitAttachmentNote(steer).text)].join("\n\n") : copyText)} done={copied} dense={!reading} />
+      <BubbleAction icon={copied ? Check : Copy} label={t("chat.copyMessage")} onClick={() => copy(isUser && steers.length > 0 ? [copyText, ...steers.map((steer) => splitAttachmentNote(steer).text)].join("\n\n") : wordsOf())} done={copied} dense={!reading} />
       {!isUser &&
         (speakingHere ? (
           <BubbleAction
@@ -637,6 +651,7 @@ const Turn = memo(function Turn({
           costTitle={t("chat.replayCost", { n: actions.replayTurns ?? 0 })}
         />
       )}
+      {actions?.onRewind && <BubbleAction icon={History} label={t("iterate.rewind.title")} onClick={actions.onRewind} dense={!reading} />}
       {actions?.onBranch && (
         <BubbleAction
           icon={GitBranch}
@@ -653,7 +668,7 @@ const Turn = memo(function Turn({
     return (
       // `data-turn`: the transcripts leave more room above a question than between it and its
       // answer, so each exchange reads as one (user ask, 2026-11-23).
-      <div data-turn="question" className="group space-y-1">
+      <div data-turn="question" data-at={message.createdAt} className="group space-y-1">
         <div
           // Selectable as a bubble: a user's own turn renders as a bare string, and would otherwise
           // be the one kind of message you couldn't quote back. `wrap-anywhere`: a pasted log or
@@ -734,6 +749,10 @@ const Turn = memo(function Turn({
       </div>
       {contextBreakdown && <ContextBars breakdown={contextBreakdown} />}
       {lifted && lifted.artifacts.length > 0 && <ArtifactCards artifacts={lifted.artifacts} projectId={codeTarget?.projectId ?? null} />}
+      {compared?.alternatives && (
+        <AlternativesCard alternatives={compared.alternatives} open={!!actions?.onAnswer} answeredWith={actions?.answeredWith} asked={question ?? ""} />
+      )}
+      {planned?.plan && <PlanCard plan={planned.plan} />}
       {asked && asked.questions.length > 0 && <QuestionCard questions={asked.questions} onAnswer={actions?.onAnswer} answeredWith={actions?.answeredWith} />}
       {/* What the turn read and consulted is behind «N fuentes» in the stamp line (`TurnSources`);
           under the answer stay the files it wrote and the files it changed — what you act on. */}

@@ -11,10 +11,100 @@ Cómo usarlo:
   o agrega una sección nueva si no existe:
   `## 2.9.5` (también vale `## [2.9.5]` o `## v2.9.5`, con ` — fecha` opcional detrás).
 - Dentro, usa las secciones que apliquen y omite las vacías:
-  ### ✨ Nuevo · ### 🚀 Mejorado · ### 🐛 Corregido · ### ⚠️ Importante
+  ### ✨ Nuevo · 
+- **Los agentes tienen rostro en las llamadas.** Cada uno tiene el suyo, con su color. Se mueve con su voz, mira a quien habla, asiente mientras escucha y desvía la mirada mientras piensa o revisa el código. Se puede desactivar en Ajustes › Voz y sonido › Llamadas.
+- **Puedes elegir el rostro de cada agente.** En la ficha del agente («Rostro en las llamadas») o desde su recuadro en la llamada, con «Cambiar rostro…». Hay siete personajes, y en «Personalizar» se combinan cabeza y cuerpo. Se guarda en el agente y, si está en una llamada, cambia al momento. Si no eliges ninguno queda en «Automático»: la app le da uno que nadie más tenga en la llamada. El rostro también viaja al exportar un agente o un equipo.
+
+### 🚀 Mejorado · ### 🐛 Corregido · ### ⚠️ Importante
 - Si falta la sección de la versión, el release se publica igual con los mensajes de commit
   y el workflow deja un aviso.
 -->
+
+## 3.0.26
+
+### ✨ Nuevo
+
+- **Corrige varios hallazgos de un pull request a la vez.** Márcalos en la lista, de a uno, por grupo o todos, y «Resolver con IA» los corrige juntos en una sola ejecución. Puedes agregar instrucciones, elegir el modelo y verificar el resultado con tu comando. Si el repositorio está en otra rama, CodeFlow pregunta antes de cambiar a la del pull request.
+- **Sabes si una revisión está al día con el pull request.** La revisión dice si leyó el último commit o si hay cambios sin revisar, por ejemplo porque alguien subió algo después. Desde ahí ves los commits nuevos, de quién son y qué archivos tocan, y los revisas con un clic. La comprobación no gasta IA. Antes de aprobar, CodeFlow avisa si quedan cambios sin revisar.
+- **Eliges el micrófono en cualquier campo donde dictas.** El menú está junto al micrófono y también en la barra de grabación: puedes cambiarlo a mitad del dictado sin perder lo que ya dijiste. Codi y la grabación para clonar una voz también lo tienen. Si no se oye nada, el dictado te avisa mientras grabas.
+- **El plan de la IA se revisa paso por paso.** En el chat del repositorio y en el del espacio de trabajo, el modo Plan muestra una tarjeta donde puedes comentar, editar, mover, agregar o quitar pasos. «Pedir ajustes» envía tus comentarios juntos. También marcas dónde quieres que se detenga: la IA hace ese tramo, tú revisas y decides si sigue. Cada tramo es un turno, y la tarjeta dice cuántos serán.
+- **Comenta los cambios de la IA línea por línea.** En la tarjeta de cambios eliges una línea o un rango y escribes lo que falta. Los comentarios quedan guardados hasta que los envías juntos en un solo mensaje, con el archivo y el código citado.
+- **Vuelve a un punto anterior del chat.** Cada pregunta tuya tiene «Volver a este punto», y eliges si vuelve la conversación, el código o ambos. Antes ves qué archivos cambian y puedes guardar la conversación completa como copia. Si el punto de restauración ya no existe, el chat te lo dice y no toca tus archivos. No deshace commits, bases de datos ni comandos ya ejecutados.
+- **Compara alternativas antes de decidir.** Escribe `/alternatives` y la IA responde con opciones lado a lado: ventajas, desventajas, esfuerzo, riesgo y cuál recomienda. Eliges una con un clic, o pruebas dos a la vez en copias separadas del repositorio, cada una con el agente que quieras. Probar dos gasta lo de ambas ejecuciones.
+- **El chat recuerda lo que decidiste.** Tus respuestas y las alternativas elegidas quedan en una lista en la cabecera, y también puedes anotar un texto seleccionado. Ahí las corriges, las quitas o las guardas como memoria o nota.
+- **Tú decides qué gasta más, desde el mismo chat.** Bajo la caja, junto a «Subagentes», el botón «Iterar» tiene interruptores para el plan por pasos, proponer alternativas siempre (viene apagado) y recordarle las decisiones a la IA. Todo funciona con cualquier proveedor.
+- **El cliente de API importa y exporta más formatos.** Se suma Datadog, para traer sus pruebas de API o convertir una colección en pruebas nuevas, y ahora también se exporta a Bruno. Todo lo anterior sigue: Postman, Insomnia, OpenAPI y Swagger, HAR, archivos .http y cURL. Antes de exportar ves qué no admite el formato elegido.
+- **Protege un entorno para no escribir en él por error.** En un entorno protegido, el cliente de API pregunta antes de enviar algo que modifique datos; leer no pregunta. También vale para ejecutar colecciones y para las pruebas de carga.
+- **Si a una petición le falta el valor de una variable, te lo dice antes de enviarla.** Ahí mismo escribes el valor o usas el de otro entorno, y se envía. También puedes enviarla igual.
+- **La respuesta de una petición puede ir al lado.** Un botón la pone junto a la petición en vez de debajo, y se recuerda. Si no hay ancho suficiente, vuelve abajo sola.
+- **Una colección se puede ejecutar en segundo plano.** Cierras la ventana y sigue; al terminar te avisa. Además puedes repetir solo las peticiones que fallaron y abrir cualquiera desde los resultados.
+- **Trabaja con varias apps a la vez en la ventana principal.** El botón «Disposición», arriba a la derecha, muestra hasta cuatro: lado a lado, una sobre otra, una grande con el resto al lado o abajo, o en cuadrícula. También puedes seguir con una sola. Cambias cada app desde su título, arrastras los bordes, y guardas tus disposiciones con nombre o usas las que vienen listas. Si achicas la ventana, las apps que no caben esperan arriba, con su nombre, y vuelven al agrandarla.
+- **Dos conversaciones del asistente a la vista.** Si el panel tiene ancho, una pestaña se puede poner al lado de otra.
+- **La terminal puede ir al lado.** En «Disposición» eliges si se abre abajo o como columna. Sin ancho suficiente, vuelve abajo.
+- **Ves lo que se va a escribir en la base de datos antes de aplicarlo.** «Aplicar» muestra cada valor antes y después, o el SQL exacto. Nada se escribe hasta que confirmas.
+- **Filtra una tabla sin escribir SQL.** Desde la flecha de una columna o el menú de una celda eliges el valor. El filtro queda a la vista y se quita con un clic; el campo WHERE sigue disponible.
+- **Edita valores largos con espacio.** El valor completo se abre en una ventana donde también lo cambias. El JSON aparece ordenado y te avisa si quedó mal escrito.
+- **Ejecuta en producción y confirma después.** Antes de escribir ves cuántas filas cambian y si falta el WHERE. Con «Ejecutar y confirmar después» revisas el resultado y eliges confirmar o deshacer. Disponible en PostgreSQL, SQL Server, MySQL, MariaDB y SQLite.
+- **Los resultados de una consulta pueden ir al lado del editor.** Si la consola es ancha se acomodan solos, o eliges tú dónde van.
+- **Fija un resultado para compararlo.** Se queda en su pestaña mientras ejecutas otras consultas, hasta que cierras CodeFlow.
+- **Especificación, rediseñada: todo en una lista.** Conjuntos de historias, revisiones y documentos de la wiki están juntos, y cada uno dice qué le falta. Puedes filtrarlos y buscarlos. El inicio muestra lo que espera por ti, con un botón para seguir, y las tres formas de empezar algo nuevo.
+- **De un documento al tablero en cinco pasos.** Fuente, Preguntas, Historias, Comprobar y Publicar. Puedes saltar a cualquiera, y cada paso tiene un solo botón principal.
+- **Crea historias desde una sola caja.** Pega un texto o un enlace, suelta un archivo, o elige páginas de la wiki o archivos del repositorio. CodeFlow reconoce qué pegaste; si es un ítem del tablero, te ofrece revisarlo. Al marcar una página de la wiki se marcan también sus subpáginas.
+- **Genera de nuevo sin perder tu trabajo.** Eliges qué historias conservar; las que editaste o escribiste a mano ya vienen marcadas. Después puedes volver a las anteriores, mientras la app siga abierta.
+- **Revisa un ítem del tablero lado a lado.** A la izquierda está lo que tiene hoy y a la derecha la propuesta de la IA. Aceptas, editas o descartas cada una, y ves qué va a cambiar antes de publicar.
+- **Pasa de una parte a otra en Especificación.** Desde un documento creas historias, y desde una historia publicada revisas su ítem.
+- **Deshacer en Especificación.** Eliminar un conjunto, una historia, un criterio, un documento o una revisión ya no pregunta antes: durante unos segundos puedes deshacerlo.
+
+### 🚀 Mejorado
+
+- **La revisión de un pull request se lee mejor.** El resultado queda en una tarjeta corta, con lo nuevo, lo que persiste y lo resuelto desde la revisión anterior; el informe completo se abre aparte. La lista es más compacta, se agrupa por severidad o por archivo, y el detalle va al lado o, en un panel angosto, ocupa su lugar. Lo ya corregido tiene su pestaña, «Resueltos». El análisis de cambios usa la misma lista.
+- **Descartar un hallazgo es un solo menú.** «Falso positivo», «Ignorar» y «Deuda técnica» están juntos y cada opción explica qué significa.
+- **Los menús desplegables son los de CodeFlow en toda la app de escritorio.** Quedaban algunos del sistema operativo en los hallazgos de un pull request, Arquitectura, Diseño, los esquemas de base de datos, los worktrees de Git, los equipos y Ajustes. Ahora siguen tu tema y tu color de acento.
+- **La tarjeta de cambios muestra cuánto llevas revisado.** Una barra dice cuántos archivos faltan, puedes marcar un archivo entero como revisado y las acciones están siempre a la vista.
+- **Los botones de la caja están separados.** Adjuntar, fijar contexto, prompts y servidores MCP tienen cada uno su botón en los chats de repositorio y workspace; antes estaban juntos en el «+».
+- **Tus prompts guardados se manejan desde el botón «Prompts» de la caja.** Ahí guardas lo que escribiste y usas, editas o borras los que ya tienes. Si borras uno por error, puedes deshacerlo.
+- **La lista de servidores MCP del chat parte por los de CodeFlow.** Después vienen los demás.
+- **Una franja sobre la caja dice cuándo te toca a ti.** Aparece si hay un plan por revisar, una pausa, comentarios sin enviar o alternativas por elegir, con el botón para seguir.
+- **La barra del cliente de API es más clara.** «Nuevo» e «Importar» tienen nombre, exportar está a un clic, la búsqueda ocupa su propia fila y el entorno activo queda siempre a la vista junto a las pestañas.
+- **La búsqueda de peticiones encuentra más.** Busca también en carpetas, descripciones, cabeceras y body, dice dónde encontró el texto y se recorre con el teclado.
+- **Cuando una petición falla, se entiende por qué.** El motivo aparece en palabras simples, con botones para reintentar, cambiar el puerto o ver la consola. El mensaje original sigue disponible.
+- **Al reenviar una petición no pierdes la respuesta anterior.** Queda atenuada mientras esperas, con el tiempo que lleva, y al llegar la nueva dice si cambió y te deja compararlas.
+- **Las pestañas de peticiones se ordenan arrastrándolas.** También puedes cerrar las demás, cerrar las guardadas, reabrir la última que cerraste y ver la lista de las abiertas.
+- **El historial de peticiones se puede buscar y filtrar.** Muestra el nombre de cada petición y abre todo en una sola pestaña de vista previa, para no llenarte de pestañas.
+- **Los campos de una petición sugieren valores.** Las cabeceras conocidas, sus valores habituales y las rutas de la última respuesta aparecen al escribir; el texto sigue siendo libre.
+- **CodeFlow se adapta al tamaño de su ventana, en macOS y Windows.** Ahora se puede achicar hasta 760 píxeles de ancho. Los paneles se angostan primero y después se pliegan de a uno, dejando una barra con su nombre que los abre sobre el contenido; puedes fijar los que quieras siempre a la vista. En Apariencia eliges qué se queda cuando falta espacio: la lista o el asistente. Todo vuelve a su lugar al agrandar.
+- **En pantallas muy anchas puedes limitar el ancho usado.** CodeFlow queda centrado, para no girar la cabeza de lado a lado.
+- **El historial de Git se lee completo en ventanas chicas.** El mensaje se acorta antes de que la fecha o el commit queden fuera de la vista.
+- **La búsqueda de Bases de datos encuentra en todo lo conectado.** Busca conexiones, tablas, vistas, columnas y rutinas aunque no hayas abierto el árbol, y se recorre con el teclado. Las columnas se buscan en los motores SQL.
+- **Un error de consulta dice qué pasó y dónde.** Te lleva a la línea y, si un nombre está mal escrito, propone el más parecido y lo corrige con un clic. El mensaje original sigue disponible.
+- **Al ejecutar otra consulta, el resultado anterior se queda.** Aparece atenuado con el tiempo que llevas esperando, y sigue ahí si cancelas. Si hay más filas, puedes traer más desde ahí.
+- **Cada resultado lleva el nombre de su tabla.** Antes solo tenían un número.
+- **Configurar una conexión es más simple.** El entorno, el acceso de IA y «Solo lectura» están en la primera pestaña, y puedes pegar una dirección completa en el servidor para repartirla en los campos. Si te vas sin guardar, pregunta.
+- **Probar una conexión dice en qué paso falló.** Llegar al servidor, iniciar sesión o abrir la base, con un botón que te lleva a lo que hay que corregir.
+- **Sin pestañas abiertas, eliges en qué conexión abrir la consola.** Antes no se sabía cuál se iba a usar.
+- **El historial de consultas se agrupa por día.** Muestra la hora y los errores, se puede filtrar, y abre la consulta en la consola que ya usas.
+- **Las historias se editan una a la vez.** La lista queda al lado, con lo que le falta a cada una. Los criterios se escriben por partes (dado, cuando, entonces) o como texto.
+- **Publicar historias dice cómo le fue a cada una.** Las que se parecen a algo que ya está en el tablero vienen sin marcar, y si una falla reintentas solo esa.
+- **Especificación guarda mientras escribes** y muestra si quedó guardado o si hubo un problema. También se adapta a ventanas angostas.
+- **La wiki es más simple.** Eliges la página donde se publica una sola vez, y el documento dice si la wiki ya tiene tu última versión.
+
+### 🐛 Corregido
+
+- **Guardar un prompt ya no puede borrar los demás.** Pasaba si guardabas uno sin haber abierto antes el menú «/». Con la lista llena, ahora avisa en vez de quitar el más antiguo.
+- **Corregir un hallazgo de otro repositorio ya no revisa la rama equivocada.** Si el pull request era de un repositorio distinto al abierto, la rama y los cambios pendientes se comprobaban en el que estaba abierto. Ahora CodeFlow abre primero el repositorio correcto.
+- **Al volver a revisar un pull request, ves la revisión nueva.** El informe completo aparecía como un aviso, en un solo bloque de texto, y debajo seguían los hallazgos de la primera revisión, aunque ya estuvieran resueltos. Publicar, resolver y aprobar también usaban esa revisión antigua. Las revisiones que ya tenías guardadas se muestran bien sin repetirlas.
+- **Una revisión avisa si no pudo descargar los últimos commits.** Antes revisaba la copia local sin decirlo, o respondía «sin cambios» aunque los hubiera.
+- **Los flujos distinguen una revisión nueva de «sin cambios».** Una segunda revisión con resultados nuevos se informaba como si nada hubiera cambiado.
+- **La barra de dictado ya no tapa los botones.** En «Agregar instrucciones» y otros campos quedaba flotando sobre lo que hubiera debajo. Ahora va dentro del campo y lo sigue al desplazarte. Si el campo se cierra mientras grabas, la barra sigue a la vista y el texto queda en el portapapeles.
+- **Escape vuelve a cerrar los diálogos cuando hay un chat abierto.** El menú «+» del chat, aunque estuviera cerrado, hacía que los diálogos no respondieran a la tecla.
+- **Las respuestas binarias se guardan como el archivo que son.** Un PDF o una imagen quedaban como texto en Base64. Ahora se guardan con su nombre y extensión, y los documentos se pueden abrir al guardarlos.
+- **Ordenar, filtrar o cambiar de página ya no borra los cambios sin aplicar de una tabla.** Ahora puedes aplicarlos, descartarlos o seguir editando.
+- **El botón que abre un menú también lo cierra.** En el cliente de API, Bases de datos y otras apps, al presionarlo de nuevo el menú volvía a abrirse, como en la lista de pestañas abiertas.
+- **La ayuda del botón «Ejecutar» de la consola dice lo que hace.** Ahora describe el modo elegido: la sentencia del cursor o la primera.
+- **Si las historias o la lista de Especificación no cargan, ahora lo dice** y puedes reintentar. Antes parecía que no había nada, y generar encima podía reemplazarlas.
+- **Publicar una revisión ya no repite tareas.** Si el tablero rechaza una a mitad de camino, se recuerda cuáles ya se crearon. Si alguien cambió el ítem después de que lo leíste, te avisa antes de reemplazar su texto.
+- **Una revisión guardada vuelve a abrirse con su tablero**, también si es de Jira, monday u otro distinto de Azure DevOps.
+- **Detener la IA en la wiki ya no borra lo que habías escrito.**
 
 ## 3.0.25
 

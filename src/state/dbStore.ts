@@ -52,8 +52,12 @@ import { isCancellation, newRunId as newAiRunId, useAiRunStore } from "./aiRunSt
 import { unguardedWrites } from "../lib/db/sqlGuards";
 import { destructiveMongoCommands } from "../lib/db/mongoGuards";
 import { splitStatements } from "../lib/db/statements";
-import { confirmAction } from "./confirmStore";
+import { chooseAction, confirmAction } from "./confirmStore";
 import type { ColumnLayout } from "../lib/db/gridColumns";
+import { composeFilter, quoteIdent, quoteLiteral, type ValueFilter } from "../lib/db/valueFilter";
+import { compareResults, fileBase, isPlainRead, nextRowLimit, statementSource, type ResultChange } from "../lib/db/resultNames";
+import { beginStatement, canHoldForReview, countStatement } from "../lib/db/affectedRows";
+import { hasDbModalHost, useDbModalStore } from "./dbModalStore";
 import { liftUrlSecret, maskConnectionSecrets, urlCarriesPassword } from "../lib/db/connectionSecrets";
 import { isUnknownHostKeyError } from "../lib/hostKey";
 import { useHostKeyStore } from "./hostKeyStore";
@@ -67,7 +71,7 @@ import {
 import { firstRefusedRedisCommand } from "../lib/db/redisGuards";
 import { notify } from "./notificationStore";
 import { WINDOW } from "../lib/windowIdentity";
-import { useUiStore } from "./uiStore";
+import { useUiStore, viewShown } from "./uiStore";
 import { translate } from "./languageStore";
 import { pushErrorToast, useToastStore } from "./toastStore";
 import { useWorkspaceStore } from "./workspaceStore";
@@ -268,6 +272,17 @@ export interface DbConsoleTab {
   plan: string | null;
   /** The plan was measured (`EXPLAIN ANALYZE`) rather than estimated. */
   planAnalyzed?: boolean;
+  /** When the statement in flight was sent. The result before it stays on screen meanwhile. */
+  startedAt?: number | null;
+  /** How this result differs from the one the same statement gave before — `null` with nothing to
+   *  compare. */
+  change?: ResultChange | null;
+  /** Results kept aside: running again doesn't replace them. In memory only, like every result. */
+  pinned?: { id: string; entry: DbStatementResult }[];
+  /** The pinned result on screen, when it is one of those and not one of the last run. */
+  activePin?: string | null;
+  /** Rows changed by a write that waits for «Confirmar» or «Deshacer». `null` when none does. */
+  heldRows?: number | null;
   /** The AI assistant's ask bar and its last answer. `null` until it is first opened, so a console
    * that never uses it costs nothing — and it is never persisted, like every other result here. */
   ai: DbConsoleAi | null;
@@ -348,6 +363,10 @@ export interface DbDataTab {
   /** What is typed in the filter box but not yet applied — so a half-written predicate doesn't run
    * on every keystroke. */
   filterDraft: string;
+  /** Filters made by pointing at a value, joined to `filter` — see `lib/db/valueFilter`. */
+  chips?: ValueFilter[];
+  /** A column to bring into view and mark, from the search that opened this tab. */
+  focusColumn?: { name: string; nonce: number } | null;
   /**
    * The rest of the query, on the engines that have one — projection, collation, hint and the
    * skip/limit ceiling. Empty strings throughout on every SQL engine, where the panel doesn't draw
@@ -656,6 +675,10 @@ interface DbState {
   deleteConsole: (consoleId: string) => Promise<void>;
   runConsole: (tabId: string, sql?: string) => Promise<void>;
   explainConsole: (tabId: string, sql?: string, analyze?: boolean) => Promise<void>;
+  /** Runs the result on screen again asking for 100 more rows — reads only. */
+  fetchMoreRows: (tabId: string) => Promise<void>;
+  /** Pins one of the last run's results, or lets a pinned one go. */
+  togglePin: (tabId: string, target: { index: number } | { pin: string }) => void;
   cancelRun: (tabId: string) => Promise<void>;
 
   /**
@@ -691,7 +714,8 @@ interface DbState {
   askConsoleAi: (tabId: string) => Promise<void>;
   cancelConsoleAi: (tabId: string) => Promise<void>;
 
-  openData: (connectionId: string, node: DbNodeRef, name: string, filter?: string) => void;
+  /** `column` is one to bring into view and mark — a search that matched it. */
+  openData: (connectionId: string, node: DbNodeRef, name: string, filter?: string, column?: string) => void;
   /** Opens the table a foreign-key column points at. `null` opens it whole. */
   followForeignKey: (tab: DbDataTab, key: DbForeignKey, value: string | null) => void;
   /** Writes the filter on one target — the schema list, or what one level lists. An empty pattern
@@ -731,7 +755,9 @@ interface DbState {
   setInsertedDocument: (tabId: string, index: number, document: string) => void;
   removeInsertedDocument: (tabId: string, index: number) => void;
   revertEdits: (tabId: string) => void;
-  applyEdits: (tabId: string) => Promise<void>;
+  /** Writes the staged edits as one batch. `true` when they were saved; on an error they stay
+   *  staged. `reload` off is for a caller about to load the table again anyway. */
+  applyEdits: (tabId: string, reload?: boolean) => Promise<boolean>;
 
   openDdl: (connectionId: string, node: DbNodeRef, name: string) => Promise<void>;
 
@@ -1754,19 +1780,18 @@ export const useDbStore = create<DbState>((set, get) => ({
     const statement = (sql ?? tab.body).trim();
     if (!statement) return;
 
-    // The statements that are never a typo you can recover from — a DELETE or UPDATE with no
-    // WHERE, a Mongo write aimed at every document, a dropped collection — are asked about first,
-    // each one by name. See `sqlGuards` and `mongoGuards`.
     const row = get().connections.find((c) => c.id === tab.connectionId);
     const kind = row?.kind;
-    if (kind && !(await confirmDestructive(kind, statement))) return;
-    // A connection labelled production asks before anything that writes — every write, not only the
-    // unguarded ones above. Whether it writes is the backend's read-only rules, per engine.
-    if (row && parseSpec(row)?.environment === "prod") {
-      const writes = await dbStatementWrites(tab.connectionId, statement).catch(() => false);
-      if (writes && !(await confirmAction(translate("db.prodConfirm", { name: row.name }), true, translate("db.runAnyway")))) {
-        return;
-      }
+    // Asked before it runs: a write on production, and anywhere the statements that are never a
+    // typo you can recover from — a DELETE or UPDATE with no WHERE, a Mongo write aimed at every
+    // document, a dropped collection. See `confirmRun`.
+    let hold = false;
+    if (row) {
+      const answer = await confirmRun(get, tab, row, statement);
+      if (!answer) return;
+      hold = answer === "hold";
+      // The question can stay up for minutes; the tab may be gone or busy by now.
+      if (findTab<DbConsoleTab>(get, tabId, "console")?.running !== false) return;
     }
     // Redis's equivalent, and a copy of the driver's own check — the backend refuses these too and
     // is what actually protects the server. This one only makes the refusal instant. See
@@ -1784,8 +1809,11 @@ export const useDbStore = create<DbState>((set, get) => ({
       ...current,
       running: true,
       runId,
+      startedAt: Date.now(),
       plan: null,
-      result: null,
+      // The result before stays, dimmed, until this one arrives: a table that vanishes the moment
+      // you press Run is a table you can't compare with the next.
+      change: null,
     }));
 
     // Who this statement belongs to, taken now and carried through every write below. A query can
@@ -1797,12 +1825,34 @@ export const useDbStore = create<DbState>((set, get) => ({
     const connectionName = get().connections.find((c) => c.id === tab.connectionId)?.name ?? "";
 
     const started = Date.now();
+    let opened = false;
     try {
+      if (hold && kind) {
+        const began = await dbExecute(tab.connectionId, beginStatement(kind)!, contextOf(tab), runId, "console");
+        const failed = began.results.find((entry) => entry.error)?.error;
+        if (failed) throw failed;
+        opened = true;
+      }
       const result = await dbExecute(tab.connectionId, statement, contextOf(tab), runId, "console");
+      opened = false;
       setTransaction(set, transactionKey(tab), result.transaction ?? "none");
+      if (hold) {
+        if (result.results.some((entry) => entry.error)) {
+          // The transaction was opened here and holds nothing worth keeping: a failed write leaves
+          // no «Confirmar» behind that would confirm nothing.
+          const undone = await dbExecute(tab.connectionId, "ROLLBACK", contextOf(tab), newRunId(), "console").catch(() => null);
+          setTransaction(set, transactionKey(tab), undone?.transaction ?? "none");
+        } else {
+          const rows = result.results.reduce((sum, entry) => sum + (entry.rows_affected ?? 0), 0);
+          patchTab<DbConsoleTab>(set, tabId, "console", (current) => ({ ...current, heldRows: rows }));
+        }
+      }
+      const before = tab.result?.results.find((entry) => entry.statement.trim() === result.results[0]?.statement.trim());
       patchTab<DbConsoleTab>(set, tabId, "console", (current) => ({
         ...current,
         result,
+        change: result.results.length === 1 ? compareResults(before, result.results[0]) : null,
+        activePin: null,
         // The first result with rows, so a `BEGIN; SELECT …; COMMIT;` batch lands on the SELECT
         // rather than on an empty transaction-control result.
         activeResult: Math.max(
@@ -1844,7 +1894,9 @@ export const useDbStore = create<DbState>((set, get) => ({
       notifyIfAway(get, tabId, runWorkspaceId, Date.now() - started, statement, result.results.some((r) => r.error));
     } catch (e) {
       const message = driverErrorText(e);
-      if (!isCancellation(e)) notifyIfAway(get, tabId, runWorkspaceId, Date.now() - started, statement, true);
+      if (!wasCancelled(e)) notifyIfAway(get, tabId, runWorkspaceId, Date.now() - started, statement, true);
+      // Cancelled or cut off after our own BEGIN: that transaction holds rows for nobody.
+      if (opened) await dbExecute(tab.connectionId, "ROLLBACK", contextOf(tab), newRunId(), "console").catch(() => null);
       // A cancel or a dropped session changes the transaction the run was in; the backend knows how.
       void get().refreshTransaction(tabId);
       // A tunnel that failed on an unknown host key never reached the server — nor did a driver
@@ -1853,8 +1905,14 @@ export const useDbStore = create<DbState>((set, get) => ({
       if (!offerDriverDownload(e, () => void get().runConsole(tabId, sql))) {
         offerHostKeyTrust(get, tab.connectionId, e, () => void get().runConsole(tabId, sql));
       }
+      if (wasCancelled(e) && tab.result) {
+        // Stopped by the user: what was there before is still the last thing that is true.
+        useToastStore.getState().pushToast(translate("db.cancelledKept"), "info");
+        return;
+      }
       patchTab<DbConsoleTab>(set, tabId, "console", (current) => ({
         ...current,
+        activePin: null,
         result: {
           results: [
             {
@@ -1880,6 +1938,7 @@ export const useDbStore = create<DbState>((set, get) => ({
         ...current,
         running: false,
         runId: null,
+        startedAt: null,
       }));
       // Running a statement is the one path that opens a session without ever touching the tree, so
       // it is where the explorer's dot most reliably went stale: a console restored on startup would
@@ -1899,6 +1958,7 @@ export const useDbStore = create<DbState>((set, get) => ({
       ...current,
       running: true,
       runId,
+      startedAt: Date.now(),
     }));
     try {
       const plan = await dbExplain(tab.connectionId, statement, contextOf(tab), runId, "console", analyze);
@@ -1907,6 +1967,7 @@ export const useDbStore = create<DbState>((set, get) => ({
         plan,
         planAnalyzed: analyze,
         result: null,
+        activePin: null,
       }));
     } catch (e) {
       reportError(e);
@@ -1915,9 +1976,62 @@ export const useDbStore = create<DbState>((set, get) => ({
         ...current,
         running: false,
         runId: null,
+        startedAt: null,
       }));
       void get().syncConnected();
     }
+  },
+
+  fetchMoreRows: async (tabId) => {
+    const tab = findTab<DbConsoleTab>(get, tabId, "console");
+    const kind = get().connections.find((c) => c.id === tab?.connectionId)?.kind;
+    const index = tab?.activeResult ?? 0;
+    const entry = tab?.result?.results[index];
+    if (!tab || tab.running || !entry || !kind) return;
+    if (!isPlainRead(entry.statement, engineInfo(kind).consoleLanguage)) return;
+    const runId = newRunId();
+    patchTab<DbConsoleTab>(set, tabId, "console", (current) => ({ ...current, running: true, runId, startedAt: Date.now(), change: null }));
+    try {
+      // The statement again with room for more rows; the toolbar's own limit is left as it was.
+      const shown = Math.max(entry.rows.length, entry.documents.length);
+      const again = await dbExecute(
+        tab.connectionId,
+        entry.statement,
+        { ...contextOf(tab), max_rows: nextRowLimit(shown || tab.maxRows, shown) },
+        runId,
+        "console",
+      );
+      setTransaction(set, transactionKey(tab), again.transaction ?? "none");
+      const next = again.results[0];
+      if (next?.error) pushErrorToast(next.error);
+      else if (next) {
+        patchTab<DbConsoleTab>(set, tabId, "console", (current) =>
+          current.result
+            ? { ...current, result: { ...current.result, results: current.result.results.map((old, at) => (at === index ? next : old)) } }
+            : current,
+        );
+      }
+    } catch (e) {
+      if (wasCancelled(e)) useToastStore.getState().pushToast(translate("db.cancelledKept"), "info");
+      else reportError(e);
+      void get().refreshTransaction(tabId);
+    } finally {
+      patchTab<DbConsoleTab>(set, tabId, "console", (current) => ({ ...current, running: false, runId: null, startedAt: null }));
+    }
+  },
+
+  togglePin: (tabId, target) => {
+    patchTab<DbConsoleTab>(set, tabId, "console", (tab) => {
+      const pinned = tab.pinned ?? [];
+      if ("pin" in target) {
+        return { ...tab, pinned: pinned.filter((entry) => entry.id !== target.pin), activePin: tab.activePin === target.pin ? null : tab.activePin };
+      }
+      const entry = tab.result?.results[target.index];
+      if (!entry) return tab;
+      const already = pinned.find((pin) => pin.entry === entry);
+      if (already) return { ...tab, pinned: pinned.filter((pin) => pin !== already), activePin: null };
+      return { ...tab, pinned: [...pinned, { id: newId(), entry }] };
+    });
   },
 
   cancelRun: async (tabId) => {
@@ -1952,6 +2066,8 @@ export const useDbStore = create<DbState>((set, get) => ({
     try {
       // Straight to the console's session and not through `runConsole`: this is the indicator's
       // button, not a statement the user wrote, and it must not replace the result on screen.
+      // Read before the state changes: a transaction that ended clears it.
+      const held = tab.heldRows ?? null;
       const result = await dbExecute(tab.connectionId, statement, contextOf(tab), newRunId(), "console");
       setTransaction(set, transactionKey(tab), result.transaction ?? "none");
       const failed = result.results.find((entry) => entry.error);
@@ -1964,7 +2080,15 @@ export const useDbStore = create<DbState>((set, get) => ({
         rows: null,
         error: failed?.error ?? null,
       });
-      if (failed?.error) pushErrorToast(failed.error);
+      if (failed?.error) {
+        pushErrorToast(failed.error);
+        return;
+      }
+      if (held !== null) {
+        useToastStore
+          .getState()
+          .pushToast(how === "commit" ? translate("db.heldConfirmed", { n: String(held) }) : translate("db.heldUndone"), "success");
+      }
     } catch (e) {
       reportError(e);
       void get().refreshTransaction(tabId);
@@ -1984,16 +2108,16 @@ export const useDbStore = create<DbState>((set, get) => ({
           offset: 0,
           limit: 0,
           sort: tab.sort,
-          filter: tab.filter,
+          filter: activeFilter(get, tab),
           options: tab.options,
         },
       };
-      name = tab.node.name ?? "rows";
+      name = fileBase(tab.node.name, "rows");
     } else {
-      const active = tab.result?.results[tab.activeResult];
+      const active = tab.pinned?.find((pin) => pin.id === tab.activePin)?.entry ?? tab.result?.results[tab.activeResult];
       if (!active) return;
       source = { kind: "statement", sql: active.statement, ctx: contextOf(tab) };
-      name = "result";
+      name = fileBase(statementSource(active.statement), translate("db.queryName"));
     }
     const runId = newRunId();
     const label = `${name}.${format}`;
@@ -2006,7 +2130,7 @@ export const useDbStore = create<DbState>((set, get) => ({
           .pushToast(translate("db.exportedAll", { rows: saved.rows, path: saved.path }), "success");
       }
     } catch (e) {
-      if (String(e) === CANCELLED) useToastStore.getState().pushToast(translate("db.exportCancelled"), "info");
+      if (wasCancelled(e)) useToastStore.getState().pushToast(translate("db.exportCancelled"), "info");
       else reportError(e);
     } finally {
       set((s) => ({ exports: s.exports.filter((job) => job.runId !== runId) }));
@@ -2201,22 +2325,22 @@ export const useDbStore = create<DbState>((set, get) => ({
 
   // -------------------------------------------------------------------- data
 
-  openData: (connectionId, node, name, filter = "") => {
+  openData: (connectionId, node, name, filter = "", column) => {
+    const focusColumn = column ? { name: column, nonce: Date.now() } : null;
     const existing = get().tabs.find(
       (tab) => tab.kind === "data" && sameNode(tab.node, node) && tab.connectionId === connectionId,
     );
     if (existing) {
       set({ activeTabId: existing.id });
+      if (focusColumn) get().updateData(existing.id, { focusColumn });
       // Following a foreign key into a table that is already open has to re-point it, or the click
       // looks like it did nothing: the tab comes forward still showing the previous row's filter.
-      if (filter && existing.kind === "data" && existing.filter !== filter) {
-        patchTab<DbDataTab>(set, existing.id, "data", (tab) => ({
-          ...tab,
-          filter,
-          filterDraft: filter,
-          offset: 0,
-        }));
-        void get().loadData(existing.id);
+      if (filter && existing.kind === "data" && (existing.filter !== filter || (existing.chips?.length ?? 0) > 0)) {
+        void leaveStaged(existing.id, "filter").then((go) => {
+          if (!go) return;
+          get().updateData(existing.id, { filter, filterDraft: filter, chips: [], offset: 0 });
+          void get().loadData(existing.id);
+        });
       }
       return;
     }
@@ -2231,6 +2355,7 @@ export const useDbStore = create<DbState>((set, get) => ({
       limit: DEFAULT_PAGE_SIZE,
       filter,
       filterDraft: filter,
+      focusColumn,
       options: EMPTY_QUERY_OPTIONS,
       optionsDraft: EMPTY_QUERY_OPTIONS,
       sort: [],
@@ -2349,6 +2474,7 @@ export const useDbStore = create<DbState>((set, get) => ({
   loadData: async (tabId) => {
     const tab = findTab<DbDataTab>(get, tabId, "data");
     if (!tab) return;
+    const filter = activeFilter(get, tab);
     const runId = newRunId();
     patchTab<DbDataTab>(set, tabId, "data", (current) => ({
       ...current,
@@ -2391,7 +2517,7 @@ export const useDbStore = create<DbState>((set, get) => ({
           offset: tab.offset,
           limit: tab.limit,
           sort: tab.sort,
-          filter: tab.filter,
+          filter,
           options: tab.options,
         },
         runId,
@@ -2422,7 +2548,7 @@ export const useDbStore = create<DbState>((set, get) => ({
       // user gives up and closes the tab.
       const countRunId = newRunId();
       patchTab<DbDataTab>(set, tabId, "data", (current) => ({ ...current, countRunId }));
-      void dbRowCount(tab.connectionId, tab.node, tab.filter, tab.options, countRunId)
+      void dbRowCount(tab.connectionId, tab.node, filter, tab.options, countRunId)
         .then((total) =>
           patchTab<DbDataTab>(set, tabId, "data", (current) => ({ ...current, total })),
         )
@@ -2565,14 +2691,14 @@ export const useDbStore = create<DbState>((set, get) => ({
     }));
   },
 
-  applyEdits: async (tabId) => {
+  applyEdits: async (tabId, reload = true) => {
     const tab = findTab<DbDataTab>(get, tabId, "data");
-    if (!tab || !tab.result) return;
+    if (!tab || !tab.result) return false;
     const edits = buildEdits(tab);
-    if (edits.length === 0) return;
+    if (edits.length === 0) return false;
 
     const runWorkspaceId = get().workspaceId;
-    await guarded(async () => {
+    const saved = await guarded(async () => {
       const outcome = await dbApplyEdits(tab.connectionId, tab.node, edits);
       // Logged whether or not the batch succeeded: a rejected `UPDATE` is the one you most want to
       // read back, and the toast only carries the server's complaint, not the statement.
@@ -2591,20 +2717,19 @@ export const useDbStore = create<DbState>((set, get) => ({
         // Kept staged: the user is about to fix the value the server rejected, and clearing the
         // grid would make them re-type every change in the batch.
         pushErrorToast(outcome.error);
-        return true;
+        return false;
       }
       useToastStore
         .getState()
         .pushToast(
-          outcome.applied === 1
-            ? "1 row saved"
-            : `${outcome.applied} rows saved`,
+          outcome.applied === 1 ? translate("db.rowSaved") : translate("db.rowsSaved", { n: String(outcome.applied) }),
           "success",
         );
       get().revertEdits(tabId);
-      await get().loadData(tabId);
+      if (reload) await get().loadData(tabId);
       return true;
     });
+    return saved === true;
   },
 
   // --------------------------------------------------------------------- DDL
@@ -3015,6 +3140,7 @@ export interface DbExportJob {
 
 /** The error text a cancelled run comes back with — `CANCELLED` in `datasource/mod.rs`. */
 const CANCELLED = "Query cancelled";
+const wasCancelled = (error: unknown) => String(error) === CANCELLED;
 
 /** The console session a tab runs on: its connection and database — see `transactions`. */
 export function transactionKey(tab: Pick<DbConsoleTab, "connectionId" | "database">): string {
@@ -3029,9 +3155,19 @@ function setTransaction(
   set((current) => {
     if ((current.transactions[key] ?? "none") === state) return {};
     const next = { ...current.transactions };
-    if (state === "none") delete next[key];
-    else next[key] = state;
-    return { transactions: next };
+    if (state !== "none") {
+      next[key] = state;
+      return { transactions: next };
+    }
+    delete next[key];
+    // Nothing is waiting for a confirmation once the transaction is over, however it ended — a
+    // `COMMIT` typed by hand, a session the server dropped.
+    return {
+      transactions: next,
+      tabs: current.tabs.map((tab) =>
+        tab.kind === "console" && tab.heldRows != null && transactionKey(tab) === key ? { ...tab, heldRows: null } : tab,
+      ),
+    };
   });
 }
 
@@ -3049,29 +3185,6 @@ function contextOf(tab: DbConsoleTab) {
     schema: tab.schema || null,
     max_rows: tab.maxRows,
   };
-}
-
-/**
- * An identifier, quoted the way this engine spells one.
- *
- * A second, smaller copy of what `sqlgen::quote_ident` does in Rust — deliberately, and only for
- * the filter fragments built here. The backend keeps owning every statement it *runs*; this is the
- * text that goes into the filter box, which the user then sees and can edit, so it has to be
- * spelled in their dialect rather than handed over as an opaque blob.
- */
-function quoteIdent(name: string, kind: DbKind): string {
-  if (kind === "sqlserver") return `[${name.replace(/]/g, "]]")}]`;
-  if (engineInfo(kind).databaseIsSchema) return `\`${name.replace(/`/g, "``")}\``;
-  return `"${name.replace(/"/g, '""')}"`;
-}
-
-/** A string literal. Every SQL engine here spells one the same way but MySQL, and every engine here
- * coerces it to the column's type — so a numeric key quoted this way still compares correctly.
- * MySQL's default mode reads `\` as an escape inside a string, so there it is doubled first, as
- * `sqlgen::literal` does for the statements the backend writes. */
-function quoteLiteral(value: string, kind: DbKind): string {
-  const text = engineInfo(kind).databaseIsSchema ? value.replace(/\\/g, "\\\\") : value;
-  return `'${text.replace(/'/g, "''")}'`;
 }
 
 /**
@@ -3095,15 +3208,151 @@ function offerHostKeyTrust(
   return true;
 }
 
+/** Brings a connection's console forward — the last one open on it, or a new one. */
+export function openConsoleOn(connectionId: string) {
+  const store = useDbStore.getState();
+  const open = store.tabs.filter((tab) => tab.kind === "console" && tab.connectionId === connectionId).pop();
+  if (open) store.setActiveTab(open.id);
+  else store.newConsole(connectionId);
+}
+
+/**
+ * A statement from the history, back in a console of its connection: the one on screen, or one
+ * already open on it, whose text can be brought back; a new one when there is none.
+ */
+export function openFromHistory(entry: DbQueryHistoryEntry) {
+  const store = useDbStore.getState();
+  if (!store.connections.some((c) => c.id === entry.connection_id)) return;
+  const open = store.tabs.filter((tab): tab is DbConsoleTab => tab.kind === "console" && tab.connectionId === entry.connection_id);
+  // A console with a name and a place in the tree is somebody's work: the loose ones go first.
+  const target = open.find((tab) => tab.id === store.activeTabId) ?? open.filter((tab) => !tab.consoleId).pop() ?? open.pop();
+  if (!target) {
+    store.newConsole(entry.connection_id, entry.database_name || undefined, undefined, entry.statement);
+    return;
+  }
+  store.setActiveTab(target.id);
+  if (target.body === entry.statement) return;
+  const { body, dirty, database, schema } = target;
+  const moves = Boolean(entry.database_name) && entry.database_name !== database;
+  store.updateConsole(target.id, {
+    body: entry.statement,
+    dirty: true,
+    ...(moves ? { database: entry.database_name, schema: "" } : {}),
+  });
+  if (!body.trim()) return;
+  useToastStore.getState().pushToast(translate("db.consoleReplaced"), "info", {
+    action: { label: translate("db.undo"), run: () => useDbStore.getState().updateConsole(target.id, { body, dirty, database, schema }) },
+    lifetimeMs: 10_000,
+  });
+}
+
+/** The filter a data tab sends: the text applied in the box, and the chips made from values. */
+function activeFilter(get: () => DbState, tab: DbDataTab): string {
+  const kind = get().connections.find((c) => c.id === tab.connectionId)?.kind;
+  return kind ? composeFilter(tab.filter, tab.chips, kind) : tab.filter;
+}
+
+/** What is about to re-read a table — the verb in the question about its unsaved edits. */
+export type LeaveAction = "sort" | "filter" | "unfilter" | "page" | "pageSize" | "refresh" | "import";
+
+/**
+ * Asks what to do with a data tab's staged edits before something re-reads the table over them.
+ * `true` when it can go ahead: nothing was staged, they were saved, or they were let go.
+ */
+export async function leaveStaged(tabId: string, action: LeaveAction): Promise<boolean> {
+  const tab = useDbStore.getState().tabs.find((entry) => entry.id === tabId);
+  if (!tab || tab.kind !== "data") return true;
+  const staged = pendingCount(tab);
+  if (staged === 0) return true;
+  const verb = translate(`db.leave.${action}`);
+  const answer = await chooseAction({
+    message: `${translate(staged === 1 ? "db.leaveTitleOne" : "db.leaveTitle", { n: String(staged) })}. ${translate("db.leaveBody", { action: verb })}`,
+    cancelLabel: translate("db.leaveKeep"),
+    choices: [
+      { id: "apply", label: translate("db.leaveApply", { action: verb }), variant: "primary" },
+      { id: "discard", label: translate("db.leaveDiscard", { action: verb }), variant: "danger" },
+    ],
+  });
+  if (answer === "discard") {
+    useDbStore.getState().revertEdits(tabId);
+    return true;
+  }
+  if (answer !== "apply") return false;
+  return new Promise<boolean>((resolve) => {
+    useDbModalStore.getState().openDbModal({ kind: "preview", tabId, reload: false, onDone: resolve });
+  });
+}
+
+/**
+ * How many rows a console statement would change, counted with a `SELECT` before anything runs.
+ * `null` when some part of it can't be counted that way.
+ */
+export async function countAffected(tab: DbConsoleTab, statement: string, runId: string): Promise<number | null> {
+  const counts = splitStatements(statement, "sql")
+    .filter((piece) => !isPlainRead(piece, "sql"))
+    .map(countStatement);
+  if (counts.length === 0 || counts.length > 5 || counts.some((sql) => sql === null)) return null;
+  let total = 0;
+  for (const sql of counts) {
+    const outcome = await dbExecute(tab.connectionId, sql!, { ...contextOf(tab), max_rows: 1 }, runId, "work");
+    const cell = outcome.results[0]?.rows[0]?.[0];
+    const rows = Number(cell);
+    if (outcome.results[0]?.error || cell == null || !Number.isFinite(rows)) return null;
+    total += rows;
+  }
+  return total;
+}
+
+/**
+ * The question before a console run that deserves one: a write on a production connection, and on
+ * any connection the statements with no way back. `null` when the answer was no.
+ */
+async function confirmRun(
+  get: () => DbState,
+  tab: DbConsoleTab,
+  row: DbConnectionRow,
+  statement: string,
+): Promise<"run" | "hold" | null> {
+  const engine = engineInfo(row.kind);
+  const config = parseSpec(row);
+  // A read-only connection refuses the write by itself; asking about it would be noise.
+  if (config?.read_only) return "run";
+  const production = 
+    config?.environment === "prod" &&
+    // Whether it writes is the backend's own read-only rules, per engine. Asked for nothing beats
+    // not asking, when they can't be read.
+    (await dbStatementWrites(tab.connectionId, statement).catch(() => true));
+  const unguarded = engine.sql ? unguardedWrites(statement).map((write) => write.statement) : [];
+  // Mongo's own questions name the operation, which says more than the general one.
+  if (!engine.sql && !(await confirmDestructive(row.kind, statement))) return null;
+  if (!production && unguarded.length === 0) return "run";
+  if (!hasDbModalHost()) {
+    if (!(await confirmDestructive(row.kind, statement, engine.sql))) return null;
+    if (production && !(await confirmAction(translate("db.prodConfirm", { name: row.name }), unguarded.length > 0, translate("db.runAnyway")))) return null;
+    return "run";
+  }
+  const canHold =
+    engine.sql &&
+    beginStatement(row.kind) !== null &&
+    canHoldForReview(statement) &&
+    (get().transactions[transactionKey(tab)] ?? "none") === "none";
+  // A turn later: the values dialog that sent this closes itself right after, and would close the
+  // question with it.
+  await Promise.resolve();
+  return new Promise((resolve) => {
+    useDbModalStore.getState().openDbModal({ kind: "confirmRun", tabId: tab.id, statement, production, unguarded, canHold, onAnswer: resolve });
+  });
+}
+
 /**
  * Asks about each destructive statement in a console run, one question per statement. `false` as
  * soon as one is declined: the batch was written in order, and running the rest without the one
  * that was refused is not what anybody asked for.
  */
-async function confirmDestructive(kind: DbKind, statement: string): Promise<boolean> {
+async function confirmDestructive(kind: DbKind, statement: string, sql = false): Promise<boolean> {
   const engine = engineInfo(kind);
   const questions: string[] = [];
-  if (engine.sql) {
+  if (sql) {
     for (const write of unguardedWrites(statement)) {
       questions.push(
         translate(write.verb === "DELETE" ? "db.deleteWithoutWhere" : "db.updateWithoutWhere", {
@@ -3320,7 +3569,7 @@ function dbTabOnScreen(get: () => DbState, tabId: string): boolean {
   if (get().activeTabId !== tabId) return false;
   if (WINDOW.satellite) return WINDOW.satellite.kind === "app";
   const ui = useUiStore.getState();
-  return ui.activeView === "api" && ui.apiWorkspace === "database" && !ui.settingsOpen;
+  return viewShown(ui, "api", "database") && !ui.settingsOpen;
 }
 
 function findTab<T extends DbTab>(
@@ -3579,7 +3828,7 @@ function newId(): string {
   return `dbtab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function newRunId(): string {
+export function newRunId(): string {
   return `dbrun-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
@@ -3711,7 +3960,7 @@ function snapshotDbTabs(): DbTabsHandoff | null {
 function idleTab(tab: DbTab, id: string): DbTab {
   switch (tab.kind) {
     case "console":
-      return { ...tab, id, running: false, runId: null, ai: tab.ai ? { ...tab.ai, running: false } : null };
+      return { ...tab, id, running: false, runId: null, startedAt: null, ai: tab.ai ? { ...tab.ai, running: false } : null };
     case "data":
       return { ...tab, id, loading: false, runId: null, countRunId: null };
     case "diagram":

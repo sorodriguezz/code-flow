@@ -8,7 +8,7 @@ import { menuItemClass, popoverClass } from "../common/recipes";
 import { Tooltip } from "../common/Tooltip";
 import { useAgentsStore } from "../../state/agentsStore";
 import { MODELS_MAX_AGE_MS, useAiModelsStore } from "../../state/aiModelsStore";
-import { useUiStore } from "../../state/uiStore";
+import { useUiStore, useViewShown } from "../../state/uiStore";
 import { useT } from "../../state/languageStore";
 import { useAccountName, useAiAccountsStore } from "../../state/aiAccountsStore";
 import { resolveAccount } from "../../lib/aiAccounts";
@@ -37,7 +37,7 @@ export function AgentModelMenu({ taskId }: { taskId: string }) {
   const modelsByProvider = useAiModelsStore((s) => s.byProvider);
   const ensureModels = useAiModelsStore((s) => s.ensure);
   const openSettings = useUiStore((s) => s.openSettings);
-  const activeView = useUiStore((s) => s.activeView);
+  const onScreen = useViewShown("agents");
   const accounts = useAiAccountsStore((s) => s.accounts);
   const taskPins = useAiAccountsStore((s) => s.taskPins);
   const workspaceDefaults = useAiAccountsStore((s) => s.workspaceDefaults);
@@ -78,8 +78,8 @@ export function AgentModelMenu({ taskId }: { taskId: string }) {
   // outside the hidden container. Switching view from the keyboard would otherwise leave it
   // painting over the Editor or the Graph, still clickable, still writing to a task nobody can see.
   useEffect(() => {
-    if (activeView !== "agents") setOpen(false);
-  }, [activeView]);
+    if (!onScreen) setOpen(false);
+  }, [onScreen]);
 
   useEffect(() => {
     if (!open) return;

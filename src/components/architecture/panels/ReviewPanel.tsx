@@ -6,7 +6,7 @@ import { useArchitectureViewStore } from "../../../state/architectureViewStore";
 import { useT } from "../../../state/languageStore";
 import { AiSparkles } from "../../common/AiGlyph";
 import { buttonClass } from "../../common/Button";
-import { fieldClass } from "../../common/recipes";
+import { Select } from "../../common/Select";
 import { useArchAskStore } from "../ai/archAi";
 import { Evidence } from "../sources/SourcesBar";
 import type { ArchModel } from "../useArchModel";
@@ -94,10 +94,17 @@ export function ReviewPanel({ model }: { model: ArchModel }) {
             })}
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <select aria-label={t("arch.review.area")} value={area} onChange={(e) => setArea(e.target.value as Area | "")} className={fieldClass({ size: "sm", className: "min-w-0 max-w-full flex-1" })}>
-              <option value="">{t("arch.review.allAreas")}</option>
-              {areas.map((key) => <option key={key} value={key}>{t(`arch.area.${key}`)}</option>)}
-            </select>
+            <Select
+              size="compact"
+              className="min-w-0 max-w-full flex-1"
+              value={area}
+              onChange={(next) => setArea(next as Area | "")}
+              ariaLabel={t("arch.review.area")}
+              options={[
+                { value: "", label: t("arch.review.allAreas") },
+                ...areas.map((key) => ({ value: key, label: t(`arch.area.${key}`) })),
+              ]}
+            />
             {selectedIds.length || scope.length ? (
               <button type="button" title={scope.length ? scope.map(name).join(", ") : undefined} aria-pressed={!!scope.length} className={buttonClass({ size: "sm", variant: "ghost", className: "aria-pressed:bg-[var(--cf-accent-soft)] aria-pressed:text-[var(--cf-accent)]" })} onClick={() => { setScope(scope.length ? [] : selectedIds); setSeverity(null); }}>
                 <Crosshair size={13} />{t("arch.review.selection")}

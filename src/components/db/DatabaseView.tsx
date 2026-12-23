@@ -3,21 +3,16 @@ import { createPortal } from "react-dom";
 import {
   ChevronUp,
   Copy,
-  Database,
   FileCode2,
   LayoutList,
   Loader2,
   Network,
   Plus,
-  Settings2,
   Table2,
   X,
 } from "lucide-react";
-import { ApiModal, GhostButton, PrimaryButton } from "../api/ApiModal";
-import { buttonClass, iconButtonClass, Kbd } from "../common/Button";
+import { buttonClass, iconButtonClass } from "../common/Button";
 import { docStripClass, docTabClass } from "../common/recipes";
-import { Segmented } from "../common/Segmented";
-import { Tooltip } from "../common/Tooltip";
 import { HostKeyDialog } from "../common/HostKeyDialog";
 import { DbExplorer } from "./DbExplorer";
 import { DataFilesPanel } from "./datafiles/DataFilesPanel";
@@ -25,6 +20,8 @@ import { SqlConsolePanel } from "./SqlConsolePanel";
 import { useDbModelSweep } from "./DocumentsView";
 import { DataTabPanel } from "./DataTabPanel";
 import { RecordsModal } from "./RecordsModal";
+import { CellModal } from "./CellModal";
+import { ChangesModal, ConfirmRunModal } from "./ReviewModals";
 import { DdlPanel } from "./DdlPanel";
 import { DocumentEditorModal } from "./DocumentEditorModal";
 import { DiagramPanel } from "./DiagramPanel";
@@ -44,28 +41,26 @@ import { DriverMenu, menuAnchor } from "./DriverMenu";
 import { DriverDownloadDialog } from "./DriverDownloadDialog";
 import { CARD, ToolbarButton, nodeIcon } from "./dbChrome";
 import { EngineBadge } from "./DbLogo";
+import { EnvironmentChip, useConnectionEnvironment } from "./EnvironmentChip";
 import {
   ensureDbStoreLoaded,
+  leaveStaged,
   parseSpec,
   pendingCount,
   transactionKey,
   useDbStore,
   type DbTab,
 } from "../../state/dbStore";
-import { useDbModalStore } from "../../state/dbModalStore";
-import { useUiStore } from "../../state/uiStore";
+import { registerDbModalHost, useDbModalStore } from "../../state/dbModalStore";
+import { useViewShown } from "../../state/uiStore";
 import { DRAG_THRESHOLD, preventMiddleClickAutoscroll, setDragCursor } from "../../lib/pointerDrag";
 import { useRowHoverStore } from "../../state/rowHoverStore";
-import { useShortcutChord } from "../../lib/useShortcutHint";
 import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import { cycleId } from "./shortcutTargets";
 import { confirmAction } from "../../state/confirmStore";
 import { translate, useT } from "../../state/languageStore";
-import { decodeBinary, extensionFor, hexDump, imageType, toBase64 } from "../../lib/db/binaryValue";
-import { apiSaveBinaryFile } from "../../lib/tauri/apiCommands";
-import { useToastStore } from "../../state/toastStore";
 import { recordModel } from "../../lib/db/engineModel";
-import { ENVIRONMENT_COLOR, type DbKind } from "../../types/database";
+import { ENVIRONMENT_COLOR, type DbConnectionRow, type DbKind } from "../../types/database";
 import { driverEngineInfo, effectiveDriver, rowDriverId } from "../../lib/db/drivers";
 import { useDriverStore } from "../../state/driverStore";
 
@@ -87,8 +82,7 @@ export function DatabaseView() {
   useDbModelSweep(useMemo(() => tabs.map((tab) => tab.id), [tabs]));
   const modal = useDbModalStore((s) => s.modal);
   const closeModal = useDbModalStore((s) => s.closeDbModal);
-  const activeView = useUiStore((s) => s.activeView);
-  const apiWorkspace = useUiStore((s) => s.apiWorkspace);
+  const onScreen = useViewShown("api", "database");
 
   useEffect(() => {
     void ensureDbStoreLoaded();
@@ -105,9 +99,11 @@ export function DatabaseView() {
   // session isn't reachable at all. (The hide/show cycle is covered separately, by the
   // `app:foreground` listener in `dbStore`.)
   useEffect(() => {
-    if (activeView !== "api" || apiWorkspace !== "database") return;
+    if (!onScreen) return;
     void useDbStore.getState().syncConnected();
-  }, [activeView, apiWorkspace]);
+  }, [onScreen]);
+
+  useEffect(() => registerDbModalHost(), []);
 
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null;
 
@@ -223,14 +219,22 @@ export function DatabaseView() {
             return tab?.kind === "data" ? tab.columns : [];
           })()}
           onClose={closeModal}
-          onImported={() => void useDbStore.getState().loadData(modal.tabId)}
+          onImported={() => {
+            // The rows are in already, so this can't be undone: what is asked is only whether the
+            // table is read again over edits that were waiting.
+            const tabId = modal.tabId;
+            void leaveStaged(tabId, "import").then((go) => {
+              if (go) void useDbStore.getState().loadData(tabId);
+            });
+          }}
         />
       )}
       {modal?.kind === "document" && (
         <DocumentEditorModal modal={modal} onClose={closeModal} />
       )}
       {modal?.kind === "records" && <RecordsModal modal={modal} onClose={closeModal} />}
-      {modal?.kind === "preview" && <PreviewModal modal={modal} onClose={closeModal} />}
+      {modal?.kind === "preview" && <ChangesModal key={modal.tabId} modal={modal} onClose={closeModal} />}
+      {modal?.kind === "confirmRun" && <ConfirmRunModal modal={modal} onClose={closeModal} />}
       {modal?.kind === "params" && <ParamsModal params={modal.params} onRun={modal.onRun} onClose={closeModal} />}
       {modal?.kind === "snippets" && <SnippetsModal draft={modal.draft} onClose={closeModal} />}
       {modal?.kind === "sessions" && (
@@ -565,73 +569,39 @@ function DbTabStrip() {
 // ---------------------------------------------------------------------------
 
 /**
- * No tab open: the buttons, and nothing else.
+ * No tab open: which connection to open a console on.
  *
- * It used to be the app's empty-state box — a cylinder, a heading and a sentence — above the same
- * buttons. The sentence ("pick a table in the explorer, or open a console") only restated them, so it
- * rides the primary button's tooltip now, where it is there for whoever wonders and costs nobody
- * else a line.
+ * The button here used to open one on whichever connection came first, which with staging and
+ * production side by side is not a choice to make for anybody. One connection is still one click.
  */
 function DbEmptyState() {
   const t = useT();
-  const chord = useShortcutChord();
   const connections = useDbStore((s) => s.connections);
   const openModal = useDbModalStore((s) => s.openDbModal);
-  const store = useDbStore.getState();
   const [driverMenu, setDriverMenu] = useState<{ x: number; y: number } | null>(null);
-  const newConsoleChord = chord("db.newConsole");
-  const connectionsChord = chord("db.connections");
 
   return (
-    <div className="flex h-full min-h-0 flex-wrap items-center justify-center gap-2 p-6">
-      {connections.length === 0 ? (
-        <Tooltip label={t("db.newConnection")} description={t("db.noConnectionsInWorkspace")}>
-          <button
-            onClick={(e) => setDriverMenu(menuAnchor(e))}
-            className={buttonClass({ variant: "primary" })}
-          >
-            <Plus size={14} />
-            {t("db.newConnection")}
-          </button>
-        </Tooltip>
-      ) : (
-        <>
-          <Tooltip
-            label={t("db.newConsole")}
-            description={t("db.openHint")}
-            trailing={newConsoleChord ? <Kbd>{newConsoleChord}</Kbd> : undefined}
-          >
-            <button
-              onClick={() => store.newConsole(connections[0].id)}
-              className={buttonClass({ variant: "primary" })}
-            >
-              <FileCode2 size={14} />
-              {t("db.newConsole")}
-            </button>
-          </Tooltip>
-          <button
-            onClick={(e) => setDriverMenu(menuAnchor(e))}
-            className={buttonClass({ variant: "secondary" })}
-          >
-            <Plus size={14} />
-            {t("db.newConnection")}
-          </button>
-          {/* The whole set, for when the connections exist and it's one of them that needs
-              changing — the same dialog the explorer's gear opens. */}
-          <Tooltip
-            label={t("db.dataSources")}
-            trailing={connectionsChord ? <Kbd>{connectionsChord}</Kbd> : undefined}
-          >
-            <button
-              onClick={() => openModal({ kind: "connections" })}
-              className={buttonClass({ variant: "secondary" })}
-            >
-              <Settings2 size={14} />
-              {t("db.manageConnections")}
-            </button>
-          </Tooltip>
-        </>
-      )}
+    <div className="h-full min-h-0 overflow-y-auto">
+      <div className="flex min-h-full flex-col items-center justify-center gap-3 p-6">
+        {connections.length > 0 && (
+          <>
+            <p className="text-center text-[14px] font-semibold text-[var(--cf-text)]">{t("db.chooseConsole")}</p>
+            <div className="w-full max-w-[380px] overflow-hidden rounded-lg border border-[var(--cf-border)]">
+              {connections.map((connection) => (
+                <ConsoleChoice key={connection.id} connection={connection} />
+              ))}
+            </div>
+          </>
+        )}
+        <button
+          type="button"
+          onClick={(e) => setDriverMenu(menuAnchor(e))}
+          className={buttonClass({ variant: connections.length === 0 ? "primary" : "secondary" })}
+        >
+          <Plus size={14} />
+          {t("db.newConnection")}
+        </button>
+      </div>
 
       {driverMenu && (
         <DriverMenu
@@ -647,140 +617,24 @@ function DbEmptyState() {
   );
 }
 
-// ---------------------------------------------------------------------------
-// Small modals
-// ---------------------------------------------------------------------------
-
-/**
- * One cell's whole value.
- *
- * Exists because a 28px row cannot show a JSON document, a long text column or a stack trace — and
- * truncating one in a grid is how you end up editing what you can't see. Editable when the grid is.
- */
-function CellModal({
-  modal,
-  onClose,
-}: {
-  modal: { column: string; value: string | null; editable: boolean; onSave?: (value: string | null) => void };
-  onClose: () => void;
-}) {
-  const t = useT();
-  const isNull = modal.value === null;
-  // A `jsonb` column arrives as the server rendered it, which is one line however deep the document
-  // is — readable as a value, unreadable as a structure. Indenting it is the whole reason to open a
-  // big value in a window instead of squinting at the cell.
-  const formatted = useMemo(() => prettyJson(modal.value), [modal.value]);
-  // Bytes — `\x…`, `0x…`, `X'…'` — are shown for what they are: an image as an image, anything else
-  // as a hex dump, and either can be saved as the file it is. See `lib/db/binaryValue`.
-  const bytes = useMemo(() => (modal.value ? decodeBinary(modal.value) : null), [modal.value]);
-  const image = bytes ? imageType(bytes) : null;
-  const imageUrl = useMemo(() => (bytes && image ? URL.createObjectURL(new Blob([bytes], { type: image })) : null), [bytes, image]);
-  useEffect(() => () => {
-    if (imageUrl) URL.revokeObjectURL(imageUrl);
-  }, [imageUrl]);
-  type View = "formatted" | "raw" | "image" | "hex";
-  const [view, setView] = useState<View>(image ? "image" : bytes ? "hex" : "formatted");
-  const shown =
-    isNull
-      ? "NULL"
-      : view === "hex" && bytes
-        ? hexDump(bytes)
-        : view === "formatted" && formatted
-          ? formatted
-          : (modal.value ?? "");
-  const options: { value: View; label: string }[] = bytes
-    ? [
-        ...(image ? [{ value: "image" as const, label: t("db.cellImage") }] : []),
-        { value: "hex", label: t("db.cellHex") },
-        { value: "raw", label: t("db.rawValue") },
-      ]
-    : formatted
-      ? [
-          { value: "formatted", label: t("db.formatJson") },
-          { value: "raw", label: t("db.rawValue") },
-        ]
-      : [];
-
-  const saveBytes = async () => {
-    if (!bytes) return;
-    const saved = await apiSaveBinaryFile(`${modal.column}.${extensionFor(bytes)}`, toBase64(bytes)).catch(() => null);
-    if (saved) useToastStore.getState().pushToast(t("db.exported", { path: saved }), "success");
-  };
-
+function ConsoleChoice({ connection }: { connection: DbConnectionRow }) {
+  const driverSettings = useDriverStore((s) => s.settings);
+  const environment = useConnectionEnvironment(connection.id);
+  const driver = effectiveDriver(rowDriverId(connection), driverSettings);
   return (
-    <ApiModal
-      icon={Table2}
-      title={modal.column}
-      subtitle={
-        isNull
-          ? "NULL"
-          : bytes
-            ? t("db.bytesN", { n: bytes.length.toLocaleString() })
-            : t("db.charactersN", { n: String(modal.value?.length ?? 0) })
-      }
-      width="max-w-3xl"
-      height="h-[78vh]"
-      onClose={onClose}
-      toolbar={
-        // Only where there is a choice to make: on a plain value the pair would be two buttons that
-        // render the same text.
-        options.length > 0 ? (
-          <Segmented size="sm" layoutId="cf-db-cell-format" value={view} onChange={(next) => setView(next as View)} options={options} />
-        ) : undefined
-      }
-      footer={
-        <div className="flex w-full items-center justify-end gap-2">
-          {bytes && <GhostButton onClick={() => void saveBytes()}>{t("db.saveAsFile")}</GhostButton>}
-          {/* What's on screen, not what was in the cell: having just asked for the indented form,
-              being handed the one-liner back would be a surprise. */}
-          <GhostButton onClick={() => void navigator.clipboard.writeText(shown)}>
-            {t("db.copy")}
-          </GhostButton>
-          <GhostButton onClick={onClose}>{t("common.close")}</GhostButton>
-        </div>
-      }
+    <button
+      type="button"
+      onClick={() => useDbStore.getState().newConsole(connection.id)}
+      className="flex w-full items-center gap-2.5 border-b border-[var(--cf-border)] px-3 py-2.5 text-left last:border-b-0 hover:bg-[var(--cf-hover)] focus-visible:bg-[var(--cf-hover)]"
     >
-      {/* `ApiModal`'s body brings no padding or scroll of its own — see the note in
-          `ConnectionModal`. Here the `<pre>` is the scroll container. */}
-      <div className="min-h-0 flex-1 overflow-hidden p-4">
-        {view === "image" && imageUrl ? (
-          <div className="flex h-full items-center justify-center overflow-auto rounded-lg border border-[var(--cf-border)] bg-[var(--cf-sunken)] p-3">
-            <img src={imageUrl} alt={modal.column} className="max-h-full max-w-full object-contain" />
-          </div>
-        ) : (
-          <pre
-            className={`h-full overflow-auto rounded-lg border border-[var(--cf-border)] bg-[var(--cf-sunken)] px-3 py-2.5 font-mono text-[12px] leading-[1.6] ${
-              view === "hex" ? "whitespace-pre" : "whitespace-pre-wrap break-words"
-            } ${isNull ? "italic text-[var(--cf-text-faint)]" : "text-[var(--cf-text)]"}`}
-          >
-            {shown}
-          </pre>
-        )}
-      </div>
-    </ApiModal>
+      <EngineBadge kind={connection.kind} driver={driver} label={driverEngineInfo(driver, connection.kind).label} size={18} />
+      <span className="min-w-0 flex-1 truncate text-[13px] text-[var(--cf-text)]" title={connection.name}>
+        {connection.name}
+      </span>
+      <EnvironmentChip environment={environment} />
+    </button>
   );
 }
-
-/** The indented form of a value that is JSON, or `null` for one that isn't — which is most of them,
- * so the check is a cheap look at the first character before anything is parsed. The size cap is
- * there because a `jsonb` column can hold a document far larger than anyone will read, and
- * re-serializing it would block the window to produce something nobody scrolls to the end of. */
-const JSON_FORMAT_LIMIT = 2_000_000;
-
-function prettyJson(value: string | null): string | null {
-  const trimmed = value?.trim();
-  if (!trimmed || trimmed.length > JSON_FORMAT_LIMIT) return null;
-  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return null;
-  try {
-    const indented = JSON.stringify(JSON.parse(trimmed), null, 2);
-    // A scalar wrapped in nothing (`{}`, `[]`) comes back unchanged; offering to "format" it is an
-    // offer to do nothing.
-    return indented === trimmed ? null : indented;
-  } catch {
-    return null;
-  }
-}
-
 
 /**
  * The statements the workspace ran, hidden until asked for.
@@ -923,61 +777,6 @@ function SqlLogPanel() {
         </div>
       )}
     </div>
-  );
-}
-
-/**
- * What a batch of staged edits is about to do, before it does it.
- *
- * This is the step that makes the data editor trustworthy: the grid can be misread, a click can land
- * on the wrong row, and the only defence is showing the operations in words and asking. The backend
- * returns the statements it actually ran afterwards, so the two can be compared.
- */
-function PreviewModal({
-  modal,
-  onClose,
-}: {
-  modal: { title: string; statements: string[]; onConfirm: () => void; warning?: string };
-  onClose: () => void;
-}) {
-  const t = useT();
-  return (
-    <ApiModal
-      icon={Database}
-      title={modal.title}
-      subtitle={t("db.applySubtitle")}
-      width="max-w-xl"
-      onClose={onClose}
-      footer={
-        <div className="flex w-full items-center justify-end gap-2">
-          <GhostButton onClick={onClose}>{t("common.cancel")}</GhostButton>
-          <PrimaryButton
-            onClick={() => {
-              modal.onConfirm();
-              onClose();
-            }}
-          >
-            {t("db.apply")}
-          </PrimaryButton>
-        </div>
-      }
-    >
-      <ul className="min-h-0 flex-1 space-y-1.5 overflow-auto p-4">
-        {modal.warning && (
-          <li className="rounded-md border border-[var(--cf-danger)]/50 bg-[var(--cf-danger)]/[0.08] px-2.5 py-1.5 text-[12px] font-medium text-[var(--cf-danger)]">
-            {modal.warning}
-          </li>
-        )}
-        {modal.statements.map((statement, index) => (
-          <li
-            key={index}
-            className="rounded-md border border-[var(--cf-border)] bg-[var(--cf-sunken)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--cf-text)]"
-          >
-            {statement}
-          </li>
-        ))}
-      </ul>
-    </ApiModal>
   );
 }
 

@@ -51,18 +51,30 @@ function documentOf(side: Side, withHeaders: boolean): string {
  * the history, or a saved example — as a diff. What changed between yesterday's answer and today's
  * is the question a regression starts with.
  */
-export function CompareResponsesModal({ tabId, response, onClose }: { tabId: string; response: ApiResponse; onClose: () => void }) {
+export function CompareResponsesModal({
+  tabId,
+  response,
+  previous = null,
+  onClose,
+}: {
+  tabId: string;
+  response: ApiResponse;
+  /** The answer this one replaced on screen, to start from it instead of from the history. */
+  previous?: ApiResponse | null;
+  onClose: () => void;
+}) {
   const t = useT();
   const monacoTheme = useThemeStore((s) => s.monacoTheme);
   const tab = useApiStore((s) => s.openTabs.find((entry) => entry.id === tabId) ?? null);
   const history = useApiStore((s) => s.history);
-  const [choice, setChoice] = useState<string>("");
+  const [choice, setChoice] = useState<string>(previous ? "previous" : "");
   const [other, setOther] = useState<Side | null>(null);
   const [withHeaders, setWithHeaders] = useState(false);
   const [error, setError] = useState("");
 
   const options = useMemo<SelectOption[]>(() => {
     const out: SelectOption[] = [];
+    if (previous) out.push({ value: "previous", label: t("api.compare.previous") });
     for (const example of tab?.draft.examples ?? []) {
       out.push({ value: `example:${example.id}`, label: t("api.compare.example", { name: example.name }) });
     }
@@ -74,7 +86,7 @@ export function CompareResponsesModal({ tabId, response, onClose }: { tabId: str
       out.push({ value: `history:${entry.id}`, label: `${when} · ${entry.status ?? t("api.response.failed")}` });
     }
     return out;
-  }, [history, response.sent.method, response.sent.url, t, tab]);
+  }, [history, previous, response.sent.method, response.sent.url, t, tab]);
 
   // The previous send by default: the newest history row is usually the response on screen.
   useEffect(() => {
@@ -88,6 +100,10 @@ export function CompareResponsesModal({ tabId, response, onClose }: { tabId: str
     let live = true;
     setError("");
     setOther(null);
+    if (choice === "previous") {
+      if (previous) setOther(sideOf(previous));
+      return;
+    }
     if (choice.startsWith("example:")) {
       const example = tab?.draft.examples.find((candidate) => `example:${candidate.id}` === choice);
       if (example) {
@@ -116,7 +132,7 @@ export function CompareResponsesModal({ tabId, response, onClose }: { tabId: str
     return () => {
       live = false;
     };
-  }, [choice, history, t, tab]);
+  }, [choice, history, previous, t, tab]);
 
   const current = sideOf(response);
 

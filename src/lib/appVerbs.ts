@@ -468,6 +468,7 @@ async function specs(call: AppVerbCall, ws: string | null): Promise<void> {
     case "wiki":
       if (WINDOW.main) ui.openStories(call.verb);
       else ui.setStoriesMode(call.verb);
+      ui.setStoriesFilter(call.verb);
       return;
     case "open": {
       const batch = await itemOf(call, "batches", ws);

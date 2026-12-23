@@ -7,7 +7,7 @@ import { useLanguageStore } from "./languageStore";
 import { useWorkspaceStore } from "./workspaceStore";
 import { notify } from "./notificationStore";
 import { useApiStore } from "./apiStore";
-import { useUiStore } from "./uiStore";
+import { useUiStore, viewShown } from "./uiStore";
 import { windowVisible } from "../lib/notifyGaps";
 import { WINDOW } from "../lib/windowIdentity";
 import type { TranslationKey } from "../lib/i18n/translations";
@@ -50,7 +50,7 @@ function requestsOnScreen(): boolean {
   if (!windowVisible()) return false;
   if (WINDOW.satellite) return WINDOW.satellite.kind === "app";
   const ui = useUiStore.getState();
-  return ui.activeView === "api" && ui.apiWorkspace === "requests" && !ui.settingsOpen;
+  return viewShown(ui, "api", "requests") && !ui.settingsOpen;
 }
 
 const API_TARGET = { view: "api" as const };

@@ -179,7 +179,7 @@ describe("the controls the grid puts on screen", () => {
     const draft = html.slice(html.lastIndexOf('<tr style="height:26px"'));
     expect([...draft.matchAll(/>auto</g)]).toHaveLength(2);
     expect([...draft.matchAll(/<input(?![^>]*type="checkbox")/g)]).toHaveLength(1);
-    expect(draft).toContain('<option value="admin">');
+    expect([...draft.matchAll(/aria-haspopup="listbox"/g)]).toHaveLength(1);
   });
 });
 

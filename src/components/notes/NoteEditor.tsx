@@ -1,3 +1,4 @@
+import { CollapsedPanelBar, PanelSeam, useCollapsiblePanel } from "../common/CollapsedPanelBar";
 import {
   Suspense,
   lazy,
@@ -31,7 +32,6 @@ import {
 } from "lucide-react";
 import { ContextMenu, type MenuItem } from "../common/ContextMenu";
 import { NotePreview } from "./NotePreview";
-import { ResizeHandle } from "../common/ResizeHandle";
 import { NOTE_MARKS, NoteToolbar, type NoteMarkCommand } from "./NoteToolbar";
 import { useShortcutHandlers } from "../../lib/shortcutHandlers";
 import type { ShortcutHandler } from "../../lib/shortcutTypes";
@@ -100,6 +100,7 @@ export function NoteEditor() {
   const books = useNotesStore((s) => s.books);
   const viewMode = useNotesStore((s) => s.viewMode);
   const outlineOpen = useNotesStore((s) => s.outlineOpen);
+  const outlineFold = useCollapsiblePanel("notesOutlineWidth", outlineOpen, outlineOpen);
   /** The version-history dialog. Local state: nothing outside this editor opens it. */
   const [historyOpen, setHistoryOpen] = useState(false);
   const saving = useNotesStore((s) => s.saving);
@@ -118,7 +119,6 @@ export function NoteEditor() {
   const openNote = useNotesStore((s) => s.openNote);
   const closeNote = useNotesStore((s) => s.closeNote);
 
-  const outlineWidth = useLayoutStore((s) => s.sizes.notesOutlineWidth);
   const setSize = useLayoutStore((s) => s.setSize);
   const commitSize = useLayoutStore((s) => s.commitSize);
   const language = useLanguageStore((s) => s.language);
@@ -630,11 +630,14 @@ export function NoteEditor() {
           </div>
         )}
 
-        {outlineOpen && (
+        {outlineOpen && outlineFold.collapsed && (
+          <CollapsedPanelBar side="right" label={t("notes.outline")} title={t("common.expandPanel")} onExpand={outlineFold.expand} />
+        )}
+        {outlineOpen && !outlineFold.collapsed && (
           <>
-            <ResizeHandle
+            <PanelSeam fold={outlineFold}
               axis="x"
-              value={outlineWidth}
+              value={outlineFold.width}
               min={160}
               max={420}
               invert
@@ -642,7 +645,7 @@ export function NoteEditor() {
               onCommit={(value) => commitSize("notesOutlineWidth", value)}
             />
             <div
-              style={{ width: outlineWidth }}
+              {...outlineFold.panelProps}
               className="flex shrink-0 flex-col border-l border-[var(--cf-border)]"
             >
               {/* The outline takes the room it needs and the backlinks take what is left, capped —

@@ -21,8 +21,7 @@ import { chipClass, fieldClass, rowClass, sectionLabelClass, toolbarClass } from
 import { useT } from "../../state/languageStore";
 import { useWorkspaceStore } from "../../state/workspaceStore";
 import { useLayoutStore } from "../../state/layoutStore";
-import { ResizeHandle } from "../common/ResizeHandle";
-import { CollapsedPanelBar, useCollapsiblePanel } from "../common/CollapsedPanelBar";
+import { CollapsedPanelBar, PanelSeam, useCollapsiblePanel } from "../common/CollapsedPanelBar";
 import { confirmAction } from "../../state/confirmStore";
 import { DataPartSwitch } from "../db/DataPartSwitch";
 import { pushErrorToast, pushSuccessToast } from "../../state/toastStore";
@@ -61,7 +60,6 @@ function count(value: number | null): string {
 export function MessagingView() {
   const t = useT();
   const workspaceId = useWorkspaceStore((s) => s.activeWorkspaceId);
-  const explorerWidth = useLayoutStore((s) => s.sizes.dbSidebarWidth);
   const fold = useCollapsiblePanel("dbSidebarWidth");
   const setSize = useLayoutStore((s) => s.setSize);
   const commitSize = useLayoutStore((s) => s.commitSize);
@@ -219,7 +217,7 @@ export function MessagingView() {
     <div className="flex min-w-0 flex-1 overflow-hidden" data-tour="messaging">
       {/* ---------------------------------------------------------------- Explorer */}
       {explorerBar}
-      <aside style={{ width: explorerWidth }} className={`${fold.collapsed ? "hidden" : "flex"} shrink-0 flex-col border-r border-[var(--cf-border)] bg-[var(--cf-surface)]`}>
+      <aside {...fold.panelProps} className={`${fold.collapsed ? "hidden" : "flex"} shrink-0 flex-col border-r border-[var(--cf-border)] bg-[var(--cf-surface)]`}>
         <DataPartSwitch />
         <div className={`${sectionLabelClass} justify-between pr-2`}>
           {t("messaging.connections")}
@@ -345,15 +343,14 @@ export function MessagingView() {
         )}
       </aside>
       {!fold.collapsed && (
-        <ResizeHandle
+        <PanelSeam fold={fold}
           axis="x"
           seamless
-          value={explorerWidth}
+          value={fold.width}
           min={EXPLORER_WIDTH_MIN}
           max={EXPLORER_WIDTH_MAX}
           onChange={(value) => setSize("dbSidebarWidth", value)}
           onCommit={(value) => commitSize("dbSidebarWidth", value)}
-          {...fold.handleProps}
         />
       )}
 

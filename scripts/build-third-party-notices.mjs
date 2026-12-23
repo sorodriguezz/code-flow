@@ -124,6 +124,19 @@ const BUNDLED = [
       proveFile("src-tauri/src/flows/js/luxon.LICENSE.md", ["Permission is hereby granted, free of charge"], "Luxon", "MIT");
     },
   },
+  {
+    // The core of `visi-react`, copied in and changed (every face shares one WebGL context): what was
+    // changed is listed in its README.
+    name: "visi",
+    version: () => scrape("src/lib/visi/README.md", /`visi-react` ([\d.]+)/),
+    licence: "MIT",
+    url: "https://github.com/joshkim456/visi",
+    ships: "`src/lib/visi/core/` — compiled into the frontend bundle, for the agents' faces on a call",
+    by: "vendored from its repository",
+    verify() {
+      proveFile("src/lib/visi/LICENSE", ["MIT License", "Copyright (c) 2026 joshkim456"], "visi", "MIT");
+    },
+  },
 ];
 
 /**

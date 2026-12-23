@@ -191,6 +191,13 @@ describe(SUITE, () => {
     expect(attempt).toThrow(CONFIGURATION_ERRORS.invalid);
   });
 
+  it("carries an agent's face, and imports an agent exported before there were any", () => {
+    const shared = configurationForExport({ ...agent(), face: "big/slight" }, [], projects);
+    expect(parseConfiguration(JSON.stringify(shared)).agents[ZERO].configuration.face).toBe("big/slight");
+    delete (shared.agents[ZERO].configuration as unknown as Record<string, unknown>).face;
+    expect(parseConfiguration(JSON.stringify(shared)).agents[ZERO].configuration.face).toBe(EMPTY_TEXT);
+  });
+
   it("imports a team exported before newer settings existed, with their defaults", () => {
     const file = exportedTeam();
     const policy = file.team!.policy as unknown as Record<string, unknown>;

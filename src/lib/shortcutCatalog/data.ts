@@ -81,6 +81,12 @@ export const DATA_SHORTCUTS = defineShortcuts([
     defaultChord: "Mod+D",
   },
   {
+    id: "api.reopenTab",
+    group: "api", scope: "api",
+    label: { es: "Reabrir la pestaña cerrada", en: "Reopen the closed tab" },
+    defaultChord: "Mod+Shift+T",
+  },
+  {
     id: "api.nextTab",
     group: "api", scope: "api",
     label: { es: "Pestaña siguiente", en: "Next tab" },

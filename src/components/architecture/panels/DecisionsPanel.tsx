@@ -18,6 +18,7 @@ import { Tooltip } from "../../common/Tooltip";
 import { appendTo, mutate, setValue } from "../edits";
 import { Field, Ref, SectionTitle, panelBodyClass } from "./bits";
 import { Segmented } from "../../common/Segmented";
+import { Select } from "../../common/Select";
 import { ArchAiAction } from "./ArchAiAction";
 import { PatternsHere } from "./PatternsHere";
 import type { PatternHit } from "../../../lib/architecture/patterns";
@@ -30,7 +31,6 @@ const STATUS_TONE: Record<string, string> = { accepted: "var(--cf-success)", pro
 const scoreBg = (s: number) =>
   s >= 5 ? "color-mix(in oklab, var(--cf-success) 26%, transparent)" : s >= 4 ? "color-mix(in oklab, var(--cf-success) 14%, transparent)" : s >= 3 ? "color-mix(in oklab, var(--cf-warning) 16%, transparent)" : s >= 2 ? "color-mix(in oklab, var(--cf-danger) 11%, transparent)" : "color-mix(in oklab, var(--cf-danger) 22%, transparent)";
 const labelClass = "grid gap-1 text-[11px] font-medium text-[var(--cf-text-muted)]";
-const selectClass = fieldClass({ size: "sm", className: "w-full" });
 
 /** A structural change to one decision (options, criteria, the chosen one), as a whole new document. */
 function changeDecision(index: number, fn: (d: Decision) => Decision) {
@@ -192,9 +192,12 @@ function DecisionForm({ d, index, comps }: { d: Decision; index: number; comps: 
       <div className="grid grid-cols-2 gap-2">
         <label className={labelClass}>
           {t("arch.dec.status")}
-          <select value={d.status ?? "proposed"} onChange={(e) => setValue(at("status"), e.target.value)} className={selectClass}>
-            {STATUSES.map((s) => <option key={s} value={s}>{t(`arch.decisionStatus.${s}` as TranslationKey)}</option>)}
-          </select>
+          <Select
+            size="compact"
+            value={d.status ?? "proposed"}
+            onChange={(status) => setValue(at("status"), status)}
+            options={STATUSES.map((s) => ({ value: s, label: t(`arch.decisionStatus.${s}` as TranslationKey) }))}
+          />
         </label>
         <Field label={t("arch.dec.date")} type="date" value={d.date ?? ""} onCommit={(v) => setValue(at("date"), v)} />
       </div>
@@ -257,9 +260,13 @@ function DecisionForm({ d, index, comps }: { d: Decision; index: number; comps: 
           {crit.map((c, k) => (
             <div key={c.id} className="grid grid-cols-[minmax(0,1fr)_64px_auto] items-center gap-1.5">
               <InlineText bordered value={c.name} label={t("arch.dec.criterion")} onCommit={(v) => setValue(at("criteria", k, "name"), v || `${t("arch.dec.criterion")} ${k + 1}`)} />
-              <select value={c.weight} aria-label={t("arch.dec.weight")} title={t("arch.dec.weight")} onChange={(e) => setValue(at("criteria", k, "weight"), Number(e.target.value))} className={selectClass}>
-                {SCALE.map((n) => <option key={n} value={n}>×{n}</option>)}
-              </select>
+              <Select
+                size="compact"
+                value={String(c.weight)}
+                onChange={(weight) => setValue(at("criteria", k, "weight"), Number(weight))}
+                ariaLabel={t("arch.dec.weight")}
+                options={SCALE.map((n) => ({ value: String(n), label: `×${n}` }))}
+              />
               <Tooltip label={t("arch.dec.removeCriterion")}>
                 <button type="button" aria-label={t("arch.dec.removeCriterion")} className={iconButtonClass({ size: "xs" })} onClick={() => removeCriterion(c.id)}>
                   <X size={12} />
@@ -331,9 +338,12 @@ function RiskCard({ risk: r, index, comps, expanded, onToggle }: { risk: Risk; i
             {(["impact", "probability"] as const).map((key) => (
               <label key={key} className={labelClass}>
                 {t(key === "impact" ? "arch.risk.impact" : "arch.risk.probability")}
-                <select value={r[key] ?? 3} onChange={(e) => setValue(at(key), Number(e.target.value))} className={selectClass}>
-                  {SCALE.map((n) => <option key={n} value={n}>{n} · {t(`arch.risk.level${n}` as TranslationKey)}</option>)}
-                </select>
+                <Select
+                  size="compact"
+                  value={String(r[key] ?? 3)}
+                  onChange={(level) => setValue(at(key), Number(level))}
+                  options={SCALE.map((n) => ({ value: String(n), label: `${n} · ${t(`arch.risk.level${n}` as TranslationKey)}` }))}
+                />
               </label>
             ))}
           </div>
@@ -370,28 +380,33 @@ function Affects({ ids, comps, onChange }: { ids: string[]; comps: ResolvedCompo
         </div>
       ) : null}
       {addable.length ? (
-        <select value="" onChange={(e) => e.target.value && onChange([...ids, e.target.value])} className={selectClass} aria-label={t("arch.dec.addAffected")}>
-          <option value="">{t("arch.dec.addAffected")}</option>
-          {addable.map(([id, c]) => <option key={id} value={id}>{c.name ?? id}</option>)}
-        </select>
+        <Select
+          size="compact"
+          value=""
+          onChange={(id) => id && onChange([...ids, id])}
+          placeholder={t("arch.dec.addAffected")}
+          ariaLabel={t("arch.dec.addAffected")}
+          options={addable.map(([id, c]) => ({ value: id, label: c.name ?? id }))}
+        />
       ) : null}
     </div>
   );
 }
 
-/** A 1–5 score in the matrix, coloured by how good it is; a native list to pick from. */
+/** A 1–5 score in the matrix, coloured by how good it is, with a list to pick from. */
 function ScoreSelect({ value, label, onChange }: { value: number | undefined; label: string; onChange: (n: number) => void }) {
   return (
-    <select
-      value={value ?? ""}
-      aria-label={label}
-      onChange={(e) => onChange(Number(e.target.value))}
-      className="h-6 w-7 cursor-pointer appearance-none rounded-[5px] border-0 text-center text-[11.5px] font-semibold tabular-nums text-[var(--cf-text)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--cf-accent)]"
-      style={{ background: scoreBg(value ?? 0), textAlignLast: "center" }}
-    >
-      {value == null ? <option value="">–</option> : null}
-      {SCALE.map((n) => <option key={n} value={n}>{n}</option>)}
-    </select>
+    <Select
+      bare
+      chevron={false}
+      value={value == null ? "" : String(value)}
+      onChange={(score) => onChange(Number(score))}
+      placeholder="–"
+      ariaLabel={label}
+      className="h-6 rounded-[5px] text-center text-[11.5px] font-semibold tabular-nums focus-visible:ring-2 focus-visible:ring-[var(--cf-accent)]"
+      style={{ width: 28, background: scoreBg(value ?? 0) }}
+      options={SCALE.map((n) => ({ value: String(n), label: String(n) }))}
+    />
   );
 }
 

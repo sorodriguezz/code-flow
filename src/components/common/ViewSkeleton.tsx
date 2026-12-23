@@ -29,7 +29,7 @@ export function ViewSkeleton() {
         {/* A tree/list rail on the left and content on the right — the shape the API, Remote,
             Agents, Stories and Editor views all share, so the chunk landing swaps content in
             place instead of moving something the eye had already settled on. */}
-        <div className="hidden w-56 shrink-0 flex-col gap-2 sm:flex">
+        <div className="hidden w-56 shrink-0 flex-col gap-2 fit-sm:flex">
           {Array.from({ length: 8 }).map((_, i) => (
             <Skeleton key={i} className="h-4" style={{ width: `${60 + ((i * 17) % 35)}%` }} />
           ))}

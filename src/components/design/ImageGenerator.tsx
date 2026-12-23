@@ -11,6 +11,7 @@ import { useT } from "../../state/languageStore";
 import { designGenerateImage, designImageKeyStatus, designImageSetKey, type DesignImageProvider } from "../../lib/tauri/designCommands";
 import { pushErrorToast } from "../../state/toastStore";
 import { Button } from "../common/Button";
+import { Select } from "../common/Select";
 
 const PROVIDER_KEY = "cf.design.imageProvider";
 
@@ -62,15 +63,18 @@ export function ImageGenerator({ node }: { node: DesignNode }) {
     <div className="col-span-2 grid gap-1.5 rounded-md border border-[var(--cf-border)] p-2">
       <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--cf-text)]">
         <ImagePlus size={13} className="text-[var(--cf-accent)]" /> {t("design.imageGenerate")}
-        <select
+        <Select
+          size="sm"
+          className="ml-auto"
+          style={{ width: "auto" }}
           value={provider}
-          onChange={(e) => choose(e.target.value as DesignImageProvider)}
-          className="ml-auto h-6 rounded border border-[var(--cf-field-border)] bg-[var(--cf-field)] px-1 text-[11px] text-[var(--cf-text)]"
-          aria-label={t("design.imageProvider")}
-        >
-          <option value="openai">OpenAI</option>
-          <option value="gemini">Google Gemini</option>
-        </select>
+          onChange={(next) => choose(next as DesignImageProvider)}
+          ariaLabel={t("design.imageProvider")}
+          options={[
+            { value: "openai", label: "OpenAI" },
+            { value: "gemini", label: "Google Gemini" },
+          ]}
+        />
       </div>
       {keys && !hasKey ? (
         <>

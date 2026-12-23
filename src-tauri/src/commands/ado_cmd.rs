@@ -1281,7 +1281,14 @@ pub async fn review_pr_from_link(
     let (review_prompt, effort, engine_config, contract) = review_prompt;
     let blocking = crate::review::contract::blocking_severities(&engine_config);
 
-    let LinkPr { pr, diff: diff_text, repo_label, clone_url, repo_key: repo } = fetch_pr_and_diff(&target, &credential).await?;
+    // With the head the host shows now, so the document can tell later pushes from what was read. Asked
+    // beside the diff: a push landing in between only makes the review look older than it is.
+    let (fetched, checks) = {
+        let (host, number) = link_host(&target, &credential);
+        tokio::join!(fetch_pr_and_diff(&target, &credential), checks_on(&host, number))
+    };
+    let LinkPr { pr, diff: diff_text, repo_label, clone_url, repo_key: repo } = fetched?;
+    let host_head = checks.ok().and_then(|c| c.head_sha).unwrap_or_default();
     // A promotion asks before its first review, the same question a project's plan asks — and, like
     // there, costs nothing and records nothing; the panel offers "review anyway" (`force`).
     if !force {
@@ -1516,6 +1523,7 @@ pub async fn review_pr_from_link(
                     &config.model,
                     &diff_text,
                     "",
+                    &host_head,
                     None,
                     None,
                     &foreign_debt,
@@ -2439,6 +2447,78 @@ pub async fn preview_pr_review(
     .map_err(|e| e.to_string())?
 }
 
+/// An error as part of a sentence: the line where git says why, or the last one, without the closing
+/// period the sentence brings.
+fn one_line(error: &str) -> String {
+    let lines: Vec<&str> = error.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let why = lines.iter().find(|l| l.starts_with("fatal:") || l.starts_with("error:")).or(lines.last());
+    why.copied().unwrap_or_default().trim_end_matches('.').to_string()
+}
+
+/// Brings the pull request's latest commits into the clone and names the ref that holds its head.
+///
+/// For GitHub and GitLab that is the request's canonical head ref, fetched into a local tracking
+/// ref — the exact head commit even when it comes from a fork or a head branch that isn't a normal
+/// origin branch. Both hosts publish one; GitHub calls it `refs/pull/<n>/head` and GitLab
+/// `refs/merge-requests/<iid>/head`. Without it (or on Azure and Bitbucket, which publish none) it is
+/// the source branch.
+///
+/// The two local ref prefixes are deliberately different: a project re-linked from one host to the
+/// other would otherwise diff against the previous host's stale ref of the same number.
+///
+/// The second value is why the head may be out of date: the fetch that would have moved the returned
+/// ref failed, so it still points at whatever this clone last saw.
+async fn fetch_pr_head(
+    app: &AppHandle,
+    link: &LinkedRepo,
+    local_path: &str,
+    pr_id: i64,
+    source_branch: &str,
+) -> (String, Option<String>) {
+    let fetched = crate::remote::fetch(app.clone(), local_path.to_string(), None).await;
+    let canonical = match link {
+        LinkedRepo::GitHub { .. } => Some((format!("refs/remotes/origin/codeflow-pr-{pr_id}"), format!("refs/pull/{pr_id}/head"))),
+        LinkedRepo::GitLab { .. } => Some((format!("refs/remotes/origin/codeflow-mr-{pr_id}"), format!("refs/merge-requests/{pr_id}/head"))),
+        LinkedRepo::Azure { .. } | LinkedRepo::Bitbucket { .. } => None,
+    };
+    if let Some((local_ref, remote_ref)) = canonical {
+        let refspec = format!("+{remote_ref}:{local_ref}");
+        if crate::remote::fetch_refspec(app.clone(), local_path.to_string(), "origin".to_string(), refspec).await.is_ok() {
+            return (local_ref, None);
+        }
+    }
+    (source_branch.to_string(), fetched.err())
+}
+
+/// What a pull request gained after the commit a review read (`reviewed_sha`), up to the head its
+/// host shows now (`head_sha`): the commits, who wrote them and the files of the PR they touch.
+///
+/// Costs no AI. It fetches only when the clone does not have the new head yet.
+#[tauri::command]
+pub async fn get_pr_changes_since_review(
+    app: AppHandle,
+    db: State<'_, Db>,
+    project_id: String,
+    pr_id: i64,
+    source_branch: String,
+    target_branch: String,
+    reviewed_sha: String,
+    head_sha: String,
+) -> Result<git::diff::ChangesSince, String> {
+    let project = load_project(&db, &project_id)?;
+    let link = linked_repo(&project)?;
+    let path = project.local_path.clone();
+    if !git::diff::has_commit(&path, &head_sha) {
+        let (_, error) = fetch_pr_head(&app, &link, &path, pr_id, &source_branch).await;
+        if !git::diff::has_commit(&path, &head_sha) {
+            return Err(error.unwrap_or_else(|| "The new commit could not be fetched into this clone.".to_string()));
+        }
+    }
+    tokio::task::spawn_blocking(move || git::diff::changes_since(&path, &reviewed_sha, &head_sha, &target_branch))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 /// Reviews one pull request of a linked project and saves the run as durable memory.
 ///
 /// `force` is the human's answer to a skip that asks ("it is a draft — review it anyway?"). It is
@@ -2496,38 +2576,9 @@ pub async fn review_pull_request(
     // with "Pull request not found" and could not be reviewed at all.
     let pr = fetch_linked_pull_request(&link, pr_id).await?;
 
-    // Best-effort — if the fetch fails (offline, auth hiccup) we still try to diff
-    // against whatever refs are already local rather than blocking the review outright.
-    let _ = crate::remote::fetch(app.clone(), project.local_path.clone(), None).await;
-
-    // For GitHub and GitLab, also fetch the request's canonical head ref into a local tracking
-    // ref and diff against that — so the review reflects its exact head commit even when it comes
-    // from a fork or a head branch that isn't a normal origin branch. Both hosts publish one;
-    // GitHub calls it `refs/pull/<n>/head` and GitLab `refs/merge-requests/<iid>/head`. Falls back
-    // to the head branch name if that targeted fetch fails.
-    //
-    // The two local ref prefixes are deliberately different: a project re-linked from one host to
-    // the other would otherwise diff against the previous host's stale ref of the same number.
-    let head_ref = match &link {
-        LinkedRepo::GitHub { .. } => {
-            let local_ref = format!("refs/remotes/origin/codeflow-pr-{pr_id}");
-            let refspec = format!("+refs/pull/{pr_id}/head:{local_ref}");
-            match crate::remote::fetch_refspec(app.clone(), project.local_path.clone(), "origin".to_string(), refspec).await {
-                Ok(_) => local_ref,
-                Err(_) => pr.source_branch.clone(),
-            }
-        }
-        LinkedRepo::GitLab { .. } => {
-            let local_ref = format!("refs/remotes/origin/codeflow-mr-{pr_id}");
-            let refspec = format!("+refs/merge-requests/{pr_id}/head:{local_ref}");
-            match crate::remote::fetch_refspec(app.clone(), project.local_path.clone(), "origin".to_string(), refspec).await {
-                Ok(_) => local_ref,
-                Err(_) => pr.source_branch.clone(),
-            }
-        }
-        // Neither publishes a ref for a pull request's head, so the source branch it is.
-        LinkedRepo::Azure { .. } | LinkedRepo::Bitbucket { .. } => pr.source_branch.clone(),
-    };
+    // Best-effort — if the fetch fails (offline, auth hiccup) we still diff against whatever refs are
+    // already local rather than blocking the review outright, and the report says so.
+    let (head_ref, fetch_error) = fetch_pr_head(&app, &link, &project.local_path, pr_id, &pr.source_branch).await;
 
     // The head commit this review will run against, when this PR was last reviewed, and what that
     // run remembered — together they decide whether there is anything new to look at at all.
@@ -2632,6 +2683,13 @@ pub async fn review_pull_request(
         let deeper = level_rank(&level) > level_rank(&prev_level);
         if !force && !deeper && !prev_incomplete && !head_sha.is_empty() && prev == &head_sha && new_comments == 0 && !pr_spoke {
             let short = &head_sha[..head_sha.len().min(8)];
+            // "Nothing new" would be a claim about the server, and the server could not be asked.
+            if let Some(error) = &fetch_error {
+                return Ok(format!(
+                    "🔁 Sin cambios en tu copia local (commit `{short}`), pero no se pudieron descargar los últimos commits del PR: {}. Puede haber cambios sin revisar.",
+                    one_line(error)
+                ));
+            }
             return Ok(format!(
                 "🔁 Sin cambios desde la última revisión (mismo commit `{short}`, nivel {prev_level}). No se volvió a analizar."
             ));
@@ -2851,6 +2909,16 @@ pub async fn review_pull_request(
             if let Some(note) = crate::review::context::coverage_note(coverage_pct, coverage_threshold) {
                 outcome.notes.push(note);
             }
+            // First of the notes: it qualifies everything the report says.
+            if let Some(error) = &fetch_error {
+                outcome.notes.insert(
+                    0,
+                    format!(
+                        "⚠️ No se pudieron descargar los últimos commits del PR: {}. Se revisó lo que ya había en tu copia local.",
+                        one_line(error)
+                    ),
+                );
+            }
             Ok(outcome)
         }
         Err(e) => Err(e),
@@ -2878,6 +2946,7 @@ pub async fn review_pull_request(
                 &config.model,
                 &diff_text,
                 &head_sha,
+                "",
                 changed_files.as_deref(),
                 delta_lines.as_ref(),
                 &foreign_debt,
@@ -3107,6 +3176,8 @@ fn finalize_review(
     model: &str,
     diff_text: &str,
     head_sha: &str,
+    // The head the host showed, for a review with no clone to read `head_sha` from.
+    host_head_sha: &str,
     changed_files: Option<&[String]>,
     // The lines that changed since the previous run, for marking late findings (see `Rereview`).
     delta_lines: Option<&crate::review_memory::DeltaLines>,
@@ -3262,6 +3333,7 @@ fn finalize_review(
         timestamp: chrono::Local::now().to_rfc3339(),
         iter,
         head_sha: head_sha.to_string(),
+        host_head_sha: host_head_sha.to_string(),
         // The plan's numbers, not the raw diff's: this field is what a memory browser calls "what
         // this run looked at", and a file the scope globs kept out was never looked at.
         files: plan.files.len(),

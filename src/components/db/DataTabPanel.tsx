@@ -42,6 +42,8 @@ import { copyFormats, xlsxItem } from "./resultCopy";
 import { EnvironmentChip, useConnectionEnvironment } from "./EnvironmentChip";
 import { ResultGrid, type GridRowAction } from "./ResultGrid";
 import { cellMenuItems } from "./cellMenu";
+import { FilterChips, headerFilterItems, valueFilterItems } from "./filterMenu";
+import { addFilter, quoteIdent, supportsValueFilters, type ValueFilter } from "../../lib/db/valueFilter";
 import { nodeLabel } from "./SqlConsolePanel";
 import {
   ToolbarButton,
@@ -54,17 +56,18 @@ import { EngineBadge } from "./DbLogo";
 import {
   buildEdits,
   displayCell,
+  leaveStaged,
   displayDocument,
   hasPrimaryKey,
   parseSpec,
   pendingCount,
   useDbStore,
   type DbDataTab,
+  type LeaveAction,
 } from "../../state/dbStore";
 import { useDbModalStore } from "../../state/dbModalStore";
 import { useDbCommandStore } from "../../state/dbCommandStore";
 import { useToastStore } from "../../state/toastStore";
-import { confirmAction } from "../../state/confirmStore";
 import { useConnectionDriver } from "../../state/driverStore";
 import { useT } from "../../state/languageStore";
 import { useShortcutHandlers } from "../../lib/shortcutHandlers";
@@ -413,27 +416,56 @@ export function DataTabPanel({ tab }: { tab: DbDataTab }) {
     return actions;
   };
 
+  /**
+   * Everything that re-reads the table goes through here: staged edits live by row number, so a new
+   * page, order or filter would throw them away — it asks first when there are any.
+   */
+  const requery = async (action: LeaveAction, patch: Partial<DbDataTab> = {}) => {
+    if (!(await leaveStaged(tab.id, action))) return;
+    store.updateData(tab.id, { focusColumn: null, ...patch });
+    void store.loadData(tab.id);
+  };
+
   /** Runs the query as it now stands: the filter and the options are one question, so they are
    *  applied together and always land on page one — the documents a new query brings to the top are
    *  the reason it was asked for. */
-  const applyQuery = () => {
-    store.updateData(tab.id, {
+  const applyQuery = () =>
+    void requery(tab.filterDraft.trim() || !tab.filter.trim() ? "filter" : "unfilter", {
       filter: tab.filterDraft,
       options: tab.optionsDraft,
       offset: 0,
     });
-    void store.loadData(tab.id);
-  };
 
-  const resetQuery = () => {
-    store.updateData(tab.id, {
+  const resetQuery = () =>
+    void requery("unfilter", {
       filter: "",
       filterDraft: "",
+      chips: [],
       options: EMPTY_QUERY_OPTIONS,
       optionsDraft: EMPTY_QUERY_OPTIONS,
       offset: 0,
     });
-    void store.loadData(tab.id);
+
+  /** The filters made by pointing at a value. Page one, like every other change of the query. */
+  const chips = tab.chips ?? [];
+  const setChips = (next: ValueFilter[]) =>
+    void requery(next.length < chips.length ? "unfilter" : "filter", { chips: next, offset: 0 });
+  const canFilterByValue = supportsValueFilters(engineKind);
+  const typeOf = (column: string) => tab.result?.columns.find((entry) => entry.name === column)?.type_name ?? "";
+  /** «Escribir un filtro…»: the box, with the column already in it when it was empty. */
+  const writeFilter = (column: string) => {
+    if (!tab.filterDraft.trim()) {
+      store.updateData(tab.id, {
+        filterDraft: engineKind === "mongodb" ? `{ ${JSON.stringify(column)}:  }` : `${quoteIdent(column, engineKind)} `,
+      });
+    }
+    requestAnimationFrame(() => {
+      const box = filterRef.current;
+      if (!box) return;
+      box.focus();
+      const at = engineKind === "mongodb" && !tab.filterDraft.trim() ? box.value.length - 2 : box.value.length;
+      box.setSelectionRange(at, at);
+    });
   };
 
   /** The selection in page order, which is the order everything downstream should see it in. */
@@ -540,8 +572,7 @@ export function DataTabPanel({ tab }: { tab: DbDataTab }) {
     }
     // Back to page one: the rows a sort brings to the top are the reason it was asked for, and
     // staying on page nine of the old order would hide them.
-    store.updateData(tab.id, { sort: next, offset: 0 });
-    void store.loadData(tab.id);
+    void requery("sort", { sort: next, offset: 0 });
   };
 
   /** Stages the selection for deletion — nothing is written until Apply, as everywhere else here. */
@@ -601,30 +632,10 @@ export function DataTabPanel({ tab }: { tab: DbDataTab }) {
   };
 
   /** Reloading throws staged edits away (row indexes shift), so it asks first when there are any. */
-  const reload = async () => {
-    if (staged > 0 && !(await confirmAction(t("db.discardEditsConfirm", { n: String(staged) })))) {
-      return;
-    }
-    void store.loadData(tab.id);
-  };
+  const reload = () => requery("refresh");
 
   const apply = () => {
-    const edits = buildEdits(tab);
-    if (edits.length === 0) return;
-    openModal({
-      kind: "preview",
-      title: t("db.applyTitle", { n: String(staged) }),
-      // What will run, before it runs. The backend returns the same list afterwards, so the two are
-      // checkable against each other.
-      statements: edits.map((edit) =>
-        describeEdit(edit.kind, edit.values.length, edit.keys.length, edit.document !== undefined),
-      ),
-      onConfirm: () => void store.applyEdits(tab.id),
-      warning:
-        connection && parseSpec(connection)?.environment === "prod"
-          ? t("db.prodApplyWarning", { name: connection.name })
-          : undefined,
-    });
+    if (buildEdits(tab).length > 0) openModal({ kind: "preview", tabId: tab.id });
   };
 
   // The keyboard routes to the three things this panel's toolbar and pager do. Every request is
@@ -654,8 +665,7 @@ export function DataTabPanel({ tab }: { tab: DbDataTab }) {
     !(tab.result !== null && tab.result.rows.length < tab.limit) &&
     !(lastPage !== null && page >= lastPage);
   const turnPage = (step: 1 | -1) => {
-    store.updateData(tab.id, { offset: Math.max(0, tab.offset + step * tab.limit) });
-    void store.loadData(tab.id);
+    void requery("page", { offset: Math.max(0, tab.offset + step * tab.limit) });
   };
 
   /**
@@ -849,7 +859,12 @@ export function DataTabPanel({ tab }: { tab: DbDataTab }) {
     // The hairline that says where "this value" stops and "this record" starts.
     const rows = rowMenu(row, x, y);
     if (rows.length > 0) rows[0] = { ...rows[0], separated: true };
-    return [...items, ...rows];
+    // On the value the server sent: filtering by an edit that isn't saved would find nothing.
+    const filters = canFilterByValue
+      ? valueFilterItems({ column, type: typeOf(column), value: tab.result?.rows[row]?.[columnIndex] ?? null }, (filter) => setChips(addFilter(chips, filter)), t)
+      : [];
+    if (filters.length > 0) items[0] = { ...items[0], separated: true };
+    return [...filters, ...items, ...rows];
   };
 
   const exportItems = (rows: number[]): MenuItem[] => [
@@ -1148,6 +1163,7 @@ export function DataTabPanel({ tab }: { tab: DbDataTab }) {
               // The bar floats 8px off the bottom; 8px more keeps the last row from touching it.
               bottomInset: selectionBarHeight > 0 ? selectionBarHeight + 16 : 0,
               keepClear: hasSelection ? picked : null,
+              focusColumn: tab.focusColumn ?? null,
             };
             return layout === "record" ? (
               <RecordGrid
@@ -1175,6 +1191,27 @@ export function DataTabPanel({ tab }: { tab: DbDataTab }) {
                 columnLayout={tab.ui.columns}
                 onColumnLayout={(columns) => setUi(tab.id, { columns })}
                 onWidths={(widths) => setUi(tab.id, { widths })}
+                filteredColumns={chips.map((chip) => chip.column)}
+                filterMenu={
+                  canFilterByValue
+                    ? (column) =>
+                        headerFilterItems(
+                          {
+                            column,
+                            type: typeOf(column),
+                            index: tab.result?.columns.findIndex((entry) => entry.name === column) ?? -1,
+                            rows: tab.result?.rows ?? [],
+                            active: chips.some((chip) => chip.column === column),
+                          },
+                          {
+                            add: (filter) => setChips(addFilter(chips, filter)),
+                            clear: () => setChips(chips.filter((chip) => chip.column !== column)),
+                            write: () => writeFilter(column),
+                          },
+                          t,
+                        )
+                    : undefined
+                }
               />
             );
           })()
@@ -1269,6 +1306,8 @@ export function DataTabPanel({ tab }: { tab: DbDataTab }) {
           />
         )}
 
+        {chips.length > 0 && <FilterChips filters={chips} onRemove={(index) => setChips(chips.filter((_, at) => at !== index))} />}
+
         {/* Pager.
             One line that never wraps: every part of it is two or three characters, and the moment one
             of them folds onto a second line ("1 /" over "1") the bar stops reading as a control and
@@ -1354,8 +1393,8 @@ export function DataTabPanel({ tab }: { tab: DbDataTab }) {
               onFilter={(filter) => {
                 // Applied as it lands, like Enter in the box: the condition stays on screen there,
                 // editable, and the grid shows what it selects.
-                store.updateData(tab.id, { filterDraft: filter, filter, options: tab.optionsDraft, offset: 0 });
-                void store.loadData(tab.id);
+                store.updateData(tab.id, { filterDraft: filter });
+                void requery("filter", { filterDraft: filter, filter, options: tab.optionsDraft, offset: 0 });
               }}
             />
             {/* Only on the engines that have more to ask than a predicate. The dot says an option is
@@ -1408,10 +1447,7 @@ export function DataTabPanel({ tab }: { tab: DbDataTab }) {
                 ? exportItems(menu.rows)
                 : PAGE_SIZES.map((size) => ({
                     label: t("db.perPage", { n: formatCount(size) }),
-                    onClick: () => {
-                      store.updateData(tab.id, { limit: size, offset: 0 });
-                      void store.loadData(tab.id);
-                    },
+                    onClick: () => void requery("pageSize", { limit: size, offset: 0 }),
                   }))
           }
           onClose={() => setMenu(null)}
@@ -1419,22 +1455,6 @@ export function DataTabPanel({ tab }: { tab: DbDataTab }) {
       )}
     </div>
   );
-}
-
-/** A one-line description of a staged edit, for the confirmation sheet. The real SQL comes back from
- * the backend after it runs — generating it twice, here and there, is how the two drift apart. */
-function describeEdit(kind: string, values: number, keys: number, document: boolean): string {
-  // A document edit writes the whole document, so counting columns would describe the wrong thing —
-  // and "replace" rather than "update" is the word that matters here: a field left out is a field
-  // removed.
-  if (document) {
-    return kind === "insert"
-      ? "INSERT — one document"
-      : `REPLACE — the whole document, matched on ${keys} field(s)`;
-  }
-  if (kind === "insert") return `INSERT — ${values} column(s)`;
-  if (kind === "delete") return `DELETE — matched on ${keys} column(s)`;
-  return `UPDATE — ${values} column(s), matched on ${keys}`;
 }
 
 /** A toolbar action with its name beside the icon — dropped to the icon alone when the toolbar is

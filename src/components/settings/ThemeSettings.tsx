@@ -14,6 +14,7 @@ import type { ThemePreference } from "../../types/domain";
 import { useT } from "../../state/languageStore";
 import type { TranslationKey } from "../../lib/i18n/translations";
 import { PaneBlock, RailSection } from "./settingsNav";
+import { NarrowWindowSetting } from "./NarrowWindowSetting";
 import { RailSettings } from "./RailSettings";
 import { ThinkingDesignSettings } from "./ThinkingDesignSettings";
 import { FontSettings } from "./FontSettings";
@@ -535,7 +536,12 @@ export function ThemeSettings() {
 
           {tab === "fonts" && <FontSettings />}
 
-          {tab === "rail" && <RailSettings />}
+          {tab === "rail" && (
+            <>
+              <RailSettings />
+              <NarrowWindowSetting />
+            </>
+          )}
 
           {tab === "thinking" && <ThinkingDesignSettings />}
 

@@ -424,7 +424,7 @@ export function GuestRunPage({ sessionId }: { sessionId: string }) {
       {!run ? (
         <div className="grid flex-1 place-items-center text-[12px] text-[var(--cf-text-muted)]">{l("Esperando la primera foto de la corrida…", "Waiting for the run's first picture…")}</div>
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-3 lg:flex-row">
+        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-3 fit-lg:flex-row">
           <div className="flex min-w-0 flex-1 flex-col gap-3">
             <Offers sessionId={sessionId} offers={tick?.offers ?? []} />
             <MySeats sessionId={sessionId} seats={tick?.seats ?? []} me={me} />
@@ -584,7 +584,7 @@ function GuestChannel({ sessionId, run }: { sessionId: string; run: SharedRunPic
   };
   const messages = run.messages.filter((m) => m.kind !== "status");
   return (
-    <aside className="flex min-h-[320px] w-full shrink-0 flex-col overflow-hidden rounded-[12px] border border-[var(--cf-border)] bg-[var(--cf-surface)] lg:w-[380px]">
+    <aside className="flex min-h-[320px] w-full shrink-0 flex-col overflow-hidden rounded-[12px] border border-[var(--cf-border)] bg-[var(--cf-surface)] fit-lg:w-[380px]">
       <b className="border-b border-[var(--cf-border)] px-3 py-2 text-[12.5px]">{l("Canal", "Channel")}</b>
       <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-auto p-2.5">
         {messages.length === 0 && <span className="text-[11.5px] text-[var(--cf-text-muted)]">{l("Aún nadie escribió.", "Nobody wrote yet.")}</span>}

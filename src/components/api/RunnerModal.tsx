@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { qualityRecordApiRun } from "../../lib/tauri/qualityCommands";
-import { Download, FileSpreadsheet, GripVertical, Play, Square, X } from "lucide-react";
+import { Download, FileSpreadsheet, GripVertical, Play, RotateCw, Square, X } from "lucide-react";
 import { buttonClass, iconButtonClass } from "../common/Button";
 import { Checkbox } from "../common/Checkbox";
 import { fieldClass } from "../common/recipes";
@@ -9,66 +8,28 @@ import { Tooltip } from "../common/Tooltip";
 import { ApiModal, GhostButton, PrimaryButton } from "./ApiModal";
 import { MethodBadge } from "./CollectionTree";
 import { RunnerResults } from "./RunnerResults";
+import {
+  EXECUTION_CAP,
+  RUNNABLE,
+  clearCollectionRun,
+  failedRounds,
+  itemFailed,
+  startCollectionRun,
+  stopCollectionRun,
+  useCollectionRunStore,
+  type RunOptions,
+} from "./collectionRun";
 import { DRAG_THRESHOLD, setDragCursor } from "../../lib/pointerDrag";
 import { useApiStore } from "../../state/apiStore";
+import { useApiModalStore } from "../../state/apiModalStore";
 import { useApiRuntimeStore } from "../../state/apiRuntimeStore";
 import { pushErrorToast, useToastStore } from "../../state/toastStore";
 import { useT } from "../../state/languageStore";
-import { resolveRequest, sendResolved } from "../../lib/api/send";
-import type { SandboxScopes } from "../../lib/api/sandbox";
-import { chainScripts, folderChain, runScriptChain, type ChainOwner } from "../../lib/api/scriptChain";
-import { gateScripts, type GateResult, type ScriptRef } from "../../lib/api/scriptTrust";
-import { askScriptTrust, useScriptTrustPrompt } from "./ScriptTrustModal";
-import type { VariableContext } from "../../lib/api/variables";
+import { useScriptTrustPrompt } from "./ScriptTrustModal";
 import { apiPickFile, apiReadTextFile, apiSaveFile } from "../../lib/tauri/apiCommands";
-import { evaluateAssertions } from "../../lib/api/assertions";
-import { defaultRequestSpec } from "../../types/api";
-import type {
-  ApiFolder,
-  ApiProtocol,
-  ApiRequestRow,
-  ApiRequestSpec,
-  ApiResponse,
-  HttpResponse,
-  ResolvedBody,
-  ResolvedRequest,
-  RunnerCapture,
-  RunnerConfig,
-  RunnerReport,
-  RunnerResultItem,
-} from "../../types/api";
-
-/**
- * Hard ceiling on requests executed in one run. `postman.setNextRequest` can jump backwards, which
- * is what makes retry loops possible and also what makes an accidental infinite loop possible; a
- * runner that never returns is worse than one that stops and says so.
- */
-const EXECUTION_CAP = 2000;
-
-/** A socket or gRPC request has no meaning in a batch run — there is nothing to assert on. */
-const RUNNABLE: ApiProtocol[] = ["http", "graphql"];
+import type { ApiFolder, ApiRequestRow } from "../../types/api";
 
 const DATA_EXTENSIONS = ["csv", "json", "tsv", "txt"];
-
-/**
- * How much of one response body the report keeps, and how much of them all it keeps together.
- *
- * The results pane shows the response of whichever row is selected, so the run has to hold them —
- * but a long run against a chatty API would otherwise pin its entire traffic in memory for the
- * sake of a pane that displays one body at a time. Past the total budget the run stops retaining
- * bodies and says so on the row rather than showing an empty one.
- */
-const CAPTURE_BODY_LIMIT = 128 * 1024;
-const CAPTURE_TOTAL_BUDGET = 8 * 1024 * 1024;
-
-function parseSpec(row: ApiRequestRow): ApiRequestSpec {
-  const fallback = defaultRequestSpec(row.protocol);
-  try {
-    return { ...fallback, ...(JSON.parse(row.spec) as Partial<ApiRequestSpec>) };
-  } catch {
-    return fallback;
-  }
-}
 
 /**
  * Requests directly under a node come before its subfolders' contents. Folders and requests carry
@@ -107,54 +68,6 @@ function flattenRequests(
 
   visit(rootFolderId);
   return out;
-}
-
-/**
- * Folder names from the run's root down to the request, outermost first.
- *
- * It stops at `rootFolderId` because a run started on a folder is already scoped to it: repeating
- * that folder on every row would spend the breadcrumb's width saying the thing the title bar
- * already says. `seen` is the same cycle guard `flattenRequests` carries — a corrupted `parent_id`
- * chain must not hang the results view.
- */
-function folderPathOf(
-  folders: ApiFolder[],
-  folderId: string | null,
-  rootFolderId: string | null,
-): string[] {
-  const byId = new Map(folders.map((folder) => [folder.id, folder]));
-  const seen = new Set<string>();
-  const out: string[] = [];
-  let current = folderId;
-  while (current !== null && current !== rootFolderId && !seen.has(current)) {
-    seen.add(current);
-    const folder = byId.get(current);
-    if (folder === undefined) break;
-    out.unshift(folder.name);
-    current = folder.parent_id;
-  }
-  return out;
-}
-
-/**
- * The request body as text for the detail pane. A multipart or file body has no textual form on
- * the wire that would mean anything here, so it's summarised by its parts rather than faked.
- */
-function bodyPreview(body: ResolvedBody): string {
-  switch (body.kind) {
-    case "text":
-      return body.text;
-    case "urlencoded":
-      return body.pairs.map(([key, value]) => `${key}=${value}`).join("&");
-    case "formdata":
-      return body.parts
-        .map((part) => `${part.name}: ${part.file_path ?? part.value ?? ""}`)
-        .join("\n");
-    case "file":
-      return body.path;
-    default:
-      return "";
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -273,10 +186,6 @@ function parseDataFile(text: string, path: string): Record<string, string>[] {
 
 // ---------------------------------------------------------------------------
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 function moveInList(list: string[], id: string, target: number): string[] {
   const current = list.indexOf(id);
   if (current < 0) return list;
@@ -302,7 +211,15 @@ export function RunnerModal({
   const collectionName = useApiStore(
     (s) => s.collections.find((c) => c.id === collectionId)?.name ?? "",
   );
-  const running = useApiRuntimeStore((s) => s.runnerRunning);
+  const anyRunning = useApiRuntimeStore((s) => s.runnerRunning);
+  // The run on show is this collection's; another one going elsewhere only keeps this from starting.
+  const ours = useCollectionRunStore((s) => s.collectionId === collectionId && s.folderId === folderId);
+  const current = useCollectionRunStore();
+  const running = anyRunning && ours;
+  const report = ours ? current.report : null;
+  const progress = ours ? current.progress : null;
+  const capped = ours && current.capped;
+  const failed = report ? report.items.filter(itemFailed).length : 0;
   // The trust question is a dialog of its own on top of this one, and `ApiModal`'s Escape listener
   // is window-wide: without locking this one while it is up, one Escape would close both.
   const asking = useScriptTrustPrompt((s) => s.request !== null);
@@ -323,12 +240,8 @@ export function RunnerModal({
   const [stopOnError, setStopOnError] = useState(false);
   const [data, setData] = useState<Record<string, string>[]>([]);
   const [dataPath, setDataPath] = useState<string | null>(null);
-  const [view, setView] = useState<"setup" | "results">("setup");
-  const [progress, setProgress] = useState<{ done: number; total: number; label: string } | null>(null);
-  const [report, setReport] = useState<RunnerReport | null>(null);
-  const [capped, setCapped] = useState(false);
+  const [view, setView] = useState<"setup" | "results">(ours ? "results" : "setup");
 
-  const abortRef = useRef(false);
   const orderRef = useRef(order);
   orderRef.current = order;
 
@@ -342,11 +255,14 @@ export function RunnerModal({
     });
   }, [candidates]);
 
-  // A run that outlives its modal has nothing to report to; stopping is the honest teardown.
+  // Closing leaves a run going («Seguir en segundo plano»); one that ended goes with its window, and
+  // so do the responses it kept.
+  // Decided a tick later: a remount is not a close.
   useEffect(
     () => () => {
-      abortRef.current = true;
-      useApiRuntimeStore.getState().setRunnerRunning(false);
+      setTimeout(() => {
+        if (useApiModalStore.getState().modal?.kind !== "runner") clearCollectionRun();
+      }, 0);
     },
     [],
   );
@@ -434,376 +350,24 @@ export function RunnerModal({
 
   // ---------- the run ----------
 
-  const run = async () => {
-    const chosen = selectedIds
-      .map((id) => byId.get(id))
-      .filter((row): row is ApiRequestRow => row !== undefined);
-    if (chosen.length === 0) {
-      pushErrorToast(t("api.runner.noRequests"));
-      return;
-    }
-
-    const store = useApiStore.getState();
-    const runtime = useApiRuntimeStore.getState();
-    const { settings, cookies, activeEnvironmentId } = store;
-
-    /**
-     * Every row's script chain, planned once, before the gate — and these exact arrays are what the
-     * run executes. Re-deriving them per request would read the tree as it is *then*, and a shared
-     * collection's pull landing mid-run could swap in a script the gate never saw.
-     */
-    const collection = store.collections.find((candidate) => candidate.id === collectionId) ?? null;
-    const plans = new Map<string, { pre: ScriptRef[]; post: ScriptRef[] }>();
-    for (const row of chosen) {
-      const spec = parseSpec(row);
-      const owner: ChainOwner = {
-        collection,
-        folders: folderChain(store.folders, row.folder_id),
-        request: { name: row.name, preScript: spec.preScript, postScript: spec.postScript },
-      };
-      plans.set(row.id, { pre: chainScripts(owner, "pre"), post: chainScripts(owner, "post") });
-    }
-    let gate: GateResult | null;
-    try {
-      // Asked once for the whole run, listing every untrusted script in it.
-      gate = await gateScripts(
-        [...plans.values()].flatMap((plan) => [...plan.pre, ...plan.post]),
-        (untrusted) => askScriptTrust(untrusted, "run"),
-      );
-    } catch (e) {
-      pushErrorToast(String(e));
-      gate = null;
-    }
-    if (gate === null) return;
-    const allows = gate.allows;
-
-    const seed = store.variableContext(collectionId);
-    const environmentName =
-      store.environments.find(
-        (candidate) => candidate.id === activeEnvironmentId && !candidate.is_global,
-      )?.name ?? null;
-
-    const config: RunnerConfig = {
+  const start = async (only?: RunOptions["only"]) => {
+    // The view changes when the run really begins: a question answered «no» leaves the setup as it was.
+    const begun = startCollectionRun({
       collectionId,
       folderId,
-      requestIds: chosen.map((row) => row.id),
-      iterations: Math.max(1, Math.floor(iterations) || 1),
-      delayMs: Math.max(0, Math.floor(delayMs) || 0),
+      requestIds: selectedIds,
+      iterations,
+      delayMs,
       data,
       persistVariables,
       stopOnError,
-    };
-
-    abortRef.current = false;
-    setCapped(false);
-    setReport(null);
-    setView("results");
-    runtime.setRunnerReport(null);
-    runtime.setRunnerRunning(true);
-    if (gate.skipped.length > 0) {
-      runtime.pushConsole({
-        level: "warn",
-        text: t("api.trust.skipped", { n: gate.skipped.length }),
-        at: Date.now(),
-      });
-    }
-
-    const scriptFailure = ({ ref, error }: { ref: ScriptRef; error: string }) =>
-      t("api.scripts.error", {
-        where: `${ref.owner} · ${t(ref.phase === "pre" ? "api.entity.preRequest" : "api.entity.postResponse")}`,
-        error,
-      });
-
-    /**
-     * The one mutable piece of the whole run. Every script's writes land here and the next request
-     * resolves against it — a token fetched in request 1 being visible to request 2 is the reason
-     * a runner exists at all.
-     */
-    let scopes: SandboxScopes = {
-      local: {},
-      data: {},
-      environment: seed.environment.map((variable) => ({ ...variable })),
-      collection: seed.collection.map((variable) => ({ ...variable })),
-      global: seed.global.map((variable) => ({ ...variable })),
-    };
-
-    /** Response text retained so far, against `CAPTURE_TOTAL_BUDGET`. */
-    let captured = 0;
-
-    const execute = async (
-      row: ApiRequestRow,
-      iteration: number,
-    ): Promise<{ item: RunnerResultItem; next: string | null }> => {
-      const spec = parseSpec(row);
-      const ctx: VariableContext = {
-        local: scopes.local,
-        data: scopes.data,
-        environment: scopes.environment,
-        collection: scopes.collection,
-        global: scopes.global,
-      };
-      const item: RunnerResultItem = {
-        iteration,
-        requestId: row.id,
-        name: row.name,
-        folderPath: folderPathOf(folders, row.folder_id, folderId),
-        method: spec.method,
-        url: spec.url,
-        status: null,
-        durationMs: 0,
-        sizeBytes: 0,
-        tests: [],
-        error: null,
-        capture: null,
-      };
-
-      let resolved: ResolvedRequest;
-      try {
-        // Refreshed against the run's own scopes, so a token variable a previous request's script
-        // just wrote is what the refresh sees.
-        const refreshError = await store.refreshExpiredOAuth2({ requestId: row.id }, ctx);
-        if (refreshError !== null) {
-          runtime.pushConsole({
-            level: "warn",
-            text: t("api.auth.refreshFailed", { error: refreshError }),
-            at: Date.now(),
-          });
-        }
-        resolved = await resolveRequest(spec, ctx, store.effectiveAuthChain(row.id), settings, cookies);
-      } catch (e) {
-        return { item: { ...item, error: String(e) }, next: null };
-      }
-      item.method = resolved.method;
-      item.url = resolved.url;
-      // Filled in the moment the request exists, so a row that never got a response still shows
-      // what it tried to send — which is the half of the exchange that explains most failures.
-      const capture: RunnerCapture = {
-        statusText: "",
-        requestHeaders: resolved.headers,
-        requestBody: bodyPreview(resolved.body),
-        responseHeaders: [],
-        responseBody: "",
-        bodyNotice: null,
-      };
-      item.capture = capture;
-
-      let next: string | null = null;
-      const plan = plans.get(row.id) ?? { pre: [], post: [] };
-
-      // Collection → folders → request. A failing setup script stops here: this request is not
-      // sent, which is what the runner has always done with a broken pre-request script.
-      const pre = await runScriptChain(plan.pre.filter(allows), { request: resolved, scopes }, { stopOnError: true });
-      scopes = pre.scopes;
-      next = pre.nextRequest;
-      item.tests = [...pre.tests];
-      for (const line of pre.console) runtime.pushConsole(line);
-      if (pre.errors.length > 0) return { item: { ...item, error: scriptFailure(pre.errors[0]) }, next };
-
-      const sentAt = Date.now();
-      let http: HttpResponse;
-      try {
-        http = await sendResolved(resolved);
-      } catch (e) {
-        return { item: { ...item, error: String(e), durationMs: Date.now() - sentAt }, next };
-      }
-
-      item.status = http.status;
-      item.durationMs = http.duration_ms;
-      item.sizeBytes = http.size_bytes;
-      // A body cut short (the deadline, a dropped connection) still gets its tests run on what
-      // arrived — but the row says it was cut short, rather than passing as a complete exchange.
-      if (http.interrupted) item.error = http.interrupted;
-
-      // The no-code asserts read the response alone, so they hold whatever the scripts do next.
-      item.tests = [...item.tests, ...evaluateAssertions(spec.assertions, http)];
-
-      capture.statusText = http.status_text;
-      capture.responseHeaders = http.headers;
-      const binary = http.body_base64 !== null && http.body_base64 !== "";
-      if (binary) {
-        capture.bodyNotice = "binary";
-      } else if (captured >= CAPTURE_TOTAL_BUDGET) {
-        capture.bodyNotice = http.body_text === "" ? null : "dropped";
-      } else {
-        const clipped = http.body_text.length > CAPTURE_BODY_LIMIT;
-        capture.responseBody = clipped ? http.body_text.slice(0, CAPTURE_BODY_LIMIT) : http.body_text;
-        capture.bodyNotice = clipped ? "truncated" : null;
-        captured += capture.responseBody.length;
-      }
-
-      const runnablePost = plan.post.filter(allows);
-      if (runnablePost.length > 0) {
-        const response: ApiResponse = {
-          ...http,
-          tests: [],
-          consoleLines: [],
-          visualizer: null,
-          error: null,
-        };
-        // Every test script runs even when an earlier one threw: a broken collection-level check
-        // must not hide the request's own assertions.
-        const post = await runScriptChain(runnablePost, { request: resolved, response, scopes });
-        scopes = post.scopes;
-        item.tests = [...item.tests, ...post.tests];
-        if (post.nextRequest !== null) next = post.nextRequest;
-        for (const line of post.console) runtime.pushConsole(line);
-        if (post.errors.length > 0) return { item: { ...item, error: scriptFailure(post.errors[0]) }, next };
-      }
-
-      return { item, next };
-    };
-
-    const items: RunnerResultItem[] = [];
-    const startedAt = Date.now();
-    const estimate = config.iterations * chosen.length;
-    let executed = 0;
-    let hitCap = false;
-
-    const wait = async (ms: number) => {
-      const until = Date.now() + ms;
-      while (Date.now() < until) {
-        if (abortRef.current) return;
-        await sleep(Math.min(100, until - Date.now()));
-      }
-    };
-
-    try {
-      runLoop: for (let iteration = 0; iteration < config.iterations; iteration += 1) {
-        // Locals are per-iteration so two iterations can't contaminate each other; the environment,
-        // collection and global scopes deliberately carry across the whole run.
-        scopes = {
-          ...scopes,
-          local: {},
-          data: config.data.length > 0 ? config.data[iteration % config.data.length] : {},
-        };
-
-        let index = 0;
-        while (index < chosen.length) {
-          if (abortRef.current) break runLoop;
-          if (executed >= EXECUTION_CAP) {
-            hitCap = true;
-            break runLoop;
-          }
-
-          const row = chosen[index];
-          executed += 1;
-          setProgress({ done: executed, total: Math.max(estimate, executed), label: row.name });
-
-          const { item, next } = await execute(row, iteration);
-          items.push(item);
-          setReport({
-            startedAt,
-            finishedAt: Date.now(),
-            iterations: config.iterations,
-            environmentName,
-            items: [...items],
-            totalRequests: items.length,
-            totalAssertions: items.reduce((n, entry) => n + entry.tests.length, 0),
-            failedAssertions: items.reduce(
-              (n, entry) => n + entry.tests.filter((test) => !test.passed).length,
-              0,
-            ),
-          });
-
-          const failed = item.error !== null || item.tests.some((test) => !test.passed);
-          if (config.stopOnError && failed) break runLoop;
-
-          if (next !== null) {
-            const target = chosen.findIndex((candidate) => candidate.name === next);
-            if (target >= 0) {
-              index = target;
-            } else {
-              runtime.pushConsole({
-                level: "warn",
-                text: t("api.runner.unknownNext", { name: next }),
-                at: Date.now(),
-              });
-              index += 1;
-            }
-          } else {
-            index += 1;
-          }
-
-          if (config.delayMs > 0) await wait(config.delayMs);
-        }
-      }
-    } catch (e) {
-      pushErrorToast(String(e));
-    }
-
-    const finished: RunnerReport = {
-      startedAt,
-      finishedAt: Date.now(),
-      iterations: config.iterations,
-      environmentName,
-      items,
-      totalRequests: items.length,
-      totalAssertions: items.reduce((n, entry) => n + entry.tests.length, 0),
-      failedAssertions: items.reduce(
-        (n, entry) => n + entry.tests.filter((test) => !test.passed).length,
-        0,
-      ),
-    };
-
-    if (config.persistVariables) {
-      const after = useApiStore.getState();
-      const globals = after.environments.find((environment) => environment.is_global);
-      if (globals) {
-        await after.updateEnvironment({ ...globals, variables: JSON.stringify(scopes.global) });
-      }
-      const environment = after.environments.find(
-        (candidate) => candidate.id === activeEnvironmentId && !candidate.is_global,
-      );
-      if (environment) {
-        await after.updateEnvironment({
-          ...environment,
-          variables: JSON.stringify(scopes.environment),
-        });
-      }
-      const collection = after.collections.find((candidate) => candidate.id === collectionId);
-      if (collection) {
-        await after.updateCollection({
-          ...collection,
-          variables: JSON.stringify(scopes.collection),
-        });
-      }
-    }
-
-    setCapped(hitCap);
-    if (hitCap) {
-      runtime.pushConsole({
-        level: "warn",
-        text: t("api.runner.capReached", { n: EXECUTION_CAP }),
-        at: Date.now(),
-      });
-    }
-    setReport(finished);
-    setProgress(null);
-    // Without the captures, which are up to `CAPTURE_TOTAL_BUDGET` — 8 MB — of response text. The
-    // results pane and its body viewer render from `report` above, which is local state and goes
-    // when the modal does; the store's copy is a cross-mount handle nothing reads the bodies from,
-    // and holding them there pinned that 8 MB for the rest of the session. Same projection
-    // `exportReport` builds below, and for a version of the same reason.
-    runtime.setRunnerReport({ ...finished, items: finished.items.map((item) => ({ ...item, capture: null })) });
-    runtime.setRunnerRunning(false);
-    // Kept with the rest of what was verified («Estado del commit»): until 3.0 the report lived in this
-    // window and went with it unless it was exported. Names, statuses and what each test said —
-    // never the exchange itself. A collection belongs to a workspace, not to a repository.
-    const ran = useApiStore.getState().collections.find((candidate) => candidate.id === collectionId);
-    if (ran && finished.items.length > 0) {
-      void qualityRecordApiRun(
-        ran.workspace_id,
-        null,
-        ran.name,
-        finished.items.map((item) => ({
-          request: [...item.folderPath, item.name].join(" / "),
-          method: item.method,
-          status: item.status,
-          error: item.error ?? "",
-          tests: item.tests.map((test) => ({ name: test.name, passed: test.passed, error: test.error ?? "" })),
-        })),
-      ).catch(() => {});
-    }
+      only,
+    });
+    const stop = useApiRuntimeStore.subscribe((state) => {
+      if (state.runnerRunning) setView("results");
+    });
+    await begun;
+    stop();
   };
 
   const exportReport = async () => {
@@ -836,7 +400,7 @@ export function RunnerModal({
       // two columns of form. Sizing both to the wider one would leave the setup pane mostly empty.
       width={view === "results" ? "max-w-6xl" : "max-w-4xl"}
       height="h-[80vh]"
-      busy={running || asking}
+      busy={asking}
       onClose={onClose}
       toolbar={
         // Two views of the same run — the segmented control. One runner is open at a time, so a
@@ -863,7 +427,9 @@ export function RunnerModal({
                     passed: passedAssertions,
                     total: report.totalAssertions,
                   })
-                : ""}
+                : anyRunning
+                  ? t("api.runner.otherRunning", { name: current.collectionName })
+                  : ""}
           </span>
           {report && !running && (
             <GhostButton onClick={() => void exportReport()}>
@@ -871,13 +437,22 @@ export function RunnerModal({
               {t("api.runner.exportResults")}
             </GhostButton>
           )}
+          {report && !running && failed > 0 && (
+            <GhostButton onClick={() => void start(failedRounds(report))} disabled={anyRunning}>
+              <RotateCw size={14} />
+              {t("api.runner.rerunFailed", { n: failed })}
+            </GhostButton>
+          )}
           {running ? (
-            <PrimaryButton danger onClick={() => (abortRef.current = true)}>
-              <Square size={14} />
-              {t("api.runner.stop")}
-            </PrimaryButton>
+            <>
+              <GhostButton onClick={onClose}>{t("api.runner.background")}</GhostButton>
+              <PrimaryButton danger onClick={stopCollectionRun}>
+                <Square size={14} />
+                {t("api.runner.stop")}
+              </PrimaryButton>
+            </>
           ) : (
-            <PrimaryButton onClick={() => void run()} disabled={selectedIds.length === 0}>
+            <PrimaryButton onClick={() => void start()} disabled={selectedIds.length === 0 || anyRunning}>
               <Play size={14} />
               {t("api.runner.run")}
             </PrimaryButton>
@@ -1017,6 +592,11 @@ export function RunnerModal({
           running={running}
           capped={capped}
           cappedMessage={t("api.runner.capReached", { n: EXECUTION_CAP })}
+          onlyFailed={ours && current.onlyFailed}
+          onOpenRequest={(id) => {
+            useApiStore.getState().openRequest(id);
+            onClose();
+          }}
         />
       )}
     </ApiModal>

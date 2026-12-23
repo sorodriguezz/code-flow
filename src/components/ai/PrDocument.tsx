@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
   Ban,
   Check,
   CheckCheck,
+  ChevronRight,
   ChevronUp,
   Copy,
   ExternalLink,
@@ -30,6 +31,7 @@ import { CONFIRM_POST_KEYS, POSTED_KEYS, VIEW_ON_KEYS } from "../../lib/provider
 import {
   discardPrFinding,
   discardPrLinkFinding,
+  getPrChangesSinceReview,
   getReviewRun,
   notifyStateChange,
   previewPrReview,
@@ -56,6 +58,9 @@ import {
   type RecordedApproval,
 } from "../../lib/prApproval";
 import { runCostLine } from "../../lib/runCost";
+import { splitReportSummary, type ReportSummary } from "../../lib/findingGroups";
+import { isReviewNote } from "../../lib/reviewRunMeta";
+import { reviewedHead, reviewFreshness, sameCommit } from "../../lib/reviewFreshness";
 import {
   buildFixpack,
   computeQualityGatePassed,
@@ -72,18 +77,20 @@ import { jobPrUrl } from "../../lib/activityEntries";
 import { useIsQueued } from "../../lib/repoQueue";
 import { Checkbox } from "../common/Checkbox";
 import { Markdown } from "../common/Markdown";
+import { Select, type SelectItems } from "../common/Select";
 import {
-  FindingCard,
+  FindingDetail,
+  InlineMarkdown,
   QualityGateBadges,
-  SeverityCountBadges,
-  SHORT_SUMMARY_MAX,
   isDiscarded,
   type DiscardOptions,
   type FindingMark,
 } from "./FindingCard";
+import { FindingsPane, FixSelectionBar, ResolvedFindings, useFixSelection } from "./FindingsPane";
 import { PrCommentCard, PrCommentsSkeleton } from "./PrCommentCard";
 import { PrChecksChip, PrChecksList, usePrChecks } from "./PrChecks";
 import { RelatedChips } from "../links/RelatedChips";
+import { ReviewFreshness } from "./ReviewFreshness";
 import { AiRunLog } from "./AiRunLog";
 import { AiErrorBanner } from "./AiErrorBanner";
 import { ReviewEffortTag, ReviewEngineTag } from "./ReviewEngineTag";
@@ -102,6 +109,7 @@ import {
   textAreaClass,
   useCopy,
   useDismiss,
+  useElementHeight,
   useElementWidth,
   type RunChoice,
 } from "./docParts";
@@ -127,7 +135,17 @@ import type {
 } from "../../types/domain";
 
 const EMPTY_VIEW: TabView = {};
-const NO_RUN_FACTS: { incomplete: boolean; approval: RecordedApproval | null } = { incomplete: false, approval: null };
+interface RunFacts {
+  /** The run these belong to: they load after the document moves to it. */
+  runId: string | null;
+  /** Part of the PR went unreviewed — no grounds for approving. */
+  incomplete: boolean;
+  /** Who approved it from here, if anyone did. */
+  approval: RecordedApproval | null;
+  /** The commit it reviewed; `null` for a run that recorded none. */
+  head: string | null;
+}
+const NO_RUN_FACTS: RunFacts = { runId: null, incomplete: false, approval: null, head: null };
 const EMPTY_FLAGS: Record<string, boolean> = {};
 const EMPTY_FINDINGS: AnalysisFinding[] = [];
 const EMPTY_IDS: string[] = [];
@@ -144,12 +162,119 @@ const FILTER_MIN_FINDINGS = 4;
  * not a review — so it is said in a banner and never takes the place of the findings it would
  * otherwise have hidden.
  */
-function runNote(job: Job): { kind: "confirm" | "note"; text: string } | null {
+function runNote(job: Job): { again: boolean; text: string } | null {
   const text = job.result;
   if (!text) return null;
-  if (text.startsWith(REVIEW_SKIPPED)) return { kind: "confirm", text: text.slice(REVIEW_SKIPPED.length) };
-  if (text.startsWith("🔁") || text.startsWith("⏭")) return { kind: "note", text };
-  return null;
+  if (text.startsWith(REVIEW_SKIPPED)) return { again: true, text: text.slice(REVIEW_SKIPPED.length) };
+  if (!isReviewNote(text)) return null;
+  // The banner has its own mark; the text's emoji only said which kind of answer it is.
+  return { again: text.startsWith("🔁"), text: text.replace(/^(🔁|⏭\uFE0F?)\s*/u, "") };
+}
+
+const DELTA_TONE = {
+  new: "bg-[var(--cf-accent)]",
+  kept: "bg-[var(--cf-warning)]",
+  resolved: "bg-[var(--cf-text-faint)]",
+} as const;
+
+/**
+ * What the review concluded, on one card: the gate, the reviewer's opening sentence, and — on a
+ * re-review — what is new, what persists and what got fixed, each a click from its findings. The
+ * rest of the report waits folded; what qualifies the whole of it (a part nobody read) never does.
+ */
+function ReviewResult({
+  report,
+  open,
+  change,
+  showing,
+  onShow,
+  onResolved,
+  badges,
+  freshness,
+  footer,
+}: {
+  report: ReportSummary;
+  /** Starts unfolded: with no findings, the report is all there is to read. */
+  open: boolean;
+  change: { added: number; kept: number; resolved: number } | null;
+  showing: "new" | "kept" | null;
+  onShow: (delta: "new" | "kept") => void;
+  onResolved: () => void;
+  badges: ReactNode;
+  /** Whether it read the PR's latest commit. */
+  freshness: ReactNode;
+  footer: ReactNode;
+}) {
+  const t = useT();
+  const parts = change
+    ? ([
+        ["new", change.added, t("doc.deltaNew"), () => onShow("new")],
+        ["kept", change.kept, t("doc.deltaKept"), () => onShow("kept")],
+        ["resolved", change.resolved, t("doc.deltaResolved"), onResolved],
+      ] as const)
+    : [];
+  return (
+    <div className="rounded-lg border border-[var(--cf-border)] bg-[var(--cf-surface-raised)]">
+      <div className="space-y-2.5 px-3 py-2.5">
+        <div className="flex flex-wrap items-center gap-1.5">{badges}</div>
+        {freshness}
+        {report.warnings.map((warning) => (
+          <p key={warning} className="flex select-text items-start gap-1.5 text-[12px] text-[var(--cf-text)]">
+            <AlertTriangle size={13} className="mt-[3px] shrink-0 text-[var(--cf-warning)]" />
+            <InlineMarkdown text={warning} className="cf-markdown-inline" />
+          </p>
+        ))}
+        {report.lead && (
+          <p className="max-w-[80ch] select-text text-[13px] leading-relaxed">
+            <InlineMarkdown text={report.lead} className="cf-markdown-inline" />
+          </p>
+        )}
+        {change && (
+          <div className="space-y-1.5">
+            <div aria-hidden className="flex h-1.5 gap-0.5">
+              {parts.map(([kind, n]) => n > 0 && <span key={kind} className={`rounded-full ${DELTA_TONE[kind]}`} style={{ flexGrow: n }} />)}
+            </div>
+            <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[12px] text-[var(--cf-text-muted)]">
+              <span>{t("doc.sincePrevious")}</span>
+              {parts.map(([kind, n, label, go]) => (
+                <button
+                  key={kind}
+                  onClick={go}
+                  disabled={n === 0}
+                  aria-pressed={kind === "resolved" ? undefined : showing === kind}
+                  className="flex items-center gap-1.5 underline-offset-4 enabled:hover:text-[var(--cf-text)] enabled:hover:underline aria-pressed:text-[var(--cf-text)] aria-pressed:underline"
+                >
+                  <span aria-hidden className={`h-2 w-2 rounded-full ${DELTA_TONE[kind]}`} />
+                  <span>
+                    <b className="font-semibold tabular-nums text-[var(--cf-text)]">{n}</b> {label}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+      <details open={open} className="group/report border-t border-[var(--cf-border)]">
+        <summary className="flex cursor-pointer list-none items-center gap-1.5 px-3 py-1.5 text-[12px] text-[var(--cf-text-muted)] hover:text-[var(--cf-text)] [&::-webkit-details-marker]:hidden">
+          <ChevronRight size={12} className="shrink-0 transition-transform group-open/report:rotate-90" />
+          {t("doc.fullSummary")}
+        </summary>
+        <div className="space-y-2.5 px-3 pb-3">
+          {report.body && <Markdown source={report.body} className="cf-markdown-preview" />}
+          {report.facts.length > 0 && (
+            <ul className="select-text space-y-0.5 text-[12px] text-[var(--cf-text-muted)]">
+              {report.facts.map((fact) => (
+                <li key={fact}>
+                  <InlineMarkdown text={fact} className="cf-markdown-inline" />
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-2">{footer}</div>
+        </div>
+      </details>
+    </div>
+  );
 }
 
 /**
@@ -269,7 +394,7 @@ export function PrDocument({
   const reviewText = displayJob?.result ?? null;
   const parsed = useMemo(() => (reviewText ? parseAnalysis(reviewText) : null), [reviewText]);
   const findings = parsed?.findings ?? EMPTY_FINDINGS;
-  const summary = parsed?.summary ?? "";
+  const report = useMemo(() => splitReportSummary(parsed?.summary ?? ""), [parsed?.summary]);
 
   const iterations = useMemo<RunChoice[]>(() => {
     const oldestFirst = [...reviews].reverse();
@@ -292,9 +417,8 @@ export function PrDocument({
   // Which findings earlier iterations closed, and the scope and depth this run ran at. Only a
   // project-backed review keeps memory (a link session has no run to save).
   const [runMemory, setRunMemory] = useState<SummaryMemory | null>(null);
-  /** What the run's meta says beyond the summary's memory: whether part of the PR went unreviewed
-   * (no grounds for approving), and who approved it from here, if anyone did. */
-  const [runFacts, setRunFacts] = useState<{ incomplete: boolean; approval: RecordedApproval | null }>(NO_RUN_FACTS);
+  /** What the run's meta says beyond the summary's memory. */
+  const [runFacts, setRunFacts] = useState<RunFacts>(NO_RUN_FACTS);
   const runId = displayJob?.id ?? null;
   const memoryReqRef = useRef(0);
   const loadRunMemory = useCallback(async () => {
@@ -316,7 +440,12 @@ export function PrDocument({
       } catch {
         meta = null;
       }
-      setRunFacts({ incomplete: meta?.incomplete === true, approval: recordedApproval(meta) });
+      setRunFacts({
+        runId,
+        incomplete: meta?.incomplete === true,
+        approval: recordedApproval(meta),
+        head: reviewedHead(meta),
+      });
     } catch {
       // The summary simply loses its "already fixed" half — never a reason to break the review.
     }
@@ -349,10 +478,21 @@ export function PrDocument({
   const activeFindings = useMemo(() => findings.filter((f) => !isDiscarded(marks.get(f.id))), [findings, marks]);
   const activeParsed = useMemo(() => (parsed ? { ...parsed, findings: activeFindings } : null), [parsed, activeFindings]);
 
+  /** On a re-review, which findings are new and which the review before already reported. */
+  const deltas = useMemo(() => {
+    const map = new Map<string, "new" | "kept">();
+    if (!runMemory || runMemory.iter < 2) return map;
+    for (const f of runMemory.all) {
+      if (f.delta === "nuevo") map.set(f.id, "new");
+      else if (f.delta === "persiste") map.set(f.id, "kept");
+    }
+    return map;
+  }, [runMemory]);
+
   // ── Filtering the list ───────────────────────────────────────────────────────────────────
   // A view only: what is published, counted and gated is never what happens to be on screen.
   const findingFilter = view.findingFilter ?? EMPTY_FILTER;
-  const filterOn = (findingFilter.severities?.length ?? 0) > 0 || Boolean(findingFilter.file) || Boolean(findingFilter.query?.trim());
+  const filterOn = (findingFilter.severities?.length ?? 0) > 0 || Boolean(findingFilter.file) || Boolean(findingFilter.delta) || Boolean(findingFilter.query?.trim());
   const shown = useMemo(() => {
     if (!filterOn) return findings;
     const query = findingFilter.query?.trim().toLowerCase() ?? "";
@@ -360,11 +500,11 @@ export function PrDocument({
       (f) =>
         (!findingFilter.severities?.length || findingFilter.severities.includes(f.severityLabel)) &&
         (!findingFilter.file || f.location?.file === findingFilter.file) &&
+        (!findingFilter.delta || deltas.get(f.id) === findingFilter.delta) &&
         (!query ||
           [f.id, f.category, f.subtitle, f.why, f.suggestion, f.location?.file ?? ""].some((s) => s.toLowerCase().includes(query))),
     );
-  }, [findings, findingFilter, filterOn]);
-  const setFilter = (patch: Partial<NonNullable<TabView["findingFilter"]>>) => setView({ findingFilter: { ...findingFilter, ...patch } });
+  }, [findings, findingFilter, filterOn, deltas]);
   const commentEdits = view.commentEdits ?? EMPTY_EDITS;
   const [editingComment, setEditingComment] = useState<string | null>(null);
   const fileOptions = useMemo(
@@ -398,18 +538,21 @@ export function PrDocument({
     };
   }, [wantsPreview, projectId, pr.id, reviewLevel]);
 
-  // What changed since the review before this one. Only a review with memory keeps its finding ids
-  // stable across iterations (the memory reconciles them), so only there is the comparison honest.
-  const diff = useMemo(() => {
-    if (sessionOnly || !previousReview?.result || !parsed) return null;
-    const before = parseAnalysis(previousReview.result).findings;
-    const beforeIds = new Set(before.map((f) => f.id));
-    const nowIds = new Set(findings.map((f) => f.id));
-    const added = findings.filter((f) => !beforeIds.has(f.id)).length;
-    const resolved = before.filter((f) => !nowIds.has(f.id)).length;
-    if (added === 0 && resolved === 0) return null;
-    return { added, resolved, kept: findings.length - added };
-  }, [sessionOnly, previousReview?.result, parsed, findings]);
+  // What changed since the review before this one, counted over what still stands so the numbers
+  // match the list. Only a review with memory keeps its finding ids stable across iterations (the
+  // memory reconciles them), so only there is the comparison honest.
+  const change = useMemo(() => {
+    if (deltas.size === 0 || !runMemory) return null;
+    const count = (kind: "new" | "kept") => activeFindings.filter((f) => deltas.get(f.id) === kind).length;
+    return { added: count("new"), kept: count("kept"), resolved: runMemory.resolved.filter((f) => f.resuelto_en_iter === runMemory.iter).length };
+  }, [deltas, runMemory, activeFindings]);
+  const resolvedList = useMemo(
+    () =>
+      [...(runMemory?.resolved ?? [])]
+        .sort((a, b) => (b.resuelto_en_iter ?? 0) - (a.resuelto_en_iter ?? 0))
+        .map((f) => ({ id: f.id, title: f.subtitulo, file: f.archivo, how: f.resolucion ?? null })),
+    [runMemory],
+  );
 
   // ── Selection for publishing ──────────────────────────────────────────────────────────────
   const deselected = view.deselected ?? EMPTY_FLAGS;
@@ -577,6 +720,13 @@ export function PrDocument({
         : null;
     void actOnPr(target, pr.id, action, note);
   };
+  const decide = async (action: "approve" | "request_changes" | "close") => {
+    if (action === "approve") {
+      const warning = await unreviewedWarning();
+      if (warning && !(await confirmAction(warning, false, t("pr.approveAnyway")))) return;
+    }
+    doPrAction(action);
+  };
 
   // ── Approving because the review passed ───────────────────────────────────────────────────
   // Its own action rather than the decision menu's approve: that one is a decision the human takes
@@ -604,10 +754,11 @@ export function PrDocument({
     const runIdNow = displayJob.id;
     setApprovalAsking(true);
     let account: string | null;
+    let warning: string | null;
     try {
       // Asked right before the confirmation, never cached: the account is what the person is
       // agreeing to approve as, and a token can be swapped in Settings at any moment.
-      account = await approvalAccount(target);
+      [account, warning] = await Promise.all([approvalAccount(target), unreviewedWarning()]);
     } catch (e) {
       pushErrorToast(describeApprovalError(String(e), t));
       return;
@@ -619,7 +770,8 @@ export function PrDocument({
       title: pr.title,
       account: account ?? t("pr.approveAccountUnknown"),
     });
-    if (!(await confirmAction(message, false, t("pr.approveFromReviewConfirmButton")))) return;
+    const asked = warning ? `${warning} ${message}` : message;
+    if (!(await confirmAction(asked, false, t(warning ? "pr.approveAnyway" : "pr.approveFromReviewConfirmButton")))) return;
     const ok = await actOnPr(target, pr.id, "approve", null, { runId: runIdNow, account });
     // The run's meta now names who approved; read it back so the header says so.
     if (ok) await loadRunMemory();
@@ -699,6 +851,34 @@ export function PrDocument({
   const scrollRef = useRef<HTMLDivElement>(null);
   const checks = usePrChecks(target, pr.id, prKey, scrollRef);
 
+  // ── Did the review read what is there now ─────────────────────────────────────────────────
+  // The checks already name the PR's head commit, and are re-read on focus and by ↻.
+  const reviewedSha = runFacts.runId === runId ? runFacts.head : null;
+  const headSha = checks.data?.head_sha ?? null;
+  const freshness =
+    prClosed || pinned || runningJob ? null : reviewFreshness({ reviewed: reviewedSha, head: headSha, failed: checks.error !== null });
+  // A run that just ended read a newer head than the one last seen here: ask again before saying
+  // anything, or the review that caught up would open by calling itself out of date.
+  const [recheckingHead, setRecheckingHead] = useState(false);
+  const wasRunning = useRef(false);
+  const isRunning = runningJob !== null;
+  const reloadChecks = checks.reload;
+  useEffect(() => {
+    if (wasRunning.current && !isRunning) {
+      setRecheckingHead(true);
+      void reloadChecks().finally(() => setRecheckingHead(false));
+    }
+    wasRunning.current = isRunning;
+  }, [isRunning, reloadChecks]);
+  /** Asked of the host right before approving, never read off the screen: a teammate can push while
+   * this document is open. */
+  const unreviewedWarning = async (): Promise<string | null> => {
+    if (!reviewedSha) return null;
+    const now = await checks.reload();
+    if (!now) return t("pr.approveUnknownHead");
+    return now.head_sha && !sameCommit(now.head_sha, reviewedSha) ? t("pr.approveUnreviewed") : null;
+  };
+
   // Everything this document reads from the host, re-read at once: the PR, your decision, the open
   // conversation and the checks — one question ("what does it look like now"), stale together.
   const [refreshing, setRefreshing] = useState(false);
@@ -741,32 +921,38 @@ export function PrDocument({
   }, [tabKey]);
 
   const split = segment === "findings" && width >= SPLIT_MIN_WIDTH && findings.length > 0 && !hydrating;
-  const expanded = view.expanded ?? EMPTY_FLAGS;
+  const height = useElementHeight(scrollRef);
+  const fixSelection = useFixSelection({
+    tabKey,
+    projectId: projectId ?? null,
+    prSourceBranch: pr.source_branch,
+    findings: activeFindings,
+    keyOf: (finding) => (displayJob ? `job:${displayJob.id}:${finding.id}` : ""),
+    available: displayJob !== null && !pinned && !runningJob && !hydrating && !selecting,
+  });
   const picked = shown.find((f) => f.id === view.picked) ?? shown[0] ?? null;
   const [fixpackCopied, copyFixpack] = useCopy();
   const [linkCopied, copyLink] = useCopy();
 
-  const cardProps = (finding: AnalysisFinding, at: number) => {
-    const mark = marks.get(finding.id) ?? null;
-    return {
-      finding,
-      at,
-      defaultOpen: false,
-      projectId,
-      prSourceBranch: pr.source_branch,
-      resolutionKey: displayJob ? `job:${displayJob.id}:${finding.id}` : undefined,
-      mark,
-      stale: Boolean(runningJob),
-      onOpenLocation: openLocation,
+  const detailOf = (finding: AnalysisFinding) => (
+    <FindingDetail
+      key={finding.id}
+      finding={finding}
+      projectId={projectId}
+      prSourceBranch={pr.source_branch}
+      resolutionKey={displayJob ? `job:${displayJob.id}:${finding.id}` : undefined}
+      mark={marks.get(finding.id) ?? null}
+      onOpenLocation={openLocation}
       // Only a review with a saved run can record the ruling — every project review, and a link
       // review since link reviews keep memory; an older one would take the click and forget it.
-      onDiscard:
+      onDiscard={
         (projectId || (linkOnly && runMemory !== null)) && displayJob && !pinned
           ? (estado: string, opts: DiscardOptions) => void discardFinding(finding.id, estado, opts)
-          : undefined,
-      discarding: discardingId === finding.id,
-    };
-  };
+          : undefined
+      }
+      discarding={discardingId === finding.id}
+    />
+  );
 
   const selectBox = (finding: AnalysisFinding) =>
     selecting ? (
@@ -809,7 +995,7 @@ export function PrDocument({
   /** The comment a finding will be published as, open for rewriting — while choosing what to publish. */
   const commentEditor = (finding: AnalysisFinding) =>
     selecting && editingComment === finding.id ? (
-      <div className="mt-1.5 space-y-1">
+      <div className="space-y-1 px-3.5 pb-2">
         <textarea
           data-ai-input
           value={commentEdits[finding.id] ?? formatFindingAsComment(finding, pr.provider)}
@@ -838,53 +1024,62 @@ export function PrDocument({
       </div>
     ) : null;
 
-  /** Severity chips, a file picker and a search — compact, and only once the list is long enough to
-   *  need them. */
+  /** What the list shows, as the one value its menu holds. */
+  const showing = findingFilter.delta
+    ? `delta:${findingFilter.delta}`
+    : findingFilter.file
+      ? `file:${findingFilter.file}`
+      : findingFilter.severities?.length
+        ? `severity:${findingFilter.severities[0]}`
+        : "";
+  const show = (value: string) => {
+    const [kind, ...rest] = value.split(":");
+    const what = rest.join(":");
+    setView({
+      detailOpen: false,
+      findingFilter: {
+        query: findingFilter.query,
+        ...(kind === "delta" ? { delta: what as "new" | "kept" } : kind === "file" ? { file: what } : kind === "severity" ? { severities: [what] } : {}),
+      },
+    });
+  };
+  const groupBy = view.groupBy ?? "severity";
+  const showOptions: SelectItems = [
+    { value: "", label: t("doc.showAll") },
+    ...(deltas.size > 0
+      ? [{ label: t("doc.showState"), options: [{ value: "delta:new", label: t("doc.stateNew") }, { value: "delta:kept", label: t("doc.stateKept") }] }]
+      : []),
+    {
+      label: t("doc.showSeverity"),
+      options: SEVERITY_LABELS.map((label) => ({ label, n: findings.filter((f) => f.severityLabel === label).length }))
+        .filter(({ n }) => n > 0)
+        .map(({ label, n }) => ({ value: `severity:${label}`, label: `${label} (${n})` })),
+    },
+    ...(fileOptions.length > 1 ? [{ label: t("doc.showFile"), options: fileOptions.map((file) => ({ value: `file:${file}`, label: file })) }] : []),
+  ];
+  /** What to show, how to group it and a search — only once the list is long enough to need them. */
   const filterBar =
     findings.length >= FILTER_MIN_FINDINGS ? (
       <div className="flex flex-wrap items-center gap-1.5">
-        {SEVERITY_LABELS.map((label) => {
-          const n = findings.filter((f) => f.severityLabel === label).length;
-          if (n === 0) return null;
-          const on = findingFilter.severities?.includes(label) ?? false;
-          return (
-            <button
-              key={label}
-              aria-pressed={on}
-              onClick={() =>
-                setFilter({
-                  severities: on
-                    ? (findingFilter.severities ?? []).filter((s) => s !== label)
-                    : [...(findingFilter.severities ?? []), label],
-                })
-              }
-              className={chipClass(on ? "accent" : "neutral", "cursor-pointer tabular-nums")}
-            >
-              {label} {n}
-            </button>
-          );
-        })}
-        {fileOptions.length > 1 && (
-          <select
-            value={findingFilter.file ?? ""}
-            onChange={(e) => setFilter({ file: e.target.value || null })}
-            aria-label={t("doc.filterAllFiles")}
-            className="h-6 max-w-[14rem] truncate rounded-md border border-[var(--cf-border)] bg-[var(--cf-surface)] px-1.5 text-[11px] text-[var(--cf-text)]"
-          >
-            <option value="">{t("doc.filterAllFiles")}</option>
-            {fileOptions.map((file) => (
-              <option key={file} value={file}>
-                {file}
-              </option>
-            ))}
-          </select>
-        )}
-        <label className="flex h-6 min-w-[8rem] flex-1 items-center gap-1 rounded-md border border-[var(--cf-border)] bg-[var(--cf-surface)] px-1.5 text-[11px] focus-within:border-[var(--cf-accent)]">
+        <Select size="compact" style={{ width: "auto" }} className="max-w-[14rem]" value={showing} onChange={show} options={showOptions} ariaLabel={t("doc.show")} />
+        <Select
+          size="compact"
+          style={{ width: "auto" }}
+          value={groupBy}
+          onChange={(by) => setView({ groupBy: by as "severity" | "file" })}
+          options={[
+            { value: "severity", label: t("doc.bySeverity") },
+            { value: "file", label: t("doc.byFile") },
+          ]}
+          ariaLabel={t("doc.groupBy")}
+        />
+        <label className="flex h-[26px] min-w-[8rem] flex-1 items-center gap-1.5 rounded-md border border-[var(--cf-field-border)] bg-[var(--cf-field)] px-2 text-[12px] focus-within:border-[var(--cf-accent)]">
           <Search size={12} className="shrink-0 text-[var(--cf-text-faint)]" />
           <input
             value={findingFilter.query ?? ""}
-            onChange={(e) => setFilter({ query: e.target.value })}
+            onChange={(e) => setView({ findingFilter: { ...findingFilter, query: e.target.value } })}
             placeholder={t("doc.filterSearch")}
+            aria-label={t("doc.filterSearch")}
             spellCheck={false}
             className="min-w-0 flex-1 bg-transparent text-[var(--cf-text)] outline-none placeholder:text-[var(--cf-text-faint)]"
           />
@@ -904,6 +1099,9 @@ export function PrDocument({
       </div>
     ) : null;
 
+  /** Reading one finding in a narrow panel: it has the whole of it, and what sits above waits. */
+  const readingOne = !split && Boolean(view.detailOpen) && !selecting && picked !== null;
+
   const findingsBody = (() => {
     if (!displayJob) {
       if (runningJob) return null;
@@ -919,162 +1117,116 @@ export function PrDocument({
     }
     if (findings.length === 0) {
       return (
-        <div className="space-y-2">
-          {(runMemory?.resolved.length ?? 0) > 0 && (
-            <p className="flex items-center gap-2 rounded-lg border border-[color-mix(in_oklab,var(--cf-success)_35%,transparent)] bg-[color-mix(in_oklab,var(--cf-success)_9%,transparent)] px-3 py-2 text-[12px] text-[var(--cf-text)]">
-              <CheckCheck size={14} className="shrink-0 text-[var(--cf-success)]" />
-              {t("pr.allResolved", { n: runMemory?.resolved.length ?? 0 })}
-            </p>
-          )}
-          {summary.length > SHORT_SUMMARY_MAX ? (
-            <Markdown source={summary} className="cf-markdown-preview rounded-lg border border-[var(--cf-border)] p-3.5" />
-          ) : (
-            <p className="select-text rounded-lg border border-[var(--cf-border)] p-3 text-[13px] leading-relaxed text-[var(--cf-text)]">
-              {summary || t("analyze.noFindings")}
-            </p>
-          )}
-        </div>
+        <p className="mx-3 flex items-center gap-2 text-[12px] text-[var(--cf-text)]">
+          <CheckCheck size={14} className="shrink-0 text-[var(--cf-success)]" />
+          {resolvedList.length > 0 ? t("pr.allResolved", { n: resolvedList.length }) : t("analyze.noFindings")}
+        </p>
       );
     }
     if (shown.length === 0) {
       return <p className="px-1 py-6 text-center text-[12px] text-[var(--cf-text-faint)]">{t("doc.filterNone")}</p>;
     }
-    if (split && picked) {
-      return (
-        <div className="grid grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] items-start gap-3">
-          <div className="space-y-2">
-            {shown.map((finding, at) => (
-              <div key={finding.id} className="flex items-start gap-2">
-                {selectBox(finding)}
-                <div className="min-w-0 flex-1">
-                  <FindingCard
-                    {...cardProps(finding, at)}
-                    open={false}
-                    highlighted={finding.id === picked.id}
-                    onToggle={() => setView({ picked: finding.id })}
-                  />
-                  {commentEditor(finding)}
-                </div>
-              </div>
-            ))}
-          </div>
-          <div className="sticky top-2">
-            <FindingCard key={picked.id} {...cardProps(picked, 0)} open onToggle={() => undefined} />
-          </div>
-        </div>
-      );
-    }
     return (
-      <div className="space-y-2">
-        {shown.map((finding, at) => (
-          <div key={finding.id} className="flex items-start gap-2">
-            {selectBox(finding)}
-            <div className="min-w-0 flex-1">
-              <FindingCard
-                {...cardProps(finding, at)}
-                open={Boolean(expanded[finding.id])}
-                onToggle={() => setView({ expanded: { ...expanded, [finding.id]: !expanded[finding.id] } })}
-              />
-              {commentEditor(finding)}
-            </div>
-          </div>
-        ))}
-      </div>
+      <FindingsPane
+        findings={shown}
+        groupBy={groupBy}
+        split={split}
+        height={height}
+        picked={picked}
+        open={readingOne}
+        setView={setView}
+        selection={fixSelection}
+        marks={marks}
+        deltas={deltas}
+        stale={Boolean(runningJob)}
+        leading={selecting ? selectBox : undefined}
+        below={commentEditor}
+        detail={detailOf}
+      />
     );
   })();
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto">
-        <DocHeader
-          tabs={
-            <SegmentBar
-              layoutId={`doc-segment-${tabKey}`}
-              value={segment}
-              onChange={(next) => setView({ segment: next })}
-              segments={[
-                { id: "findings", label: t("doc.findings"), count: displayJob && !hydrating ? activeFindings.length : null },
-                { id: "comments", label: t("doc.comments"), count: threadsLoading ? null : threads.length },
-                { id: "summary", label: t("doc.summary") },
-              ]}
-            />
-          }
-        >
-          <div className="flex items-start gap-1">
-            <p className="min-w-0 flex-1 pt-0.5 text-[14px] font-semibold leading-snug">
-              <span className="mr-1.5 font-mono text-[12px] font-medium tabular-nums text-[var(--cf-text-faint)]">#{pr.id}</span>
-              <span className="select-text">{pr.title}</span>
-            </p>
-            <Tooltip label={t("pr.refreshAllHint")}>
-              <button
-                onClick={() => void refreshAll()}
-                disabled={refreshing}
-                aria-label={t("pr.refreshAllHint")}
-                className={iconButtonClass({ size: "sm" })}
-              >
-                <RefreshCw size={15} className={refreshing ? "animate-spin" : undefined} />
-              </button>
-            </Tooltip>
-            <Tooltip label={linkCopied ? t("sidebar.prLinkCopied") : t("sidebar.prCopyLink")}>
-              <button
-                onClick={() => copyLink(pr.url)}
-                aria-label={t("sidebar.prCopyLink")}
-                className={iconButtonClass({ size: "sm" })}
-              >
-                {linkCopied ? <Check size={15} className="text-[var(--cf-success)]" /> : <Link2 size={15} />}
-              </button>
-            </Tooltip>
-            <Tooltip label={t(VIEW_ON_KEYS[pr.provider])}>
-              <a
-                href={pr.url}
-                target="_blank"
-                rel="noreferrer"
-                aria-label={t(VIEW_ON_KEYS[pr.provider])}
-                className={iconButtonClass({ size: "sm" })}
-              >
-                <ExternalLink size={15} />
-              </a>
-            </Tooltip>
-          </div>
-          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[12px] text-[var(--cf-text-faint)]">
-            <PrStateChip status={pr.status} decision={decision} />
-            <span>@{pr.author}</span>
-            <span aria-hidden>·</span>
-            <span className="min-w-0 truncate font-mono text-[11px]">
-              {pr.source_branch} → {pr.target_branch}
+      <DocHeader
+        tabs={
+          <SegmentBar
+            layoutId={`doc-segment-${tabKey}`}
+            value={segment}
+            onChange={(next) => setView({ segment: next })}
+            segments={[
+              { id: "findings", label: t("doc.findings"), count: displayJob && !hydrating ? activeFindings.length : null },
+              ...(resolvedList.length > 0 || segment === "resolved"
+                ? [{ id: "resolved" as const, label: t("doc.resolved"), count: resolvedList.length }]
+                : []),
+              { id: "comments", label: t("doc.comments"), count: threadsLoading ? null : threads.length },
+            ]}
+          />
+        }
+      >
+        <div className="flex items-start gap-1">
+          <p className="min-w-0 flex-1 pt-0.5 text-[14px] font-semibold leading-snug">
+            <span className="mr-1.5 font-mono text-[12px] font-medium tabular-nums text-[var(--cf-text-faint)]">#{pr.id}</span>
+            <span className="select-text">{pr.title}</span>
+          </p>
+          <Tooltip label={t("pr.refreshAllHint")}>
+            <button
+              onClick={() => void refreshAll()}
+              disabled={refreshing}
+              aria-label={t("pr.refreshAllHint")}
+              className={iconButtonClass({ size: "sm" })}
+            >
+              <RefreshCw size={15} className={refreshing ? "animate-spin" : undefined} />
+            </button>
+          </Tooltip>
+          <Tooltip label={linkCopied ? t("sidebar.prLinkCopied") : t("sidebar.prCopyLink")}>
+            <button
+              onClick={() => copyLink(pr.url)}
+              aria-label={t("sidebar.prCopyLink")}
+              className={iconButtonClass({ size: "sm" })}
+            >
+              {linkCopied ? <Check size={15} className="text-[var(--cf-success)]" /> : <Link2 size={15} />}
+            </button>
+          </Tooltip>
+          <Tooltip label={t(VIEW_ON_KEYS[pr.provider])}>
+            <a
+              href={pr.url}
+              target="_blank"
+              rel="noreferrer"
+              aria-label={t(VIEW_ON_KEYS[pr.provider])}
+              className={iconButtonClass({ size: "sm" })}
+            >
+              <ExternalLink size={15} />
+            </a>
+          </Tooltip>
+        </div>
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[12px] text-[var(--cf-text-faint)]">
+          <PrStateChip status={pr.status} decision={decision} />
+          <span>@{pr.author}</span>
+          <span aria-hidden>·</span>
+          <span className="min-w-0 truncate font-mono text-[11px]">
+            {pr.source_branch} → {pr.target_branch}
+          </span>
+          <PrChecksChip
+            data={checks.data}
+            error={checks.error}
+            open={Boolean(view.checksOpen)}
+            onToggle={() => setView({ checksOpen: !view.checksOpen })}
+          />
+          {session && (
+            <span className={chipClass("neutral", "min-w-0")}>
+              <Link2 size={12} className="shrink-0" />
+              <span className="truncate">{session.repoLabel}</span>
             </span>
-            <PrChecksChip
-              data={checks.data}
-              error={checks.error}
-              open={Boolean(view.checksOpen)}
-              onToggle={() => setView({ checksOpen: !view.checksOpen })}
-            />
-            {session && (
-              <span className={chipClass("neutral", "min-w-0")}>
-                <Link2 size={12} className="shrink-0" />
-                <span className="truncate">{session.repoLabel}</span>
-              </span>
-            )}
-          </div>
+          )}
           {/* «Hilo»: its ticket and branch, the story and the note it came from. A pull request
               reviewed from a link belongs to no repository here, so it has no thread. */}
-          {projectId && <RelatedChips target={`pr:${projectId}:${pr.id}`} workspaceId={projectWorkspaceId} hint={{ title: `PR #${pr.id} · ${pr.title}`, url: "" }} />}
-          {displayJob && parsed && !hydrating && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <QualityGateBadges grades={parsed.grades} findings={activeFindings} blocking={runMemory?.gatePolicy} />
-              <SeverityCountBadges findings={activeFindings} />
-              {runFacts.approval && <ApprovalRecordChip approval={runFacts.approval} />}
-              <RunMenu
-                runs={iterations}
-                current={displayJob.id}
-                latestId={reviews[0]?.id ?? null}
-                onPick={(id) => setView({ runId: id, selecting: false })}
-              />
-            </div>
-          )}
-        </DocHeader>
+          {projectId && <RelatedChips compact target={`pr:${projectId}:${pr.id}`} workspaceId={projectWorkspaceId} hint={{ title: `PR #${pr.id} · ${pr.title}`, url: "" }} />}
+        </div>
+      </DocHeader>
 
-        <div className="space-y-2.5 p-3">
+      <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto">
+        <div className={readingOne && segment === "findings" ? "hidden" : "space-y-2.5 p-3"}>
           {linkOnly && session && <LinkReviewNotice session={session} />}
 
           {view.checksOpen && checks.data && checks.data.checks.length > 0 && (
@@ -1128,34 +1280,79 @@ export function PrDocument({
             </div>
           )}
           {!runningJob && settledNote && (
-            <div className="flex items-start gap-2 rounded-lg border border-[color-mix(in_oklab,var(--cf-warning)_35%,transparent)] bg-[color-mix(in_oklab,var(--cf-warning)_9%,transparent)] px-3 py-2 text-[12px] text-[var(--cf-text)]">
-              <SkipForward size={14} className="mt-0.5 shrink-0 text-[var(--cf-warning)]" />
-              <div className="min-w-0 flex-1">
-                <p className="select-text break-words">{settledNote.text}</p>
-                {/* "Same commit, nothing new" is an answer too — and re-running it anyway (another
-                    level, after editing the prompts) is the human's call to make. */}
-                {(settledNote.kind === "confirm" || settledNote.text.startsWith("🔁")) && !prClosed && (
-                  <button onClick={() => runReview(undefined, true)} className="mt-1 text-[var(--cf-accent)] underline">
-                    {t("pr.reviewAnyway")}
-                  </button>
-                )}
-              </div>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-lg bg-[var(--cf-hover)] py-1.5 pl-3 pr-1.5 text-[12px] text-[var(--cf-text)]">
+              <SkipForward size={14} className="shrink-0 text-[var(--cf-text-muted)]" />
+              <p className="min-w-[12rem] flex-1 select-text break-words">
+                <InlineMarkdown text={settledNote.text} className="cf-markdown-inline" />
+              </p>
+              {/* "Same commit, nothing new" is an answer too — and re-running it anyway (another
+                  level, after editing the prompts) is the human's call to make. */}
+              {settledNote.again && !prClosed && (
+                <button onClick={() => runReview(undefined, true)} className={buttonClass({ variant: "secondary", size: "sm" })}>
+                  {t("pr.reviewAnyway")}
+                </button>
+              )}
             </div>
           )}
 
-          {segment === "findings" && (
-            <>
-              {diff && !runningJob && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {diff.added > 0 && <span className={chipClass("accent")}>{t("doc.diffNew", { n: diff.added })}</span>}
-                  {diff.resolved > 0 && <span className={chipClass("ok")}>{t("doc.diffResolved", { n: diff.resolved })}</span>}
-                  {diff.kept > 0 && <span className={chipClass("neutral")}>{t("doc.diffKept", { n: diff.kept })}</span>}
-                </div>
-              )}
-              {displayJob && !hydrating && filterBar}
-              {findingsBody}
-            </>
+          {segment === "findings" && displayJob && parsed && !hydrating && (
+            <ReviewResult
+              report={report}
+              open={findings.length === 0}
+              change={change}
+              showing={findingFilter.delta ?? null}
+              onShow={(delta) => show(findingFilter.delta === delta ? "" : `delta:${delta}`)}
+              onResolved={() => setView({ segment: "resolved" })}
+              badges={
+                <>
+                  <QualityGateBadges grades={parsed.grades} findings={activeFindings} blocking={runMemory?.gatePolicy} />
+                  {runFacts.approval && <ApprovalRecordChip approval={runFacts.approval} />}
+                  <RunMenu
+                    runs={iterations}
+                    current={displayJob.id}
+                    latestId={reviews[0]?.id ?? null}
+                    onPick={(id) => setView({ runId: id, selecting: false, detailOpen: false })}
+                  />
+                </>
+              }
+              freshness={
+                freshness && reviewedSha && (
+                  <ReviewFreshness
+                    freshness={freshness}
+                    checking={recheckingHead}
+                    reviewed={reviewedSha}
+                    head={headSha}
+                    loadChanges={projectId ? (head) => getPrChangesSinceReview(projectId, pr, reviewedSha, head) : null}
+                    onReview={() => runReview()}
+                    onRetry={() => void checks.reload()}
+                  />
+                )
+              }
+              footer={
+                <>
+                  {/* What this run spent — kept with the run, where the global meter can only say
+                      "review-pr" without which review it was. */}
+                  {runMemory?.cost && (
+                    <p className="text-[11px] tabular-nums text-[var(--cf-text-muted)]" title={t("pr.costHint")}>
+                      {t("pr.costTitle")}: {runCostLine(runMemory.cost, t)}
+                    </p>
+                  )}
+                  {findings.length > 0 && activeParsed && (
+                    <button
+                      onClick={() => copyFixpack(buildFixpack(activeParsed, pr.id))}
+                      title={t("pr.fixpackHint")}
+                      className={buttonClass({ variant: "secondary", size: "sm" })}
+                    >
+                      {fixpackCopied ? <Check size={13} className="text-[var(--cf-success)]" /> : <Copy size={13} />}
+                      {t("pr.fixpack")}
+                    </button>
+                  )}
+                </>
+              }
+            />
           )}
+          {segment === "findings" && displayJob && !hydrating && filterBar}
+          {segment === "resolved" && <ResolvedFindings findings={resolvedList} />}
 
           {segment === "comments" &&
             (threadsLoading ? (
@@ -1189,46 +1386,8 @@ export function PrDocument({
                 ))}
               </div>
             ))}
-
-          {segment === "summary" && (
-            <div className="space-y-2.5">
-              {!displayJob ? (
-                <p className="px-1 py-6 text-center text-[12px] text-[var(--cf-text-faint)]">{t("doc.noReviewYet")}</p>
-              ) : (
-                <>
-                  {summary ? (
-                    <Markdown source={summary} className="cf-markdown-preview rounded-lg border border-[var(--cf-border)] px-3.5 py-2.5" />
-                  ) : (
-                    <p className="text-[12px] text-[var(--cf-text-muted)]">{t("analyze.noFindings")}</p>
-                  )}
-                  {(runMemory?.resolved.length ?? 0) > 0 && (
-                    <p className="flex items-center gap-2 text-[12px] text-[var(--cf-success)]">
-                      <CheckCheck size={14} className="shrink-0" />
-                      {t("pr.allResolved", { n: runMemory?.resolved.length ?? 0 })}
-                    </p>
-                  )}
-                  {/* What this run spent — kept with the run, where the global meter can only say
-                      "review-pr" without which review it was. */}
-                  {runMemory?.cost && (
-                    <p className="text-[11px] tabular-nums text-[var(--cf-text-muted)]" title={t("pr.costHint")}>
-                      {t("pr.costTitle")}: {runCostLine(runMemory.cost, t)}
-                    </p>
-                  )}
-                  {findings.length > 0 && activeParsed && (
-                    <button
-                      onClick={() => copyFixpack(buildFixpack(activeParsed, pr.id))}
-                      title={t("pr.fixpackHint")}
-                      className={buttonClass({ variant: "secondary", size: "sm" })}
-                    >
-                      {fixpackCopied ? <Check size={13} className="text-[var(--cf-success)]" /> : <Copy size={13} />}
-                      {t("pr.fixpack")}
-                    </button>
-                  )}
-                </>
-              )}
-            </div>
-          )}
         </div>
+        {segment === "findings" && findingsBody}
       </div>
 
       {/* One layout for every step — see `ActionBar`: what qualifies the step on the left, its
@@ -1241,6 +1400,8 @@ export function PrDocument({
               {t("doc.backToLatest")}
             </button>
           </div>
+        ) : projectId && fixSelection.chosen.length > 0 ? (
+          <FixSelectionBar selection={fixSelection} total={activeFindings.length} projectId={projectId} />
         ) : prClosed ? (
           // Nothing left to decide, for anyone: the settled state stands where the decision was.
           <div className="flex justify-end">
@@ -1296,9 +1457,9 @@ export function PrDocument({
                 "already on the pull request" is exactly what the disabled one has to say. */}
             <span className="flex min-w-0" title={nothingLeft ? t(POSTED_KEYS[pr.provider]) : t("doc.publishHint")}>
               <button
-                onClick={() => setView({ selecting: true, segment: "findings" })}
+                onClick={() => setView({ selecting: true, segment: "findings", detailOpen: false })}
                 disabled={Boolean(runningJob) || posting || nothingLeft}
-                className={buttonClass({ variant: "secondary", size: "md", className: "min-w-0" })}
+                className={buttonClass({ variant: "secondary", size: "md", className: "min-w-0 !shrink" })}
               >
                 {posting ? (
                   <Loader2 size={14} className="shrink-0 animate-spin" />
@@ -1329,7 +1490,7 @@ export function PrDocument({
                   onClick={() => void approveFromReview()}
                   aria-label={t("pr.approveFromReview")}
                   disabled={approvalBlock !== null || prActionBusy !== null || approvalAsking || merging}
-                  className={buttonClass({ variant: "secondary", size: "md", className: "min-w-0" })}
+                  className={buttonClass({ variant: "secondary", size: "md", className: "min-w-0 !shrink" })}
                 >
                   {approvalAsking || prActionBusy === "approve" ? (
                     <Loader2 size={14} className="shrink-0 animate-spin" />
@@ -1348,7 +1509,7 @@ export function PrDocument({
               willComment={commentOnDecide}
               canComment={Boolean(parsed)}
               onToggleComment={() => setView({ commentOnDecide: !commentOnDecide })}
-              onAct={doPrAction}
+              onAct={(action) => void decide(action)}
               merge={{
                 provider: pr.provider,
                 prId: pr.id,

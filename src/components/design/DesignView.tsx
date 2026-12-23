@@ -64,6 +64,7 @@ import { Segmented } from "../common/Segmented";
 import { Tooltip } from "../common/Tooltip";
 import { ResizeHandle } from "../common/ResizeHandle";
 import { CollapsedPanelBar } from "../common/CollapsedPanelBar";
+import { Select } from "../common/Select";
 import { useLayoutStore } from "../../state/layoutStore";
 import { DesignCanvas } from "./DesignCanvas";
 import { LayersPanel } from "./LayersPanel";
@@ -507,21 +508,18 @@ function Editor() {
           </>
         )}
         <div className="mx-1 h-5 w-px bg-[var(--cf-border)]" />
-        <select
-          value={breakpoint ?? ""}
-          onChange={(e) => setBreakpoint(e.target.value ? Number(e.target.value) : null)}
-          title={t("design.viewWidth")}
-          className="h-7 rounded-md border border-[var(--cf-field-border)] bg-[var(--cf-field)] px-1 text-[12px] text-[var(--cf-text)]"
-        >
-          <option value="">{t("design.baseWidth", { width: screen?.width ?? "—" })}</option>
-          {widths
-            .filter((w) => w !== screen?.width)
-            .map((w) => (
-              <option key={w} value={w}>
-                {w}px
-              </option>
-            ))}
-        </select>
+        <Select
+          size="compact"
+          className="shrink-0"
+          style={{ width: "auto" }}
+          value={breakpoint === null || breakpoint === undefined ? "" : String(breakpoint)}
+          onChange={(width) => setBreakpoint(width ? Number(width) : null)}
+          ariaLabel={t("design.viewWidth")}
+          options={[
+            { value: "", label: t("design.baseWidth", { width: screen?.width ?? "—" }) },
+            ...widths.filter((w) => w !== screen?.width).map((w) => ({ value: String(w), label: `${w}px` })),
+          ]}
+        />
         <Tooltip label={t("design.wireframe")}>
           <button type="button" className={iconButtonClass({ size: "sm", active: wireframe })} onClick={() => setView({ wireframe: !wireframe })} aria-label={t("design.wireframe")}>
             <ScanLine size={15} />

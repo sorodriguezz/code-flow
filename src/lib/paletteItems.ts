@@ -20,6 +20,7 @@ import {
   Globe,
   History,
   KeyRound,
+  LayoutPanelLeft,
   MessageCircle,
   MessagesSquare,
   MonitorSmartphone,
@@ -53,6 +54,9 @@ import { useWorkspaceStore } from "../state/workspaceStore";
 import { usePreferencesStore } from "../state/preferencesStore";
 import { useMissingProjectsStore } from "../state/missingProjectsStore";
 import { useWindowStore } from "../state/windowStore";
+import { usePanesStore } from "../state/panesStore";
+import { PANE_MODES, PANE_PRESETS } from "./panes";
+import { WINDOW } from "./windowIdentity";
 import { useRepoStore } from "../state/repoStore";
 import { useUiStore, type ApiWorkspace, type MainView, type PaletteScope } from "../state/uiStore";
 import { SETTINGS_SECTIONS } from "./settingsCatalog";
@@ -555,6 +559,26 @@ export function buildPaletteItems({
       onSelect: () => void quickAskOpen().catch((e: unknown) => pushErrorToast(String(e))),
       keys: quickAskChord ? acceleratorKeycaps(quickAskChord, isMac()) : undefined,
     },
+    // How the apps share the main window: the modes, the ready arrangements and the saved ones.
+    ...(WINDOW.satellite
+      ? []
+      : (() => {
+          const { saved, setMode, apply } = usePanesStore.getState();
+          const row = (id: string, name: string, onSelect: () => void): PaletteItem => ({
+            key: `layout:${id}`,
+            icon: LayoutPanelLeft,
+            label: `${t("layout.panes.title")} › ${name}`,
+            group: "actions",
+            keywords: "layout panes split ventana dividir paneles pantalla",
+            needsQuery: true,
+            onSelect,
+          });
+          return [
+            ...PANE_MODES.map((mode) => row(mode, t(`layout.panes.${mode}`), () => setMode(mode))),
+            ...PANE_PRESETS.map((preset) => row(`p.${preset.id}`, t(`layout.panes.p.${preset.id}`), () => apply(preset))),
+            ...saved.map((entry) => row(`s.${entry.id}`, entry.name, () => apply(entry))),
+          ];
+        })()),
     // Flows that act on a folder («Menú contextual» on a folder), on the repository that is open —
     // the same run the file tree's right click on its root starts.
     ...(() => {

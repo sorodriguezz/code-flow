@@ -1,11 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { StoryBatch, StoryDraft } from "../types/domain";
 
-/**
- * Two things the stories screen used to do without asking: regenerating deleted every unpublished
- * story — edited and hand-added ones included — on one click, and editing a published story never
- * reached the board at all.
- */
+/** What the stories screen must never do without the person: lose their work, or write to a board. */
 
 type Handler = (args: Record<string, unknown>) => unknown;
 let handlers: Record<string, Handler> = {};
@@ -21,7 +17,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {}, emit: async () => {} }));
 vi.mock("./notificationStore", () => ({ notify: () => {} }));
 
-const { regenerationLoss, useStoriesStore } = await import("./storiesStore");
+const { handOf, useStoriesStore } = await import("./storiesStore");
 const { useConfirmStore } = await import("./confirmStore");
 const { useToastStore } = await import("./toastStore");
 
@@ -75,50 +71,122 @@ beforeEach(() => {
   useConfirmStore.setState({ request: null });
 });
 
-describe("regenerationLoss", () => {
-  it("counts what a regeneration deletes, and which kinds of work go with it", () => {
-    const stories = [
-      story("untouched"),
-      story("edited", { updated_at: "2026-09-21T09:00:00Z" }),
-      story("mine", { created_at: "2026-09-22T09:00:00Z", updated_at: "2026-09-22T09:00:00Z" }),
-      story("checked", { verified_at: "2026-09-23T09:00:00Z" }),
-      story("published", { work_item_id: 42, updated_at: "2026-09-24T09:00:00Z" }),
-    ];
-    expect(regenerationLoss(batch, stories)).toEqual({ deleted: 4, edited: 1, handAdded: 1, verified: 1 });
-  });
-
-  it("treats every story of a set never generated as added by hand", () => {
-    const never = { generated_at: "" } as StoryBatch;
-    expect(regenerationLoss(never, [story("a"), story("b")])).toEqual({
-      deleted: 2,
-      edited: 0,
-      handAdded: 2,
-      verified: 0,
-    });
+describe("handOf", () => {
+  it("tells what a person wrote or changed from what a generation left", () => {
+    expect(handOf(batch, story("untouched", { origin: "ai" }))).toBeNull();
+    expect(handOf(batch, story("edited", { origin: "ai", edited_at: "2026-09-21T09:00:00Z" }))).toBe("edited");
+    expect(handOf(batch, story("mine", { origin: "hand" }))).toBe("added");
   });
 });
 
-describe("confirmRegenerate", () => {
-  it("does not ask when nothing unpublished would go", async () => {
-    useStoriesStore.setState({ batches: [batch], storiesByBatch: { b1: [story("p", { work_item_id: 7 })] } });
-    await expect(useStoriesStore.getState().confirmRegenerate("b1")).resolves.toBe(true);
-    expect(useConfirmStore.getState().request).toBeNull();
+describe("a set that did not load", () => {
+  it("says so, and is not generated over", async () => {
+    handlers.get_story_batch = () => {
+      throw new Error("disk");
+    };
+    useStoriesStore.setState({ batches: [batch], storiesByBatch: {}, detailErrors: {} });
+    await useStoriesStore.getState().select("b1");
+    expect(useStoriesStore.getState().detailErrors.b1).toContain("disk");
+    await useStoriesStore.getState().generate("b1");
+    expect(calls).not.toContain("generate_stories");
+
+    handlers.get_story_batch = () => ({ batch, stories: [story("a")] });
+    await useStoriesStore.getState().loadBatch("b1");
+    expect(useStoriesStore.getState().detailErrors.b1).toBeUndefined();
+    expect(useStoriesStore.getState().storiesFor("b1")).toHaveLength(1);
   });
 
-  it("asks, as a danger, with the count and what kind of work is lost", async () => {
+  it("keeps the list it had when reading it again fails", async () => {
+    handlers.list_story_batches = () => {
+      throw new Error("disk");
+    };
+    useStoriesStore.setState({ workspaceId: "w1", batches: [batch], loadError: "" });
+    await useStoriesStore.getState().reload();
+    expect(useStoriesStore.getState().loadError).toContain("disk");
+    expect(useStoriesStore.getState().batches).toHaveLength(1);
+  });
+});
+
+describe("generate", () => {
+  beforeEach(() => {
     useStoriesStore.setState({
-      batches: [batch],
-      storiesByBatch: {
-        b1: [story("a"), story("b", { updated_at: "2026-09-21T09:00:00Z" }), story("c", { created_at: "2026-09-25T00:00:00Z" })],
-      },
+      workspaceId: "w1",
+      batches: [{ ...batch, workspace_id: "w1", status: "ready" } as StoryBatch],
+      storiesByBatch: { b1: [story("a"), story("mine", { origin: "hand" })] },
+      previousByBatch: {},
+      runByBatch: {},
     });
-    const answer = useStoriesStore.getState().confirmRegenerate("b1");
-    const request = await asked();
-    expect(request.danger).toBe(true);
-    expect(request.message).toContain("3");
-    expect(request.items).toHaveLength(2);
-    useConfirmStore.getState().respond(false);
-    await expect(answer).resolves.toBe(false);
+  });
+
+  it("keeps what it is told to, and can go back to the stories it replaced", async () => {
+    let kept: unknown;
+    handlers.spec_snapshot = () => "copy";
+    handlers.generate_stories = (args) => {
+      kept = args.keep;
+      return { batch, stories: [story("mine", { origin: "hand" }), story("new")] };
+    };
+    await useStoriesStore.getState().generate("b1", undefined, ["mine"]);
+    expect(kept).toEqual(["mine"]);
+    expect(useStoriesStore.getState().previousByBatch.b1).toBe("copy");
+
+    let restored: unknown;
+    handlers.spec_restore = (args) => {
+      restored = args.snapshot;
+      return null;
+    };
+    handlers.get_story_batch = () => ({ batch, stories: [story("a"), story("mine")] });
+    await useStoriesStore.getState().goBack("b1");
+    expect(restored).toBe("copy");
+    expect(useStoriesStore.getState().storiesFor("b1").map((s) => s.id)).toEqual(["a", "mine"]);
+    expect(useStoriesStore.getState().previousByBatch.b1).toBeUndefined();
+  });
+
+  it("does not start over stories it could not copy", async () => {
+    handlers.spec_snapshot = () => {
+      throw new Error("disk");
+    };
+    await useStoriesStore.getState().generate("b1");
+    expect(calls).not.toContain("generate_stories");
+    expect(useStoriesStore.getState().storiesFor("b1")).toHaveLength(2);
+  });
+});
+
+describe("publish", () => {
+  beforeEach(() => {
+    useStoriesStore.setState({
+      workspaceId: "w1",
+      batches: [{ ...batch, ado_org: "o", ado_project: "p", work_item_type: "Story" } as StoryBatch],
+      storiesByBatch: { b1: [story("a"), story("b"), story("c")] },
+      selectionByBatch: { b1: ["a", "b"] },
+      duplicatesByBatch: {},
+      publishingByBatch: {},
+    });
+  });
+
+  it("goes one story at a time, and leaves ticked only the one that failed", async () => {
+    let rows = useStoriesStore.getState().storiesFor("b1");
+    const asked: unknown[] = [];
+    handlers.publish_stories = (args) => {
+      const [id] = args.storyIds as string[];
+      asked.push(args.storyIds);
+      const ok = id === "b";
+      rows = rows.map((s) => (s.id !== id ? s : ok ? { ...s, work_item_id: 9 } : { ...s, status: "error" as const }));
+      return { published: ok ? 1 : 0, failed: ok ? 0 : 1, stories: rows };
+    };
+    await useStoriesStore.getState().publish("b1");
+    expect(asked).toEqual([["a"], ["b"]]);
+    expect(useStoriesStore.getState().selectionFor("b1")).toEqual(["a"]);
+    expect(useStoriesStore.getState().publishingByBatch.b1).toBeUndefined();
+  });
+
+  it("unticks what looks repeated once, and respects a tick put back", async () => {
+    handlers.find_story_duplicates = () => [{ story_id: "a", matches: [{ id: 4, key: "WEB-4", title: "Igual", state: "" }] }];
+    await useStoriesStore.getState().findDuplicates("b1");
+    expect(useStoriesStore.getState().selectionFor("b1")).toEqual(["b"]);
+    expect(useStoriesStore.getState().duplicatesByBatch.b1.a).toContain("WEB-4");
+    useStoriesStore.getState().toggleSelected("b1", "a");
+    await useStoriesStore.getState().findDuplicates("b1");
+    expect(useStoriesStore.getState().selectionFor("b1")).toContain("a");
   });
 });
 

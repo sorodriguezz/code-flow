@@ -1,3 +1,4 @@
+import { CollapsedPanelBar, PanelSeam, useCollapsiblePanel } from "../common/CollapsedPanelBar";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
@@ -66,7 +67,6 @@ import type { DiffSides } from "./BinaryDiff";
 import { EmptyState } from "../common/EmptyState";
 import { Button } from "../common/Button";
 import { FileGlyph } from "../common/FileGlyph";
-import { ResizeHandle } from "../common/ResizeHandle";
 import { CollapsibleSection } from "../common/CollapsibleSection";
 import { BouncingDots } from "../common/BouncingDots";
 import {
@@ -662,11 +662,11 @@ export function ChangesPanel({
   const conflicts = useRepoStore((s) => s.conflicts);
   const submodules = useGitToolsStore((s) => s.submodules);
   const openConflictEditor = useConflictEditorStore((s) => s.open);
-  const listWidth = useLayoutStore((s) => s.sizes.changesListWidth);
   const setSize = useLayoutStore((s) => s.setSize);
   const commitSize = useLayoutStore((s) => s.commitSize);
 
   const [selected, setSelected] = useState<{ path: string; staged: boolean } | null>(null);
+  const listFold = useCollapsiblePanel("changesListWidth", selected !== null);
   const clearSelection = useCallback(() => setSelected(null), []);
   const [viewMode, setViewMode] = useState<"list" | "tree">("list");
   /**
@@ -1556,7 +1556,8 @@ export function ChangesPanel({
           share the row with, so the list takes the whole width rather than leaving a placeholder
           where the diff would have been. */}
       <div
-        style={selected ? { width: listWidth } : undefined}
+        {...(selected ? listFold.panelProps : {})}
+        hidden={selected !== null && listFold.collapsed}
         className={`flex flex-col overflow-hidden bg-[var(--cf-surface)] ${
           selected ? "shrink-0" : "min-w-0 flex-1"
         }`}
@@ -2017,14 +2018,19 @@ export function ChangesPanel({
 
       {selected && (
         <>
-          <ResizeHandle
+          {listFold.collapsed ? (
+            <CollapsedPanelBar label={t("tabbar.changes")} title={t("common.expandPanel")} onExpand={listFold.expand} />
+          ) : (
+          <PanelSeam
+            fold={listFold}
             axis="x"
-            value={listWidth}
+            value={listFold.width}
             min={LIST_MIN}
             max={LIST_MAX}
             onChange={(w) => setSize("changesListWidth", w)}
             onCommit={(w) => commitSize("changesListWidth", w)}
           />
+          )}
 
           <div ref={diffPane} tabIndex={-1} className="min-h-0 flex-1 overflow-hidden bg-[var(--cf-surface)] outline-none">
             {/* The same wait the stash diff shows while its own fetch is out — a file's diff is a

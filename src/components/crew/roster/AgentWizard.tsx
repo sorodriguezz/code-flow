@@ -27,6 +27,7 @@ import { AgentAvatar } from "../kit/Avatar";
 import { useModelOptions } from "../kit/models";
 import { SelectBox, Btn, Chip, Label, Modal, Seg, SPRING, Stepper, Switch, ToggleChip, field } from "../kit/ui";
 import { VoiceField } from "./VoiceField";
+import { FaceField } from "../call/FacePicker";
 import { useCrewStore, useL } from "../state";
 
 type Step = "template" | "identity" | "brain" | "scope";
@@ -196,6 +197,7 @@ function IdentityStep({ draft, patch }: { draft: AgentDraft; patch: (p: Partial<
           ))}
         </div>
       </div>
+      <FaceField agent={draft} onChange={(face) => patch({ face })} />
       <VoiceField name={draft.name} voice={draft.voice ?? null} onChange={(voice) => patch({ voice })} />
       <div className="flex flex-col gap-1.5">
         <div className="flex items-center gap-2">

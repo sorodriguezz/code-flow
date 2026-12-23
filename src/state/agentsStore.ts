@@ -31,7 +31,7 @@ import { translate } from "./languageStore";
 import { deleteWithUndo } from "../lib/undoableDelete";
 import { pushErrorToast, useToastStore } from "./toastStore";
 import { notify } from "./notificationStore";
-import { useUiStore } from "./uiStore";
+import { useUiStore, viewShown } from "./uiStore";
 import { WINDOW } from "../lib/windowIdentity";
 import { useWorkspaceStore } from "./workspaceStore";
 import type { AgentDraft, AgentProject, AgentTask, AgentTaskStatus, WorkspaceAgent } from "../types/domain";
@@ -1135,6 +1135,7 @@ export function draftOf(agent: WorkspaceAgent): AgentDraft {
     perms: agent.perms ?? [],
     voice: agent.voice ?? null,
     call_model: agent.call_model ?? "",
+    face: agent.face ?? "",
   };
 }
 
@@ -1154,5 +1155,5 @@ function taskOnScreen(get: () => AgentsState, taskId: string): boolean {
   if (get().selectedId !== taskId) return false;
   if (WINDOW.satellite) return WINDOW.satellite.kind === "app" && WINDOW.satellite.refId === "agents";
   const ui = useUiStore.getState();
-  return ui.activeView === "agents" && !ui.settingsOpen;
+  return viewShown(ui, "agents") && !ui.settingsOpen;
 }

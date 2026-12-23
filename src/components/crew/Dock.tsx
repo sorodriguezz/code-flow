@@ -201,7 +201,7 @@ function DockPicker({ agents, teams, team, agentsById, memberships, states, onTe
               {l("Abrir equipo", "Open team")}
             </button>
           </div>
-          <div className="grid min-h-0 grid-cols-1 gap-0.5 overflow-y-auto p-2 sm:grid-cols-2">
+          <div className="grid min-h-0 grid-cols-1 gap-0.5 overflow-y-auto p-2 fit-sm:grid-cols-2">
             {team.members.map((member) => {
               const agent = agentsById.get(member.agent_id);
               const memberTeams = memberships.get(member.agent_id) ?? [];
@@ -232,7 +232,7 @@ function DockPicker({ agents, teams, team, agentsById, memberships, states, onTe
             {someAgents.length > 0 && (
               <>
                 <b className="block px-1.5 pb-1 text-[11px] uppercase tracking-[0.06em] text-[var(--cf-text-faint)]">{l("Agentes", "Agents")} · {someAgents.length}</b>
-                <div className="grid grid-cols-1 gap-0.5 sm:grid-cols-2">
+                <div className="grid grid-cols-1 gap-0.5 fit-sm:grid-cols-2">
                   {someAgents.map((a) => (
                     <AgentTile key={a.id} agent={a} state={states.get(a.id) ?? "idle"} labelled teams={memberships.get(a.id)} onOpen={onClose} />
                   ))}
@@ -242,7 +242,7 @@ function DockPicker({ agents, teams, team, agentsById, memberships, states, onTe
             {someTeams.length > 0 && (
               <>
                 <b className="mt-2 block px-1.5 pb-1 text-[11px] uppercase tracking-[0.06em] text-[var(--cf-text-faint)]">{l("Equipos", "Teams")} · {someTeams.length}</b>
-                <div className="grid grid-cols-1 gap-0.5 sm:grid-cols-2">
+                <div className="grid grid-cols-1 gap-0.5 fit-sm:grid-cols-2">
                   {someTeams.map((t) => (
                     <TeamTile key={t.id} team={t} labelled onToggle={() => onTeam(t.id)} />
                   ))}
@@ -329,7 +329,7 @@ export function Dock() {
 
   return (
     <footer className="relative flex shrink-0 items-center gap-3 border-t border-[var(--cf-border)] bg-[color-mix(in_oklab,var(--cf-sunken)_60%,var(--cf-surface))] px-3.5 py-2.5" data-tour="agents-roster">
-      <div className="hidden w-[124px] shrink-0 flex-col sm:flex">
+      <div className="hidden w-[124px] shrink-0 flex-col fit-sm:flex">
         <b className="text-[11px] uppercase tracking-[0.06em] text-[var(--cf-text-faint)]">{rowLabel}</b>
         {/* Dragging only means something where there are cards to drop on. */}
         <span className="text-[11px] text-[var(--cf-text-faint)]">{onBoard ? l("arrástralos a una tarjeta", "drag them onto a card") : l("clic para abrir su ficha", "click to open their page")}</span>
@@ -394,7 +394,7 @@ export function Dock() {
             <motion.i key={i} className="block h-[18px] w-[7px] rounded-[3px]" animate={{ backgroundColor: i < running ? "var(--cf-accent)" : i < running + (slots?.waiting ?? 0) ? "var(--cf-warning)" : "var(--cf-border)" }} />
           ))}
         </span>
-        <span className="hidden flex-col text-left sm:flex">
+        <span className="hidden flex-col text-left fit-sm:flex">
           <b className="text-[12px] tabular-nums">
             {Math.min(running, max)}/{max} {l("a la vez", "at once")}
           </b>

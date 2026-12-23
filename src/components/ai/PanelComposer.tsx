@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
-import { ArrowUp, ListPlus, Pause, Pencil, Square, Target, X } from "lucide-react";
+import { ArrowUp, ListPlus, Paperclip, Pause, Pencil, Pin, Square, Target, X } from "lucide-react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { AttachmentBar } from "../chat/AttachmentBar";
 import { shiftMarkers } from "../../lib/attachmentMarkers";
@@ -13,7 +13,8 @@ import { BtwCards } from "../chat/BtwCards";
 import { Select } from "../common/Select";
 import { useChatPrefixes } from "./useChatPrefixes";
 import type { PrefixRepo } from "../../lib/chatPrefixes";
-import { ComposerPlusMenu } from "../chat/ComposerPlusMenu";
+import { ComposerAction } from "../chat/ComposerActions";
+import { PromptsButton, useDeletePrompt } from "../chat/PromptsButton";
 import { ComposerCommandsHelp, startWith } from "../chat/ComposerCommandsHelp";
 import { McpMenu } from "../chat/McpMenu";
 import { MentionMenu, useMentions } from "../chat/MentionMenu";
@@ -29,7 +30,6 @@ import { FOCUS_CHAT_EVENT, SEND_CHAT_EVENT, takePendingSend } from "../../lib/ai
 import { PLAN_CHAT_EVENT } from "../../lib/assistantKeys";
 import { providerDisplayLabel } from "../../lib/aiProviders";
 import { askedQuestions, stepHistory } from "../../lib/composerHistory";
-import { promptName, suggestPromptName } from "../../lib/savedPrompts";
 import type { ChatAttachment, SkillPick } from "../../lib/tauri/chatCommands";
 import { useAutosizeTextarea } from "../../lib/useAutosizeTextarea";
 import { isImagePath, useImageDrop } from "../../lib/useImageDrop";
@@ -144,7 +144,7 @@ export function PanelComposer(props: PanelComposerProps) {
   const settled = useRunSettled(props.runId);
   const sending = props.sending && !settled;
   const t = useT();
-  // The chat's pinned context (`lib/chatPins`): its chips above the box, its dialog behind the «+».
+  // The chat's pinned context (`lib/chatPins`): its chips above the box, its dialog behind the pin button.
   const [pinsOpen, setPinsOpen] = useState(false);
   const pinProjects = props.pinProjects;
   const pinScope = useMemo<PinScope>(
@@ -436,23 +436,25 @@ export function PanelComposer(props: PanelComposerProps) {
   );
 
   // ── Saved prompts ─────────────────────────────────────────────────────────────────────────
-  // «Guardar como prompt» in the «+» menu keeps the box's text for this workspace; the `/` menu
-  // offers it back (`lib/savedPrompts`). Read the first time the menu opens.
+  // Kept from the «Prompts» button, and offered there and in the `/` menu (`lib/savedPrompts`).
+  // Read the first time either opens.
   const prompts = useSavedPromptsStore((s) => (workspaceId ? s.byWorkspace[workspaceId] : undefined)) ?? EMPTY_PROMPTS;
   useEffect(() => {
     if (workspaceId && menuOpen) useSavedPromptsStore.getState().ensureLoaded(workspaceId);
   }, [workspaceId, menuOpen]);
-  const savePrompt = workspaceId
-    ? {
-        canSave: draft.trim().length > 0 && !draft.trim().startsWith("/"),
-        suggest: () => suggestPromptName(draft),
-        onSave: (name: string) => {
-          const saved = useSavedPromptsStore.getState().save(workspaceId, name, draft);
-          if (saved) useToastStore.getState().pushToast(t("chat.promptSaved", { name: promptName(name) ?? name }), "success");
-          return saved;
-        },
-      }
-    : undefined;
+  const deletePrompt = useDeletePrompt(workspaceId);
+  /** Puts a saved prompt after what is already written, which it never replaces. */
+  const insertPrompt = (text: string) => {
+    const written = (useAiPanelStore.getState().drafts[tabKey] ?? "").trimEnd();
+    setDraft(written ? `${written}\n\n${text}` : text);
+    requestAnimationFrame(() => {
+      const box = boxRef.current;
+      if (!box) return;
+      box.focus();
+      box.setSelectionRange(box.value.length, box.value.length);
+      setCaret(box.value.length);
+    });
+  };
 
   /** Ghost text from the local completion model, when it is on — see `useComposerGhost`. */
   const completion = useComposerGhost({
@@ -526,7 +528,7 @@ export function PanelComposer(props: PanelComposerProps) {
   };
 
   // ⇧Tab in the box moves to the next mode — Editar, Plan, Guía (as plan mode in Claude Code), unless a menu is open — there Tab picks.
-  // ⌘U attaches, like the «+» menu's «Adjuntar».
+  // ⌘U attaches, like the paperclip.
   useShortcutHandlers(
     {
       "chat.planModeComposer": () => {
@@ -600,7 +602,7 @@ export function PanelComposer(props: PanelComposerProps) {
               setCaret(box.value.length);
             });
           }}
-          onDeletePrompt={(prompt) => workspaceId && useSavedPromptsStore.getState().remove(workspaceId, prompt.name)}
+          onDeletePrompt={(prompt) => void deletePrompt(prompt.name)}
         />
       )}
       {prefixes.picker && !menuOpen && !mentions.open && (
@@ -712,23 +714,21 @@ export function PanelComposer(props: PanelComposerProps) {
           </div>
         ) : (
           <div className="flex min-w-0 items-center gap-1.5 px-0.5">
-            {/* Files and the CLI's MCP servers, behind one «+». Always offered: every engine can read
-                a file it is given the path to; the title says when it reads rather than sees. */}
-            <ComposerPlusMenu
-              onAttach={() => void attachFiles()}
-              attachTitle={readsImages ? t("chat.attach") : t("chat.attachTextOnly", { provider: providerLabel })}
-              savePrompt={savePrompt}
-              onPinContext={() => setPinsOpen(true)}
-              renderMcp={(visible, onActive) => (
-                <McpMenu
-                  embedded
-                  visible={visible}
-                  onActive={onActive}
-                  provider={provider}
-                  scope={{ accountId: account ?? "system", workspaceId, projectId, conversationId: projectId ? null : persisted ? conversationId : null }}
-                  held={props.mcpHeld}
-                />
-              )}
+            {/* What you add to the message, each on its own button. Attaching is always offered: every
+                engine can read a file it is given the path to; the title says when it reads rather
+                than sees. */}
+            <ComposerAction
+              icon={Paperclip}
+              label={readsImages ? t("chat.attach") : t("chat.attachTextOnly", { provider: providerLabel })}
+              onClick={() => void attachFiles()}
+            />
+            <ComposerAction icon={Pin} label={t("chatPins.menu")} hint={t("chatPins.menuHint")} onClick={() => setPinsOpen(true)} />
+            {workspaceId && <PromptsButton workspaceId={workspaceId} draft={draft} onUse={insertPrompt} />}
+            <McpMenu
+              round
+              provider={provider}
+              scope={{ accountId: account ?? "system", workspaceId, projectId, conversationId: projectId ? null : persisted ? conversationId : null }}
+              held={props.mcpHeld}
             />
             {/* Every command and prefix of this chat, for whoever has not learnt them yet. */}
             <ComposerCommandsHelp surface={surface} onInsert={(text) => insertAtStart(text)} />
