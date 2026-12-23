@@ -52,12 +52,23 @@ export function useRowLive(row: WorktreeRow, selected: boolean): RowLive {
   return { state: rowState(row, sending, asking), sending, unread };
 }
 
+const ASKS = { cue: { kind: "ask", at: 0 } } as const;
+
 /** The mark at the start of a row. */
 export function RowMark({ row, state, size = 14 }: { row: WorktreeRow; state: RowState; size?: number }) {
   if (state === "working") {
     return (
       <span className="flex shrink-0 items-center justify-center" style={{ width: size, height: size }}>
         <ThinkingOrb size="sm" />
+      </span>
+    );
+  }
+  if (state === "asking") {
+    return (
+      <span className="flex shrink-0 items-center justify-center" style={{ width: size, height: size }}>
+        <ThinkingOrb size="sm" seat="ask" activity={ASKS}>
+          <MessageCircleQuestion size={size} className={`shrink-0 ${ROW_STATE.asking.color}`} />
+        </ThinkingOrb>
       </span>
     );
   }

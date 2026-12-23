@@ -32,7 +32,7 @@ pub fn save_workspace_agent(app: AppHandle, db: State<Db>, draft: AgentDraft) ->
         let conn = lock(&db)?;
         queries::save_workspace_agent(&conn, &draft).map_err(|e| e.to_string())?
     };
-    crate::team::call::commands::wear(&agent.id, &agent.face);
+    crate::team::call::commands::wear(&agent.id, &agent.face, &agent.color);
     emit_roster(&app, &agent.workspace_id);
     Ok(agent)
 }
@@ -44,7 +44,19 @@ pub fn set_agent_face(app: AppHandle, db: State<Db>, agent_id: String, face: Str
         let conn = lock(&db)?;
         queries::set_workspace_agent_face(&conn, &agent_id, &face).map_err(|e| e.to_string())?.ok_or("El agente ya no existe.")?
     };
-    crate::team::call::commands::wear(&agent.id, &agent.face);
+    crate::team::call::commands::wear(&agent.id, &agent.face, &agent.color);
+    emit_roster(&app, &agent.workspace_id);
+    Ok(agent)
+}
+
+/// Sets an agent's colour: one of the app's colour names, or empty for the one its id gives it.
+#[tauri::command]
+pub fn set_agent_color(app: AppHandle, db: State<Db>, agent_id: String, color: String) -> Result<WorkspaceAgent, String> {
+    let agent = {
+        let conn = lock(&db)?;
+        queries::set_workspace_agent_color(&conn, &agent_id, &color).map_err(|e| e.to_string())?.ok_or("El agente ya no existe.")?
+    };
+    crate::team::call::commands::wear(&agent.id, &agent.face, &agent.color);
     emit_roster(&app, &agent.workspace_id);
     Ok(agent)
 }

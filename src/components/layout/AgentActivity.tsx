@@ -61,6 +61,8 @@ interface LiveRun {
   engineLabel: string;
 }
 
+const ASKS = { cue: { kind: "ask", at: 0 } } as const;
+
 /**
  * Every model this app is running right now, and a way back to each one.
  *
@@ -148,7 +150,13 @@ export function AgentActivity() {
       >
         {/* The app's own "an engine is burning" mark when one is, and a still glyph when the only
             thing left is a gate — the orb would otherwise claim work that has stopped. */}
-        {running.length > 0 ? <ThinkingOrb size="sm" /> : <PauseCircle size={12} className="shrink-0" />}
+        {running.length > 0 ? (
+          <ThinkingOrb size="sm" seat="status" />
+        ) : (
+          <ThinkingOrb size="sm" seat="ask" activity={ASKS}>
+            <PauseCircle size={12} className="shrink-0" />
+          </ThinkingOrb>
+        )}
         <span className="tabular-nums">{t("agents.liveN", { n: agents.length })}</span>
       </button>
 

@@ -1,107 +1,103 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { Check } from "lucide-react";
 import { Checkbox } from "../common/Checkbox";
 import { ThinkingOrb } from "../common/ThinkingOrb";
-import { Segmented } from "../common/Segmented";
-import { THINKING_DESIGNS, type ThinkingDesign } from "../../lib/thinkingDesigns";
+import { OFFERED_DESIGNS, THINKING_DESIGNS, THINKING_HEADS, type EarlierDesign } from "../../lib/thinkingDesigns";
 import type { ThinkingActivity } from "../../lib/thinking/activity";
-import type { TranslationKey } from "../../lib/i18n/translations";
 import { useThinkingDesignStore } from "../../state/thinkingDesignStore";
 import { useT } from "../../state/languageStore";
+import { AGENT_COLORS, COLOR_NAMES } from "../../lib/agents/agentColors";
+import type { HeadName } from "../../lib/visi/core/parts/heads.ts";
+import { useLanguageStore } from "../../state/languageStore";
+import { ThinkingHead } from "../common/ThinkingHead";
 import { onRadioKeys } from "./settingsNav";
 
 /**
- * The look of the "a model is thinking" mark, as a grid of the designs themselves, running.
- *
- * Each tile shows its design twice: large, where its idea can be seen, and at 14px beside its name —
- * the size it is actually met at, in the assistant's run list, a task row, a tab. A design that only
- * works large is one to know about before picking it. Tiles and selection ring are the Appearance
- * section's mode tiles, so "picked" reads the same way in both.
- *
- * Twenty tiles, four across once there is room and two before — column counts they fill. Choosing is
- * instant and global: every orb in every window subscribes to the one setting (`thinkingDesignStore`),
- * the run card's included. The large preview runs in the "thinking" phase, where every design that
- * reacts to a phase shows its liveliest light; pointing at a tile (or focusing it) plays its finish
- * — what a turn's gutter shows the moment the answer lands, otherwise seen only in passing.
- *
- * Above the grid, the state every tile previews (user: "no tiene animación como de trabajando,
- * pensando, error…" — the reactions existed but only "thinking" could be seen here). Seven peers in
- * one segmented row: they are all the same question, "what does it look like when…". On an ending
- * (Terminado, Error) pointing at a tile replays it. «Hablando» (2026-10-09) is the reading aloud:
- * every mark breathes with the voice (`.cf-orb--speaking`), here with a speech-like stand-in.
- * «Escuchando» is Codi hearing the user: every design draws the microphone's level in, each its own
- * way — here, with nothing feeding it, a stand-in of someone talking to it (`listenLevel`).
+ * The look of the "a model is thinking" mark: the heads, and the few earlier characters still offered (`OFFERED_DESIGNS`),
+ * in one grid. The state above it is what every tile previews. Choosing is instant and for every window
+ * (`thinkingDesignStore`). The colour is the heads'; the accessories, the characters'.
  */
-type PreviewState = "think" | "read" | "work" | "write" | "speak" | "listen" | "quiet" | "done" | "failed";
 
-/** Module-level, so the tiles hand every orb the same object across renders. */
-const PREVIEWS: Record<PreviewState, ThinkingActivity> = {
+/** What a head can be seen doing: every one of its gestures is its own. */
+const HEAD_PREVIEWS = {
   think: { phase: "think" },
   read: { phase: "read" },
+  search: { phase: "search" },
   work: { phase: "edit" },
+  run: { phase: "run" },
+  delegate: { phase: "delegate" },
   write: { phase: "write" },
   speak: { phase: "speak" },
   listen: { phase: "listen" },
-  quiet: { phase: "think", quiet: true },
+  ask: { cue: { kind: "ask", at: 0 } },
+  wake: { cue: { kind: "wake", at: 0 } },
+  quiet: { quiet: true },
+  stop: { stopping: true },
   done: { done: true },
   failed: { failed: true },
-};
+} satisfies Record<string, ThinkingActivity>;
+type HeadPreview = keyof typeof HEAD_PREVIEWS;
+/** Played once: pointing at a head plays it again. */
+const ONCE: readonly HeadPreview[] = ["wake", "stop", "done", "failed"];
 
-const ACCESSORIES_LABEL = "settings.thinkingAccessories";
-
-const PREVIEW_LABELS: Record<PreviewState, TranslationKey> = {
-  think: "settings.thinkingState.think",
-  read: "settings.thinkingState.read",
-  work: "settings.thinkingState.work",
-  write: "settings.thinkingState.write",
-  speak: "settings.thinkingState.speak",
-  listen: "settings.thinkingState.listen",
-  quiet: "settings.thinkingState.quiet",
-  done: "settings.thinkingState.done",
-  failed: "settings.thinkingState.failed",
-};
+const TILE = "rounded-lg transition-[box-shadow,background-color] duration-100";
+const PICKED = "shadow-[0_0_0_2px_var(--cf-accent)]";
+const UNPICKED = "shadow-[0_0_0_1px_var(--cf-border-strong)] hover:bg-[var(--cf-hover)]";
 
 export function ThinkingDesignSettings() {
   const t = useT();
-  const design = useThinkingDesignStore((s) => s.design);
-  const setDesign = useThinkingDesignStore((s) => s.setDesign);
-  const accessories = useThinkingDesignStore((s) => s.accessories);
-  const setAccessories = useThinkingDesignStore((s) => s.setAccessories);
-  const [finishing, setFinishing] = useState<ThinkingDesign | null>(null);
-  const [preview, setPreview] = useState<PreviewState>("think");
-  /** Per tile, how many times an ending has been replayed: the orb is keyed by it, and a fresh mount
-   *  is what plays an ending again when the state itself has not changed. */
-  const [replays, setReplays] = useState<Partial<Record<ThinkingDesign, number>>>({});
-  const ending = preview === "done" || preview === "failed";
-  const point = (id: ThinkingDesign) => {
-    setFinishing(id);
-    if (ending) setReplays((was) => ({ ...was, [id]: (was[id] ?? 0) + 1 }));
+  const spanish = useLanguageStore((s) => s.language) === "es";
+  const { design, head, headColor, accessories, setHead, setHeadColor, setDesign, setAccessories } = useThinkingDesignStore();
+  const [preview, setPreview] = useState<HeadPreview>("think");
+  const [replays, setReplays] = useState<Partial<Record<HeadName | EarlierDesign, number>>>({});
+  const again = (id: HeadName | EarlierDesign) => {
+    if (ONCE.includes(preview)) setReplays((was) => ({ ...was, [id]: (was[id] ?? 0) + 1 }));
   };
-
+  const tiles = [
+    ...THINKING_HEADS.map(({ id, labelKey }) => ({
+      id,
+      labelKey,
+      selected: design === "head" && id === head,
+      pick: () => {
+        if (id !== head) void setHead(id);
+        if (design !== "head") void setDesign("head");
+      },
+      mark: <ThinkingHead size="lg" inline seat="work" head={id} activity={HEAD_PREVIEWS[preview]} />,
+    })),
+    ...THINKING_DESIGNS.filter(({ id }) => OFFERED_DESIGNS.includes(id)).map(({ id, labelKey }) => ({
+      id,
+      labelKey,
+      selected: id === design,
+      pick: () => {
+        if (id !== design) void setDesign(id);
+      },
+      mark: <ThinkingOrb size="lg" design={id} activity={HEAD_PREVIEWS[preview]} />,
+    })),
+  ];
+  const colors = [null, ...AGENT_COLORS];
   return (
     <div className="@container">
-      <label className="mb-3 flex w-fit cursor-pointer items-center gap-2 text-[13px] text-[var(--cf-text)]">
-        <Checkbox checked={accessories} onChange={setAccessories} />
-        {t(ACCESSORIES_LABEL)}
-      </label>
-      <div className="mb-2.5 overflow-x-auto p-0.5">
-        <Segmented
-          size="sm"
-          layoutId="thinking-preview"
-          ariaLabel={t("settings.thinkingPreview")}
-          value={preview}
-          onChange={setPreview}
-          options={(Object.keys(PREVIEWS) as PreviewState[]).map((value) => ({ value, label: t(PREVIEW_LABELS[value]) }))}
-        />
+      <p className="mb-3 text-[12px] leading-snug text-[var(--cf-text-muted)]">{t("settings.thinkingHeadHint")}</p>
+      {/* Wrapping, not one long bar: with fifteen of them a bar hides the last ones. */}
+      <div role="group" aria-label={t("settings.thinkingPreview")} className="mb-3 flex flex-wrap gap-1">
+        {(Object.keys(HEAD_PREVIEWS) as HeadPreview[]).map((value) => (
+          <button
+            key={value}
+            type="button"
+            aria-pressed={value === preview}
+            onClick={() => setPreview(value)}
+            className={`h-6 rounded-md px-2 text-[12px] ${
+              value === preview
+                ? "bg-[var(--cf-accent-soft)] font-medium text-[var(--cf-accent)]"
+                : "text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)]"
+            }`}
+          >
+            {t(`settings.thinkingState.${value}`)}
+          </button>
+        ))}
       </div>
-      <div
-        role="radiogroup"
-        aria-label={t("settings.thinkingTitle")}
-        onKeyDown={onRadioKeys}
-        className="grid grid-cols-2 gap-2.5 p-0.5 @[520px]:grid-cols-4"
-      >
-        {THINKING_DESIGNS.map(({ id, labelKey }) => {
-          const selected = id === design;
+      <div role="radiogroup" aria-label={t("settings.thinkingTitle")} onKeyDown={onRadioKeys} className="grid grid-cols-2 gap-2.5 p-0.5 @[520px]:grid-cols-4">
+        {tiles.map(({ id, labelKey, selected, pick, mark }) => {
           return (
             <button
               key={id}
@@ -109,35 +105,15 @@ export function ThinkingDesignSettings() {
               role="radio"
               aria-checked={selected}
               tabIndex={selected ? 0 : -1}
-              onClick={() => {
-                if (!selected) void setDesign(id);
-              }}
-              onPointerEnter={() => point(id)}
-              onPointerLeave={() => setFinishing((was) => (was === id ? null : was))}
-              onFocus={() => point(id)}
-              onBlur={() => setFinishing((was) => (was === id ? null : was))}
-              title={t("settings.thinkingFinishHint")}
-              // The ring is the selection; a box-shadow, so picking a tile moves nothing.
-              className={`flex flex-col gap-2 rounded-lg p-2 text-left transition-[box-shadow,background-color] duration-100 ${
-                selected
-                  ? "shadow-[0_0_0_2px_var(--cf-accent)]"
-                  : "shadow-[0_0_0_1px_var(--cf-border-strong)] hover:bg-[var(--cf-hover)]"
-              }`}
+              onClick={pick}
+              onPointerEnter={() => again(id)}
+              onFocus={() => again(id)}
+              className={`flex flex-col gap-2 p-2 text-left ${TILE} ${selected ? PICKED : UNPICKED}`}
             >
-              <span aria-hidden className="cf-thinking-preview flex h-[76px] items-center justify-center rounded-md bg-[var(--cf-sunken)]">
-                <ThinkingOrb
-                  key={replays[id] ?? 0}
-                  size="lg"
-                  design={id}
-                  activity={!ending && finishing === id ? PREVIEWS.done : PREVIEWS[preview]}
-                />
+              <span aria-hidden className="flex h-[76px] items-center justify-center rounded-md bg-[var(--cf-sunken)]">
+                <Fragment key={`${preview}-${replays[id] ?? 0}`}>{mark}</Fragment>
               </span>
-              <span
-                className={`flex items-center gap-2 px-0.5 text-[13px] font-medium ${
-                  selected ? "text-[var(--cf-text)]" : "text-[var(--cf-text-muted)]"
-                }`}
-              >
-                <ThinkingOrb size="sm" design={id} />
+              <span className={`flex items-center gap-2 px-0.5 text-[13px] font-medium ${selected ? "text-[var(--cf-text)]" : "text-[var(--cf-text-muted)]"}`}>
                 <span className="min-w-0 flex-1 break-words">{t(labelKey)}</span>
                 {selected && <Check size={13} className="shrink-0 text-[var(--cf-accent)]" />}
               </span>
@@ -145,6 +121,44 @@ export function ThinkingDesignSettings() {
           );
         })}
       </div>
+      {design === "head" ? (
+      <>
+      <p className="mb-1.5 mt-4 text-[13px] font-medium text-[var(--cf-text)]">{t("settings.thinkingHeadColor")}</p>
+      <div role="radiogroup" aria-label={t("settings.thinkingHeadColor")} onKeyDown={onRadioKeys} className="flex flex-wrap items-center gap-2 p-1">
+        {colors.map((color) => {
+          const selected = color === headColor;
+          const name = color ? COLOR_NAMES[color][spanish ? 0 : 1] : t("settings.thinkingHeadAccent");
+          const paint = color ? `var(--cf-agent-${color})` : "var(--cf-accent)";
+          return (
+            <button
+              key={color ?? "accent"}
+              type="button"
+              role="radio"
+              aria-checked={selected}
+              aria-label={name}
+              title={name}
+              tabIndex={selected ? 0 : -1}
+              onClick={() => void setHeadColor(color)}
+              className={color ? "grid h-7 w-7 shrink-0 place-items-center rounded-full" : `flex h-7 items-center gap-2 rounded-full pl-1.5 pr-3 text-[12px] font-medium`}
+              style={{
+                background: color ? paint : undefined,
+                boxShadow: selected ? `0 0 0 2px var(--cf-surface), 0 0 0 4px ${paint}` : color ? undefined : "0 0 0 1px var(--cf-border-strong)",
+              }}
+            >
+              {!color && <span aria-hidden className="h-4 w-4 rounded-full" style={{ background: paint }} />}
+              {!color && name}
+              {color && selected && <Check size={14} strokeWidth={3} className="text-white" />}
+            </button>
+          );
+        })}
+      </div>
+      </>
+      ) : (
+        <label className="mt-4 flex w-fit cursor-pointer items-center gap-2 text-[13px] text-[var(--cf-text)]">
+          <Checkbox checked={accessories} onChange={setAccessories} />
+          {t("settings.thinkingAccessories")}
+        </label>
+      )}
     </div>
   );
 }

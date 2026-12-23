@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { feelingsWith } from "./core/colours.ts";
-import { SHAPES, castFaces, faceColours, faceKey, faceOfKey, feelingOf } from "./cast";
+import { SHAPES, castFaces, faceColours, faceKey, faceOfKey } from "./cast";
 
 const team = (n: number) => Array.from({ length: n }, (_, i) => ({ memberId: `m${i}`, agentId: `agent-${i}` }));
 
@@ -31,15 +31,6 @@ describe("castFaces", () => {
     expect([faceKey(a), faceKey(b)]).toEqual([face, face]);
     expect(castFaces(team(3).map((agent) => ({ ...agent, face: "gone/away" })))).toEqual(castFaces(team(3)));
     expect(faceOfKey("")).toBeNull();
-  });
-});
-
-describe("feelingOf", () => {
-  it("goes by how the sentence ends", () => {
-    expect(feelingOf("¿Lo revisamos?")).toBe("curious");
-    expect(feelingOf("«¡Listo!»")).toBe("delighted");
-    expect(feelingOf("No hay errores. ")).toBe("warm");
-    expect(feelingOf("")).toBe("warm");
   });
 });
 

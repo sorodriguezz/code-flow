@@ -3,7 +3,6 @@ import { BODY_NAMES, type BodyName } from "./core/parts/bodies.ts";
 import { FIGURES, FIGURE_NAMES, allowed } from "./core/parts/figure.ts";
 import { HEAD_NAMES, type HeadName } from "./core/parts/heads.ts";
 import type { Colours } from "./core/colours.ts";
-import type { FeelingName } from "./core/feelings.ts";
 
 export interface FaceShape {
   head: HeadName;
@@ -49,15 +48,6 @@ export function castFaces(agents: readonly { memberId: string; agentId: string; 
   return out;
 }
 
-/**
- * What a face shows while saying `text`: read from how the last sentence ends, never from what it
- * means — a guess at the meaning would smile over bad news.
- */
-export function feelingOf(text: string): FeelingName {
-  const end = text.trimEnd().replace(/["»”')\]]+$/, "").slice(-1);
-  return end === "?" ? "curious" : end === "!" ? "delighted" : "warm";
-}
-
 /** `hex` turned `degrees` round the wheel, its lightness moved by `light` (−1 to 1). */
 function shade(hex: string, degrees: number, light: number): string {
   const [r, g, b] = [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16) / 255);
@@ -84,5 +74,11 @@ function shade(hex: string, degrees: number, light: number): string {
 export function faceColours(hex: string | undefined): Colours | undefined {
   if (!hex) return undefined;
   const from = (turn: number, light: number) => [shade(hex, turn - 30, light + 0.12), shade(hex, turn, light), shade(hex, turn + 25, light + 0.08), shade(hex, turn, light - 0.12)];
-  return { feelings: { calm: from(38, 0), neutral: from(-38, 0), warm: from(8, 0.06), curious: from(28, 0.04), delighted: from(14, 0.1) } };
+  return {
+    feelings: {
+      calm: from(38, 0), neutral: from(-38, 0), warm: from(8, 0.06), curious: from(28, 0.04), delighted: from(14, 0.1),
+      // Alarm pales, a setback and a doubt darken: still the agent's colour, never visi's own red or grey.
+      startled: from(12, 0.16), deflated: from(12, -0.1), unsure: from(24, -0.05), docile: from(16, 0.02),
+    },
+  };
 }

@@ -35,7 +35,7 @@ export function SpeechActivity() {
         aria-label={t("speech.stop")}
         className="group flex h-[22px] items-center gap-[6px] rounded-md px-1.5 text-[12px] text-[var(--cf-text-muted)] hover:bg-[var(--cf-hover)] hover:text-[var(--cf-text)]"
       >
-        <ThinkingOrb size="sm" activity={SPEAKING} />
+        <ThinkingOrb size="sm" seat="status" activity={SPEAKING} />
         <span>{t("speech.barShort")}</span>
         <Square size={9} fill="currentColor" className="opacity-60 group-hover:opacity-100" />
       </button>

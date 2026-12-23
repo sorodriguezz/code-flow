@@ -20,6 +20,18 @@ Cómo usarlo:
   y el workflow deja un aviso.
 -->
 
+## 3.0.27
+
+### ✨ Nuevo
+
+- **El pensamiento ahora es un personaje que va contigo.** En vez de una animación en cada lugar que trabaja, hay una sola cabeza que salta a donde estás: el chat, otro panel u otra ventana. Los demás trabajos quedan con un punto. Si un agente te pregunta algo y lo tienes a la vista, va hacia él. Si te alejas un rato, recorre los trabajos en marcha y al volver regresa contigo. Cuando el chat reparte trabajo entre subagentes, se divide: sale una pequeña hacia cada uno y al terminar se juntan. La de la barra se queda ahí y sigue el mouse.
+- **Se nota qué está haciendo.** Pensar, leer, buscar, editar, ejecutar, delegar, escribir, hablar, escuchar, preguntar, despertar y terminar tienen cada uno su gesto, también en Codi. En Ajustes › Apariencia › Pensamiento eliges entre ocho cabezas y el color. De los diseños anteriores siguen R2-D2, Fantasma y Rocky, que se quedan en cada lugar en vez de viajar. Con el movimiento desactivado no salta: aparece en su lugar.
+
+### 🚀 Mejorado
+
+- **Los rostros de los agentes reaccionan a lo que se dice en la llamada.** Quien habla cambia de expresión frase a frase: duda, se alarma con un problema grave, se desanima si algo falló, se alegra con una buena noticia o asiente cuando te da la razón. Quienes escuchan también reaccionan, con más suavidad, a los demás y a lo que dices tú. Cada agente mantiene su color. Se lee de las palabras, en español e inglés, sin gastar IA y con cualquier proveedor, así que una ironía puede confundirlo.
+- **Todos los rostros a la vista, y también su color.** Al elegir el rostro de un agente ya no hay que abrir «Personalizar»: están las 56 combinaciones de cabeza y cuerpo en una tabla, dibujadas con su color. Desde la llamada, «Cambiar rostro…» también permite cambiar el color.
+
 ## 3.0.26
 
 ### ✨ Nuevo

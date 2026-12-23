@@ -702,6 +702,8 @@ function RailCard({
   );
 }
 
+const ASKS = { cue: { kind: "ask", at: 0 } } as const;
+
 /**
  * The glyph every surface uses for what an agent is doing: the orb while it works, an amber
  * question while it waits on the user, a red dot when it failed, green when it finished, a grey dot
@@ -717,7 +719,11 @@ export function LineGlyph({ state, size = 10 }: { state: LineState | null; size?
     );
   }
   if (state === "blocked") {
-    return <MessageCircleQuestion size={size + 3} className="shrink-0 text-[var(--cf-warning)]" />;
+    return (
+      <ThinkingOrb size="sm" seat="ask" activity={ASKS}>
+        <MessageCircleQuestion size={size + 3} className="shrink-0 text-[var(--cf-warning)]" />
+      </ThinkingOrb>
+    );
   }
   const fill: Record<Exclude<LineState, "working" | "blocked">, string> = {
     error: "bg-[var(--cf-danger)]",

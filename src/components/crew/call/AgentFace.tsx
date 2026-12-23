@@ -1,6 +1,7 @@
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import type { CallSeat } from "../../../lib/tauri/teamCallCommands";
-import { faceColours, feelingOf, type FaceShape } from "../../../lib/visi/cast";
+import { faceColours, type FaceShape } from "../../../lib/visi/cast";
+import type { FeelingName } from "../../../lib/visi/core/feelings.ts";
 import { mount, type MountOptions, type Mounted } from "../../../lib/visi/core/render.ts";
 import { createVisi, type VisiStore } from "../../../lib/visi/core/state.ts";
 import { useCallFacesStore } from "../../../state/callFacesStore";
@@ -21,9 +22,10 @@ export function hexOf(element: Element): string | undefined {
 /**
  * An agent's face on a call (`lib/visi`): it moves its head with its own voice, looks at whoever is
  * speaking, nods now and then while it listens, and looks away in thought while it thinks or reads the code.
+ * What is being said shows on it too, said or heard (`useCallTone`).
  * Everything comes from what the call already knows — no model is asked how it feels.
  */
-export function AgentFace({ shape, color, seat, working, speaking, saying, level, talker, large = false }: {
+export function AgentFace({ shape, color, seat, working, speaking, tone, level, talker, large = false }: {
   shape: FaceShape;
   /** The agent's colour, which its own come from. */
   color: string;
@@ -31,8 +33,8 @@ export function AgentFace({ shape, color, seat, working, speaking, saying, level
   working: boolean;
   /** Its voice is the one playing. */
   speaking: boolean;
-  /** The line it is saying, for the look it says it with. */
-  saying: string;
+  /** The look of what it is saying, or how it takes what it hears; `null` for none. */
+  tone: FeelingName | null;
   level: () => number;
   /** The tile of whoever else is speaking, to look at; `null` when nobody is. */
   talker: { readonly current: Element | null } | null;
@@ -44,7 +46,7 @@ export function AgentFace({ shape, color, seat, working, speaking, saying, level
   const mounted = useRef<Mounted | null>(null);
   const reduced = useSyncExternalStore(watchMotion, () => window.matchMedia(REDUCED).matches, () => false);
   const activity = speaking ? "speaking" : seat.state === "thinking" || seat.state === "looking" || (seat.state === "listening" && working) ? "thinking" : "listening";
-  const feeling = speaking ? feelingOf(saying) : seat.state === "hand" ? "curious" : activity === "thinking" ? "neutral" : null;
+  const feeling = speaking ? (tone ?? "warm") : activity === "thinking" ? "neutral" : seat.state === "hand" ? "curious" : tone;
 
   const now = useRef({ speaking, talker, level });
   now.current = { speaking, talker, level };
@@ -111,7 +113,8 @@ export function AgentFace({ shape, color, seat, working, speaking, saying, level
     else face.listen();
   }, [activity, shape.head, shape.body, color]);
 
-  useEffect(() => visi.current?.feel(feeling), [feeling, shape.head, shape.body, color]);
+  // Whoever listens takes it in slowly; no look goes on trembling for a whole sentence.
+  useEffect(() => visi.current?.feel(feeling, { over: speaking ? 0.6 : 1.2, settleMotion: true }), [feeling, speaking, shape.head, shape.body, color]);
 
   return <canvas ref={canvas} aria-hidden className="absolute inset-0 block h-full w-full" style={{ color }} />;
 }

@@ -9,6 +9,7 @@ import type { IslandTab } from "./editorIslands";
 import type { ExplorerClipboardSnapshot } from "../state/explorerClipboardStore";
 import type { SettingsSectionId } from "../state/uiStore";
 import type { NotificationInput } from "../state/notificationStore";
+import type { WindowSummary } from "./thinking/headTravel";
 import type { AppCmd } from "./appCommands";
 import type { AppVerbCall } from "./appVerbs";
 
@@ -78,6 +79,9 @@ export type WindowMessage =
    * is per window label rather than a number.
    */
   | { kind: "completion"; busy: boolean }
+  /** What this window has for the thinking head to go to (`lib/thinking/traveller`): one follows the
+   *  user over all of them, and each works out where it is from what the others say. `null`: closing. */
+  | { kind: "head"; summary: WindowSummary | null }
   /** A satellite asking the main window to bring itself forward — what "re-attach" does before the
    *  satellite closes, so the thing that was in it is on screen rather than merely somewhere. */
   | { kind: "focus-main" }

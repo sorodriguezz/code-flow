@@ -43,6 +43,11 @@ export function voiceLevel(now: number = performance.now()): number {
   return here + (next - here) * (at - index);
 }
 
+/** How many seconds of the voice have been heard; 0 before it starts. */
+export function voiceSeconds(now: number = performance.now()): number {
+  return voice ? Math.min(now - voice.startedAt, voice.envelope.length * voice.stepMs) / 1000 : 0;
+}
+
 export function voiceActive(): boolean {
   return voice !== null;
 }

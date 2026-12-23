@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, type CSSProperties, type MutableRefObject, type ReactElement } from "react";
-import { thinkingDesignKind, thinkingSpeaksItself, type ThinkingDesign } from "../../lib/thinkingDesigns";
+import { useEffect, useRef, useState, type CSSProperties, type MutableRefObject, type ReactElement, type ReactNode } from "react";
+import { FALLBACK_DESIGN, thinkingDesignKind, thinkingSpeaksItself, type EarlierDesign, type ThinkingDesign } from "../../lib/thinkingDesigns";
+import type { SeatRole } from "../../lib/thinking/traveller";
 import { phaseGroup, thinkingState, type ThinkingActivity } from "../../lib/thinking/activity";
 import { ORB_PX, register, prefersReducedMotion, type OrbSize, type Painter } from "../../lib/thinking/ticker";
 import { createSphere } from "../../lib/thinking/sphere";
@@ -18,6 +19,7 @@ import { createAlien } from "../../lib/thinking/alien";
 import { createCalcifer, createWalle, createBaymax, createR2d2 } from "../../lib/thinking/cinema";
 import { createNutcracker } from "../../lib/thinking/nutcracker";
 import { accessoryFor } from "../../lib/thinking/accessories";
+import { ThinkingHead } from "./ThinkingHead";
 import { ThinkingAccessory } from "./ThinkingAccessory";
 import { useThinkingDesignStore } from "../../state/thinkingDesignStore";
 import { voiceLevel } from "../../lib/thinking/voice";
@@ -29,9 +31,13 @@ import { gazeAt, nearness, watchPointer } from "../../lib/thinking/pointer";
  * a story generation, a review stage, a wiki write. Never a generic loading spinner: work that
  * runs no model wears `LoaderCircle` instead.
  *
- * It has twenty looks (`lib/thinkingDesigns`), chosen once in Settings and followed by every orb
- * in every window. `design` pins one look regardless of the setting — for the picker that previews
- * all of them.
+ * It is a head (`ThinkingHead`): one for the whole app, that goes to the mark nearest to what the user is
+ * doing while the others show a dot. `seat` says what a mark is worth to it — the job itself, something
+ * that stands for one (a tab), the status bar's count, a sub-agent's row, a question — and `children` is
+ * what is there while it is somewhere else. `inline` gives a mark a head of its own.
+ *
+ * The rest of this file, and what follows here, is the looks it had before; Settings offers a
+ * few of them (`OFFERED_DESIGNS` in `lib/thinkingDesigns`), and with one every mark is drawn in its place. `design` pins one regardless of the setting.
  *
  * `activity` is what the run is doing, when the caller knows: the run card passes its phase, and
  * whether it has gone quiet, is stopping, has just finished or has just failed. Canvas designs light
@@ -67,18 +73,53 @@ export function ThinkingOrb({
   design,
   activity,
   follow = false,
+  inline = false,
+  seat = "work",
   gain = 1,
+  children,
 }: {
   size?: OrbSize;
   design?: ThinkingDesign;
   activity?: ThinkingActivity;
   follow?: boolean;
+  inline?: boolean;
+  seat?: SeatRole;
   /** How far the speaking and listening reactions go, 1 as everywhere in the app. Past 3 every one
-   *  of them is at its ceiling anyway. */
+   *  of them is at its ceiling anyway. The earlier looks'. */
   gain?: number;
+  children?: ReactNode;
 }) {
   const chosen = useThinkingDesignStore((s) => s.design);
-  const look = design ?? chosen;
+  const headless = useThinkingDesignStore((s) => s.headless);
+  const wanted = design ?? chosen;
+  const look = wanted === "head" && headless ? FALLBACK_DESIGN : wanted;
+  if (look === "head") {
+    return (
+      <ThinkingHead size={size} activity={activity} follow={follow} inline={inline || follow || size === "hero"} seat={seat}>
+        {children}
+      </ThinkingHead>
+    );
+  }
+  // A question's own icon says it, and no model is running behind it.
+  if (seat === "ask") return <>{children}</>;
+  // Only a head divides: a sub-agent's row keeps its dot.
+  if (seat === "mate") return <span aria-hidden className="mx-1 h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--cf-accent)]" />;
+  return <EarlierOrb size={size} look={look} activity={activity} follow={follow} gain={gain} />;
+}
+
+function EarlierOrb({
+  size,
+  look,
+  activity,
+  follow,
+  gain,
+}: {
+  size: OrbSize;
+  look: EarlierDesign;
+  activity?: ThinkingActivity;
+  follow: boolean;
+  gain: number;
+}) {
   const accessories = useThinkingDesignStore((s) => s.accessories);
   const accessory = accessories ? accessoryFor(activity, size) : undefined;
   const state = thinkingState(activity);
@@ -192,7 +233,7 @@ export function ThinkingOrb({
 }
 
 /** Each canvas design's painter, built for one canvas at one size and one `gain`. */
-const PAINTERS: Partial<Record<ThinkingDesign, (canvas: HTMLCanvasElement, px: number, gain: number) => Painter>> = {
+const PAINTERS: Partial<Record<EarlierDesign, (canvas: HTMLCanvasElement, px: number, gain: number) => Painter>> = {
   sphere: createSphere,
   orb: createOrb,
   axolotl: createAxolotl,
@@ -224,7 +265,7 @@ function OrbCanvas({
   follow,
   near,
 }: {
-  design: ThinkingDesign;
+  design: EarlierDesign;
   px: number;
   gain: number;
   activity?: ThinkingActivity;
@@ -306,7 +347,7 @@ function OrbCanvas({
  * The elements each CSS design is drawn from, built once at module load — an orb re-rendering (its
  * row updating a timer, say) hands React the same elements and it skips them.
  */
-const PARTS: Partial<Record<ThinkingDesign, ReactElement>> = {
+const PARTS: Partial<Record<EarlierDesign, ReactElement>> = {
   // A little robot: the antenna blinks, the eyes look left, right, then up and to the side the way
   // someone does when working something out — and blink, out of step with the looking.
   bot: (

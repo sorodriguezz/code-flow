@@ -1,7 +1,7 @@
 import { useLayoutEffect, useId, useRef, type ReactElement } from "react";
 import { ACCESSORY, placement, type Accessory } from "../../lib/thinking/accessories";
 import { register } from "../../lib/thinking/ticker";
-import type { ThinkingDesign } from "../../lib/thinkingDesigns";
+import type { EarlierDesign } from "../../lib/thinkingDesigns";
 import "./ThinkingAccessory.css";
 
 const VIEW_BOX = "0 0 64 64";
@@ -232,7 +232,7 @@ function Notebook() {
 }
 
 interface AccessoryProps {
-  design: ThinkingDesign;
+  design: EarlierDesign;
   accessory: Accessory;
 }
 

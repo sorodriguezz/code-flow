@@ -104,7 +104,7 @@ export function SpeechSettings() {
   return (
     <div>
       <div className="mb-4 flex items-center gap-3 rounded-lg border border-[var(--cf-border)] bg-[var(--cf-sunken)] px-3 py-2.5">
-        <ThinkingOrb size="lg" activity={{ phase: speaking ? "speak" : "think" }} />
+        <ThinkingOrb size="lg" inline activity={{ phase: speaking ? "speak" : "think" }} />
         <div className="min-w-0 text-[12px] leading-snug text-[var(--cf-text-muted)]">
           <span className="block text-[13px] font-medium text-[var(--cf-text)]">{t("speech.heroTitle")}</span>
           {t("speech.heroBody")} <Link onClick={() => go("appearance", "thinking")}>{t("speech.heroLink")}</Link>

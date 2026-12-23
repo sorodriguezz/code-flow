@@ -605,7 +605,12 @@ function SubagentLanes({ lanes, running, compact }: { lanes: SubagentLane[]; run
                 compact ? "px-3 py-1.5" : "px-3.5 py-2"
               }`}
             >
-              <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${state.fill}`} />
+              {/* A small head of its own while it works: the run's divides, and they join again (`traveller`). */}
+              {live ? (
+                <ThinkingOrb size="sm" seat="mate" activity={LANE_WORKS} />
+              ) : (
+                <span className={`mx-1 h-1.5 w-1.5 shrink-0 rounded-full ${state.fill}`} />
+              )}
               <span className={`min-w-0 flex-1 truncate text-[var(--cf-text)] ${compact ? "text-[12px]" : "text-[13px]"}`}>
                 {lane.description || t("ai.laneUnnamed")}
                 {live && (
@@ -673,6 +678,8 @@ function SubagentLanes({ lanes, running, compact }: { lanes: SubagentLane[]; run
     </ul>
   );
 }
+
+const LANE_WORKS = { phase: "work" } as const;
 
 const STATUS_KEY: Record<StepStatus, TranslationKey> = {
   run: "ai.stepRunning",

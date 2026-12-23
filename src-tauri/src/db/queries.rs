@@ -1416,6 +1416,15 @@ pub fn set_workspace_agent_face(conn: &Connection, id: &str, face: &str) -> rusq
     get_workspace_agent(conn, id)
 }
 
+/// Sets an agent's colour alone; one that is neither a name nor `#rrggbb` leaves it to its id.
+pub fn set_workspace_agent_color(conn: &Connection, id: &str, color: &str) -> rusqlite::Result<Option<WorkspaceAgent>> {
+    let color = color.trim();
+    let name = color.len() <= 24 && color.bytes().all(|b| b.is_ascii_lowercase());
+    let hex = color.len() == 7 && color.starts_with('#') && color[1..].bytes().all(|b| b.is_ascii_hexdigit());
+    conn.execute("UPDATE workspace_agents SET color = ?2 WHERE id = ?1", params![id, if name || hex { color } else { "" }])?;
+    get_workspace_agent(conn, id)
+}
+
 /// Sets an agent's reasoning level — `""` hands it back to the CLI's own default. Its own write
 /// rather than another argument of [`upsert_workspace_agent`], whose many callers have no level.
 pub fn set_workspace_agent_effort(conn: &Connection, id: &str, effort: &str) -> rusqlite::Result<()> {

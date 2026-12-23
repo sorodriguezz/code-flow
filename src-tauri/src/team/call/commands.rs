@@ -57,13 +57,14 @@ fn send(event: Event) -> Result<(), String> {
     held().as_ref().ok_or("No hay ninguna llamada en curso.")?.events.send(event).map_err(|_| "La llamada ya terminó.".to_string())
 }
 
-/// An agent was given another face: one that is on the call has it from now on.
-pub fn wear(agent_id: &str, face: &str) {
+/// An agent was given another face or colour: one that is on the call has it from now on.
+pub fn wear(agent_id: &str, face: &str, color: &str) {
     let held = held();
     let Some(handle) = held.as_ref() else { return };
     let mut changed = false;
-    for seat in super::lock(&handle.call).seats.iter_mut().filter(|seat| seat.member.member.agent_id == agent_id && seat.face != face) {
+    for seat in super::lock(&handle.call).seats.iter_mut().filter(|seat| seat.member.member.agent_id == agent_id && (seat.face != face || seat.member.member.color != color)) {
         seat.face = face.to_string();
+        seat.member.member.color = color.to_string();
         changed = true;
     }
     if changed {

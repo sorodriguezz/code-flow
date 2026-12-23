@@ -10,6 +10,7 @@ import {
   thinkingFinishMs,
   thinkingSpeaksItself,
   THINKING_DESIGNS,
+  THINKING_HEADS,
 } from "../../lib/thinkingDesigns";
 import { translations } from "../../lib/i18n/translations";
 import { es } from "../../lib/i18n/translations.es";
@@ -19,7 +20,8 @@ const css = readFileSync(new URL("../../index.css", import.meta.url), "utf8");
 
 // The setting, stood in for. A static render reads a zustand store's *initial* state (its server
 // snapshot), so `setState` could never show here whether the orb follows the store.
-const setting = vi.hoisted(() => ({ design: "sphere", accessories: true }));
+const setting = vi.hoisted(() => ({ design: "sphere", accessories: true, head: "big", headColor: null, headless: false }));
+const EVERY = THINKING_DESIGNS.map((design) => design.id);
 const EXPECTED_DESIGN_COUNT = 21;
 const VOICED_DESIGNS = ["orb", "walle", "axolotl", "wave", "baymax", "r2d2", "calcifer", "cloud", "bulb", "alien", "nutcracker"];
 const CHARACTER_SUCCESSORS = [
@@ -47,8 +49,9 @@ function partClasses(markup: string): string[] {
 }
 
 afterEach(() => {
-  setting.design = DEFAULT_THINKING_DESIGN;
+  setting.design = "sphere";
   setting.accessories = true;
+  setting.headless = false;
 });
 
 const PREVIEW_CASES: [ThinkingActivity, string][] = [
@@ -96,6 +99,37 @@ describe(ACCESSORY_SUITE, () => {
     const disabled = <ThinkingOrb size="hero" activity={WRITE_ACTIVITY} />;
     const markup = renderToStaticMarkup(disabled);
     expect(markup).not.toContain(ACCESSORY_CLASS);
+  });
+});
+
+describe("the heads", () => {
+  it("are what every mark is, in the place the travelling one takes: a dot while it is somewhere else", () => {
+    setting.design = "head";
+    const markup = renderToStaticMarkup(<ThinkingOrb size="sm" activity={{ failed: true }} />);
+    expect(markup).toContain("cf-orb-sm cf-orb--head");
+    expect(markup).toContain('data-state="failed"');
+    expect(markup).toContain("cf-head-dot");
+    expect(markup).not.toContain("<canvas");
+  });
+
+  it("have one of their own on the rail and in Codi's window", () => {
+    setting.design = "head";
+    for (const mark of [<ThinkingOrb size="card" follow />, <ThinkingOrb size="hero" />, <ThinkingOrb size="lg" inline />]) {
+      expect(renderToStaticMarkup(mark)).toContain("<canvas");
+    }
+  });
+
+  it("leave a question's icon where it is, and give way to an earlier look without WebGL", () => {
+    const question = <ThinkingOrb seat="ask"><i>?</i></ThinkingOrb>;
+    expect(renderToStaticMarkup(question)).toBe("<i>?</i>");
+    setting.design = "head";
+    expect(renderToStaticMarkup(question)).toContain("<i>?</i>");
+    setting.headless = true;
+    expect(renderToStaticMarkup(<ThinkingOrb />)).toContain("cf-orb--sphere");
+  });
+
+  it("have a rule for each of their parts", () => {
+    for (const name of ["cf-head-rest", "cf-head-dot", "cf-head-own", "cf-head-box", "cf-head-skin", "cf-head-canvas"]) expect(css).toContain(`.${name} {`);
   });
 });
 
@@ -230,22 +264,27 @@ describe("ThinkingOrb", () => {
 describe("the thinking designs", () => {
   it.each(CHARACTER_SUCCESSORS)(SUCCESSOR_TEST, (previous, successor) => {
     const retired = isThinkingDesign(previous);
-    const selected = storedThinkingDesign(previous);
+    const selected = storedThinkingDesign(previous, EVERY);
     expect(retired).toBe(false);
     expect(selected).toBe(successor);
   });
 
   it.each(PROTOTYPE_KEYS)(UNKNOWN_KEY_TEST, (key) => {
-    const selected = storedThinkingDesign(key);
+    const selected = storedThinkingDesign(key, EVERY);
     expect(selected).toBe(DEFAULT_THINKING_DESIGN);
   });
 
-  it("include the seasonal design, the sphere first and by default", () => {
+  it("are kept, and read as a head unless they are offered", () => {
+    expect(DEFAULT_THINKING_DESIGN).toBe("head");
+    for (const stored of ["crab", "star", null]) expect(storedThinkingDesign(stored)).toBe("head");
+    for (const stored of ["r2d2", "ghost", "rocky"]) expect(storedThinkingDesign(stored)).toBe(stored);
+  });
+
+  it("include the seasonal design, the sphere first", () => {
     const ids = THINKING_DESIGNS.map((design) => design.id);
     expect(ids).toHaveLength(EXPECTED_DESIGN_COUNT);
     expect(new Set(ids).size).toBe(ids.length);
     expect(ids[0]).toBe("sphere");
-    expect(DEFAULT_THINKING_DESIGN).toBe("sphere");
   });
 
   it("give the avatar time for the finishes built around one, and a brief resolve to the rest", () => {
@@ -269,7 +308,7 @@ describe("the thinking designs", () => {
   });
 
   it("are named in both languages", () => {
-    for (const { id, labelKey } of THINKING_DESIGNS) {
+    for (const { id, labelKey } of [...THINKING_DESIGNS, ...THINKING_HEADS]) {
       expect(translations.en[labelKey], `${id} (en)`).toBeTruthy();
       expect(es[labelKey], `${id} (es)`).toBeTruthy();
     }
@@ -284,14 +323,14 @@ describe("the thinking designs", () => {
 
   it("reads a replaced design as its successor, and anything else unknown as the default", () => {
     expect(isThinkingDesign("star")).toBe(false);
-    expect(storedThinkingDesign("star")).toBe("cat");
-    expect(storedThinkingDesign("panda")).toBe("baymax");
+    expect(storedThinkingDesign("star", EVERY)).toBe("cat");
+    expect(storedThinkingDesign("panda", EVERY)).toBe("baymax");
     expect(isThinkingDesign("pixels")).toBe(false);
-    expect(storedThinkingDesign("pixels")).toBe("rocky");
+    expect(storedThinkingDesign("pixels", EVERY)).toBe("rocky");
     expect(isThinkingDesign("network")).toBe(false);
-    expect(storedThinkingDesign("network")).toBe("axolotl");
-    expect(storedThinkingDesign("cat")).toBe("cat");
-    expect(storedThinkingDesign("reactor")).toBe(DEFAULT_THINKING_DESIGN);
-    expect(storedThinkingDesign(null)).toBe(DEFAULT_THINKING_DESIGN);
+    expect(storedThinkingDesign("network", EVERY)).toBe("axolotl");
+    expect(storedThinkingDesign("cat", EVERY)).toBe("cat");
+    expect(storedThinkingDesign("reactor", EVERY)).toBe(DEFAULT_THINKING_DESIGN);
+    expect(storedThinkingDesign(null, EVERY)).toBe(DEFAULT_THINKING_DESIGN);
   });
 });

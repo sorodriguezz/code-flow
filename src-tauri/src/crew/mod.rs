@@ -714,7 +714,7 @@ mod tests {
 
     #[test]
     fn an_agents_face_is_kept_alone_or_with_the_rest_and_a_made_up_one_is_automatic() {
-        use crate::db::queries::{get_workspace_agent, save_workspace_agent, set_workspace_agent_face};
+        use crate::db::queries::{get_workspace_agent, save_workspace_agent, set_workspace_agent_color, set_workspace_agent_face};
         let (conn, ws) = conn();
         let draft = crate::db::models::AgentDraft { workspace_id: ws, name: "Revisor".into(), role: "Revisa".into(), face: "big/slight".into(), ..Default::default() };
         let agent = save_workspace_agent(&conn, &draft).unwrap();
@@ -723,6 +723,10 @@ mod tests {
         assert_eq!((changed.face.as_str(), changed.role.as_str()), ("drop/taper", "Revisa"));
         for automatic in ["", "drop", "/taper", "<b>/x"] {
             assert_eq!(set_workspace_agent_face(&conn, &agent.id, automatic).unwrap().unwrap().face, "");
+        }
+        for (given, kept) in [("teal", "teal"), ("#0A7f3c", "#0A7f3c"), ("red;x", ""), ("#é1234", "")] {
+            let painted = set_workspace_agent_color(&conn, &agent.id, given).unwrap().unwrap();
+            assert_eq!((painted.color.as_str(), painted.role.as_str()), (kept, "Revisa"));
         }
         assert!(set_workspace_agent_face(&conn, "nobody", "drop/taper").unwrap().is_none());
     }

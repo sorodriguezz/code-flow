@@ -70,7 +70,7 @@ export function CompletionActivity() {
   return (
     <Tooltip label={warming ? t("localai.barWarmingHint") : t("localai.barThinkingHint")}>
       <span className="flex h-[22px] items-center gap-1.5 px-1.5 text-[var(--cf-text-muted)]">
-        <ThinkingOrb size="sm" />
+        <ThinkingOrb size="sm" seat="status" />
         {/* The label only while warming. A one-off wait of several seconds deserves words; a
             request that is merely slow does not need the bar to grow and shove its neighbours
             sideways every time it happens. */}

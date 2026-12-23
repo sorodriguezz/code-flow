@@ -458,7 +458,7 @@ function TabButton({
   // The orb is the tab's icon while a model works on what it shows — the one tab that carries it.
   const glyph =
     status === "running" ? (
-      <ThinkingOrb size="sm" />
+      <ThinkingOrb size="sm" seat="perch" />
     ) : status === "queued" ? (
       <Clock size={14} className="shrink-0 text-[var(--cf-warning)]" />
     ) : (

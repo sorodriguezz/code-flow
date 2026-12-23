@@ -1,4 +1,4 @@
-import type { ThinkingDesign } from "../thinkingDesigns";
+import type { EarlierDesign } from "../thinkingDesigns";
 import { phaseGroup, thinkingState, type ThinkingActivity } from "./activity";
 import type { OrbSize } from "./ticker";
 
@@ -34,7 +34,7 @@ export function accessoryFor(activity: ThinkingActivity | undefined, size: OrbSi
 
 type Anchor = readonly [bottom: number, earRadius: number, scale: number, shift: number];
 
-const ANCHORS: Record<ThinkingDesign, Anchor> = {
+const ANCHORS: Record<EarlierDesign, Anchor> = {
   sphere: [15, 21, 1, 0],
   orb: [15, 20, 1, 0],
   walle: [13, 15, .88, 1],
@@ -71,7 +71,7 @@ const LIGHT_HEIGHT = 18;
 const LIGHT_LIMIT = 22;
 const LIGHT_SCALE = .86;
 
-export function placement(design: ThinkingDesign, accessory: Accessory) {
+export function placement(design: EarlierDesign, accessory: Accessory) {
   const [bottom, radius, scale, shift] = ANCHORS[design];
   const x = CENTER + shift;
   const y = RAISED_CENTER + bottom;

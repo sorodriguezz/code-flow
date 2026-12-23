@@ -1,6 +1,17 @@
 import type { TranslationKey } from "./i18n/translations";
+import type { HeadName } from "./visi/core/parts/heads.ts";
 
-export type ThinkingDesign =
+/**
+ * How the thinking mark looks: a head (`lib/thinking/head`), one for the whole app, that goes where the user is.
+ *
+ * The twenty-one designs before it are kept, drawing and all; Settings offers the ones named here beside the heads. Whoever
+ * had picked one that is not sees a head, and finds it still picked if it is ever added — the row is never rewritten.
+ */
+export const OFFERED_DESIGNS: readonly EarlierDesign[] = ["r2d2", "ghost", "rocky"];
+
+export type ThinkingDesign = "head" | EarlierDesign;
+
+export type EarlierDesign =
   | "sphere"
   | "orb"
   | "walle"
@@ -23,18 +34,39 @@ export type ThinkingDesign =
   | "alien"
   | "nutcracker";
 
-export type ThinkingDesignKind = "css" | "canvas";
+export type ThinkingDesignKind = "css" | "canvas" | "head";
 
-export const DEFAULT_THINKING_DESIGN: ThinkingDesign = "sphere";
+export const DEFAULT_THINKING_DESIGN: ThinkingDesign = "head";
+/** What stands in for a head where one cannot be drawn (no WebGL). */
+export const FALLBACK_DESIGN: EarlierDesign = "sphere";
+
+/** The heads to choose from, the default first. */
+export const THINKING_HEADS: readonly { id: HeadName; labelKey: TranslationKey }[] = [
+  { id: "big", labelKey: "thinking.head.big" },
+  { id: "small", labelKey: "thinking.head.small" },
+  { id: "capsule", labelKey: "thinking.head.capsule" },
+  { id: "block", labelKey: "thinking.head.block" },
+  { id: "pebble", labelKey: "thinking.head.pebble" },
+  { id: "drop", labelKey: "thinking.head.drop" },
+  { id: "dome", labelKey: "thinking.head.dome" },
+  { id: "loaf", labelKey: "thinking.head.loaf" },
+];
+export const DEFAULT_THINKING_HEAD: HeadName = "big";
+
+export function storedThinkingHead(value: unknown): HeadName {
+  return THINKING_HEADS.find((head) => head.id === value)?.id ?? DEFAULT_THINKING_HEAD;
+}
 
 const DEFAULT_FINISH_MS = 900;
 const NUTCRACKER_FINISH_MS = 1600;
 const CHARACTER_FINISH_MS = 1600;
+/** Two hops and a smile. */
+const HEAD_FINISH_MS = 1600;
 const STRING_TYPE = "string";
 const CSS_KIND: ThinkingDesignKind = "css";
 
 export const THINKING_DESIGNS: readonly {
-  id: ThinkingDesign;
+  id: EarlierDesign;
   labelKey: TranslationKey;
   kind: ThinkingDesignKind;
   finishMs?: number;
@@ -63,13 +95,18 @@ export const THINKING_DESIGNS: readonly {
   { id: "nutcracker", labelKey: "thinking.nutcracker", kind: "canvas", finishMs: NUTCRACKER_FINISH_MS, voice: true },
 ];
 
-export function isThinkingDesign(value: unknown): value is ThinkingDesign {
+export function isThinkingDesign(value: unknown): value is EarlierDesign {
   return THINKING_DESIGNS.some((design) => design.id === value);
 }
 
-const SUCCESSORS: Readonly<Record<string, ThinkingDesign>> = { tars: "baymax", star: "cat", panda: "baymax", pixels: "rocky", network: "axolotl", spark: "calcifer", halo: "walle", moon: "baymax", atom: "r2d2" };
+const SUCCESSORS: Readonly<Record<string, EarlierDesign>> = { tars: "baymax", star: "cat", panda: "baymax", pixels: "rocky", network: "axolotl", spark: "calcifer", halo: "walle", moon: "baymax", atom: "r2d2" };
 
-export function storedThinkingDesign(value: unknown): ThinkingDesign {
+export function storedThinkingDesign(value: unknown, offered: readonly EarlierDesign[] = OFFERED_DESIGNS): ThinkingDesign {
+  const design = readDesign(value);
+  return design !== "head" && offered.includes(design) ? design : DEFAULT_THINKING_DESIGN;
+}
+
+function readDesign(value: unknown): ThinkingDesign {
   const current = isThinkingDesign(value);
   if (current) return value;
   const text = typeof value === STRING_TYPE;
@@ -83,16 +120,17 @@ export function storedThinkingDesign(value: unknown): ThinkingDesign {
 }
 
 export function thinkingDesignKind(design: ThinkingDesign): ThinkingDesignKind {
+  if (design === "head") return "head";
   const entry = THINKING_DESIGNS.find((candidate) => candidate.id === design);
   return entry?.kind ?? CSS_KIND;
 }
 
 export function thinkingSpeaksItself(design: ThinkingDesign): boolean {
   const entry = THINKING_DESIGNS.find((candidate) => candidate.id === design);
-  return !!entry?.voice;
+  return design === "head" || !!entry?.voice;
 }
 
 export function thinkingFinishMs(design: ThinkingDesign): number {
   const entry = THINKING_DESIGNS.find((candidate) => candidate.id === design);
-  return entry?.finishMs ?? DEFAULT_FINISH_MS;
+  return design === "head" ? HEAD_FINISH_MS : (entry?.finishMs ?? DEFAULT_FINISH_MS);
 }

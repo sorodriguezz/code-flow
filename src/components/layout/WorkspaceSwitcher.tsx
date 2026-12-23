@@ -17,6 +17,7 @@ import { INITIALS_ICON, WORKSPACE_ICONS, WorkspaceGlyph } from "./WorkspaceGlyph
 import { openWorkspaceChatIsland, workspaceChatIslands } from "../../lib/workspaceChatIslands";
 import { useWindowStore } from "../../state/windowStore";
 import { runAppCommand } from "../../lib/appCommandRun";
+import { ThinkingOrb } from "../common/ThinkingOrb";
 import type { Project } from "../../types/domain";
 
 /** The workspaces with a model running in them right now — the dot on their row. */
@@ -296,6 +297,8 @@ export function WorkspaceSwitcher({ collapsed = false }: { collapsed?: boolean }
   /** The workspace's own tile. The only thing left of the trigger once the panel is folded, and the
    *  same square the project chips below it are — a rail reads as a column of one kind of thing. */
   const tile = <WorkspaceGlyph name={name} icon={icon} color={color} size={28} />;
+  // Work going on in a workspace that is not on screen: this is the way to it.
+  const elsewhere = [...busy].some((id) => id !== activeWorkspaceId) ? <ThinkingOrb size="sm" seat="perch" /> : null;
 
   return (
     <div
@@ -320,8 +323,9 @@ export function WorkspaceSwitcher({ collapsed = false }: { collapsed?: boolean }
           description={workspaces.length > 1 ? t("sidebar.wsWheelHint") : undefined}
           leading={<span className="h-2 w-2 shrink-0 rounded-full" style={{ background: color }} />}
         >
-          <button onClick={toggle} onWheel={onWheel} aria-label={name} aria-expanded={open} className="flex">
+          <button onClick={toggle} onWheel={onWheel} aria-label={name} aria-expanded={open} className="relative flex">
             {tile}
+            {elsewhere && <span className="absolute -bottom-1.5 -right-1.5 flex">{elsewhere}</span>}
           </button>
         </Tooltip>
       ) : (
@@ -332,6 +336,7 @@ export function WorkspaceSwitcher({ collapsed = false }: { collapsed?: boolean }
         >
           {tile}
           <span className="min-w-0 flex-1 truncate text-left text-[14px] font-semibold">{name}</span>
+          {elsewhere && <span title={t("sidebar.wsBusy")} className="flex shrink-0">{elsewhere}</span>}
           <ChevronsUpDown size={14} className="shrink-0 text-[var(--cf-text-faint)]" />
         </button>
       )}

@@ -1386,6 +1386,8 @@
 {"name":"reorder_workspace_agents","area":"crew","risk":"write","args":[{"name":"workspaceId","type":"String","optional":false},
 {"name":"ids","type":"Vec<String>","optional":false}],"returns":"Result<(), String>","doc":""},
 {"name":"save_workspace_agent","area":"crew","risk":"write","args":[{"name":"draft","type":"AgentDraft","optional":false}],"returns":"Result<WorkspaceAgent, String>","doc":""},
+{"name":"set_agent_color","area":"crew","risk":"write","args":[{"name":"agentId","type":"String","optional":false},
+{"name":"color","type":"String","optional":false}],"returns":"Result<WorkspaceAgent, String>","doc":"Sets an agent's colour: one of the app's colour names, or empty for the one its id gives it."},
 {"name":"set_agent_face","area":"crew","risk":"write","args":[{"name":"agentId","type":"String","optional":false},
 {"name":"face","type":"String","optional":false}],"returns":"Result<WorkspaceAgent, String>","doc":"Sets the face an agent has in calls: `<head>/<body>`, or empty for the automatic one."},
 {"name":"crew_import_configuration","area":"crew_share","risk":"write","args":[{"name":"workspaceId","type":"String","optional":false},

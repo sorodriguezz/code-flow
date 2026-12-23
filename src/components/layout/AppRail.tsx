@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { ArrowDownLeft, ArrowUpRight, Ellipsis, Eye, EyeOff, Layers, SlidersHorizontal } from "lucide-react";
 import { requestIslandReturn } from "../../lib/islandReturn";
 import { pushErrorToast } from "../../state/toastStore";
@@ -14,6 +14,7 @@ import { useT } from "../../state/languageStore";
 import { Tooltip } from "../common/Tooltip";
 import { ContextMenu, type MenuItem } from "../common/ContextMenu";
 import { ThinkingOrb } from "../common/ThinkingOrb";
+import { hiddenJobs, watchPeers } from "../../lib/thinking/traveller";
 import { ActiveMarker } from "../common/ActivePill";
 import { StageChip } from "../common/StageChip";
 import { TourLauncher } from "../tour/TourLauncher";
@@ -486,6 +487,8 @@ export function AppRail() {
                   className="pointer-events-none absolute bottom-1 right-1 h-[7px] w-[7px] rounded-full bg-[var(--cf-success)] shadow-[0_0_0_2px_var(--cf-bg)]"
                 />
               )}
+              {/* Its window is minimised or hidden with work going on in it. */}
+              {detachedTo && <HiddenWork label={detachedTo} />}
               {/* A save that did not land: the draft is parked, still unsaved, until it does — a
                   dot in the warning colour so it is seen from any other app, where it matters. */}
               {unsaved.has(app.id) && !detachedTo && (
@@ -712,6 +715,16 @@ function BrowserGlyph() {
       </g>
       <circle cx="12" cy="12" r="8.5" fill="none" strokeWidth="1.2" style={{ stroke: "var(--cf-accent)" }} />
     </svg>
+  );
+}
+
+function HiddenWork({ label }: { label: string }) {
+  const jobs = useSyncExternalStore(watchPeers, () => hiddenJobs(label), () => 0);
+  if (jobs === 0) return null;
+  return (
+    <span className="pointer-events-none absolute -bottom-0.5 -right-0.5 flex">
+      <ThinkingOrb size="sm" seat="perch" />
+    </span>
   );
 }
 

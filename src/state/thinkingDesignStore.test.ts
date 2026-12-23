@@ -24,23 +24,34 @@ const ACCESSORIES_KEY = "ai_thinking_accessories";
 const DESIGN = "crab";
 const DISABLED = "off";
 const ENABLED = "on";
-const PREFERENCE_TEST = "keeps the original design when accessories are toggled or synced from another window";
+const PREFERENCE_TEST = "shows a head whatever was picked before, and leaves that row as it was";
 
 it(PREFERENCE_TEST, async () => {
   storage.rows[DESIGN_KEY] = DESIGN;
   const store = useThinkingDesignStore.getState();
   await store.init();
   const initial = useThinkingDesignStore.getState();
-  expect(initial.design).toBe(DESIGN);
+  expect(initial.design).toBe("head");
   expect(initial.accessories).toBe(false);
   await initial.setAccessories(true);
   expect(storage.rows[ACCESSORIES_KEY]).toBe(ENABLED);
   const updated = useThinkingDesignStore.getState();
-  expect(updated.design).toBe(DESIGN);
+  expect(updated.design).toBe("head");
   expect(updated.accessories).toBe(true);
   storage.rows[ACCESSORIES_KEY] = DISABLED;
   await storage.reload?.();
   const synced = useThinkingDesignStore.getState();
   expect(synced.accessories).toBe(false);
-  expect(synced.design).toBe(DESIGN);
+  expect(storage.rows[DESIGN_KEY]).toBe(DESIGN);
+});
+
+it("keeps the head and its colour, and reads anything it does not know as the default", async () => {
+  await useThinkingDesignStore.getState().setHead("dome");
+  await useThinkingDesignStore.getState().setHeadColor("teal");
+  await storage.reload?.();
+  expect(useThinkingDesignStore.getState()).toMatchObject({ head: "dome", headColor: "teal" });
+  storage.rows.ai_thinking_head = "square";
+  storage.rows.ai_thinking_head_color = "beige";
+  await storage.reload?.();
+  expect(useThinkingDesignStore.getState()).toMatchObject({ head: "big", headColor: null });
 });

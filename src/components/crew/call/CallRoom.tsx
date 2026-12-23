@@ -30,9 +30,11 @@ import { AgentAvatar, type AgentState } from "../kit/Avatar";
 import { Btn, Seg } from "../kit/ui";
 import { shortModel } from "../kit/modelName";
 import { useAgentStates, useL } from "../state";
-import { castFaces, faceKey, type FaceShape } from "../../../lib/visi/cast";
+import { castFaces, type FaceShape } from "../../../lib/visi/cast";
+import type { FeelingName } from "../../../lib/visi/core/feelings.ts";
 import { useCallFacesStore } from "../../../state/callFacesStore";
 import { AgentFace } from "./AgentFace";
+import { useCallTone } from "./useCallTone";
 import { FaceDialog } from "./FacePicker";
 import { CallWrapUp } from "./CallWrapUp";
 import { VoiceBars } from "./VoiceBars";
@@ -166,7 +168,7 @@ function SeatMenu({ seat, face, onAddress, className = "" }: { seat: CallSeat; f
           onClose={() => setAnchor(null)}
         />
       )}
-      {choosing && face && <FaceDialog seat={seat} worn={faceKey(face.shape)} onClose={() => setChoosing(false)} />}
+      {choosing && face && <FaceDialog seat={seat} onClose={() => setChoosing(false)} />}
     </>
   );
 }
@@ -224,7 +226,7 @@ export function enteredSeats(before: readonly string[], seats: readonly CallSeat
 /** What a tile needs to draw its agent's face; absent with faces off, or where none can be drawn. */
 interface Face {
   shape: FaceShape;
-  saying: string;
+  tone: FeelingName | null;
   talker: { readonly current: Element | null } | null;
 }
 
@@ -720,10 +722,10 @@ export function CallRoom({ call, grip, controls, shown = true, onClose }: {
     () => (talking ? { get current() { return room.current?.querySelector(`[data-seat="${CSS.escape(talking)}"]`) ?? null; } } : null),
     [talking],
   );
-  const saying = speaker ? ([...lines].reverse().find((line) => line.who === speaker.memberId && line.kind === "say")?.text ?? "") : "";
+  const toneOf = useCallTone(facesOn, call.seats, lines);
   const faceOf = (seat: CallSeat): Face | undefined => {
     const shape = faces?.get(seat.memberId);
-    return shape && { shape, saying: seat === speaker ? saying : "", talker: talking === seat.memberId ? null : talker };
+    return shape && { shape, tone: toneOf(seat), talker: talking === seat.memberId ? null : talker };
   };
   const you = !live ? l("Fuera de la llamada", "Off the call")
     : call.hearing ? l("Hablando", "Speaking")
